@@ -36,17 +36,44 @@ pub trait Cmd {
 /// Run a command through the UI request channel (the production `Cmd`).
 pub struct ReqCmd<'a>(pub &'a tokio::sync::mpsc::Sender<crate::engine::UiRequest>);
 
+/// How long a wired call waits for the engine's reply before failing.
+/// A peer that never answers must NOT wedge the console thread (historical
+/// bug: blocking `rx.blocking_recv()` → frozen UI / dead keyboard; §5
+/// "send-only peer must fail fast"). The `accepts_commands` guard in `Ui`
+/// already rejects send-only peers instantly; this bounds ACCEPTING peers
+/// that stay silent.
+pub const CMD_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Cmd for ReqCmd<'_> {
     fn run(&self, agent: &str, cmd: Command) -> Result<CommandResult> {
         let (msg, rx) = crate::engine::UiRequest::cmd(agent, cmd);
         self.0
             .blocking_send(msg)
             .map_err(|_| anyhow::anyhow!("drover engine is gone"))?;
-        // blocking_recv: Result<Reply, RecvError> — Reply itself is
-        // Result<CommandResult, String>. Flatten both.
-        rx.blocking_recv()
-            .map_err(|_| anyhow::anyhow!("drover engine is gone (no reply)"))?
-            .map_err(anyhow::Error::msg)
+        recv_reply(rx, CMD_REPLY_TIMEOUT)
+    }
+}
+
+/// `Result<Reply, RecvError>` — `Reply` itself is `Result<CommandResult,
+/// String>`; flatten all three outcomes, bounding the wait. tokio's oneshot
+/// has no `blocking_recv_timeout`, so a detached helper thread forwards the
+/// reply to a `std::sync::mpsc` channel with `recv_timeout`. On timeout the
+/// helper is abandoned; it ends when the engine replies or drops the sender.
+fn recv_reply(
+    rx: tokio::sync::oneshot::Receiver<std::result::Result<CommandResult, String>>,
+    timeout: std::time::Duration,
+) -> Result<CommandResult> {
+    let (tx, rx2) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(rx.blocking_recv());
+    });
+    match rx2.recv_timeout(timeout) {
+        Ok(Ok(reply)) => reply.map_err(anyhow::Error::msg),
+        Ok(Err(_)) => Err(anyhow::anyhow!("drover engine is gone (no reply)")),
+        Err(_) => Err(anyhow::anyhow!(
+            "no reply within {}s — peer silent, call abandoned",
+            timeout.as_secs()
+        )),
     }
 }
 
@@ -539,6 +566,46 @@ fn write_json<C: Cmd>(cmd: &C, agent: &str, path: &str, doc: &serde_json::Value)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recv_reply_bounded_when_peer_is_silent() {
+        // Engine accepted the request but never answers; sender stays alive.
+        let (_tx, rx) = tokio::sync::oneshot::channel();
+        let r = super::recv_reply(rx, std::time::Duration::from_millis(50));
+        assert!(r.is_err(), "silent peer must not wedge forever");
+        assert!(
+            format!("{r:?}").contains("no reply"),
+            "names the timeout, got {r:?}"
+        );
+    }
+
+    #[test]
+    fn recv_reply_engine_gone_when_sender_dropped() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<
+            std::result::Result<remote_agents_shared::CommandResult, String>,
+        >();
+        drop(tx);
+        let r = super::recv_reply(rx, std::time::Duration::from_secs(5));
+        assert!(r.is_err(), "dropped sender = engine gone");
+    }
+
+    #[test]
+    fn recv_reply_passes_through_results() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(Ok(remote_agents_shared::CommandResult::PaneList {
+            panes: vec![],
+        }))
+        .unwrap();
+        let r = super::recv_reply(rx, std::time::Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            r,
+            remote_agents_shared::CommandResult::PaneList { .. }
+        ));
+        // A wire-level error string maps to an error.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(Err("boom".to_string())).unwrap();
+        assert!(super::recv_reply(rx, std::time::Duration::from_secs(5)).is_err());
+    }
+
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;

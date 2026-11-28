@@ -5,6 +5,7 @@
 //! `dump`) — approvals and messages land in the shared SQLite and the
 //! running engine picks them up on its next tick.
 
+mod copy_mode;
 mod modal_tests;
 mod text_editor;
 mod tree_tests;

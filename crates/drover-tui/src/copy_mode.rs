@@ -1,0 +1,596 @@
+//! Copy mode (the herdr P1.1 lesson): read-only cursor + selection over the
+//! pane's captured lines, so text can be yanked out of the terminal without
+//! re-typing. This module is the PURE layer — no UI, no I/O; key routing and
+//! rendering live in `ui.rs`, tests pin every motion and boundary here.
+//!
+//! Keys (screen view): ctrl+y / F2 enter · h/j/k/l or arrows move ·
+//! PgUp/PgDn page · g/G top/bottom · v toggle selection · shift+arrows extend ·
+//! y yank (OSC52) · esc exit. Selection is character-wise, INCLUSIVE of the
+//! cursor cell; `selection_range` returns `(start, end_inclusive)`, ordered.
+//!
+//! Columns are in CHARS (not bytes, not display cells): pane text is rendered
+//! verbatim, wide glyphs are the terminal's problem; slicing stays UTF-8 safe.
+
+use crossterm::event::{KeyCode, KeyModifiers};
+
+/// A position in the captured text. `col` is a char index into `lines[row]`,
+/// clamped to the last char (`len - 1`, `0` on empty lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, PartialOrd, Ord)]
+pub struct Pos {
+    pub row: usize,
+    pub col: usize,
+}
+
+/// Cursor + optional selection anchor. `anchor == None` → no selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CopyState {
+    pub cursor: Pos,
+    pub anchor: Option<Pos>,
+}
+
+/// One cursor motion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    /// `g` — first line, first column.
+    Top,
+    /// `G` — last line, first column (vim `G` keeps col; drover pins col 0).
+    Bottom,
+}
+
+/// What a key means inside copy mode (pure classification; `page` isn't
+/// needed here, `apply_motion` takes it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyKey {
+    Move(Motion),
+    /// shift+arrows: extend the selection (set anchor if none, then move).
+    Extend(Motion),
+    /// `v` — toggle selection anchor.
+    ToggleAnchor,
+    /// `y` — yank (copy) selection or current line, exit copy mode.
+    Yank,
+    /// `esc` — exit copy mode.
+    Exit,
+    /// everything else (incl. ctrl+q, which quits globally) — ignored here.
+    Ignore,
+}
+
+/// Classify a keypress inside copy mode. `shift` + arrow = extend.
+pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
+    let shift = mods.contains(KeyModifiers::SHIFT);
+    let ctrl = mods.contains(KeyModifiers::CONTROL);
+    // ctrl+q / ctrl+c quit globally BEFORE this is consulted; ignore here.
+    if ctrl {
+        return CopyKey::Ignore;
+    }
+    match code {
+        KeyCode::Esc => CopyKey::Exit,
+        KeyCode::Char('v') => CopyKey::ToggleAnchor,
+        KeyCode::Char('y') => CopyKey::Yank,
+        KeyCode::Char('h') => CopyKey::Move(Motion::Left),
+        KeyCode::Left if shift => CopyKey::Extend(Motion::Left),
+        KeyCode::Left => CopyKey::Move(Motion::Left),
+        KeyCode::Char('l') => CopyKey::Move(Motion::Right),
+        KeyCode::Right if shift => CopyKey::Extend(Motion::Right),
+        KeyCode::Right => CopyKey::Move(Motion::Right),
+        KeyCode::Char('k') => CopyKey::Move(Motion::Up),
+        KeyCode::Up if shift => CopyKey::Extend(Motion::Up),
+        KeyCode::Up => CopyKey::Move(Motion::Up),
+        KeyCode::Char('j') => CopyKey::Move(Motion::Down),
+        KeyCode::Down if shift => CopyKey::Extend(Motion::Down),
+        KeyCode::Down => CopyKey::Move(Motion::Down),
+        KeyCode::PageUp => {
+            if shift {
+                CopyKey::Extend(Motion::PageUp)
+            } else {
+                CopyKey::Move(Motion::PageUp)
+            }
+        }
+        KeyCode::PageDown => {
+            if shift {
+                CopyKey::Extend(Motion::PageDown)
+            } else {
+                CopyKey::Move(Motion::PageDown)
+            }
+        }
+        KeyCode::Char('g') => CopyKey::Move(Motion::Top),
+        KeyCode::Char('G') => CopyKey::Move(Motion::Bottom),
+        _ => CopyKey::Ignore,
+    }
+}
+
+/// Char count of a line.
+fn line_len(lines: &[String], row: usize) -> usize {
+    lines.get(row).map_or(0, |l| l.chars().count())
+}
+
+/// Last valid col on a row (`len - 1`, `0` on empty/missing).
+fn max_col(lines: &[String], row: usize) -> usize {
+    line_len(lines, row).saturating_sub(1)
+}
+
+/// Clamp a position into the text (empty text → `(0,0)`).
+pub fn clamp_to(lines: &[String], pos: Pos) -> Pos {
+    let n_rows = lines.len();
+    if n_rows == 0 {
+        return Pos { row: 0, col: 0 };
+    }
+    let row = pos.row.min(n_rows - 1);
+    Pos {
+        row,
+        col: pos.col.min(max_col(lines, row)),
+    }
+}
+
+/// Apply one motion, clamped to the text. `page` = rows per page (viewport).
+pub fn apply_motion(state: &CopyState, lines: &[String], motion: Motion, page: usize) -> CopyState {
+    let n_rows = lines.len().max(1);
+    let page = page.max(1);
+    let mut p = state.cursor;
+    match motion {
+        Motion::Left => p.col = p.col.saturating_sub(1),
+        Motion::Right => p.col += 1, // clamped by clamp_to
+        Motion::Up => p.row = p.row.saturating_sub(1),
+        Motion::Down => p.row = (p.row + 1).min(n_rows - 1),
+        Motion::PageUp => p.row = p.row.saturating_sub(page),
+        Motion::PageDown => p.row = (p.row + page).min(n_rows - 1),
+        Motion::Top => p = Pos { row: 0, col: 0 },
+        Motion::Bottom => {
+            p = Pos {
+                row: n_rows - 1,
+                col: 0,
+            }
+        }
+    }
+    CopyState {
+        cursor: clamp_to(lines, p),
+        anchor: state.anchor,
+    }
+}
+
+/// shift+motion: seed the anchor at the current cursor (if none), then move.
+pub fn extend(state: &CopyState, lines: &[String], motion: Motion, page: usize) -> CopyState {
+    let anchor = state.anchor.or(Some(state.cursor));
+    let moved = apply_motion(state, lines, motion, page);
+    CopyState {
+        cursor: moved.cursor,
+        anchor,
+    }
+}
+
+/// `v`: start selection at cursor, or drop it.
+pub fn toggle_anchor(state: &CopyState) -> CopyState {
+    CopyState {
+        cursor: state.cursor,
+        anchor: if state.anchor.is_some() {
+            None
+        } else {
+            Some(state.cursor)
+        },
+    }
+}
+
+/// Ordered selection `(start, end_inclusive)`, or `None` when no anchor.
+/// An anchor equal to the cursor is an empty (single-cell) selection — still
+/// `Some`, and yanks that one cell.
+pub fn selection_range(state: &CopyState) -> Option<(Pos, Pos)> {
+    let a = state.anchor?;
+    let b = state.cursor;
+    Some(if a <= b { (a, b) } else { (b, a) })
+}
+
+/// Byte index of char `char_idx` in `s` (== `s.len()` past the end).
+pub fn byte_at_char(s: &str, char_idx: usize) -> usize {
+    s.char_indices().nth(char_idx).map_or(s.len(), |(b, _)| b)
+}
+
+/// `s[from_char..to_char]`, UTF-8 safe (bounds clamped).
+pub fn slice_chars(s: &str, from_char: usize, to_char: usize) -> &str {
+    let len = s.chars().count();
+    let from = from_char.min(len);
+    let to = to_char.min(len).max(from);
+    &s[byte_at_char(s, from)..byte_at_char(s, to)]
+}
+
+/// What `y` copies: the selection (inclusive), or the current line.
+/// Multi-line selections keep inner lines whole; trailing spaces kept as-is.
+pub fn text_to_copy(state: &CopyState, lines: &[String]) -> String {
+    match selection_range(state) {
+        Some((start, end)) => {
+            if lines.is_empty() {
+                return String::new();
+            }
+            let mut out = String::new();
+            let last_row = lines.len() - 1;
+            let s_row = start.row.min(last_row);
+            let e_row = end.row.min(last_row);
+            for (i, line) in lines[s_row..=e_row].iter().enumerate() {
+                let row = s_row + i;
+                let from = if row == s_row { start.col } else { 0 };
+                // inclusive end: +1; clamped to line len inside slice_chars.
+                let to = if row == e_row {
+                    end.col + 1
+                } else {
+                    usize::MAX
+                };
+                out.push_str(slice_chars(line, from, to));
+                if row != e_row {
+                    out.push('\n');
+                }
+            }
+            out
+        }
+        None => lines.get(state.cursor.row).cloned().unwrap_or_default(),
+    }
+}
+
+/// Adjust `scroll` (lines up from live bottom; see `ui::scroll`) so that
+/// `cursor_row` stays visible in a `total`-line text inside `inner_h` rows.
+/// `max_scroll = total - inner_h`, clamped `0..=max_scroll`.
+pub fn scroll_to_show(scroll: u16, total: usize, inner_h: usize, cursor_row: usize) -> u16 {
+    let inner_h = inner_h.max(1);
+    let max_scroll = total.saturating_sub(inner_h) as u16;
+    let mut scroll = scroll.min(max_scroll);
+    // Visible window on absolute line indices: [start, end).
+    let end = total.saturating_sub(scroll as usize);
+    let start = end.saturating_sub(inner_h);
+    if cursor_row >= end {
+        // scrolled too far up: bring the cursor's line to the bottom.
+        scroll = total.saturating_sub(cursor_row + 1) as u16;
+    } else if cursor_row < start {
+        // scrolled too far down: bring the cursor's line to the top.
+        scroll = total.saturating_sub(cursor_row + inner_h) as u16;
+    }
+    scroll.min(max_scroll)
+}
+
+// === OSC52: copy without touching the host clipboard tooling ===============
+
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// RFC 4648 base64 with padding. Pure; no dependency.
+pub fn base64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_ALPHABET[(n >> 18) as usize & 63] as char);
+        out.push(B64_ALPHABET[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            B64_ALPHABET[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            B64_ALPHABET[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// OSC 52 "set clipboard" sequence (`c` = system clipboard, BEL-terminated).
+/// Works through ssh/tmux when the outer terminal allows it; harmless if not.
+pub fn osc52_sequence(text: &str) -> String {
+    format!("\x1b]52;c;{}\x07", base64_encode(text.as_bytes()))
+}
+
+// === tests: pure layer =====================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn st(row: usize, col: usize) -> CopyState {
+        CopyState {
+            cursor: Pos { row, col },
+            anchor: None,
+        }
+    }
+
+    // --- classify ---
+
+    #[test]
+    fn classify_keys_hjkl_arrows_vim_y_esc() {
+        let n = KeyModifiers::NONE;
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('h'), n),
+            CopyKey::Move(Motion::Left)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Left, n),
+            CopyKey::Move(Motion::Left)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('j'), n),
+            CopyKey::Move(Motion::Down)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Down, n),
+            CopyKey::Move(Motion::Down)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('k'), n),
+            CopyKey::Move(Motion::Up)
+        );
+        assert_eq!(classify_copy_key(KeyCode::Up, n), CopyKey::Move(Motion::Up));
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('l'), n),
+            CopyKey::Move(Motion::Right)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Right, n),
+            CopyKey::Move(Motion::Right)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::PageUp, n),
+            CopyKey::Move(Motion::PageUp)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::PageDown, n),
+            CopyKey::Move(Motion::PageDown)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('g'), n),
+            CopyKey::Move(Motion::Top)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('G'), n),
+            CopyKey::Move(Motion::Bottom)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('v'), n),
+            CopyKey::ToggleAnchor
+        );
+        assert_eq!(classify_copy_key(KeyCode::Char('y'), n), CopyKey::Yank);
+        assert_eq!(classify_copy_key(KeyCode::Esc, n), CopyKey::Exit);
+        assert_eq!(classify_copy_key(KeyCode::Char('x'), n), CopyKey::Ignore);
+        assert_eq!(classify_copy_key(KeyCode::Enter, n), CopyKey::Ignore);
+    }
+
+    #[test]
+    fn shift_arrows_extend_selection_not_move() {
+        let s = KeyModifiers::SHIFT;
+        assert_eq!(
+            classify_copy_key(KeyCode::Left, s),
+            CopyKey::Extend(Motion::Left)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Right, s),
+            CopyKey::Extend(Motion::Right)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Up, s),
+            CopyKey::Extend(Motion::Up)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Down, s),
+            CopyKey::Extend(Motion::Down)
+        );
+        // shift+h (plain char) is still just a char, not an arrow.
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('h'), s),
+            CopyKey::Move(Motion::Left)
+        );
+    }
+
+    #[test]
+    fn ctrl_keys_are_ignored_here() {
+        // ctrl+q quits globally before copy mode sees the key.
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('q'), KeyModifiers::CONTROL),
+            CopyKey::Ignore
+        );
+    }
+
+    // --- motions & bounds ---
+
+    #[test]
+    fn movement_clamps_at_all_boundaries() {
+        let l = lines(&["abc", "", "xy"]);
+        // left at col 0 stays; right at line end stays on last char.
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::Left, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 2), &l, Motion::Right, 4).cursor,
+            Pos { row: 0, col: 2 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 1), &l, Motion::Right, 4).cursor,
+            Pos { row: 0, col: 2 }
+        );
+        // up at row 0 stays; down at last row stays.
+        assert_eq!(
+            apply_motion(&st(0, 1), &l, Motion::Up, 4).cursor,
+            Pos { row: 0, col: 1 }
+        );
+        assert_eq!(
+            apply_motion(&st(2, 1), &l, Motion::Down, 4).cursor,
+            Pos { row: 2, col: 1 }
+        );
+        // moving onto a shorter/empty line re-clamps col.
+        assert_eq!(
+            apply_motion(&st(0, 2), &l, Motion::Down, 4).cursor,
+            Pos { row: 1, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(1, 0), &l, Motion::Down, 4).cursor,
+            Pos { row: 2, col: 0 }
+        );
+        // page moves clamp; page size 0 treated as 1.
+        assert_eq!(
+            apply_motion(&st(1, 0), &l, Motion::PageUp, 10).cursor.row,
+            0
+        );
+        assert_eq!(
+            apply_motion(&st(1, 0), &l, Motion::PageDown, 10).cursor.row,
+            2
+        );
+        assert_eq!(
+            apply_motion(&st(1, 0), &l, Motion::PageDown, 0).cursor.row,
+            2
+        );
+        // g / G.
+        assert_eq!(
+            apply_motion(&st(2, 1), &l, Motion::Top, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 1), &l, Motion::Bottom, 4).cursor,
+            Pos { row: 2, col: 0 }
+        );
+    }
+
+    #[test]
+    fn empty_text_is_safe() {
+        let l: Vec<String> = vec![];
+        let s = apply_motion(&st(3, 3), &l, Motion::Down, 4);
+        assert_eq!(s.cursor, Pos { row: 0, col: 0 });
+        assert_eq!(apply_motion(&st(0, 0), &l, Motion::Bottom, 4).cursor.row, 0);
+        assert_eq!(clamp_to(&l, Pos { row: 9, col: 9 }), Pos { row: 0, col: 0 });
+        assert_eq!(text_to_copy(&s, &l), "");
+    }
+
+    #[test]
+    fn motions_preserve_anchor() {
+        let l = lines(&["abc", "def"]);
+        let s = CopyState {
+            cursor: Pos { row: 0, col: 0 },
+            anchor: Some(Pos { row: 0, col: 1 }),
+        };
+        assert_eq!(apply_motion(&s, &l, Motion::Down, 4).anchor, s.anchor);
+    }
+
+    // --- selection ---
+
+    #[test]
+    fn v_toggles_anchor_and_selection_is_ordered_inclusive() {
+        let l = lines(&["hello", "world"]);
+        let s0 = st(0, 1);
+        let s1 = toggle_anchor(&s0);
+        assert_eq!(s1.anchor, Some(Pos { row: 0, col: 1 }));
+        assert_eq!(
+            selection_range(&s1),
+            Some((Pos { row: 0, col: 1 }, Pos { row: 0, col: 1 }))
+        );
+        // move cursor BEFORE the anchor: still ordered (start, end).
+        let s2 = apply_motion(&s1, &l, Motion::Left, 4);
+        assert_eq!(
+            selection_range(&s2),
+            Some((Pos { row: 0, col: 0 }, Pos { row: 0, col: 1 }))
+        );
+        // anchor-only (cursor == anchor) yanks that one cell.
+        assert_eq!(text_to_copy(&s1, &l), "e");
+        // drop selection.
+        assert_eq!(toggle_anchor(&s1).anchor, None);
+        assert_eq!(selection_range(&toggle_anchor(&s1)), None);
+    }
+
+    #[test]
+    fn extend_seeds_anchor_then_grows() {
+        let l = lines(&["abcd", "efgh"]);
+        let s0 = st(0, 1);
+        let s1 = extend(&s0, &l, Motion::Right, 4);
+        assert_eq!(s1.anchor, Some(Pos { row: 0, col: 1 }));
+        assert_eq!(s1.cursor, Pos { row: 0, col: 2 });
+        let s2 = extend(&s1, &l, Motion::Down, 4);
+        assert_eq!(s2.anchor, Some(Pos { row: 0, col: 1 })); // anchor kept
+        assert_eq!(
+            selection_range(&s2),
+            Some((Pos { row: 0, col: 1 }, Pos { row: 1, col: 2 }))
+        );
+    }
+
+    // --- text extraction ---
+
+    #[test]
+    fn text_to_copy_selection_multiline_and_partial() {
+        let l = lines(&["hello world", "second line", "third"]);
+        // no selection → whole current line.
+        assert_eq!(text_to_copy(&st(1, 3), &l), "second line");
+        // single-line partial, inclusive end.
+        let s = CopyState {
+            cursor: Pos { row: 0, col: 4 },
+            anchor: Some(Pos { row: 0, col: 0 }),
+        };
+        assert_eq!(text_to_copy(&s, &l), "hello");
+        // backwards selection ordered.
+        let s = CopyState {
+            cursor: Pos { row: 0, col: 0 },
+            anchor: Some(Pos { row: 0, col: 4 }),
+        };
+        assert_eq!(text_to_copy(&s, &l), "hello");
+        // multi-line: partial first/last rows, inner rows whole.
+        let s = CopyState {
+            cursor: Pos { row: 2, col: 2 },
+            anchor: Some(Pos { row: 0, col: 6 }),
+        };
+        assert_eq!(text_to_copy(&s, &l), "world\nsecond line\nthi");
+    }
+
+    #[test]
+    fn slicing_is_utf8_safe_and_clamped() {
+        let s = "héllo→世界";
+        assert_eq!(slice_chars(s, 0, 5), "héllo");
+        assert_eq!(slice_chars(s, 5, 6), "→");
+        assert_eq!(slice_chars(s, 6, 99), "世界");
+        assert_eq!(slice_chars(s, 99, 100), "");
+        assert_eq!(slice_chars(s, 3, 1), ""); // from > to → empty
+        let l = lines(&["héllo→世界"]);
+        assert_eq!(text_to_copy(&st(0, 8), &l), "héllo→世界");
+    }
+
+    // --- scrolling ---
+
+    #[test]
+    fn scroll_to_show_keeps_cursor_visible() {
+        // 100 lines, 10 visible.
+        // cursor inside window → unchanged.
+        assert_eq!(scroll_to_show(5, 100, 10, 90), 5); // end=95,start=85; 90 inside
+                                                       // cursor below window (scrolled up too far) → scroll down so it's at bottom.
+        assert_eq!(scroll_to_show(50, 100, 10, 99), 0); // want end=100
+                                                        // cursor above window → scroll up so it's at top.
+        assert_eq!(scroll_to_show(0, 100, 10, 3), 87); // start=90 → want start=3
+                                                       // clamped to max_scroll.
+        assert_eq!(scroll_to_show(200, 100, 10, 5), 90);
+        // short text → max_scroll 0.
+        assert_eq!(scroll_to_show(3, 5, 10, 4), 0);
+        // inner_h 0 treated as 1.
+        assert_eq!(scroll_to_show(0, 10, 0, 9), 0);
+    }
+
+    // --- OSC52 / base64 ---
+
+    #[test]
+    fn base64_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode("héllo".as_bytes()), "aMOpbGxv");
+        assert_eq!(base64_encode(&[0, 255, 128]), "AP+A");
+    }
+
+    #[test]
+    fn osc52_sequence_shape() {
+        assert_eq!(osc52_sequence("hi"), "\x1b]52;c;aGk=\x07");
+        assert_eq!(osc52_sequence(""), "\x1b]52;c;\x07");
+    }
+}
