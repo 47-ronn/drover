@@ -915,7 +915,12 @@ fn sync_copy_scroll(ui: &mut Ui, total: usize) {
 
 /// `y`: OSC52 the selection (or current line), exit copy mode, say so.
 fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
-    let text = copy_mode::text_to_copy(cp, lines);
+    // Nothing selected and the cursor sits on a blank line: emitting an empty
+    // OSC52 would CLEAR the clipboard. Say so and stay in copy mode.
+    let Some(text) = copy_mode::yankable(cp, lines) else {
+        toast(ui, "nothing to copy on this line".into(), true);
+        return;
+    };
     let n = text.chars().count();
     emit_osc52(&text);
     ui.copy = None;
