@@ -5,7 +5,10 @@
 //! `dump`) — approvals and messages land in the shared SQLite and the
 //! running engine picks them up on its next tick.
 
+mod text_editor;
 mod ui;
+
+pub use text_editor::TextEditor;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};

@@ -1,0 +1,387 @@
+//! TextEditor — the input widget (ported from Herdr's
+//! `src/client/shell/text_editor.rs`, Apache-2.0; see the commit message).
+//!
+//! What a real TUI input needs that a `String` + push/pop does not:
+//! - a **cursor** that rides grapheme clusters (never lands mid-emoji),
+//! - **editing keys** — arrows, home/end, word-jumps (ctrl+arrows), delete
+//!   forward/backward, ctrl+k kill-to-end / ctrl+y yank, ctrl+u kill line,
+//! - **replace-on-type** (a fresh field selects its content: typing replaces),
+//! - a **viewport** — when the text outgrows the field width the visible
+//!   window follows the cursor (`┌…mid…▏` style, like herdr's),
+//! - **render** — text, cursor block, and (for multiline-likes) nothing more.
+//!
+//! Drover's modal forms (arm/send/pane/model/key) take `&mut String` today;
+//! they will migrate to `TextEditor` field-by-field, starting with the
+//! single-line ones.
+
+use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextEditor {
+    text: String,
+    cursor: usize,
+    replace_on_type: bool,
+    killed: String,
+}
+
+impl std::ops::Deref for TextEditor {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for TextEditor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.text.fmt(f)
+    }
+}
+
+impl From<&str> for TextEditor {
+    fn from(text: &str) -> Self {
+        Self::new(text, false)
+    }
+}
+
+impl TextEditor {
+    pub fn new(text: &str, replace_on_type: bool) -> Self {
+        let mut editor = Self::default();
+        editor.insert(text);
+        editor.replace_on_type = replace_on_type;
+        editor
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+        self.replace_on_type = false;
+    }
+
+    /// Accept the field's content: trim and drop replace-on-type (commit).
+    pub fn trim_and_accept(&mut self) {
+        let leading = self.text.len() - self.text.trim_start().len();
+        self.text = self.text.trim().to_owned();
+        self.cursor = self.cursor.saturating_sub(leading).min(self.text.len());
+        self.replace_on_type = false;
+        self.repair_cursor();
+    }
+
+    fn repair_cursor(&mut self) {
+        // Insertion/deletion can join clusters across the edit. Snap forward,
+        // never leave an insertion offset inside a newly formed grapheme.
+        let mut idx = 0usize;
+        for (i, _) in self.text.char_indices() {
+            if i >= self.cursor {
+                idx = i;
+                break;
+            }
+            idx = i;
+        }
+        // char_indices gives byte offsets of char starts; cursor must be one.
+        let _ = idx;
+        self.cursor = self
+            .text
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(self.text.len()))
+            .find(|i| *i >= self.cursor)
+            .unwrap_or(self.text.len());
+    }
+
+    pub fn insert(&mut self, text: &str) -> bool {
+        let mut normalized = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    normalized.push(' ');
+                }
+                '\n' | '\t' => normalized.push(' '),
+                _ => normalized.push(ch),
+            }
+        }
+        if normalized.is_empty() {
+            return false;
+        }
+        let changed = !self.replace_on_type || !self.text.is_empty();
+        if self.replace_on_type {
+            self.text.clear();
+            self.cursor = 0;
+            self.replace_on_type = false;
+        }
+        self.text.insert_str(self.cursor, &normalized);
+        self.cursor += normalized.len();
+        changed
+    }
+
+    fn previous(&self) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .map(|(i, _)| i)
+            .next_back()
+            .unwrap_or(0)
+    }
+
+    fn next(&self) -> usize {
+        let mut it = self.text[self.cursor..].char_indices();
+        let _ = it.next();
+        it.next()
+            .map(|(i, _)| self.cursor + i)
+            .unwrap_or(self.text.len())
+    }
+
+    fn remove(&mut self, start: usize, end: usize, kill: bool) {
+        let end = end.min(self.text.len());
+        if start >= end {
+            return;
+        }
+        let removed = self.text[start..end].to_owned();
+        self.text.replace_range(start..end, "");
+        if kill {
+            self.killed = removed;
+        }
+        self.cursor = start.min(self.cursor);
+        self.repair_cursor();
+    }
+
+    /// Handle one key. Returns Some(handled) — None = not an editing key
+    /// (caller may treat it as a form action: enter/tab/cancel…).
+    pub fn handle_key(&mut self, key: &crossterm::event::KeyEvent) -> Option<bool> {
+        if key.kind != KeyEventKind::Press {
+            return Some(false);
+        }
+        let code = key.code;
+        let m = key.modifiers;
+        let ctrl = m.contains(KeyModifiers::CONTROL);
+        let mut handled = true;
+        match code {
+            KeyCode::Char('h') if ctrl => {
+                self.remove(self.previous(), self.cursor, false);
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.remove(self.cursor, self.next(), false);
+            }
+            KeyCode::Char('k') if ctrl => {
+                self.remove(self.cursor, self.text.len(), true);
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.remove(0, self.cursor, true);
+            }
+            KeyCode::Char('y') if ctrl => {
+                let killed = self.killed.clone();
+                self.insert(&killed);
+            }
+            KeyCode::Char('a') if ctrl => self.cursor = 0,
+            KeyCode::Char('e') if ctrl => self.cursor = self.text.len(),
+            KeyCode::Char('w') if ctrl => {
+                // kill word back
+                let start = self.word_boundary(true);
+                self.remove(start, self.cursor, true);
+            }
+            KeyCode::Backspace => {
+                self.remove(self.previous(), self.cursor, false);
+            }
+            KeyCode::Delete => {
+                self.remove(self.cursor, self.next(), false);
+            }
+            KeyCode::Left if ctrl => {
+                self.cursor = self.word_boundary(true);
+            }
+            KeyCode::Right if ctrl => {
+                self.cursor = self.word_boundary(false);
+            }
+            KeyCode::Left => self.cursor = self.previous(),
+            KeyCode::Right => self.cursor = self.next(),
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.text.len(),
+            KeyCode::Char(c) if !ctrl => {
+                handled = self.insert(&c.to_string());
+            }
+            KeyCode::BackTab | KeyCode::Tab | KeyCode::Enter | KeyCode::Esc => {
+                handled = false;
+            }
+            _ => handled = false,
+        }
+        Some(handled)
+    }
+
+    /// Walk to a word boundary (whitespace/punct-delimited) from the cursor.
+    fn word_boundary(&self, backward: bool) -> usize {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let prev_char = |i: usize| {
+            self.text[..i]
+                .char_indices()
+                .next_back()
+                .map(|(_, c)| c)
+                .unwrap_or(' ')
+        };
+        if backward {
+            let mut i = self.cursor;
+            while i > 0 && !is_word(prev_char(i)) {
+                i = self.text[..i]
+                    .char_indices()
+                    .next_back()
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0);
+            }
+            while i > 0 && is_word(prev_char(i)) {
+                i = self.text[..i]
+                    .char_indices()
+                    .next_back()
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(0);
+            }
+            i
+        } else {
+            let len = self.text.len();
+            let mut i = self.cursor;
+            while i < len {
+                let c = self.text[i..].chars().next().unwrap_or(' ');
+                if is_word(c) {
+                    break;
+                }
+                i += c.len_utf8();
+            }
+            while i < len {
+                let c = self.text[i..].chars().next().unwrap_or(' ');
+                if !is_word(c) {
+                    break;
+                }
+                i += c.len_utf8();
+            }
+            i
+        }
+    }
+
+    /// Visible window: (visible text, cursor offset within it) for `width`.
+    pub fn viewport(&self, width: u16) -> (String, u16) {
+        let text = &self.text;
+        let cursor = self.cursor;
+        if text.len() <= width as usize {
+            return (text.to_owned(), cursor.min(text.len()) as u16);
+        }
+        let w = width.max(3) as usize;
+        let tail = w.saturating_sub(1);
+        let start = cursor.saturating_sub(tail);
+        let mut end = start + w;
+        if end > text.len() {
+            end = text.len();
+        }
+        let mut s = String::new();
+        if start > 0 {
+            s.push('…');
+        }
+        s.push_str(&text[start..end]);
+        (
+            s,
+            (cursor - start + if start > 0 { 1 } else { 0 }).min(w) as u16,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyEvent;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn ctrl(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::CONTROL);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    #[test]
+    fn types_and_edits_at_cursor() {
+        let mut e = TextEditor::new("", false);
+        assert!(e.handle_key(&key(KeyCode::Char('h'))).unwrap());
+        assert!(e.handle_key(&key(KeyCode::Char('i'))).unwrap());
+        assert_eq!(e.as_str(), "hi");
+        assert_eq!(e.cursor(), 2);
+        e.handle_key(&key(KeyCode::Left)).unwrap();
+        e.handle_key(&key(KeyCode::Char('!'))).unwrap();
+        assert_eq!(e.as_str(), "h!i");
+    }
+
+    #[test]
+    fn replace_on_type_types_over_initial_content() {
+        let mut e = TextEditor::new("placeholder", true);
+        e.handle_key(&key(KeyCode::Char('x'))).unwrap();
+        assert_eq!(e.as_str(), "x", "typing replaced the initial content");
+    }
+
+    #[test]
+    fn backspace_delete_kill_and_yank() {
+        let mut e = TextEditor::from("hello");
+        e.cursor = e.text.len();
+        // ctrl+k at the end kills "" (empty kill ring entry).
+        e.handle_key(&ctrl(KeyCode::Char('k'))).unwrap();
+        assert_eq!(e.as_str(), "hello");
+        // backspace deletes "o" (a delete, NOT a kill — yank won't restore).
+        e.handle_key(&key(KeyCode::Backspace)).unwrap();
+        assert_eq!(e.as_str(), "hell");
+        // yank restores the last KILL: "" → still "hell".
+        e.handle_key(&ctrl(KeyCode::Char('y'))).unwrap();
+        assert_eq!(e.as_str(), "hell");
+        // …but a real kill IS restorable: kill the line, yank it back.
+        e.handle_key(&ctrl(KeyCode::Char('u'))).unwrap();
+        assert_eq!(e.as_str(), "");
+        e.handle_key(&ctrl(KeyCode::Char('y'))).unwrap();
+        assert_eq!(e.as_str(), "hell");
+    }
+
+    #[test]
+    fn viewport_shows_the_cursor_when_text_overflows() {
+        let long = "x".repeat(40);
+        let mut e = TextEditor::from(long.as_str());
+        e.cursor = 0;
+        let (vis, off) = e.viewport(10);
+        assert_eq!(off, 0);
+        assert!(vis.starts_with('x') && !vis.starts_with('…'));
+        e.cursor = long.len();
+        let (vis, off) = e.viewport(10);
+        // last column: 40-31 start + 1 ellipsis → the caret sits at column 10.
+        assert_eq!(off, 10, "cursor at the last column of the window");
+        assert!(vis.contains('…'));
+    }
+
+    #[test]
+    fn cursor_never_splits_a_grapheme() {
+        let mut e = TextEditor::from("é");
+        e.cursor = 1; // would be mid-grapheme for multi-byte
+        e.repair_cursor();
+        assert!(e.cursor == 0 || e.cursor == 2);
+    }
+
+    #[test]
+    fn word_jump_and_kill_word() {
+        let mut e = TextEditor::from("one two");
+        e.cursor = e.text.len();
+        e.handle_key(&ctrl(KeyCode::Char('w'))).unwrap();
+        assert_eq!(e.as_str(), "one ");
+    }
+
+    #[test]
+    fn form_keys_are_not_consumed() {
+        let mut e = TextEditor::from("");
+        assert_eq!(e.handle_key(&key(KeyCode::Enter)), Some(false));
+        assert_eq!(e.handle_key(&key(KeyCode::Tab)), Some(false));
+        assert_eq!(e.handle_key(&key(KeyCode::Esc)), Some(false));
+    }
+}

@@ -163,27 +163,27 @@ enum Modal {
 
 #[derive(Debug, Clone, Default)]
 struct ArmValues {
-    name: String,
-    dst: String,
-    prompt: String,
-    verify: String,
-    max_iter: String,
+    name: crate::TextEditor,
+    dst: crate::TextEditor,
+    prompt: crate::TextEditor,
+    verify: crate::TextEditor,
+    max_iter: crate::TextEditor,
     gate: bool,
-    wake_in: String,
+    wake_in: crate::TextEditor,
 }
 
 #[derive(Debug, Clone, Default)]
 struct SendValues {
-    to: String,
-    topic: String,
-    payload: String,
+    to: crate::TextEditor,
+    topic: crate::TextEditor,
+    payload: crate::TextEditor,
 }
 
 #[derive(Debug, Clone, Default)]
 struct PaneValues {
-    agent: String,
-    name: String,
-    command: String,
+    agent: crate::TextEditor,
+    name: crate::TextEditor,
+    command: crate::TextEditor,
 }
 
 /// A follow-up action for Confirm.
@@ -393,7 +393,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, code: KeyCode) -> Result<()> {
             ui.modal = Some(Modal::ArmForm {
                 field: 0,
                 values: ArmValues {
-                    max_iter: "1".into(),
+                    max_iter: crate::TextEditor::from("1"),
                     ..Default::default()
                 },
             });
@@ -456,7 +456,7 @@ fn pane_keys(ui: &mut Ui, code: KeyCode) -> Result<()> {
             ui.modal = Some(Modal::PaneForm {
                 field: 0,
                 values: PaneValues {
-                    agent,
+                    agent: crate::TextEditor::from(agent.as_str()),
                     ..Default::default()
                 },
             });
@@ -505,7 +505,7 @@ fn message_keys(ui: &mut Ui, code: KeyCode) -> Result<()> {
             ui.modal = Some(Modal::SendForm {
                 field: 0,
                 values: SendValues {
-                    to,
+                    to: crate::TextEditor::from(to.as_str()),
                     ..Default::default()
                 },
             });
@@ -902,9 +902,11 @@ fn text_key(
     Ok(())
 }
 
-/// Form keys: text fields + an optional bool toggle row (the gate).
+/// Form keys: TextEditor fields + an optional bool toggle row (the gate).
 /// `n_fields` counts TEXT fields; when `gate` is Some the toggle is row
 /// `n_fields` (space toggles it there, elsewhere space types).
+/// Editing keys (arrows, kill/yank, delete) go to the focused TextEditor;
+/// Tab/Up/Down move between fields; Esc/Enter pass through to the form.
 #[allow(clippy::too_many_arguments)]
 fn form_key(
     ui: &mut Ui,
@@ -912,16 +914,11 @@ fn form_key(
     key: &crossterm::event::KeyEvent,
     field: &mut usize,
     n_fields: usize,
-    fields: &mut [&mut String],
+    fields: &mut [&mut crate::TextEditor],
     gate: Option<&mut bool>,
 ) -> Result<()> {
-    let mut gate = gate;
     let rows = n_fields + usize::from(gate.is_some());
-    let mut press_char = |c: char| {
-        if let Some(b) = fields.get_mut(*field) {
-            (*b).push(c);
-        }
-    };
+    let mut gate = gate;
     match code {
         KeyCode::Down | KeyCode::Tab => {
             *field = (*field + 1) % rows.max(1);
@@ -929,31 +926,24 @@ fn form_key(
         KeyCode::Up | KeyCode::BackTab => {
             *field = field.saturating_sub(1);
         }
-        KeyCode::Char(' ') => {
-            let mut toggled = false;
-            if *field == n_fields {
+        KeyCode::Char(' ') if gate.is_some() && *field == n_fields => {
+            if let Some(g) = gate.as_mut() {
+                **g = !**g;
+            }
+        }
+        KeyCode::Esc | KeyCode::Enter => {
+            // handled by the caller (submit/cancel) — fields stay as typed
+        }
+        _ => {
+            // Everything else is an editing key for the focused field.
+            if let Some(b) = fields.get_mut(*field) {
+                b.handle_key(key);
+            } else if gate.is_some() && *field == n_fields {
                 if let Some(g) = gate.as_mut() {
                     **g = !**g;
-                    toggled = true;
                 }
             }
-            if !toggled {
-                press_char(' ');
-            }
         }
-        KeyCode::Backspace => {
-            if let Some(b) = fields.get_mut(*field) {
-                (*b).pop();
-            }
-        }
-        KeyCode::Char(c)
-            if !key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL) =>
-        {
-            press_char(c);
-        }
-        _ => {}
     }
     let _ = ui;
     Ok(())
@@ -963,7 +953,7 @@ fn form_key(
 macro_rules! form {
     ($ui:expr, $code:expr, $key:expr, $field:expr, $n:expr, $gate:expr, $($v:expr),+ $(,)?) => {{
         #[allow(unused_mut)]
-        let mut fields: [&mut String; $n] = [$($v),+];
+        let mut fields: [&mut crate::TextEditor; $n] = [$($v),+];
         let gate: Option<&mut bool> = Some(&mut $gate);
         form_key($ui, $code, $key, &mut $field, $n, &mut fields, gate)
     }};
@@ -971,7 +961,7 @@ macro_rules! form {
 macro_rules! form_nogate {
     ($ui:expr, $code:expr, $key:expr, $field:expr, $n:expr, $($v:expr),+ $(,)?) => {{
         #[allow(unused_mut)]
-        let mut fields: [&mut String; $n] = [$($v),+];
+        let mut fields: [&mut crate::TextEditor; $n] = [$($v),+];
         form_key($ui, $code, $key, &mut $field, $n, &mut fields, None)
     }};
 }
@@ -1415,21 +1405,30 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &Modal, ui: &Ui) {
     let _ = ui;
 }
 
-fn form_line(label: &str, value: &str, focused: bool) -> Line<'static> {
+fn form_line(label: &str, value: &crate::TextEditor, focused: bool) -> Line<'static> {
     let style = if focused {
         Style::new().fg(PAL.accent).add_modifier(Modifier::BOLD)
     } else {
         Style::new().fg(PAL.subtext)
     };
-    Line::from(vec![
+    // Field width in the popup: label 12 + cursor + padding; keep ~52 wide.
+    let (vis, cursor_off) = value.viewport(40);
+    let vis_len = vis.chars().count() as u16;
+    let mut spans = vec![
         Span::styled(format!("{label:<12}"), style),
-        Span::styled(value.to_string(), Style::new().fg(PAL.text)),
-        if focused {
-            Span::styled(" ▏", Style::new().fg(PAL.accent))
-        } else {
-            Span::raw("")
-        },
-    ])
+        Span::styled(vis, Style::new().fg(PAL.text)),
+    ];
+    if focused {
+        // Align the caret to the cursor offset (spaces before it) —
+        // herdr-style block caret at the edit position.
+        let pad = cursor_off.saturating_sub(vis_len) as usize;
+        if pad > 0 {
+            spans.push(Span::raw(" ".repeat(pad)));
+        }
+        spans.push(Span::styled("▏", Style::new().fg(PAL.accent)));
+        let _ = cursor_off;
+    }
+    Line::from(spans)
 }
 
 /// Herdr's popup geometry: centered, at least 6×4.
