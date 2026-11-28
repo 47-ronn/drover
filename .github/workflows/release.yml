@@ -66,27 +66,29 @@ jobs:
       - name: Package (unix)
         if: runner.os != 'Windows'
         run: |
-          dist="drover-${{ matrix.target }}"
+          target="${{ matrix.target }}"
+          dist="drover-${target}"
+          # Raw single binary FIRST (its name would collide with the archive
+          # directory below — same prefix, so create it before mkdir).
+          cp "target/${target}/release/drover" "drover-${target}"
+          sha256sum "drover-${target}" > "drover-${target}.sha256"
           mkdir -p "$dist"
-          cp "target/${{ matrix.target }}/release/drover" "$dist/"
+          cp "target/${target}/release/drover" "$dist/"
           tar -czf "$dist.tar.gz" "$dist"
-          # Raw single binary for direct download (curl the release URL),
-          # with a SHA-256 sidecar.
-          cp "target/${{ matrix.target }}/release/drover" "drover-${{ matrix.target }}"
-          sha256sum "drover-${{ matrix.target }}" > "drover-${{ matrix.target }}.sha256"
 
       - name: Package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $dist = "drover-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/drover.exe" $dist
-          Compress-Archive -Path $dist -DestinationPath "$dist.zip"
+          # Raw binary first (its name would collide with the archive dir).
           $bin = "drover-${{ matrix.target }}.exe"
           Copy-Item "target/${{ matrix.target }}/release/drover.exe" $bin
           $hash = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
           "$hash  $bin" | Out-File -Encoding ascii -NoNewline "$bin.sha256"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/drover.exe" $dist
+          Compress-Archive -Path $dist -DestinationPath "$dist.zip"
 
       - uses: actions/upload-artifact@v4
         with:
