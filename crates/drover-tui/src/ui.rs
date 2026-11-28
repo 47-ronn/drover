@@ -44,6 +44,7 @@ use ratatui::{
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+use crate::copy_mode::{self, CopyKey, CopyState, Pos};
 use crate::text_editor::TextEditor;
 
 /// Entry (async main): spawn the console thread.
@@ -87,6 +88,8 @@ drover — the console
               ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k kill
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled returns
+              ctrl+y / F2 copy mode: hjkl move · v select · shift+arrows
+                extend · PgUp/PgDn · g/G · y yank (OSC52) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · y approve · x cancel · a arm · s message · ⏎ details
@@ -349,6 +352,9 @@ struct Ui {
     /// Open tree branches ("host:<id>" / "cli:<id>:<label>").
     expanded: std::collections::HashSet<String>,
 
+    /// Copy mode (P1.1): read-only cursor + selection over `screen`;
+    /// keyboard is routed here while `Some`; screen re-reads are paused.
+    copy: Option<CopyState>,
     modal: Option<Modal>,
     detail: Option<Detail>,
     toasts: Vec<Toast>,
@@ -415,6 +421,7 @@ impl Ui {
     /// Select an agent by index: rebinds panes/screen, always back to live.
     fn select_agent(&mut self, idx: usize) {
         self.agent_idx = idx;
+        self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.scroll = 0;
         self.history = 0;
         self.pane_idx = 0;
@@ -425,6 +432,7 @@ impl Ui {
     /// Select a pane of the current agent: new screen, back to live.
     fn select_pane(&mut self, idx: usize) {
         self.pane_idx = idx;
+        self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.scroll = 0;
         self.history = 0;
         self.screen.clear();
@@ -511,7 +519,13 @@ impl Ui {
     fn refresh_screen(&mut self) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
-        let want = if self.scroll > 0 { SCROLLBACK } else { 0 };
+        // Copy mode reads history too: you copy from scrollback, not just
+        // the visible screen. (Nothing re-reads while copying; pinned.)
+        let want = if self.scroll > 0 || self.copy.is_some() {
+            SCROLLBACK
+        } else {
+            0
+        };
         if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self.cmd(
             &name,
             drover_core::remote_agents_shared::Command::PaneRead {
@@ -542,6 +556,31 @@ impl Ui {
             }
         }
     }
+    /// Enter copy mode (P1.1): pin a snapshot, put the cursor on the last
+    /// visible line, and pull scrollback so history is copyable. Screen
+    /// re-reads pause while copying. No pane → nothing to copy.
+    fn enter_copy_mode(&mut self) {
+        if self.pane().is_none() {
+            return;
+        }
+        self.copy = Some(CopyState::default()); // refresh_screen sees copy.is_some()
+        self.refresh_screen(); // loads SCROLLBACK
+        let lines: Vec<&str> = self.screen.lines().collect();
+        let total = lines.len();
+        if total == 0 {
+            self.copy = None; // empty screen: nothing to select
+            return;
+        }
+        let inner_h = self.screen_h.max(1) as usize;
+        let end = total.saturating_sub(self.scroll as usize);
+        let start = end.saturating_sub(inner_h);
+        let row = end.saturating_sub(1).max(start).min(total - 1);
+        self.copy = Some(CopyState {
+            cursor: Pos { row, col: 0 },
+            anchor: None,
+        });
+    }
+
     /// Send the input line into the selected pane.
     fn send_input(&mut self) {
         let Some(p) = self.pane() else { return };
@@ -596,6 +635,7 @@ fn app(
         tree_idx: 0,
         tree_offset: 0,
         expanded: std::collections::HashSet::new(),
+        copy: None,
         modal: None,
         detail: None,
         toasts: Vec::new(),
@@ -624,6 +664,7 @@ fn app(
             ui.ticks = ui.ticks.wrapping_add(1);
             if ui.view == View::Screen
                 && ui.modal.is_none()
+                && ui.copy.is_none()
                 && ui.detail.is_none()
                 && ui.ticks % 4 == 0
             {
@@ -648,6 +689,10 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         return Err(anyhow!(QUIT));
     }
 
+    // Copy mode swallows the rest (only its own keys; quit above stays).
+    if ui.copy.is_some() {
+        return copy_key(ui, &key);
+    }
     // A modal swallows the rest.
     if let Some(modal) = ui.modal.clone() {
         return modal_key(ui, modal, &key);
@@ -834,6 +879,59 @@ fn handle_mouse(ui: &mut Ui, board: &Board, m: crossterm::event::MouseEvent) {
     }
 }
 
+// === copy mode (P1.1) =====================================================
+
+/// Route a key inside copy mode. All movement/selection logic is the pure
+/// `copy_mode` layer; this applies it, keeps the cursor on screen (adjusting
+/// `scroll`, no re-read needed — scrollback is already captured), and yanks.
+fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
+    let Some(cp) = ui.copy else { return Ok(()) };
+    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+    let page = ui.screen_h.max(1) as usize;
+    match copy_mode::classify_copy_key(key.code, key.modifiers) {
+        CopyKey::Ignore => {}
+        CopyKey::Exit => ui.copy = None,
+        CopyKey::ToggleAnchor => ui.copy = Some(copy_mode::toggle_anchor(&cp)),
+        CopyKey::Move(m) => {
+            ui.copy = Some(copy_mode::apply_motion(&cp, &lines, m, page));
+            sync_copy_scroll(ui, lines.len());
+        }
+        CopyKey::Extend(m) => {
+            ui.copy = Some(copy_mode::extend(&cp, &lines, m, page));
+            sync_copy_scroll(ui, lines.len());
+        }
+        CopyKey::Yank => yank_copy(ui, &cp, &lines),
+    }
+    Ok(())
+}
+
+/// Keep the copy cursor inside the visible window by nudging `scroll`.
+fn sync_copy_scroll(ui: &mut Ui, total: usize) {
+    let inner_h = ui.screen_h.max(1) as usize;
+    if let Some(c) = ui.copy {
+        ui.scroll = copy_mode::scroll_to_show(ui.scroll, total, inner_h, c.cursor.row);
+    }
+}
+
+/// `y`: OSC52 the selection (or current line), exit copy mode, say so.
+fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
+    let text = copy_mode::text_to_copy(cp, lines);
+    let n = text.chars().count();
+    emit_osc52(&text);
+    ui.copy = None;
+    toast(ui, format!("copied {n} chars · OSC52"), false);
+}
+
+/// Write an OSC 52 set-clipboard sequence to the terminal (best-effort;
+/// terminals without OSC52 ignore it). No external clipboard tool needed.
+fn emit_osc52(text: &str) {
+    use std::io::Write;
+    let seq = copy_mode::osc52_sequence(text);
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(seq.as_bytes());
+    let _ = out.flush();
+}
+
 // === screen view (the agent wrapper) =====================================
 
 fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
@@ -886,6 +984,10 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             }
             ui.input.push(c);
         }
+        // Copy mode (P1.1): pin the screen, move a cursor, select, yank
+        // via OSC52. ctrl+y / F2 (plain `y` still types into the pane).
+        KeyCode::Char('y') if ctrl => ui.enter_copy_mode(),
+        KeyCode::F(2) => ui.enter_copy_mode(),
         // Pane lifecycle.
         KeyCode::Char('p') if ctrl => {
             let agent = ui.agent_name();
@@ -2383,9 +2485,20 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
         }
         let end = total.saturating_sub(ui.scroll as usize);
         let start = end.saturating_sub(inner_h);
+        // Copy mode: paint selection + cursor over the captured text.
+        let copy_sel = ui.copy.as_ref().and_then(copy_mode::selection_range);
+        let copy_cursor = ui.copy.as_ref().map(|c| c.cursor);
+        let in_copy = ui.copy.is_some();
         let lines: Vec<Line> = all[start..end]
             .iter()
-            .map(|l| Line::from(Span::raw((*l).to_string())))
+            .enumerate()
+            .map(|(i, l)| {
+                if in_copy {
+                    styled_copy_line(l, start + i, copy_cursor, copy_sel)
+                } else {
+                    Line::from(Span::raw((*l).to_string()))
+                }
+            })
             .collect();
         let tail = if total > inner_h {
             if ui.scroll == 0 {
@@ -2396,7 +2509,8 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
         } else {
             String::new()
         };
-        let title = format!(" {agent_name} {pane_target}{tail}");
+        let copy_badge = if in_copy { " [COPY]" } else { "" };
+        let title = format!(" {agent_name} {pane_target}{tail}{copy_badge}");
         let screen = Paragraph::new(lines)
             .block(simple_block(&title))
             .wrap(Wrap { trim: false });
@@ -2447,16 +2561,30 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
         } else {
             "   ⏎ send · esc clear · PgUp scroll".to_string()
         };
-        f.render_widget(
-            Line::from(vec![
-                Span::styled("input ▏ ", Style::new().fg(PAL.accent)),
-                Span::raw(ui.input.clone()),
-                Span::styled("▍", Style::new().fg(PAL.accent)),
-                Span::styled(format!(" {to}"), Style::new().fg(PAL.subtext)),
-                Span::styled(hint, Style::new().fg(PAL.subtext)),
-            ]),
-            input_area,
-        );
+        if in_copy {
+            // Copy mode hides the input line; the hint says the keys.
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled("copy ▏ ", Style::new().fg(PAL.accent).bold()),
+                    Span::styled(
+                        "hjkl/arrows move · PgUp/PgDn · g/G · v select · shift+arrows extend · y yank · esc exit",
+                        Style::new().fg(PAL.subtext),
+                    ),
+                ]),
+                input_area,
+            );
+        } else {
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled("input ▏ ", Style::new().fg(PAL.accent)),
+                    Span::raw(ui.input.clone()),
+                    Span::styled("▍", Style::new().fg(PAL.accent)),
+                    Span::styled(format!(" {to}"), Style::new().fg(PAL.subtext)),
+                    Span::styled(hint, Style::new().fg(PAL.subtext)),
+                ]),
+                input_area,
+            );
+        }
     }
 }
 
@@ -3249,6 +3377,54 @@ fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'static> {
     lines.into()
 }
 
+/// One pane line in copy mode: selection background + reversed cursor cell.
+/// Columns are char indices (matches `copy_mode::Pos`); UTF-8 safe.
+fn styled_copy_line(
+    text: &str,
+    row: usize,
+    cursor: Option<Pos>,
+    sel: Option<(Pos, Pos)>,
+) -> Line<'static> {
+    use ratatui::style::Modifier;
+    let len = text.chars().count();
+    // Selection on THIS row, inclusive-end in Pos space → half-open char range.
+    let (sel_from, sel_to) = match sel {
+        Some((a, b)) if row >= a.row && row <= b.row => {
+            let from = if row == a.row { a.col } else { 0 };
+            let to = if row == b.row {
+                (b.col + 1).min(len)
+            } else {
+                len
+            };
+            (from, to)
+        }
+        _ => (usize::MAX, usize::MAX),
+    };
+    let cursor_col = cursor
+        .filter(|c| c.row == row)
+        .map(|c| c.col.min(len.saturating_sub(1)));
+    let sel_style = Style::new().bg(PAL.accent).fg(Color::Black);
+    let cur_style = Style::new().add_modifier(Modifier::REVERSED);
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(len + 1);
+    let mut col = 0usize;
+    for ch in text.chars() {
+        let mut style = Style::new();
+        if col >= sel_from && col < sel_to {
+            style = sel_style;
+        }
+        if cursor_col == Some(col) {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        spans.push(Span::styled(ch.to_string(), style));
+        col += 1;
+    }
+    // Cursor sitting past the last char (empty line / col 0 on empty): cell.
+    if cursor_col == Some(col) {
+        spans.push(Span::styled(" ".to_string(), cur_style));
+    }
+    Line::from(spans)
+}
+
 fn simple_block(title: &str) -> Block<'_> {
     Block::new()
         .borders(Borders::ALL)
@@ -3291,6 +3467,7 @@ mod key_close_tests {
             tree_idx: 0,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
+            copy: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -3299,6 +3476,12 @@ mod key_close_tests {
 
     fn esc() -> KeyEvent {
         let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        let mut k = KeyEvent::new(code, mods);
         k.kind = KeyEventKind::Press;
         k
     }
@@ -3434,6 +3617,70 @@ mod key_close_tests {
                 "{name}: Esc must close the modal, it stayed open"
             );
         }
+    }
+
+    #[test]
+    fn esc_exits_copy_mode_for_real() {
+        // Same guard class as modals: a copy-mode state that survives Esc
+        // would eat every key on the screen view ("dead keyboard").
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = "hello world\nsecond line".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        // Enter with ctrl+y on the screen view.
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert!(ui.copy.is_some(), "ctrl+y must enter copy mode");
+        // Movement does NOT leak into pane input, and does not exit.
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_some());
+        assert!(ui.input.is_empty(), "copy mode must not type into the pane");
+        // Esc closes it for real.
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(ui.copy.is_none(), "Esc must exit copy mode");
+        // And ordinary typing works again afterwards.
+        handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.input, "x");
+    }
+
+    #[test]
+    fn copy_mode_yank_copies_and_exits() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = "alpha\nbeta".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_some(), "F2 must enter copy mode");
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_none(), "y yanks and exits copy mode");
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("copied")),
+            "toast says what happened"
+        );
     }
 
     #[test]
