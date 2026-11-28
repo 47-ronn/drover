@@ -369,17 +369,17 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
 fn render_footer(f: &mut ratatui::Frame, area: ratatui::layout::Rect, focus: Focus, detail: bool) {
     let keys = if detail {
         vec![
-            ("esc", Color::Yellow, " back"),
+            ("esc", Color::Yellow, " back  "),
             ("q", Color::Yellow, " quit"),
         ]
     } else {
         vec![
-            ("j/k", Color::Cyan, " move"),
-            ("tab", Color::Cyan, " focus"),
-            ("⏎", Color::Cyan, " detail"),
-            ("y", Color::Green, " approve"),
-            ("x", Color::Red, " cancel"),
-            ("r", Color::Cyan, " tick"),
+            ("j/k", Color::Cyan, " move  "),
+            ("tab", Color::Cyan, " focus  "),
+            ("⏎", Color::Cyan, " detail  "),
+            ("y", Color::Green, " approve  "),
+            ("x", Color::Red, " cancel  "),
+            ("r", Color::Cyan, " tick  "),
             ("q", Color::Yellow, " quit"),
         ]
     };
