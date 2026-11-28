@@ -54,6 +54,7 @@ pub fn run(
     store: Arc<Store>,
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
+    notify_mode: crate::notify::NotifyMode,
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("drover-console".into())
@@ -62,7 +63,7 @@ pub fn run(
             // Mouse: click a host / a workflow row, wheel to scroll. Capture
             // is best-effort — a dumb terminal must not break the console.
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
-            let result = app(&mut terminal, board, store, wake, req);
+            let result = app(&mut terminal, board, store, wake, req, notify_mode);
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
             match result {
@@ -107,6 +108,9 @@ drover — the console
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard)
 mouse:       click a host / a workflow / needs-you · wheel scrolls
+notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
+             fallback, once per transition); [ui] notify = osc9|bell|off
+             in <config-dir>/config.toml
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 // === palette: one meaning per color (herdr/compozy lesson) ==============
@@ -376,6 +380,14 @@ struct Ui {
     modal: Option<Modal>,
     detail: Option<Detail>,
     toasts: Vec<Toast>,
+
+    /// P1.3 terminal notifications on NEEDS YOU transitions.
+    notify_mode: crate::notify::NotifyMode,
+    /// Detected terminal capabilities (OSC 9 / tmux passthrough).
+    term_caps: crate::notify::TermCaps,
+    /// Last seen states for notification edge detection (id → state),
+    /// `None` = first snapshot (seed only). Independent of toast seeding.
+    notif_prev: Option<crate::notify::SeenStates>,
 }
 
 /// Last frame's interactive areas, so a mouse click can be mapped back to
@@ -524,6 +536,28 @@ impl Ui {
             .iter()
             .map(|w| (w.id.clone(), w.state.clone()))
             .collect();
+
+        // P1.3: terminal notification (OSC 9 / BEL) on the transition INTO
+        // needs_human — once per transition; pure edge detection in notify.rs.
+        let cur_views: Vec<crate::notify::WfSnapshot> = b
+            .workflows
+            .iter()
+            .map(|w| crate::notify::WfSnapshot {
+                id: &w.id,
+                name: &w.name,
+                state: &w.state,
+            })
+            .collect();
+        let edges = crate::notify::needs_you_transitions(self.notif_prev.as_ref(), &cur_views);
+        for n in &edges {
+            emit_terminal_notification(
+                self.notify_mode,
+                self.term_caps,
+                &format!("drover: {} needs you", n.name),
+            );
+        }
+        self.notif_prev = Some(now.clone());
+
         if self.seen_wf.is_empty() {
             // First snapshot: seed. History is not news.
             self.seen_wf = now;
@@ -706,6 +740,7 @@ fn app(
     store: Arc<Store>,
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
+    notify_mode: crate::notify::NotifyMode,
 ) -> Result<()> {
     let mut ui = Ui {
         board,
@@ -735,6 +770,9 @@ fn app(
         modal: None,
         detail: None,
         toasts: Vec::new(),
+        notify_mode,
+        term_caps: crate::notify::detect_caps_env(),
+        notif_prev: None,
     };
     // First paint: prime the pane list for the top agent.
     ui.refresh_panes();
@@ -2293,6 +2331,24 @@ fn do_action(ui: &mut Ui, action: Action) {
 
 // === toasts ==============================================================
 
+/// P1.3: write an out-of-band terminal notification (OSC 9 / BEL) to stdout,
+/// bypassing ratatui. Best-effort; a dumb terminal must not break the console.
+fn emit_terminal_notification(
+    mode: crate::notify::NotifyMode,
+    caps: crate::notify::TermCaps,
+    message: &str,
+) {
+    let bytes = crate::notify::notification_bytes(mode, caps, message);
+    if bytes.is_empty() {
+        return;
+    }
+    tracing::info!("drover console: terminal notification {message}");
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(&bytes);
+    let _ = out.flush();
+}
+
 fn toast(ui: &mut Ui, text: String, err: bool) {
     tracing::info!("drover console: {text}");
     ui.toasts.push(Toast {
@@ -3630,6 +3686,9 @@ mod key_close_tests {
             modal: None,
             detail: None,
             toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
         }
     }
 

@@ -46,6 +46,8 @@ Everywhere: `Tab` cycles views; `1`/`2`/`3` jump in the list views (in the scree
 
 **The header is a status bar** and the only loud thing on it is red: `!! N needs you`, visible from every view. Workflow transitions arrive as toasts (`needs you`, `fired → verifying`, `ended: done/failed`) wherever you are — the compozy rule that a run waiting on a human must never be quiet.
 
+**Terminal notifications** (P1.3): on a transition into `NEEDS YOU` drover also emits an **OSC 9** desktop notification to your terminal (ghostty / iTerm2 / WezTerm / kitty; wrapped in tmux passthrough inside tmux), with **BEL** as the fallback on terminals that can't do OSC 9 — once per transition, never repeated while parked. `[ui] notify = "osc9" | "bell" | "off"` in `<config-dir>/config.toml` (default `osc9`).
+
 **Mouse works**: click a host in the sidebar, a workflow row, or the `needs you` list; the wheel scrolls the terminal (and moves lists). The screen view says where your input goes (`input ▏ … → ra:opencode.0`) and how far back you are (`scrolled -40 · end/ctrl+e live`).
 
 **The fleet is a tree, not a flat list** (the compozy session-list lesson). A host row collapses by default and opens into the CLIs found on it (`├─` / `└─` rails), each CLI opens into the panes currently running it, and every level carries its own counts (`1 cli · 21 dialogs`, `3 panes`). Clicking a host opens it; clicking a pane row jumps straight into that pane's live screen. Rows are ordered stably (drivable hosts first, this orchestrator last), so reconnects never shuffle the list under your cursor.

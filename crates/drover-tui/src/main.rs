@@ -8,6 +8,7 @@
 mod agent_state;
 mod copy_mode;
 mod modal_tests;
+mod notify;
 mod text_editor;
 mod tree_tests;
 mod ui;
@@ -552,7 +553,9 @@ async fn run_console(
         Ok(())
     } else {
         // Console owns the terminal; errors propagate out.
-        let res = ui::run(shared_board, store, wake_tx, req_tx);
+        // P1.3: terminal notifications on NEEDS YOU ([ui] notify in config.toml).
+        let notify_mode = notify::NotifyMode::load(&cdir);
+        let res = ui::run(shared_board, store, wake_tx, req_tx, notify_mode);
         engine.abort();
         res
     };
