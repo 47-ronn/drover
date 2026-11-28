@@ -13,7 +13,7 @@
 //! │                 │ ──────────────────────────────────────────── │
 //! │ NEEDS YOU       │ input ▏ hello_                                   │
 //! ├─────────────────┴────────────────────────────────────────────────┤
-//! │ [1 screen · 2 workflows · 3 models]  ↑↓ agent · ←→ pane · ⏎ send │
+//! │ [screen] tab cycles views · F1 help · ctrl+q quit                │
 //! └──────────────────────────────────────────────────────────────────┘
 //! ```
 //!
@@ -23,8 +23,11 @@
 //!   Ctrl+K kill it.
 //! - **Workflows** — the board, grouped by state (NEEDS YOU / RUNNING /
 //!   WAITING / ENDED): y approve, x cancel, a arm, s message, ⏎ details.
-//! - **Models** — per-agent CLIs and their model/key: d detect, m model,
-//!   K key.
+//! - **Hosts** — the fleet's hosts as they really are: CLIs, models, keys,
+//!   and the host's EXISTING dialogs (auto-indexed at startup via the
+//!   remote agent's own history index — nobody presses "detect"):
+//!   ⏎ dialogs (pick → resume), / search the whole history,
+//!   m model · K key · d re-scan.
 //!
 //! Everywhere: 1/2/3 switch views, Tab cycles, F1 help, Ctrl+Q quit.
 
@@ -82,10 +85,14 @@ drover — the console
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · y approve · x cancel · a arm · s message · ⏎ details
 
-[3] models    per-agent CLIs: d detect · m model · K api key (masked)
+[3] hosts     what each host really runs — auto-scanned at startup:
+              CLIs + dialogs indexed by the host's own agent.
+              ⏎ dialogs: pick one → resume it · / search the whole history
+              m model · K api key · d re-scan (auto anyway)
 
-everywhere:  1/2/3 jump · Tab cycle · F1 this help · ctrl+q quit
-esc backs out of anything; a form's tab moves between its fields.";
+views:       Tab cycles from anywhere · 1/2/3 jump in the list views
+             (in [1] screen digits type into the pane — it's a keyboard)
+ctrl+q quits from anywhere; esc backs out of anything.";
 
 // === palette: one meaning per color (herdr/compozy lesson) ==============
 
@@ -116,7 +123,7 @@ pub const PAL: Palette = Palette {
 enum View {
     Screen,
     Workflows,
-    Models,
+    Hosts,
 }
 
 impl View {
@@ -124,7 +131,7 @@ impl View {
         match self {
             View::Screen => "screen",
             View::Workflows => "workflows",
-            View::Models => "models",
+            View::Hosts => "hosts",
         }
     }
 }
@@ -181,6 +188,38 @@ pub(crate) enum Modal {
         agent: String,
         kind: AgentKind,
         value: TextEditor,
+    },
+    /// The host's indexed dialogs (auto-filled from the board's startup
+    /// scan — SessionList over the wire): pick one to resume.
+    DialogPicker {
+        agent: String,
+        sessions: Vec<drover_core::remote_agents_shared::SessionMeta>,
+        active: Vec<String>,
+        cursor: usize,
+    },
+    /// Continue one existing dialog on its own host (SessionResume — the
+    /// agent runs it as an autonomous task with the session's context).
+    ResumeForm {
+        agent: String,
+        provider: String,
+        id: String,
+        title: String,
+        prompt: TextEditor,
+    },
+    /// Search one host's whole dialog history (the agent's own BM25 index).
+    SearchForm { agent: String, query: TextEditor },
+    /// Ranked hits of a history search; ⏎ opens the cited context window.
+    SearchHits {
+        agent: String,
+        hits: Vec<drover_core::remote_agents_shared::SessionSearchHit>,
+        cursor: usize,
+    },
+    /// A windowed transcript around one hit; Esc goes back to the hits.
+    TranscriptView {
+        agent: String,
+        hits: Vec<drover_core::remote_agents_shared::SessionSearchHit>,
+        cursor: usize,
+        messages: Vec<drover_core::remote_agents_shared::SessionMessage>,
     },
     /// Yes/no confirm.
     Confirm {
@@ -253,7 +292,6 @@ impl Toast {
 
 enum Detail {
     Workflow(String),
-    Agent(String),
 }
 
 struct Ui {
@@ -278,8 +316,6 @@ struct Ui {
 
     wf_idx: usize,
     model_idx: usize,
-    /// Detected CLIs per agent id (models view).
-    detected: std::collections::HashMap<String, Vec<models::Detected>>,
 
     modal: Option<Modal>,
     detail: Option<Detail>,
@@ -386,7 +422,6 @@ fn app(
         ticks: 0,
         wf_idx: 0,
         model_idx: 0,
-        detected: std::collections::HashMap::new(),
         modal: None,
         detail: None,
         toasts: Vec::new(),
@@ -461,16 +496,28 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Tab => {
             ui.view = match ui.view {
                 View::Screen => View::Workflows,
-                View::Workflows => View::Models,
-                View::Models => View::Screen,
+                View::Workflows => View::Hosts,
+                View::Hosts => View::Screen,
             };
-            if ui.view == View::Models {
-                detect_selected(ui);
-            }
             return Ok(());
         }
         KeyCode::Char('r') if ui.view != View::Screen => {
             let _ = ui.wake.try_send(());
+            return Ok(());
+        }
+        // Digit jumps work in the LIST views; the screen view is a typing
+        // context (digits go into the input line — it IS the agent's
+        // keyboard). Tab cycles views from anywhere.
+        KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3') if ui.view != View::Screen => {
+            ui.view = match code {
+                KeyCode::Char('1') => View::Screen,
+                KeyCode::Char('2') => View::Workflows,
+                _ => View::Hosts,
+            };
+            if ui.view == View::Screen {
+                ui.refresh_panes();
+                ui.refresh_screen();
+            }
             return Ok(());
         }
         _ => {}
@@ -479,7 +526,7 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     match ui.view {
         View::Screen => screen_keys(ui, board, key),
         View::Workflows => workflow_keys(ui, board, key),
-        View::Models => model_keys(ui, board, key),
+        View::Hosts => host_keys(ui, board, key),
     }
 }
 
@@ -623,19 +670,34 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     Ok(())
 }
 
-// === models view ==========================================================
+// === hosts view ==========================================================
 
-fn detect_selected(ui: &mut Ui) {
+/// Manual "go look again": the engine auto-scans at startup and once a
+/// minute; this is the impatient version.
+fn rescan_selected(ui: &mut Ui) {
     let Some(a) = ui.agent() else { return };
-    match models::detect(&models::ReqCmd(&ui.req), &a.id) {
-        Ok(list) => {
-            ui.detected.insert(a.id.clone(), list);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let sent = ui.req.blocking_send(UiRequest::Rescan {
+        agent: a.id.clone(),
+        reply: tx,
+    });
+    match sent {
+        Ok(()) => {
+            // Wait for the scan so the board updates in one step.
+            let _ = rx.blocking_recv();
+            toast(ui, format!("re-scanned {}", a.name), false);
         }
-        Err(e) => toast(ui, format!("detect {}: {e}", a.name), true),
+        Err(_) => toast(ui, "drover engine is gone".into(), true),
     }
 }
 
-fn model_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
+/// The detected CLIs of `agent` from the board's auto-scan. None = the scan
+/// hasn't landed yet (host joined a moment ago).
+fn board_detected<'b>(board: &'b Board, agent: &str) -> Option<&'b Vec<models::Detected>> {
+    board.detected.get(agent)
+}
+
+fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
     let n = ui.agents().len();
     match code {
@@ -649,11 +711,15 @@ fn model_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             ui.model_idx = ui.model_idx.saturating_sub(1);
             ui.agent_idx = ui.model_idx;
         }
-        KeyCode::Char('d') => detect_selected(ui),
+        KeyCode::Char('d') => rescan_selected(ui),
         KeyCode::Char('m') => {
             let Some(a) = ui.agent() else { return Ok(()) };
-            let Some(dets) = ui.detected.get(&a.id) else {
-                toast(ui, "press d to detect first".into(), true);
+            let Some(dets) = board_detected(board, &a.id) else {
+                toast(
+                    ui,
+                    "still scanning this host… (auto at startup)".into(),
+                    true,
+                );
                 return Ok(());
             };
             let Some(d) = dets.iter().find(|d| d.kind.editable()) else {
@@ -688,8 +754,12 @@ fn model_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Char('K') => {
             let Some(a) = ui.agent() else { return Ok(()) };
-            let Some(dets) = ui.detected.get(&a.id) else {
-                toast(ui, "press d to detect first".into(), true);
+            let Some(dets) = board_detected(board, &a.id) else {
+                toast(
+                    ui,
+                    "still scanning this host… (auto at startup)".into(),
+                    true,
+                );
                 return Ok(());
             };
             let Some(d) = dets.iter().find(|d| d.kind.editable()) else {
@@ -713,9 +783,29 @@ fn model_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 value: TextEditor::new("", true),
             });
         }
+        KeyCode::Char('/') => {
+            // Search the host's whole dialog history (the agent's own BM25
+            // index — "search all the bases on the host", from drover).
+            let Some(a) = ui.agent() else { return Ok(()) };
+            ui.modal = Some(Modal::SearchForm {
+                agent: a.id.clone(),
+                query: TextEditor::new("", true),
+            });
+        }
         KeyCode::Enter => {
-            if let Some(a) = ui.agent() {
-                ui.detail = Some(Detail::Agent(a.id));
+            // The host's indexed dialogs: pick one → resume it in place.
+            let Some(a) = ui.agent() else { return Ok(()) };
+            match board.sessions.get(&a.id) {
+                Some(hs) if !hs.list.is_empty() => {
+                    ui.modal = Some(Modal::DialogPicker {
+                        agent: a.id.clone(),
+                        sessions: hs.list.clone(),
+                        active: hs.active.clone(),
+                        cursor: 0,
+                    });
+                }
+                Some(_) => toast(ui, "no dialogs indexed on this host".into(), true),
+                None => toast(ui, "still indexing this host's dialogs…".into(), true),
             }
         }
         KeyCode::Esc => {
@@ -756,6 +846,232 @@ fn modal_key(ui: &mut Ui, modal: Modal, key: &KeyEvent) -> Result<()> {
             } else {
                 ui.modal = None;
                 let _ = question;
+            }
+            Ok(())
+        }
+        Modal::DialogPicker {
+            agent,
+            sessions,
+            active,
+            cursor,
+        } => {
+            let n = sessions.len();
+            let mut c = cursor;
+            // Whether the modal was REPLACED (resume form) or closed — in
+            // both cases the picker must not be re-created below.
+            let mut left = false;
+            match key.code {
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    left = true;
+                }
+                KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
+                KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
+                KeyCode::Enter => {
+                    left = true;
+                    let Some(s) = sessions.get(c) else {
+                        ui.modal = None;
+                        return Ok(());
+                    };
+                    if !s.resumable {
+                        toast(
+                            ui,
+                            format!("{} history is view-only on this host", s.provider),
+                            true,
+                        );
+                    } else {
+                        ui.modal = Some(Modal::ResumeForm {
+                            agent: agent.clone(),
+                            provider: s.provider.clone(),
+                            id: s.id.clone(),
+                            title: s.title.clone(),
+                            prompt: TextEditor::new("", true),
+                        });
+                    }
+                }
+                _ => {}
+            }
+            if !left {
+                let a = agent.clone();
+                let s = sessions.clone();
+                let act = active.clone();
+                ui.modal = Some(Modal::DialogPicker {
+                    agent: a,
+                    sessions: s,
+                    active: act,
+                    cursor: c,
+                });
+            }
+            Ok(())
+        }
+        Modal::ResumeForm {
+            agent,
+            provider,
+            id,
+            title,
+            prompt,
+        } => {
+            let mut p = prompt;
+            match key.code {
+                KeyCode::Esc => ui.modal = None,
+                KeyCode::Enter if !p.trim().is_empty() => {
+                    ui.modal = None;
+                    // Resume in place: the host continues its own dialog with
+                    // full context (SessionResume → an autonomous task).
+                    match ui.cmd(
+                        &agent,
+                        drover_core::remote_agents_shared::Command::SessionResume {
+                            provider: provider.clone(),
+                            id: id.clone(),
+                            prompt: p.trim().to_string(),
+                        },
+                    ) {
+                        Ok(drover_core::remote_agents_shared::CommandResult::TaskQueued {
+                            id: task,
+                        }) => toast(
+                            ui,
+                            format!(
+                                "resumed \"{}\" on {agent} → task {}",
+                                shorten(&title, 30),
+                                task.chars().take(8).collect::<String>()
+                            ),
+                            false,
+                        ),
+                        Ok(_) => toast(ui, "resume queued".into(), false),
+                        Err(e) => toast(ui, format!("resume: {e}"), true),
+                    }
+                }
+                _ => {
+                    p.handle_key(key);
+                    ui.modal = Some(Modal::ResumeForm {
+                        agent,
+                        provider,
+                        id,
+                        title,
+                        prompt: p,
+                    });
+                }
+            }
+            Ok(())
+        }
+        Modal::SearchForm { agent, query } => {
+            let mut q = query;
+            match key.code {
+                KeyCode::Esc => ui.modal = None,
+                KeyCode::Enter if !q.trim().is_empty() => {
+                    // The host's own BM25 index answers — ranked, snippeted.
+                    let hits = match ui.cmd(
+                        &agent,
+                        drover_core::remote_agents_shared::Command::SessionSearch {
+                            query: q.trim().to_string(),
+                            providers: Vec::new(),
+                            limit: Some(30),
+                        },
+                    ) {
+                        Ok(drover_core::remote_agents_shared::CommandResult::SessionSearch {
+                            hits,
+                        }) => hits,
+                        Ok(_) => Vec::new(),
+                        Err(e) => {
+                            toast(ui, format!("search: {e}"), true);
+                            return Ok(());
+                        }
+                    };
+                    if hits.is_empty() {
+                        ui.modal = Some(Modal::Info {
+                            title: " history search ".into(),
+                            body: format!("no hits for {:?} on {agent}", q.trim()),
+                        });
+                    } else {
+                        ui.modal = Some(Modal::SearchHits {
+                            agent: agent.clone(),
+                            hits,
+                            cursor: 0,
+                        });
+                    }
+                }
+                _ => {
+                    q.handle_key(key);
+                    ui.modal = Some(Modal::SearchForm { agent, query: q });
+                }
+            }
+            Ok(())
+        }
+        Modal::SearchHits {
+            agent,
+            hits,
+            cursor,
+        } => {
+            let n = hits.len();
+            let mut c = cursor;
+            // Esc closed / Enter opened a transcript → don't re-create hits.
+            let mut left = false;
+            match key.code {
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    left = true;
+                }
+                KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
+                KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
+                KeyCode::Enter => {
+                    left = true;
+                    // Jump to the cited context: a window around the hit.
+                    let Some(h) = hits.get(c) else {
+                        ui.modal = None;
+                        return Ok(());
+                    };
+                    match ui.cmd(
+                        &agent,
+                        drover_core::remote_agents_shared::Command::SessionGet {
+                            provider: h.provider.clone(),
+                            id: h.session_id.clone(),
+                            around_seq: Some(h.seq),
+                            window: Some(6),
+                        },
+                    ) {
+                        Ok(
+                            drover_core::remote_agents_shared::CommandResult::SessionTranscript {
+                                messages,
+                            },
+                        ) => {
+                            let (a, hs) = (agent.clone(), hits.clone());
+                            ui.modal = Some(Modal::TranscriptView {
+                                agent: a,
+                                hits: hs,
+                                cursor: c,
+                                messages,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(e) => toast(ui, format!("transcript: {e}"), true),
+                    }
+                }
+                _ => {}
+            }
+            if !left {
+                let (a, hs) = (agent.clone(), hits.clone());
+                ui.modal = Some(Modal::SearchHits {
+                    agent: a,
+                    hits: hs,
+                    cursor: c,
+                });
+            }
+            Ok(())
+        }
+        Modal::TranscriptView {
+            agent,
+            hits,
+            cursor,
+            ..
+        } => {
+            // Esc/⏎ back to the hits (the window stays a quick peek).
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                let (a, hs) = (agent, hits);
+                ui.modal = Some(Modal::SearchHits {
+                    agent: a,
+                    hits: hs,
+                    cursor,
+                });
             }
             Ok(())
         }
@@ -1206,10 +1522,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                     format!("[{}] ", ui.view.title()),
                     Style::new().fg(PAL.accent).bold(),
                 ),
-                Span::styled(
-                    "1 screen · 2 workflows · 3 models · F1 help",
-                    Style::new().fg(PAL.subtext),
-                ),
+                Span::styled("tab cycles views · F1 help", Style::new().fg(PAL.subtext)),
             ]),
             header,
         );
@@ -1218,24 +1531,29 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     match ui.view {
         View::Screen => render_screen(f, board, ui, body),
         View::Workflows => render_workflows(f, board, ui, body),
-        View::Models => render_models(f, board, ui, body),
+        View::Hosts => render_hosts(f, board, ui, body),
     }
 
-    // Toasts: bottom-right of the body, stacked.
+    // Toasts: bottom-right of the body, stacked. Height counts WRAPPED
+    // lines — an error toast used to be clipped after its first row (the
+    // actual error text lived on the invisible second line).
     {
-        let rows: Vec<Line> = ui
-            .toasts
+        let w = 60u16.min(body.width.saturating_sub(4));
+        let shown: Vec<&Toast> = ui.toasts.iter().rev().take(3).collect();
+        let rows: Vec<Line> = shown
             .iter()
-            .rev()
-            .take(3)
             .map(|t| {
                 let style = Style::new().fg(if t.err { PAL.peach } else { PAL.subtext });
                 Line::from(Span::styled(t.text.clone(), style))
             })
             .collect();
-        let h = rows.len() as u16;
+        // Estimated wrapped height (chars over width, at least one line).
+        let est: usize = shown
+            .iter()
+            .map(|t| t.text.chars().count().div_ceil(w as usize))
+            .sum();
+        let h = (est as u16).min(body.height.saturating_sub(1));
         if h > 0 {
-            let w = 46u16.min(body.width.saturating_sub(4));
             let area = Rect {
                 x: body.x + body.width.saturating_sub(w + 1),
                 y: body.y + body.height.saturating_sub(h),
@@ -1265,10 +1583,13 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 Span::styled("a arm · s message · ⏎ details", Style::new().fg(PAL.accent)),
                 Span::raw("   esc screen"),
             ],
-            View::Models => vec![
-                Span::styled("j/k agent · d detect", Style::new().fg(PAL.subtext)),
+            View::Hosts => vec![
+                Span::styled("j/k host · d re-scan (auto)", Style::new().fg(PAL.subtext)),
                 Span::raw("   "),
-                Span::styled("m model · K api key · ⏎ card", Style::new().fg(PAL.accent)),
+                Span::styled(
+                    "⏎ dialogs · / search history · m model · K key",
+                    Style::new().fg(PAL.accent),
+                ),
                 Span::raw("   esc screen"),
             ],
         };
@@ -1481,7 +1802,7 @@ fn render_workflows(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Re
 
 // --- models view ---------------------------------------------------------
 
-fn render_models(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect) {
+fn render_hosts(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect) {
     let [side, detail] =
         Layout::horizontal([Constraint::Length(30), Constraint::Min(8)]).areas(area);
 
@@ -1496,51 +1817,52 @@ fn render_models(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
             } else {
                 Style::new().fg(PAL.text)
             };
-            let kinds: String = ui
-                .detected
-                .get(&a.id)
-                .map(|d| {
-                    d.iter()
-                        .map(|x| x.kind.as_str())
-                        .collect::<Vec<_>>()
-                        .join(",")
-                })
-                .unwrap_or_default();
+            let (kinds, hint) = match board.detected.get(&a.id) {
+                Some(d) if d.is_empty() => (String::new(), "  (no CLIs)".to_string()),
+                Some(d) => (
+                    format!(
+                        "  {}",
+                        d.iter()
+                            .map(|x| x.kind.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                    String::new(),
+                ),
+                // Auto-scan in flight: this host joined a moment ago.
+                None => (String::new(), "  …".to_string()),
+            };
             ListItem::new(Line::from(vec![
                 Span::styled(a.name.clone(), style),
-                Span::styled(
-                    if kinds.is_empty() {
-                        "  (d detect)".into()
-                    } else {
-                        format!("  {kinds}")
-                    },
-                    Style::new().fg(PAL.subtext),
-                ),
+                Span::styled(kinds, Style::new().fg(PAL.subtext)),
+                Span::styled(hint, Style::new().fg(PAL.subtext)),
             ]))
         })
         .collect();
     let list = List::new(items)
-        .block(simple_block(" models "))
+        .block(simple_block(" hosts "))
         .highlight_style(Style::new().bg(PAL.subtext));
     let mut st = ListState::default();
     st.select(Some(ui.model_idx));
     f.render_stateful_widget(list, side, &mut st);
 
-    // Right: the selected agent's card (models/keys live here).
+    // Right: the selected host's card (CLIs, models/keys, indexed dialogs).
     let lines = board
         .agents
         .get(ui.model_idx)
-        .map(|a| agent_detail_lines(a, board, ui))
+        .map(|a| agent_detail_lines(a, board))
         .unwrap_or_default();
     f.render_widget(
         Paragraph::new(lines)
-            .block(simple_block(" agent card — m model · K key "))
+            .block(simple_block(
+                " host card — ⏎ dialogs · / search · m model · K key · d re-scan ",
+            ))
             .wrap(Wrap { trim: false }),
         detail,
     );
 }
 
-fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board, ui: &Ui) -> Vec<Line<'static>> {
+fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             Span::styled(a.name.clone(), Style::new().bold().fg(PAL.accent)),
@@ -1548,34 +1870,85 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board, ui: &Ui) -> Vec
         ]),
         Line::from(format!("mode    {:?}  v{}", a.mode, a.version)),
         Line::from(format!("host    {} · {} / {}", a.hostname, a.os, a.arch)),
+        Line::from(format!(
+            "caps    autonomous {} · exec {}",
+            a.autonomous, a.accepts_commands
+        )),
+        Line::from(format!(
+            "up      {}",
+            drover_core::engine::fmt_age(board.updated_at.saturating_sub(a.connected_at)),
+        )),
     ];
-    if let Some(dets) = ui.detected.get(&a.id) {
-        lines.push(Line::from(Span::styled("CLIs", Style::new().bold())));
-        for d in dets {
-            lines.push(Line::from(format!(
-                "  {:<10} {}",
-                d.kind.as_str(),
-                if d.kind.editable() {
-                    "model/key editable"
-                } else {
-                    "detected"
-                }
-            )));
+    // CLIs — auto-detected at startup (the engine's scan), never by hand.
+    lines.push(Line::from(Span::styled("CLIs", Style::new().bold())));
+    match board.detected.get(&a.id) {
+        Some(dets) if !dets.is_empty() => {
+            for d in dets {
+                lines.push(Line::from(format!(
+                    "  {:<10} {}",
+                    d.kind.as_str(),
+                    if d.kind.editable() {
+                        "model/key editable"
+                    } else {
+                        "detected"
+                    }
+                )));
+            }
         }
-    } else {
-        lines.push(Line::from(Span::styled(
-            "press d to detect CLIs",
+        Some(_) => lines.push(Line::from(Span::styled(
+            "  none found",
             Style::new().fg(PAL.subtext),
-        )));
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            "  scanning… (auto at startup)",
+            Style::new().fg(PAL.subtext),
+        ))),
     }
-    lines.push(Line::from(format!(
-        "caps    autonomous {} · exec {}",
-        a.autonomous, a.accepts_commands
-    )));
-    lines.push(Line::from(format!(
-        "up      {}",
-        drover_core::engine::fmt_age(board.updated_at.saturating_sub(a.connected_at)),
-    )));
+    // Dialogs — the host's existing AI conversations, indexed by its own
+    // agent at drover's startup. ⏎ opens the picker (resume), / searches.
+    lines.push(Line::from(Span::styled("dialogs", Style::new().bold())));
+    match board.sessions.get(&a.id) {
+        Some(hs) if !hs.list.is_empty() => {
+            for s in hs.list.iter().take(8) {
+                let live = hs.active.contains(&s.id);
+                let mark = if live {
+                    Span::styled(" ●", Style::new().fg(PAL.green))
+                } else if !s.resumable {
+                    Span::styled(" ◌", Style::new().fg(PAL.subtext))
+                } else {
+                    Span::raw("  ")
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {:<9}", s.provider), Style::new().fg(PAL.subtext)),
+                    Span::styled(
+                        format!(
+                            "{:>7} ",
+                            drover_core::engine::fmt_age(
+                                board.updated_at.saturating_sub(s.updated)
+                            )
+                        ),
+                        Style::new().fg(PAL.subtext),
+                    ),
+                    mark,
+                    Span::raw(format!(" {}", shorten(&s.title, 44))),
+                ]));
+            }
+            if hs.list.len() > 8 {
+                lines.push(Line::from(Span::styled(
+                    format!("  … +{} more — ⏎ to pick one", hs.list.len() - 8),
+                    Style::new().fg(PAL.subtext),
+                )));
+            }
+        }
+        Some(_) => lines.push(Line::from(Span::styled(
+            "  none on this host",
+            Style::new().fg(PAL.subtext),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            "  indexing… (auto at startup)",
+            Style::new().fg(PAL.subtext),
+        ))),
+    }
     lines
 }
 
@@ -1777,6 +2150,161 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &Modal) {
                 Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
             ],
         ),
+        Modal::DialogPicker {
+            sessions,
+            active,
+            cursor,
+            ..
+        } => {
+            let height = 14usize.min(sessions.len());
+            let start = cursor.saturating_sub(height / 2);
+            let mut rows: Vec<Line> = vec![Line::from(Span::styled(
+                " indexed dialogs — j/k move · ⏎ resume · esc cancel ",
+                Style::new().fg(PAL.subtext),
+            ))];
+            for (i, s) in sessions.iter().enumerate().skip(start).take(height) {
+                let sel = i == *cursor;
+                let live = active.contains(&s.id);
+                let style = if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.text)
+                };
+                rows.push(Line::from(vec![
+                    Span::styled(
+                        if live { " ● " } else { "   " },
+                        Style::new().fg(if live { PAL.green } else { PAL.subtext }),
+                    ),
+                    Span::styled(format!("{:<9}", s.provider), Style::new().fg(PAL.subtext)),
+                    Span::styled(shorten(&s.title, 48), style),
+                ]));
+            }
+            if sessions.len() > height {
+                rows.push(Line::from(Span::styled(
+                    format!("… {} of {}", start + height, sessions.len()),
+                    Style::new().fg(PAL.subtext),
+                )));
+            }
+            (" dialogs on this host ", rows)
+        }
+        Modal::ResumeForm { title, prompt, .. } => (
+            " resume this dialog ",
+            vec![
+                Line::from(Span::styled(
+                    "continue in place, with full context:",
+                    Style::new().fg(PAL.subtext),
+                )),
+                Line::from(Span::styled(
+                    format!("  {}", shorten(title, 60)),
+                    Style::new().fg(PAL.text),
+                )),
+                Line::from(""),
+                form_line("prompt", prompt, true),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "⏎ resumes on the host (an autonomous task) · esc cancel",
+                    Style::new().fg(PAL.subtext),
+                )),
+            ],
+        ),
+        Modal::SearchForm { query, .. } => (
+            " search this host's history ",
+            vec![
+                Line::from(Span::styled(
+                    "BM25 over every dialog the host ever ran (its own index):",
+                    Style::new().fg(PAL.subtext),
+                )),
+                Line::from(""),
+                form_line("query", query, true),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "⏎ searches · esc cancel",
+                    Style::new().fg(PAL.subtext),
+                )),
+            ],
+        ),
+        Modal::SearchHits { hits, cursor, .. } => {
+            let height = 12usize.min(hits.len());
+            let start = cursor.saturating_sub(height / 2);
+            let mut rows: Vec<Line> = vec![Line::from(Span::styled(
+                " hits — j/k move · ⏎ context · esc close ",
+                Style::new().fg(PAL.subtext),
+            ))];
+            for (i, h) in hits.iter().enumerate().skip(start).take(height) {
+                let sel = i == *cursor;
+                let style = if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.text)
+                };
+                rows.push(Line::from(vec![
+                    Span::styled(format!("{:<9}", h.provider), Style::new().fg(PAL.subtext)),
+                    Span::styled(shorten(&h.title, 24), Style::new().fg(PAL.subtext)),
+                    Span::styled(
+                        format!("  [{}] ", h.role),
+                        Style::new().fg(if h.role == "user" {
+                            PAL.peach
+                        } else {
+                            PAL.accent
+                        }),
+                    ),
+                    Span::styled(shorten(&h.snippet, 46), style),
+                ]));
+            }
+            if hits.len() > height {
+                rows.push(Line::from(Span::styled(
+                    format!("… {} of {}", start + height, hits.len()),
+                    Style::new().fg(PAL.subtext),
+                )));
+            }
+            (" history search ", rows)
+        }
+        Modal::TranscriptView {
+            hits,
+            cursor,
+            messages,
+            ..
+        } => {
+            let Some(h) = hits.get(*cursor) else {
+                return;
+            };
+            {
+                let mut rows: Vec<Line> = vec![
+                    Line::from(vec![
+                        Span::styled("context of ", Style::new().fg(PAL.subtext)),
+                        Span::styled(shorten(&h.title, 46), Style::new().fg(PAL.text)),
+                    ]),
+                    Line::from(Span::styled(
+                        format!("{} · message {} of this session", h.provider, h.seq),
+                        Style::new().fg(PAL.subtext),
+                    )),
+                    Line::from(""),
+                ];
+                for m in messages {
+                    let role_style = match m.role.as_str() {
+                        "user" => Style::new().fg(PAL.peach),
+                        "assistant" => Style::new().fg(PAL.accent),
+                        _ => Style::new().fg(PAL.subtext),
+                    };
+                    rows.push(Line::from(Span::styled(
+                        format!("{} ▸", m.role),
+                        role_style,
+                    )));
+                    for line in m.text.lines().take(4) {
+                        rows.push(Line::from(Span::styled(
+                            format!("  {}", line),
+                            Style::new().fg(PAL.text),
+                        )));
+                    }
+                }
+                rows.push(Line::from(""));
+                rows.push(Line::from(Span::styled(
+                    "esc/⏎ back to the hits",
+                    Style::new().fg(PAL.subtext),
+                )));
+                (" cited context ", rows)
+            }
+        }
     };
     let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::new()
@@ -1809,6 +2337,15 @@ fn cli_label(i: usize) -> &'static str {
     CLI_TEMPLATES.get(i).map(|(n, _)| *n).unwrap_or("shell")
 }
 
+/// Truncate on a char boundary (never panics on multibyte titles).
+fn shorten(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n.max(1) - 1).collect::<String>() + "…"
+    }
+}
+
 /// Herdr's popup geometry: centered, ≥6×4.
 fn centered(area: Rect, percent_w: u16, percent_h: u16) -> Rect {
     let w = (area.width as u32 * percent_w as u32 / 100).max(6) as u16;
@@ -1829,15 +2366,10 @@ fn render_detail(f: &mut ratatui::Frame, board: &Board, area: Rect, detail: &Det
             Some(w) => wf_detail(w, board),
             None => ratatui::text::Text::raw(format!("workflow {id} is gone")),
         },
-        Detail::Agent(id) => match board.agents.iter().find(|a| &a.id == id) {
-            Some(a) => ratatui::text::Text::from(agent_detail_lines(a, board, &Ui::peek())),
-            None => ratatui::text::Text::raw(format!("agent {id} left the room")),
-        },
     };
     f.render_widget(Clear, area);
     let title = match detail {
         Detail::Workflow(_) => " workflow · esc back ",
-        Detail::Agent(_) => " agent · esc back ",
     };
     f.render_widget(
         Paragraph::new(text)
@@ -1845,31 +2377,6 @@ fn render_detail(f: &mut ratatui::Frame, board: &Board, area: Rect, detail: &Det
             .block(simple_block(title)),
         area,
     );
-}
-
-impl Ui {
-    /// A throwaway Ui for pure rendering helpers (no channels needed).
-    fn peek() -> Ui {
-        Ui {
-            board: drover_core::board::shared(),
-            store: Arc::new(Store::load(std::env::temp_dir().join("drover-peek.db"))),
-            wake: mpsc::channel::<()>(1).0,
-            req: mpsc::channel::<UiRequest>(1).0,
-            view: View::Screen,
-            agent_idx: 0,
-            panes: Vec::new(),
-            pane_idx: 0,
-            screen: String::new(),
-            input: String::new(),
-            ticks: 0,
-            wf_idx: 0,
-            model_idx: 0,
-            detected: std::collections::HashMap::new(),
-            modal: None,
-            detail: None,
-            toasts: Vec::new(),
-        }
-    }
 }
 
 fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'static> {

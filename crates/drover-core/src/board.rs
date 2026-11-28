@@ -6,7 +6,8 @@
 
 use crate::envelope::Envelope;
 use crate::workflow::Workflow;
-use remote_agents_shared::AgentInfo;
+use remote_agents_shared::{AgentInfo, SessionMeta};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -30,6 +31,22 @@ pub struct Board {
     pub session: String,
     /// Last snapshot time (Unix ms).
     pub updated_at: u64,
+    /// Per-agent auto-scan (startup / on join): the CLIs found on the host.
+    /// Nobody presses "detect" — the engine fills this over the wire.
+    pub detected: HashMap<String, Vec<crate::models::Detected>>,
+    /// Per-agent dialog index (the host's AI-chat history, via the remote
+    /// agent's own SessionList) + which of those dialogs are live right now.
+    pub sessions: HashMap<String, HostSessions>,
+}
+
+/// One host's indexed dialogs, as reported by its remote agent.
+#[derive(Debug, Default, Clone)]
+pub struct HostSessions {
+    /// The host's provider sessions (claude / opencode / codex / …), newest
+    /// first as the agent returns them.
+    pub list: Vec<SessionMeta>,
+    /// Ids of the sessions currently LIVE on the host (running right now).
+    pub active: Vec<String>,
 }
 
 impl Board {

@@ -38,9 +38,11 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 |---|---|---|
 | `[1] screen` | the agent wrapper: live pane screen, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `ctrl+p` start pane · `ctrl+k` kill |
 | `[2] workflows` | the board, grouped NEEDS YOU / running / waiting / ended | `j/k` move · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` details |
-| `[3] models` | per-agent CLIs and their model/key state | `j/k` agent · `d` detect · `m` model · `K` api key |
+| `[3] hosts` | each host as it really is: CLIs, models, keys — and its **existing dialogs**, auto-indexed at startup by the host's own agent | `j/k` host · `⏎` dialogs (pick → resume) · `/` search the whole history (BM25) · `m` model · `K` api key · `d` re-scan |
 
-Everywhere: `1`/`2`/`3` jump, `Tab` cycles, `F1` help, `ctrl+q` quit. Forms are real text inputs (cursor, arrows, kill/yank — the TextEditor ported from Herdr). Keys are masked; the API key editor never renders the full secret.
+Everywhere: `Tab` cycles views; `1`/`2`/`3` jump in the list views (in the screen view digits type into the pane — it *is* the agent's keyboard); `F1` help; `ctrl+q` quits from anywhere, even mid-form. Forms are real text inputs (cursor, arrows, kill/yank — the TextEditor ported from Herdr). Keys are masked; the API key editor never renders the full secret.
+
+**Nothing is manual on the hosts view.** At startup — and whenever a host joins — drover asks each agent for what it already knows: which agent CLIs the host has (`SessionList`/exec over the same E2E-encrypted wire), and the host's full **dialog history index** (the remote agent maintains a BM25 index over every claude/opencode/codex transcript on its host). The console just shows it: pick a dialog and resume it in place (the host continues it with full context, as an autonomous task), or search everything that host ever discussed.
 
 Drover is a **send-only peer** (`accepts_commands: false`): visible in the room, dispatches work, never executes commands from other peers — hosts can't drive the orchestrator.
 

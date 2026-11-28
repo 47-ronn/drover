@@ -141,8 +141,48 @@ pub fn mask_key(key: &str) -> String {
 pub const DEFAULT_KEY_PROVIDER: &str = "openrouter";
 
 /// One exec that answers everything detection needs: `$HOME` plus which of
-/// the known CLIs resolve. One round trip per host.
-const DETECT_CMD: &str = r#"printf 'home=%s\n' "$HOME"; for a in claude opencode codex gemini qwen; do command -v "$a" >/dev/null 2>&1 && printf 'has=%s\n' "$a"; done"#;
+/// the known CLIs resolve. One round trip per host. The trailing `true` is
+/// load-bearing: the for-loop would otherwise end with the exit status of
+/// the LAST `command -v` (qwen on a host without it → exit 1 → a perfectly
+/// good answer thrown away).
+const DETECT_CMD: &str = r#"printf 'home=%s\n' "$HOME"; for a in claude opencode codex gemini qwen; do command -v "$a" >/dev/null 2>&1 && printf 'has=%s\n' "$a"; done; true"#;
+
+/// The detection probe itself — shared verbatim by the console's sync path
+/// and the engine's async auto-scan, so they can never drift apart.
+pub fn detect_command() -> &'static str {
+    DETECT_CMD
+}
+
+/// Parse a [`detect_command`] answer into detections. Pure — shared by the
+/// console's sync `detect` and the engine's async auto-scan.
+pub fn parse_detect(stdout: &str) -> Vec<Detected> {
+    let mut home = String::new();
+    let mut kinds: Vec<AgentKind> = Vec::new();
+    for line in stdout.lines() {
+        if let Some(h) = line.strip_prefix("home=") {
+            home = h.trim().to_string();
+        } else if let Some(a) = line.strip_prefix("has=") {
+            if let Some(kind) = AgentKind::parse(a.trim()) {
+                kinds.push(kind);
+            }
+        }
+    }
+    const ORDER: [AgentKind; 5] = [
+        AgentKind::Claude,
+        AgentKind::Opencode,
+        AgentKind::Codex,
+        AgentKind::Gemini,
+        AgentKind::Qwen,
+    ];
+    ORDER
+        .iter()
+        .filter(|k| kinds.contains(k))
+        .map(|k| Detected {
+            kind: *k,
+            home: home.clone(),
+        })
+        .collect()
+}
 
 /// Detect the agent CLIs installed for a user on `agent`'s host.
 /// The canonical order (claude → opencode → codex → gemini → qwen) is kept.
@@ -166,32 +206,7 @@ pub fn detect<C: Cmd>(cmd: &C, agent: &str) -> Result<Vec<Detected>> {
     if exit_code != 0 {
         bail!("detect on {agent}: exit {exit_code}");
     }
-    let mut home = String::new();
-    let mut kinds: Vec<AgentKind> = Vec::new();
-    for line in stdout.lines() {
-        if let Some(h) = line.strip_prefix("home=") {
-            home = h.trim().to_string();
-        } else if let Some(a) = line.strip_prefix("has=") {
-            if let Some(kind) = AgentKind::parse(a.trim()) {
-                kinds.push(kind);
-            }
-        }
-    }
-    const ORDER: [AgentKind; 5] = [
-        AgentKind::Claude,
-        AgentKind::Opencode,
-        AgentKind::Codex,
-        AgentKind::Gemini,
-        AgentKind::Qwen,
-    ];
-    Ok(ORDER
-        .iter()
-        .filter(|k| kinds.contains(k))
-        .map(|k| Detected {
-            kind: *k,
-            home: home.clone(),
-        })
-        .collect())
+    Ok(parse_detect(&stdout))
 }
 
 /// Config file paths per kind (absolute, under the detected `$HOME`).
@@ -594,6 +609,28 @@ mod tests {
             vec![AgentKind::Claude, AgentKind::Opencode, AgentKind::Qwen]
         );
         assert_eq!(d[0].home, "/home/op");
+    }
+
+    #[test]
+    fn parse_detect_is_pure_and_keeps_canonical_order() {
+        // The engine's async auto-scan parses the same probe output with this
+        // pure fn — pinned so it can never drift from the sync path.
+        let d = parse_detect("has=codex\nhome=/home/x\nhas=gemini\n");
+        let kinds: Vec<AgentKind> = d.iter().map(|x| x.kind).collect();
+        assert_eq!(kinds, vec![AgentKind::Codex, AgentKind::Gemini]);
+        assert_eq!(d[0].home, "/home/x");
+        // Noise (a CLI we don't know, an empty line) is ignored, not fatal.
+        assert!(parse_detect("home=/h\nhas=cursor\n\n").is_empty());
+        assert!(parse_detect("").is_empty());
+    }
+
+    #[test]
+    fn detect_probe_always_exits_zero() {
+        // The probe must not fail just because the LAST probed CLI (qwen)
+        // is missing — that exit-1 masked every detection (the "none found"
+        // hosts bug). Pin the trailing `true`.
+        let end = detect_command().trim_end();
+        assert!(end.ends_with("true"), "probe must end with `true`: {end}");
     }
 
     #[test]

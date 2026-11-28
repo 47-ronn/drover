@@ -736,6 +736,27 @@ pub enum UiRequest {
         cmd: Command,
         reply: oneshot::Sender<std::result::Result<CommandResult, String>>,
     },
+    /// Re-scan one host NOW (CLIs + dialog index) — the console's `d`.
+    /// The engine already does this automatically at connect, on join, and
+    /// once a minute; this is the manual "go look again".
+    Rescan {
+        agent: String,
+        reply: oneshot::Sender<std::result::Result<(), String>>,
+    },
+}
+
+impl UiRequest {
+    /// Fail the request as "offline" (used when the relay link is down).
+    fn fail_offline(self) {
+        match self {
+            UiRequest::Cmd { reply, .. } => {
+                let _ = reply.send(Err("drover is offline (reconnecting)".into()));
+            }
+            UiRequest::Rescan { reply, .. } => {
+                let _ = reply.send(Err("drover is offline (reconnecting)".into()));
+            }
+        }
+    }
 }
 
 impl UiRequest {
@@ -772,6 +793,9 @@ pub async fn run(
     const TICK: Duration = Duration::from_secs(5);
     let mut backoff = Duration::from_secs(1);
     const BACKOFF_MAX: Duration = Duration::from_secs(30);
+    // How often a host's dialog index is refreshed (the first scan happens
+    // right after connect — "at startup, the existing dialogs get indexed").
+    const RESCAN_EVERY: Duration = Duration::from_secs(60);
     loop {
         let peer = match crate::peer::Peer::connect(&cfg).await {
             Ok(p) => p,
@@ -790,18 +814,25 @@ pub async fn run(
             b.room = cfg.room.clone();
             b.session = peer.session().to_string();
             b.me = peer.info().id.clone();
+            // A new link is a new world: drop the previous session's scans.
+            b.detected.clear();
+            b.sessions.clear();
         }
+        // First snapshot + auto-scan kick off immediately, not after one tick.
+        publish(&board, &peer, &store).await;
+        let mut scanned: std::collections::HashMap<String, std::time::Instant> =
+            std::collections::HashMap::new();
+        auto_scan(&board, &peer, &mut scanned, RESCAN_EVERY).await;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {},
                 Some(()) = wake.recv() => {},
                 Some(req) = req_rx.recv() => {
                     if !peer.alive() {
-                        let UiRequest::Cmd { reply, .. } = req;
-                        let _ = reply.send(Err("drover is offline (reconnecting)".into()));
+                        req.fail_offline();
                         break;
                     }
-                    serve(&peer, req).await;
+                    serve(&peer, &board, req).await;
                 }
                 // A dead link fails its requests and reconnects.
                 else => break,
@@ -812,6 +843,7 @@ pub async fn run(
             }
             tick(&store, &peer, &cfg.id).await;
             publish(&board, &peer, &store).await;
+            auto_scan(&board, &peer, &mut scanned, RESCAN_EVERY).await;
         }
         board.write().await.connected = false;
         // Give the socket tasks a moment to wind down before re-dialing.
@@ -819,11 +851,84 @@ pub async fn run(
     }
 }
 
+/// Auto-index the fleet: for every command-accepting agent in the roster
+/// (ourselves excluded — drover never executes peer commands) that wasn't
+/// scanned yet — or was scanned more than `every` ago — spawn a scan: the
+/// CLIs on the host and its existing dialogs. The remote agent already
+/// maintains the full-text index of its host's AI-chat history; drover just
+/// asks it for the list (SessionList) — no manual "detect" anywhere.
+async fn auto_scan(
+    board: &crate::board::SharedBoard,
+    peer: &crate::peer::Peer,
+    scanned: &mut std::collections::HashMap<String, std::time::Instant>,
+    every: Duration,
+) {
+    let me = peer.info().id.clone();
+    for a in peer.roster().await {
+        if a.id == me || !a.accepts_commands {
+            continue;
+        }
+        let fresh = scanned.get(&a.id).is_some_and(|t| t.elapsed() < every);
+        if !fresh {
+            scanned.insert(a.id.clone(), std::time::Instant::now());
+            tokio::spawn(scan_agent(board.clone(), peer.clone(), a.id.clone()));
+        }
+    }
+}
+
+/// Scan one host: detect its CLIs (one exec round trip), then index its
+/// dialogs (SessionList). Both land in the board for the console to read.
+async fn scan_agent(board: crate::board::SharedBoard, peer: crate::peer::Peer, agent: String) {
+    // 1) CLIs on the host — the same probe the console used to run by hand.
+    let detected = match peer
+        .command(
+            &agent,
+            Command::Exec {
+                command: crate::models::detect_command().into(),
+                timeout_ms: Some(15_000),
+                cwd: None,
+            },
+        )
+        .await
+    {
+        Ok(CommandResult::Exec {
+            stdout,
+            exit_code: 0,
+            ..
+        }) => crate::models::parse_detect(&stdout),
+        // A failed probe still marks the host scanned (an empty result) —
+        // otherwise every tick would re-probe a dead host.
+        _ => Vec::new(),
+    };
+    board.write().await.detected.insert(agent.clone(), detected);
+
+    // 2) The host's indexed dialogs (the remote agent's own history index).
+    if let Ok(CommandResult::SessionList { sessions, active }) =
+        peer.command(&agent, Command::SessionList).await
+    {
+        board.write().await.sessions.insert(
+            agent,
+            crate::board::HostSessions {
+                list: sessions,
+                active,
+            },
+        );
+    }
+}
+
 /// Answer one UI request through the live peer.
-async fn serve(peer: &crate::peer::Peer, req: UiRequest) {
-    let UiRequest::Cmd { agent, cmd, reply } = req;
-    let res = peer.command(&agent, cmd).await.map_err(|e| e.to_string());
-    let _ = reply.send(res);
+async fn serve(peer: &crate::peer::Peer, board: &crate::board::SharedBoard, req: UiRequest) {
+    match req {
+        UiRequest::Cmd { agent, cmd, reply } => {
+            let res = peer.command(&agent, cmd).await.map_err(|e| e.to_string());
+            let _ = reply.send(res);
+        }
+        UiRequest::Rescan { agent, reply } => {
+            // Skip the dedup map deliberately: a manual scan is a manual scan.
+            scan_agent(board.clone(), peer.clone(), agent).await;
+            let _ = reply.send(Ok(()));
+        }
+    }
 }
 
 /// Refresh the board snapshot (roster, journal, workflows, messages).

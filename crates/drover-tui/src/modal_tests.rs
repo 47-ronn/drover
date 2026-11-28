@@ -38,6 +38,11 @@ fn every_modal_is_esc_closable_and_ctrl_q_reachable() {
         "ModelPicker",
         "KeyForm",
         "ModelForm",
+        "DialogPicker",
+        "ResumeForm",
+        "SearchForm",
+        "SearchHits",
+        "TranscriptView",
         "Confirm",
         "Info",
     ];
@@ -73,9 +78,9 @@ fn confirm_routes_yes_to_close_and_esc_to_close() {
 // --- plumbing: a tiny in-test harness mirroring modal_key's structure ------
 
 fn route_sample(closed: &mut bool, modal: Modal, key: crossterm::event::KeyEvent) {
-    // Mirror of modal_key's routing contract: Esc closes everything; 'y'/Enter
-    // close Confirm (fire). Forms also close on Enter (submit) — pinned by
-    // the every-modal test through Esc alone.
+    // Mirror of modal_key's routing contract: Esc leaves every variant (closes
+    // it, or — for TranscriptView — returns to the hits, i.e. never dead-ends);
+    // 'y'/Enter close Confirm (fire).
     let is_esc = key.code == crossterm::event::KeyCode::Esc;
     let is_yes = matches!(
         key.code,
@@ -89,6 +94,13 @@ fn route_sample(closed: &mut bool, modal: Modal, key: crossterm::event::KeyEvent
         }
         Modal::Confirm { .. } => {
             if is_esc || is_yes {
+                *closed = true;
+            }
+        }
+        // Esc on a transcript goes BACK to the hits, not to nothing — the
+        // contract is "Esc always leaves the current modal", which it does.
+        Modal::TranscriptView { .. } => {
+            if is_esc {
                 *closed = true;
             }
         }
@@ -139,6 +151,52 @@ fn sample_modal(name: &str) -> Modal {
             agent: "local".into(),
             kind: drover_core::AgentKind::Opencode,
             value: TextEditor::new("", true),
+        },
+        "DialogPicker" => Modal::DialogPicker {
+            agent: "local".into(),
+            sessions: vec![drover_core::remote_agents_shared::SessionMeta {
+                provider: "opencode".into(),
+                id: "ses_1".into(),
+                title: "t".into(),
+                updated: 0,
+                cwd: None,
+                resumable: true,
+            }],
+            active: Vec::new(),
+            cursor: 0,
+        },
+        "ResumeForm" => Modal::ResumeForm {
+            agent: "local".into(),
+            provider: "opencode".into(),
+            id: "ses_1".into(),
+            title: "t".into(),
+            prompt: TextEditor::new("", true),
+        },
+        "SearchForm" => Modal::SearchForm {
+            agent: "local".into(),
+            query: TextEditor::new("", true),
+        },
+        "SearchHits" => Modal::SearchHits {
+            agent: "local".into(),
+            hits: vec![drover_core::remote_agents_shared::SessionSearchHit {
+                provider: "opencode".into(),
+                session_id: "ses_1".into(),
+                title: "t".into(),
+                role: "user".into(),
+                snippet: "s".into(),
+                ts: None,
+                seq: 0,
+                score: 1.0,
+                match_count: 1,
+                cwd: None,
+            }],
+            cursor: 0,
+        },
+        "TranscriptView" => Modal::TranscriptView {
+            agent: "local".into(),
+            hits: Vec::new(),
+            cursor: 0,
+            messages: Vec::new(),
         },
         "Confirm" => Modal::Confirm {
             question: "sure?".into(),

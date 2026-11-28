@@ -42,6 +42,9 @@ type Reply = std::result::Result<CommandResult, String>;
 type Pending = Arc<RwLock<HashMap<String, oneshot::Sender<Reply>>>>;
 
 /// A live connection to the relay: writer handle + reader-fed shared state.
+/// Cloneable — the engine hands copies to spawned per-agent scan tasks; all
+/// clones share the one socket, pending map, and roster.
+#[derive(Clone)]
 pub struct Peer {
     tx: mpsc::Sender<Vec<u8>>,
     pending: Pending,
