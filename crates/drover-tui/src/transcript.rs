@@ -1,0 +1,223 @@
+//! P1.4 — transcript of a workflow's *fired* task, as a pure layer.
+//!
+//! The board shows only a truncated `note` (≤500 chars); when a workflow
+//! `failed`, you need the WHOLE runner output. The console pulls the full
+//! [`AutonomousTask`] over the wire (`TaskGet` on the destination host,
+//! through the UiRequest channel — never a private connection) and renders
+//! it here. ANSI escape garbage is stripped (same `strip_ansi` the board
+//! uses); scrolling is plain line math, unit-tested.
+
+use drover_core::remote_agents_shared::{AutonomousTask, TaskStatus};
+use drover_core::workflow::strip_ansi;
+
+/// PgUp/PgDn step inside the transcript (render clamps against total).
+pub const TRANSCRIPT_PAGE: usize = 20;
+
+/// Short label for the task's lifecycle status (wire form is lowercase).
+pub fn status_label(s: TaskStatus) -> &'static str {
+    match s {
+        TaskStatus::Queued => "queued",
+        TaskStatus::Running => "running",
+        TaskStatus::Done => "done",
+        TaskStatus::Failed => "failed",
+    }
+}
+
+/// `mm ago` for a Unix-ms timestamp; `—` when absent.
+fn age(ts: Option<u64>, now: u64) -> String {
+    match ts {
+        Some(t) => format!(
+            "{} ago",
+            drover_core::engine::fmt_age(now.saturating_sub(t))
+        ),
+        None => "—".into(),
+    }
+}
+
+/// Header facts above the raw output: id, status, exit code, timestamps.
+pub fn transcript_header(task: &AutonomousTask, now_ms: u64) -> Vec<String> {
+    vec![
+        format!("task     {}", task.id),
+        format!("status   {}", status_label(task.status)),
+        match task.exit_code {
+            Some(c) => format!("exit     {c}"),
+            None => "exit     —".into(),
+        },
+        format!("created  {}", age(Some(task.created_at), now_ms)),
+        format!("started  {}", age(task.started_at, now_ms)),
+        format!("finished {}", age(task.finished_at, now_ms)),
+    ]
+}
+
+/// Clean output text → screen lines. ANSI-stripped; trailing CR removed;
+/// an empty string yields no lines.
+fn clean_lines(s: &str) -> Vec<String> {
+    let cleaned = strip_ansi(s);
+    cleaned
+        .lines()
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
+        .collect()
+}
+
+/// The full body: captured output (`result`), then `error` when present.
+/// "(no output)" when the task carries neither — never a silently empty
+/// modal. `result`/`error` are NOT truncated (that's the point vs `note`).
+pub fn transcript_body(task: &AutonomousTask) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let result = task.result.as_deref().unwrap_or("");
+    let error = task.error.as_deref().unwrap_or("");
+    let r_lines = clean_lines(result.trim_end_matches('\n'));
+    let e_lines = clean_lines(error.trim_end_matches('\n'));
+    if !r_lines.is_empty() {
+        out.push("── output ──".into());
+        out.extend(r_lines);
+    }
+    if !e_lines.is_empty() {
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push("── error ──".into());
+        out.extend(e_lines);
+    }
+    if out.is_empty() {
+        out.push("(no output)".into());
+    }
+    out
+}
+
+/// Every rendered line (header + blank separator + body). Total line count
+/// for scroll clamping.
+pub fn transcript_lines(task: &AutonomousTask, now_ms: u64) -> Vec<String> {
+    let mut lines = transcript_header(task, now_ms);
+    lines.push(String::new());
+    lines.extend(transcript_body(task));
+    lines
+}
+
+/// Clamp a scroll offset: can't scroll past the last full page; an empty
+/// body scrolls nowhere.
+pub fn clamp_scroll(scroll: usize, total: usize, visible: usize) -> usize {
+    scroll.min(total.saturating_sub(visible))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task() -> AutonomousTask {
+        AutonomousTask {
+            id: "t-123".into(),
+            initiator: None,
+            prompt: "[workflow w | n | iteration 1/3]\n\ndo the thing".into(),
+            status: TaskStatus::Failed,
+            result: None,
+            error: None,
+            created_at: 1_000_000,
+            started_at: Some(1_001_000),
+            finished_at: Some(1_061_000),
+            exit_code: None,
+        }
+    }
+
+    #[test]
+    fn status_labels_cover_all_states() {
+        assert_eq!(status_label(TaskStatus::Queued), "queued");
+        assert_eq!(status_label(TaskStatus::Running), "running");
+        assert_eq!(status_label(TaskStatus::Done), "done");
+        assert_eq!(status_label(TaskStatus::Failed), "failed");
+    }
+
+    #[test]
+    fn header_shows_status_exit_and_times() {
+        let mut t = task();
+        t.exit_code = Some(1);
+        let h = transcript_header(&t, 1_121_000);
+        assert!(h.iter().any(|l| l == "task     t-123"));
+        assert!(h.iter().any(|l| l == "status   failed"));
+        assert!(h.iter().any(|l| l == "exit     1"));
+        assert!(h.iter().any(|l| l == "started  2m ago"), "{h:?}");
+        assert!(h.iter().any(|l| l == "finished 1m ago"), "{h:?}");
+    }
+
+    #[test]
+    fn missing_exit_code_is_dash_not_zero() {
+        let h = transcript_header(&task(), 1_100_000);
+        assert!(h.iter().any(|l| l == "exit     —"), "{h:?}");
+    }
+
+    #[test]
+    fn body_shows_full_output_not_truncated_note() {
+        let mut t = task();
+        // 500+ chars — the board note would clip this; the transcript must not.
+        let big = "x".repeat(500) + "\nlast line";
+        t.result = Some(big);
+        let b = transcript_body(&t);
+        assert!(b.iter().any(|l| l == "last line"), "{b:?}");
+        let total_len: usize = b.iter().map(|l| l.len()).sum();
+        assert!(total_len > 500);
+    }
+
+    #[test]
+    fn ansi_garbage_is_stripped_from_output_and_error() {
+        let mut t = task();
+        t.result = Some("\u{1b}[91m\u{1b}[1mError:\u{1b}[0m boom".into());
+        t.error = Some("\u{1b}[31mred\u{1b}[0m tail".into());
+        let b = transcript_body(&t);
+        assert!(b.iter().any(|l| l == "Error: boom"), "{b:?}");
+        assert!(b.iter().any(|l| l == "red tail"), "{b:?}");
+        assert!(!b.iter().any(|l| l.contains('\u{1b}')), "{b:?}");
+    }
+
+    #[test]
+    fn error_section_follows_output_and_empty_means_no_output() {
+        let mut t = task();
+        assert_eq!(transcript_body(&t), vec!["(no output)".to_string()]);
+        t.error = Some("spawn failed".into());
+        let b = transcript_body(&t);
+        assert_eq!(
+            b,
+            vec!["── error ──".to_string(), "spawn failed".to_string()]
+        );
+        t.result = Some("partial".into());
+        let b = transcript_body(&t);
+        let pos_out = b.iter().position(|l| l == "── output ──").unwrap();
+        let pos_err = b.iter().position(|l| l == "── error ──").unwrap();
+        assert!(pos_out < pos_err, "{b:?}");
+    }
+
+    #[test]
+    fn crlf_and_trailing_newlines_do_not_create_junk_lines() {
+        let mut t = task();
+        t.result = Some("a\r\nb\r\n".into());
+        let b = transcript_body(&t);
+        assert!(
+            b.contains(&"a".to_string()) && b.contains(&"b".to_string()),
+            "{b:?}"
+        );
+        assert!(!b.iter().any(|l| l.ends_with('\r')), "{b:?}");
+    }
+
+    #[test]
+    fn clamp_scroll_bounds() {
+        assert_eq!(clamp_scroll(5, 100, 20), 5);
+        assert_eq!(clamp_scroll(95, 100, 20), 80);
+        assert_eq!(clamp_scroll(1000, 100, 20), 80);
+        assert_eq!(
+            clamp_scroll(3, 10, 20),
+            0,
+            "shorter than a page → no scroll"
+        );
+        assert_eq!(clamp_scroll(7, 0, 20), 0, "empty → no scroll");
+    }
+
+    #[test]
+    fn transcript_lines_counts_header_plus_body() {
+        let mut t = task();
+        t.status = TaskStatus::Done;
+        t.result = Some("one\ntwo".into());
+        let lines = transcript_lines(&t, 1_100_000);
+        // 6 header + blank + "── output ──" + 2 body lines
+        assert_eq!(lines.len(), 6 + 1 + 1 + 2);
+        assert!(lines.iter().any(|l| l == "status   done"));
+    }
+}

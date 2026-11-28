@@ -97,6 +97,7 @@ drover — the console
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · y approve · x cancel · a arm · s message · ⏎ details
+              t transcript of the fired task (full output, scroll, esc)
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
@@ -258,6 +259,19 @@ pub(crate) enum Modal {
     },
     /// Info text (help, errors) — any key closes.
     Info { title: String, body: String },
+    /// P1.4 transcript of a workflow's FIRED task (`t` on the board): the
+    /// full `TaskGet` answer — status/exit/error + complete output, not the
+    /// 500-char board note. Scrollable; esc closes.
+    TaskTranscript {
+        /// Workflow name (title only).
+        wf_name: String,
+        /// Destination host the task runs on.
+        agent: String,
+        /// The full task as the host reports it (nothing truncated).
+        task: drover_core::remote_agents_shared::AutonomousTask,
+        /// First visible body line (clamped at render).
+        scroll: usize,
+    },
 }
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
@@ -1210,6 +1224,12 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 });
             }
         }
+        // P1.4 transcript: `t` on a fired workflow → full TaskGet output.
+        KeyCode::Char('t') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                open_task_transcript(ui, wf);
+            }
+        }
         KeyCode::Char('a') => {
             ui.modal = Some(Modal::ArmForm {
                 field: 0,
@@ -1237,6 +1257,36 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// P1.4: `t` on a board row → pull the FIRED task in full (`TaskGet` on the
+/// destination host — through `Ui::cmd`, the UiRequest channel, with the
+/// send-only guard; never a private wire connection) and open a scrollable
+/// transcript. A workflow that hasn't fired has nothing to show.
+fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
+    use drover_core::remote_agents_shared::{Command, CommandResult};
+    let Some(task_id) = wf.fired_task.clone() else {
+        toast(ui, "no fired task yet — nothing to show".into(), true);
+        return;
+    };
+    let agent = wf.dst_agent.clone();
+    match ui.cmd(&agent, Command::TaskGet { id: task_id }) {
+        Ok(CommandResult::Task { task }) => {
+            ui.modal = Some(Modal::TaskTranscript {
+                wf_name: wf.name.clone(),
+                agent,
+                task,
+                scroll: 0,
+            });
+        }
+        Ok(CommandResult::Ok) => toast(
+            ui,
+            format!("task not found on {agent} (host restarted?)"),
+            true,
+        ),
+        Ok(other) => toast(ui, format!("transcript: unexpected answer {other:?}"), true),
+        Err(e) => toast(ui, format!("transcript: {e}"), true),
+    }
 }
 
 // === hosts view: the fleet as a tree =====================================
@@ -1941,6 +1991,42 @@ fn modal_key(ui: &mut Ui, modal: Modal, key: &KeyEvent) -> Result<()> {
             }
             Ok(())
         }
+        // P1.4 transcript: scroll inside; esc always closes; never re-created
+        // after close (the invisible-modal bug class).
+        Modal::TaskTranscript {
+            wf_name,
+            agent,
+            task,
+            scroll,
+        } => {
+            let mut sc = scroll;
+            let mut left = false;
+            match key.code {
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    left = true;
+                }
+                KeyCode::Down | KeyCode::Char('j') => sc = sc.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => sc = sc.saturating_sub(1),
+                KeyCode::PageDown | KeyCode::Char(' ') => {
+                    sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE)
+                }
+                KeyCode::PageUp => sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
+                KeyCode::Home | KeyCode::Char('g') => sc = 0,
+                // Render clamps against the real total; usize::MAX lands on the last page.
+                KeyCode::End | KeyCode::Char('G') => sc = usize::MAX,
+                _ => {}
+            }
+            if !left {
+                ui.modal = Some(Modal::TaskTranscript {
+                    wf_name,
+                    agent,
+                    task,
+                    scroll: sc,
+                });
+            }
+            Ok(())
+        }
         Modal::Info { .. } => {
             ui.modal = None;
             Ok(())
@@ -2500,7 +2586,10 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                     Style::new().fg(PAL.subtext),
                 ),
                 Span::raw("   "),
-                Span::styled("a arm · s message · ⏎ details", Style::new().fg(PAL.accent)),
+                Span::styled(
+                    "a arm · s msg · ⏎ details · t transcript",
+                    Style::new().fg(PAL.accent),
+                ),
                 Span::raw("   esc screen"),
             ],
             View::Hosts => vec![
@@ -2519,8 +2608,11 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         f.render_widget(Line::from(spans), footer);
     }
 
-    if let Some(modal) = &ui.modal {
-        render_modal(f, body, modal);
+    if ui.modal.is_some() {
+        // render needs &mut to write back a clamped scroll offset.
+        let mut modal = ui.modal.take().expect("checked");
+        render_modal(f, body, &mut modal);
+        ui.modal = Some(modal);
     }
     if let Some(detail) = &ui.detail {
         render_detail(f, board, body, detail);
@@ -3124,9 +3216,64 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'st
 
 // --- modal rendering ======================================================
 
-fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &Modal) {
-    let popup = centered(area, 60, 50);
+/// P1.4 transcript renderer: manual windowing (no re-wrap), scroll clamped
+/// to the last full page and written back, title carries name, a hint line
+/// tells you the keys. Pure line source: `crate::transcript`.
+fn render_task_transcript(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    wf_name: &str,
+    agent: &str,
+    task: &drover_core::remote_agents_shared::AutonomousTask,
+    scroll: &mut usize,
+) {
+    let lines = crate::transcript::transcript_lines(task, drover_core::now_ms());
+    let total = lines.len();
+    // Inside the border: a head line + a hint line + the windowed body.
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.saturating_sub(2).max(1);
+    *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
+    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 2);
+    let head = format!("agent {agent} · task {}", task.id);
+    rows.push(Line::from(Span::styled(head, Style::new().fg(PAL.subtext))));
+    for l in lines.iter().skip(*scroll).take(body_h) {
+        rows.push(Line::from(l.clone()));
+    }
+    rows.push(Line::from(Span::styled(
+        format!(
+            "esc close · ↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · {}/{}",
+            *scroll + 1,
+            total.max(1)
+        ),
+        Style::new().fg(PAL.subtext),
+    )));
+    let p = Paragraph::new(rows).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.accent))
+            .title(format!(" task transcript — {wf_name} ")),
+    );
+    f.render_widget(p, area);
+}
+
+fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
+    let popup = match modal {
+        Modal::TaskTranscript { .. } => centered(area, 92, 88),
+        _ => centered(area, 60, 50),
+    };
     f.render_widget(Clear, popup);
+    // P1.4 transcript: its own scrollable renderer (manual windowing,
+    // no re-wrap — scroll math needs exact line counts).
+    if let Modal::TaskTranscript {
+        wf_name,
+        agent,
+        task,
+        scroll,
+    } = modal
+    {
+        render_task_transcript(f, popup, wf_name, agent, task, scroll);
+        return;
+    }
     let (title, lines): (&str, Vec<Line>) = match modal {
         Modal::Confirm { question, .. } => (
             " confirm ",
@@ -3475,6 +3622,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &Modal) {
                 (" cited context ", rows)
             }
         }
+        // handled above (own renderer, early return)
+        Modal::TaskTranscript { .. } => unreachable!(),
     };
     let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::new()
@@ -3846,7 +3995,31 @@ mod key_close_tests {
                     body: "b".into(),
                 },
             ),
+            (
+                "TaskTranscript",
+                Modal::TaskTranscript {
+                    wf_name: "w".into(),
+                    agent: "local".into(),
+                    task: sample_task(),
+                    scroll: 0,
+                },
+            ),
         ]
+    }
+
+    fn sample_task() -> drover_core::remote_agents_shared::AutonomousTask {
+        drover_core::remote_agents_shared::AutonomousTask {
+            id: "t-1".into(),
+            initiator: None,
+            prompt: "p".into(),
+            status: drover_core::remote_agents_shared::TaskStatus::Done,
+            result: Some("all green".into()),
+            error: None,
+            created_at: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: Some(0),
+        }
     }
 
     #[test]
@@ -3948,5 +4121,120 @@ mod key_close_tests {
         let m = ui.modal.clone().unwrap();
         modal_key(&mut ui, m, &esc()).unwrap();
         assert!(ui.modal.is_none(), "picker came back after Esc");
+    }
+
+    fn wf(fired: Option<String>) -> drover_core::Workflow {
+        drover_core::Workflow {
+            id: "w1".into(),
+            name: "w".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:done".into(),
+            iterations: 1,
+            fired_task: fired,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        }
+    }
+
+    #[test]
+    fn t_on_unfired_workflow_toasts_and_opens_nothing() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(None)];
+        }
+        let b = board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::Char('t'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "nothing fired → no modal");
+        assert!(ui.toasts.iter().any(|t| t.text.contains("no fired task")));
+    }
+
+    #[test]
+    fn t_opens_task_transcript_and_esc_closes_it() {
+        // A fake engine answering TaskGet on the UiRequest channel.
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, mut rx) = mpsc::channel::<UiRequest>(8);
+        let mut ui = Ui {
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-tkey.db"))),
+            wake,
+            req,
+            view: View::Workflows,
+            agent_idx: 0,
+            panes: Vec::new(),
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+        };
+        let engine = std::thread::spawn(move || {
+            while let Some(msg) = rx.blocking_recv() {
+                if let UiRequest::Cmd { reply, .. } = msg {
+                    let task = sample_task();
+                    let _ =
+                        reply.send(Ok(drover_core::remote_agents_shared::CommandResult::Task {
+                            task,
+                        }));
+                }
+            }
+        });
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(Some("t-1".into()))];
+        }
+        let b = board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::Char('t'), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::TaskTranscript { task, scroll, .. }) => {
+                assert_eq!(task.id, "t-1");
+                assert_eq!(*scroll, 0);
+            }
+            other => panic!("t must open TaskTranscript, got {other:?}"),
+        }
+        // scrolling works on the real handler…
+        let m = ui.modal.clone().unwrap();
+        modal_key(&mut ui, m, &key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::TaskTranscript { scroll, .. }) => {
+                assert_eq!(*scroll, crate::transcript::TRANSCRIPT_PAGE)
+            }
+            _ => panic!("still a transcript"),
+        }
+        // …and Esc closes for real.
+        let m = ui.modal.clone().unwrap();
+        modal_key(&mut ui, m, &esc()).unwrap();
+        assert!(ui.modal.is_none(), "Esc closes the transcript");
+        drop(ui.req);
+        let _ = engine.join();
     }
 }

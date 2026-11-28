@@ -43,6 +43,7 @@ fn every_modal_is_esc_closable_and_ctrl_q_reachable() {
         "SearchForm",
         "SearchHits",
         "TranscriptView",
+        "TaskTranscript",
         "Confirm",
         "Info",
     ];
@@ -197,6 +198,23 @@ fn sample_modal(name: &str) -> Modal {
             hits: Vec::new(),
             cursor: 0,
             messages: Vec::new(),
+        },
+        "TaskTranscript" => Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: drover_core::remote_agents_shared::AutonomousTask {
+                id: "t-1".into(),
+                initiator: None,
+                prompt: "p".into(),
+                status: drover_core::remote_agents_shared::TaskStatus::Done,
+                result: None,
+                error: None,
+                created_at: 0,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            },
+            scroll: 0,
         },
         "Confirm" => Modal::Confirm {
             question: "sure?".into(),
