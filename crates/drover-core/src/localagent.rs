@@ -201,6 +201,7 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
     );
     std::fs::write(config_dir.join("config.toml"), config_toml)
         .context("write local-agent config")?;
+    std::fs::create_dir_all(dir.join("tmux")).context("create local-agent tmux dir")?;
 
     let log_path = dir.join("agent.log");
     let log = std::fs::OpenOptions::new()
@@ -229,6 +230,15 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
     // tasks authenticate. The agent's own identity lives in the config dir
     // (stable agent-id); task state in ~/.local/share/remote-agents (shared
     // machine-wide, same as any other agent on this box).
+    //
+    // TMUX isolation: panes (`ra` session) must NOT land on the user's
+    // tmux server — under a tmux-launched drover, `tmux new-session -d`
+    // would attach to THAT server (drover itself shows up as a pane!).
+    // Point the companion at its own socket dir so `tmux` (and the `ra`
+    // session) lives on a private server.
+    .env_remove("TMUX")
+    .env_remove("TMUX_PANE")
+    .env("TMUX_TMPDIR", dir.join("tmux").to_str().unwrap_or("/tmp"))
     .env(
         "RUST_LOG",
         std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()),

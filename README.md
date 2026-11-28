@@ -30,7 +30,19 @@
 - **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you). `⏎` opens the full contract of a workflow or the card of a host; `Tab` moves the focus (workflows / fleet / journal), `j/k` moves within it.
 - **Persistence** — workflows live in SQLite (`~/.local/share/drover/workflows.db`); restart drover and running workflows continue, parked ones stay parked.
 
-Drover is a **send-only peer** (`accepts_commands: false`): it is visible in the room and dispatches work, but never executes commands from other peers. Hosts can't drive the orchestrator.
+## The console (v0.3): a wrapper around your agents
+
+The main screen is not a dashboard — it **is the agent's terminal**: pick a host (↑/↓), pick its pane (←/→), and what you see is its live screen; type and ⏎ sends a line straight into it. Three views:
+
+| View | What it is | Keys |
+|---|---|---|
+| `[1] screen` | the agent wrapper: live pane screen, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `ctrl+p` start pane · `ctrl+k` kill |
+| `[2] workflows` | the board, grouped NEEDS YOU / running / waiting / ended | `j/k` move · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` details |
+| `[3] models` | per-agent CLIs and their model/key state | `j/k` agent · `d` detect · `m` model · `K` api key |
+
+Everywhere: `1`/`2`/`3` jump, `Tab` cycles, `F1` help, `ctrl+q` quit. Forms are real text inputs (cursor, arrows, kill/yank — the TextEditor ported from Herdr). Keys are masked; the API key editor never renders the full secret.
+
+Drover is a **send-only peer** (`accepts_commands: false`): visible in the room, dispatches work, never executes commands from other peers — hosts can't drive the orchestrator.
 
 ## Install
 
