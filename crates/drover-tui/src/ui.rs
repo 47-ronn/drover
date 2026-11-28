@@ -46,6 +46,7 @@ use tokio::sync::mpsc;
 
 use crate::agent_state::{self, AgentState};
 use crate::copy_mode::{self, CopyKey, CopyState, Pos};
+use crate::keys;
 use crate::text_editor::TextEditor;
 
 /// Entry (async main): spawn the console thread.
@@ -92,6 +93,8 @@ drover — the console
                 ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled returns
+              ctrl+t DIRECT: every key goes to the agent — Tab completion,
+                arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
               ctrl+y / F2 copy mode: hjkl move · v select · shift+arrows
                 extend · PgUp/PgDn · g/G · y yank (OSC52) · esc exit
 
@@ -366,6 +369,12 @@ struct Ui {
     history: u32,
     /// Composing input line (sent into the pane on ⏎).
     input: String,
+    /// Direct mode: every key goes to the pane (Tab completion, arrows,
+    /// ctrl+c, Esc) instead of composing a local line. Protocol: the pure
+    /// mapping lives in `keys.rs`; this flag only says "we are in it".
+    direct: bool,
+    /// Printable keys typed in direct mode, coalesced into one send.
+    direct_buf: String,
     /// Tick counter for the screen poll (every ~1 s).
     ticks: u32,
 
@@ -523,6 +532,10 @@ impl Ui {
     }
     /// Select an agent by index: rebinds panes/screen, always back to live.
     fn select_agent(&mut self, idx: usize) {
+        // Direct mode is bound to the pane you aimed at: flush what was typed
+        // into it, then leave the mode before the target changes.
+        self.flush_direct();
+        self.direct = false;
         self.agent_idx = idx;
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.scroll = 0;
@@ -534,6 +547,8 @@ impl Ui {
 
     /// Select a pane of the current agent: new screen, back to live.
     fn select_pane(&mut self, idx: usize) {
+        self.flush_direct();
+        self.direct = false;
         self.pane_idx = idx;
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.scroll = 0;
@@ -653,6 +668,8 @@ impl Ui {
             self.screen.clear();
             self.scroll = 0;
             self.history = 0;
+            self.direct = false;
+            self.direct_buf.clear();
         }
     }
     /// Read the selected pane's screen. Live (scroll 0) reads the visible
@@ -724,6 +741,98 @@ impl Ui {
         });
     }
 
+    /// Enter direct mode: drover stops interpreting keys; each one is
+    /// forwarded to the pane (`keys::translate`), so Tab completes, arrows
+    /// recall history, ctrl+c interrupts, Esc cancels.
+    fn enter_direct(&mut self) {
+        if self.pane().is_none() {
+            toast(
+                self,
+                "no pane to type into — ctrl+p starts one".into(),
+                true,
+            );
+            return;
+        }
+        self.direct = true;
+        self.direct_buf.clear();
+        self.scroll = 0;
+        self.refresh_screen();
+    }
+
+    /// Leave direct mode (flushing anything typed but not yet sent).
+    fn leave_direct(&mut self) {
+        self.flush_direct();
+        self.direct = false;
+    }
+
+    /// Send coalesced printable text from direct mode (one wire call).
+    fn flush_direct(&mut self) {
+        if self.direct_buf.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.direct_buf);
+        let Some(p) = self.pane() else {
+            return;
+        };
+        let name = self.agent_name();
+        match self.cmd(
+            &name,
+            drover_core::remote_agents_shared::Command::PaneSend {
+                target: p.target.clone(),
+                text,
+                enter: false,
+                keys: None,
+            },
+        ) {
+            Ok(_) => {}
+            Err(e) => {
+                toast(self, format!("direct: {e}"), true);
+                self.direct = false;
+            }
+        }
+    }
+
+    /// Send one tmux key name to the pane.
+    fn send_pane_keys(&mut self, keys: String) {
+        let Some(p) = self.pane() else { return };
+        let name = self.agent_name();
+        match self.cmd(
+            &name,
+            drover_core::remote_agents_shared::Command::PaneSend {
+                target: p.target.clone(),
+                text: String::new(),
+                enter: false,
+                keys: Some(keys),
+            },
+        ) {
+            Ok(_) => {}
+            Err(e) => {
+                toast(self, format!("direct: {e}"), true);
+                self.direct = false;
+            }
+        }
+    }
+
+    /// Route one key in direct mode. `ctrl+t` leaves, `ctrl+q` quits before
+    /// this is reached; everything else is the agent's.
+    fn direct_key(&mut self, key: &KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('t') {
+            self.leave_direct();
+            toast(self, "compose mode".into(), false);
+            return;
+        }
+        match keys::translate(key) {
+            keys::Send::Text(t) => self.direct_buf.push_str(&t),
+            keys::Send::Key(k) => {
+                // Order matters: the typed text must land before the key.
+                self.flush_direct();
+                self.send_pane_keys(k);
+            }
+            keys::Send::Nothing => {}
+        }
+    }
+
     /// Send the input line into the selected pane.
     fn send_input(&mut self) {
         let Some(p) = self.pane() else { return };
@@ -770,6 +879,8 @@ fn app(
         screen_h: 0,
         history: 0,
         input: String::new(),
+        direct: false,
+        direct_buf: String::new(),
         ticks: 0,
         wf_idx: 0,
         model_idx: 0,
@@ -808,9 +919,15 @@ fn app(
                 _ => {}
             }
         } else {
-            // No key: poll the agent screen at ~1 Hz in the screen view.
+            // No key. In direct mode the user is typing INTO the agent: the
+            // screen must answer at the poll rate (4 Hz) and the typed burst
+            // is flushed once the keyboard goes quiet. Otherwise ~1 Hz.
             ui.ticks = ui.ticks.wrapping_add(1);
-            if ui.ticks % 4 == 0 {
+            if ui.direct && ui.modal.is_none() && ui.detail.is_none() {
+                ui.flush_direct();
+                ui.refresh_screen();
+                ui.peek_panes();
+            } else if ui.ticks % 4 == 0 {
                 match ui.view {
                     // No key: poll the agent screen at ~1 Hz in the screen view…
                     View::Screen
@@ -841,7 +958,11 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     // Quit is reachable EVERYWHERE — a modal must never swallow the exit
     // (the "dead keyboard" bug: with a form open, ctrl+q did nothing and
     // the console felt hung).
-    if ctrl && matches!(code, KeyCode::Char('q') | KeyCode::Char('c')) {
+    //
+    // ctrl+c is the ONE exception, and only in direct mode: there it belongs
+    // to the agent (interrupt the running command), which is the whole point
+    // of handing over the keyboard. ctrl+q still quits from anywhere.
+    if ctrl && (code == KeyCode::Char('q') || (code == KeyCode::Char('c') && !ui.direct)) {
         return Err(anyhow!(QUIT));
     }
 
@@ -861,11 +982,21 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         return Ok(());
     }
 
+    // Direct mode: the agent owns the keyboard. Only ctrl+t (out) and ctrl+q
+    // (quit, checked above) are drover's.
+    if ui.direct && ui.view == View::Screen && ui.copy.is_none() {
+        ui.direct_key(&key);
+        return Ok(());
+    }
+
     // Global keys.
     match code {
         KeyCode::Char('q') if ctrl => return Err(anyhow!(QUIT)),
         KeyCode::Char('c') if ctrl => return Err(anyhow!(QUIT)),
-        KeyCode::F(1) | KeyCode::Char('?') => {
+        // Help is F1 only: `?` belongs to the agent (and to forms) — it was
+        // swallowed here, which made `Continue?`, `ls ?`, `echo ?` impossible
+        // to type into a pane (found live in wave 2).
+        KeyCode::F(1) => {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
                 body: HELP.into(),
@@ -1149,6 +1280,9 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         // via OSC52. ctrl+y / F2 (plain `y` still types into the pane).
         KeyCode::Char('y') if ctrl => ui.enter_copy_mode(),
         KeyCode::F(2) => ui.enter_copy_mode(),
+        // Direct mode (wave 5): hand the keyboard to the agent — Tab
+        // completion, arrows, ctrl+c, Esc. ctrl+t again returns.
+        KeyCode::Char('t') if ctrl => ui.enter_direct(),
         // Pane lifecycle.
         KeyCode::Char('p') if ctrl => {
             let agent = ui.agent_name();
@@ -1247,6 +1381,12 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 to,
                 topic: TextEditor::new("", true),
                 payload: TextEditor::new("", true),
+            });
+        }
+        KeyCode::Char('?') => {
+            ui.modal = Some(Modal::Info {
+                title: " help ".into(),
+                body: HELP.into(),
             });
         }
         KeyCode::Esc => {
@@ -1724,6 +1864,12 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 }
             }
         },
+        KeyCode::Char('?') => {
+            ui.modal = Some(Modal::Info {
+                title: " help ".into(),
+                body: HELP.into(),
+            });
+        }
         KeyCode::Esc => {
             ui.view = View::Screen;
             ui.refresh_panes();
@@ -2571,7 +2717,14 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     {
         let spans = match ui.view {
             View::Screen => vec![
-                Span::styled("↑↓ agent · ←→ pane", Style::new().fg(PAL.subtext)),
+                Span::styled(
+                    if ui.direct {
+                        "DIRECT · ctrl+t compose"
+                    } else {
+                        "↑↓ agent · ←→ pane · ctrl+t direct"
+                    },
+                    Style::new().fg(if ui.direct { PAL.peach } else { PAL.subtext }),
+                ),
                 Span::raw("   type + ⏎ → send into the pane   "),
                 Span::styled(
                     "PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
@@ -2790,12 +2943,15 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
             String::new()
         };
         let copy_badge = if in_copy { " [COPY]" } else { "" };
+        // Wave 5: the agent owns the keyboard right now.
+        let direct_badge = if ui.direct { " [DIRECT]" } else { "" };
         // P1.2: agent state in the title (icon + label), when known.
         let state_badge = match ui.pane_state(&agent_name, &pane_target) {
             Some(st) => format!(" {} {}", st.icon(), st.label()),
             None => String::new(),
         };
-        let title = format!(" {agent_name} {pane_target}{tail}{copy_badge}{state_badge}");
+        let title =
+            format!(" {agent_name} {pane_target}{tail}{copy_badge}{direct_badge}{state_badge}");
         let screen = Paragraph::new(lines)
             .block(simple_block(&title))
             .wrap(Wrap { trim: false });
@@ -2844,9 +3000,22 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
                 ui.scroll
             )
         } else {
-            "   ⏎ send · esc clear · PgUp scroll".to_string()
+            "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll".to_string()
         };
-        if in_copy {
+        if ui.direct {
+            // Direct mode: no local line — the agent has the keyboard.
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled("direct ▏ ", Style::new().fg(PAL.peach).bold()),
+                    Span::styled(format!("keys → {pane_target}"), Style::new().fg(PAL.text)),
+                    Span::styled(
+                        "   Tab/arrows/ctrl+c/Esc go to the agent · ctrl+t compose · ctrl+q quit",
+                        Style::new().fg(PAL.subtext),
+                    ),
+                ]),
+                input_area,
+            );
+        } else if in_copy {
             // Copy mode hides the input line; the hint says the keys.
             f.render_widget(
                 Line::from(vec![
@@ -3821,6 +3990,8 @@ mod key_close_tests {
             screen_h: 0,
             history: 0,
             input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
             ticks: 0,
             wf_idx: 0,
             model_idx: 0,
@@ -4178,6 +4349,8 @@ mod key_close_tests {
             screen_h: 0,
             history: 0,
             input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
             ticks: 0,
             wf_idx: 0,
             model_idx: 0,
@@ -4236,5 +4409,231 @@ mod key_close_tests {
         assert!(ui.modal.is_none(), "Esc closes the transcript");
         drop(ui.req);
         let _ = engine.join();
+    }
+}
+
+#[cfg(test)]
+mod direct_mode_tests {
+    //! Wave 5: the agent's keyboard. Direct mode forwards EVERY key to the
+    //! pane (Tab completion, arrows, ctrl+c, Esc), and `?` is typeable.
+
+    use super::*;
+
+    fn esc_key() -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn press(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn press_ctrl(c: char) -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn agent(name: &str) -> drover_core::AgentInfo {
+        drover_core::AgentInfo {
+            id: format!("id-{name}"),
+            name: name.into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.1.52".into(),
+            autonomous: true,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
+    /// A Ui wired to a fake engine that records every PaneSend and answers.
+    fn ui_with_engine() -> (
+        Ui,
+        std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
+    ) {
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, mut rx) = mpsc::channel::<UiRequest>(16);
+        let (cap_tx, cap_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Some(msg) = rx.blocking_recv() {
+                match msg {
+                    UiRequest::Cmd { cmd, reply, .. } => {
+                        if let drover_core::remote_agents_shared::Command::PaneSend {
+                            text,
+                            enter,
+                            keys,
+                            ..
+                        } = cmd
+                        {
+                            let _ = cap_tx.send((text, enter, keys));
+                        }
+                        let _ =
+                            reply.send(Ok(drover_core::remote_agents_shared::CommandResult::Ok));
+                    }
+                    UiRequest::Rescan { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
+                }
+            }
+        });
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.agents = vec![agent("local")];
+        }
+        let ui = Ui {
+            board,
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-direct.db"))),
+            wake,
+            req,
+            view: View::Screen,
+            agent_idx: 0,
+            panes: vec![drover_core::remote_agents_shared::PaneInfo {
+                target: "ra:test.0".into(),
+                pane_id: "%1".into(),
+                session: "ra".into(),
+                window: "test".into(),
+                command: "bash".into(),
+                dead: false,
+            }],
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 10,
+            history: 0,
+            input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+        };
+        (ui, cap_rx)
+    }
+
+    #[test]
+    fn ctrl_t_toggles_direct_mode() {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('t')).unwrap();
+        assert!(ui.direct, "ctrl+t enters direct mode when a pane exists");
+        handle_key(&mut ui, &board, press_ctrl('t')).unwrap();
+        assert!(!ui.direct, "ctrl+t again returns to compose");
+    }
+
+    #[test]
+    fn direct_mode_forwards_text_then_tab_to_the_pane() {
+        // Typing is coalesced; a special key flushes the text first, then
+        // sends the key — exactly what a terminal does (bash sees "ls " then
+        // Tab and completes in place).
+        let (mut ui, cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('t')).unwrap();
+        for ch in ['l', 's', ' '] {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        assert!(
+            ui.input.is_empty(),
+            "direct mode never touches the compose line"
+        );
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
+        let first = cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(first, ("ls ".to_string(), false, None), "text first");
+        let second = cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            second,
+            (String::new(), false, Some("Tab".into())),
+            "then Tab"
+        );
+    }
+
+    #[test]
+    fn direct_mode_sends_enter_escape_and_ctrl_c_as_keys() {
+        let (mut ui, cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('t')).unwrap();
+        // ctrl+c must go to the pane (interrupt the agent), not quit drover.
+        handle_key(&mut ui, &board, press_ctrl('c')).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        let mut keys: Vec<String> = Vec::new();
+        while let Ok((_, _, k)) = cap.recv_timeout(std::time::Duration::from_millis(300)) {
+            if let Some(k) = k {
+                keys.push(k);
+            }
+        }
+        assert_eq!(keys, vec!["C-c", "Escape", "Enter"]);
+        assert!(ui.direct, "still in direct mode (ctrl+c is not a quit)");
+    }
+
+    #[test]
+    fn question_mark_is_typeable_in_the_screen_view() {
+        // Wave 2's live find: `?` opened help, so `Continue?` could never be
+        // typed into a pane. Screen = the agent's keyboard.
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('?'))).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "`?` must not open help in the screen view"
+        );
+        assert_eq!(ui.input, "?", "`?` goes to the compose line");
+    }
+
+    #[test]
+    fn question_mark_still_opens_help_in_the_list_views() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.view = View::Workflows;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('?'))).unwrap();
+        assert!(matches!(ui.modal, Some(Modal::Info { .. })));
+    }
+
+    #[test]
+    fn direct_mode_requires_a_pane() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.panes.clear();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('t')).unwrap();
+        assert!(!ui.direct, "no pane → stays in compose mode");
+        assert!(ui.toasts.iter().any(|t| t.text.contains("no pane")));
+    }
+
+    #[test]
+    fn esc_still_closes_modals_with_direct_mode_off() {
+        // Regression pin for §5: the Esc contract must survive new routing.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(Modal::Info {
+            title: "h".into(),
+            body: "b".into(),
+        });
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, esc_key()).unwrap();
+        assert!(ui.modal.is_none());
     }
 }

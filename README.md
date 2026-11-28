@@ -36,13 +36,17 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 
 | View | What it is | Keys |
 |---|---|---|
-| `[1] screen` | the agent wrapper: live pane screen with **scrollback**, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `PgUp/PgDn` scroll · `ctrl+u/ctrl+d` half page · `ctrl+e` live · `ctrl+p` start pane · `ctrl+k` kill · **`ctrl+y`/`F2` copy mode**: `hjkl`/arrows move · `PgUp/PgDn` · `g/G` · `v` select · `shift+arrows` extend · `y` yank via **OSC52** · `esc` exit |
+| `[1] screen` | the agent wrapper: live pane screen with **scrollback**, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `PgUp/PgDn` scroll · `ctrl+u/ctrl+d` half page · `ctrl+e` live · **`ctrl+t` direct (keys → agent)** · `ctrl+p` start pane · `ctrl+k` kill · **`ctrl+y`/`F2` copy mode**: `hjkl`/arrows move · `PgUp/PgDn` · `g/G` · `v` select · `shift+arrows` extend · `y` yank via **OSC52** · `esc` exit |
 | `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen · **`t` transcript** of the fired task (full output, `PgUp/PgDn`, `esc`) |
 | `[3] hosts` | the fleet as a **tree**: host → its CLIs → the panes running each CLI, plus its **existing dialogs** (auto-indexed at startup by the host's own agent) | `j/k` move · `←/→` or `space` fold/unfold · click opens a branch · `⏎` on a host = dialogs (pick → resume), on a CLI = its model, on a pane = jump to it · `/` search the whole history (BM25) · `m` model · `K` api key · `d` re-scan |
 
 **Agent state per pane** (P1.2): read off the pane's own screen at ~1 Hz, nothing on the hosts. `●` working · `◐` waiting (the agent asks you: question / confirmation / permission) · `✓` idle · `✝` dead. Shown on the pane strip, on tree pane rows, and in the screen title. Works for opencode / claude / codex and plain shells (busy-spinner, `esc to interrupt`, unanswered question, output streaming, not-at-prompt). Unknown = no marker.
 
 Everywhere: `Tab` cycles views; `1`/`2`/`3` jump in the list views (in the screen view digits type into the pane — it *is* the agent's keyboard); `F1` help; `ctrl+q` quits from anywhere, even mid-form. Forms are real text inputs (cursor, arrows, kill/yank — the TextEditor ported from Herdr). Keys are masked; the API key editor never renders the full secret.
+
+**Direct mode (`ctrl+t`) hands the keyboard to the agent.** The compose line is right for "send a prompt", but it cannot drive a terminal program: bash completion needs `Tab`, the shell needs `↑`/`↓` for history and `ctrl+c` to interrupt, opencode/claude need `Esc` to cancel. In direct mode drover stops interpreting keys and forwards each one to the pane as a tmux key (`PaneSend{keys}`); the screen refreshes at 4 Hz and the title says `[DIRECT]`. `ctrl+t` returns to compose, `ctrl+q` quits from anywhere, and `ctrl+c` in direct mode goes to the agent (not to drover).
+
+**`?` belongs to the agent.** Help is `F1` only — in the screen view `?` is typed into the pane (`Continue?`, `ls ?`); it still opens help in the list views, where there is no keyboard to hand over.
 
 **The header is a status bar** and the only loud thing on it is red: `!! N needs you`, visible from every view. Workflow transitions arrive as toasts (`needs you`, `fired → verifying`, `ended: done/failed`) wherever you are — the compozy rule that a run waiting on a human must never be quiet.
 
