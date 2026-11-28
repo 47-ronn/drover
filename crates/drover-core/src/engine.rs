@@ -1,0 +1,962 @@
+//! The engine — drives every active workflow one state per tick.
+//!
+//! [`engine::tick`] is the unit of progress: load the active workflows, and
+//! for each, move it ONE step along its state machine (source join → gate →
+//! dispatch → destination terminal → verify → loop-or-end). Every store move
+//! is guarded (see [`crate::store`]), so ticks are idempotent and a crash
+//! between two ticks can never double-fire — the worst case is a re-run of
+//! the same step.
+//!
+//! The fleet access is abstracted behind [`Fleet`] so the state machine is
+//! unit-testable against a fake; production binds [`crate::peer::Peer`].
+
+use crate::store::Store;
+use crate::workflow::{follow_up_prompt, Ending, SourceRef, WfState, Workflow};
+use anyhow::{bail, Result};
+use remote_agents_shared::{AutonomousTask, Command, CommandResult, TaskStatus};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// What one `Exec` on a host produced (verify commands consume this).
+#[derive(Debug, Clone)]
+pub struct ExecOut {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl ExecOut {
+    pub fn ok(&self) -> bool {
+        self.exit_code == 0
+    }
+}
+
+/// The fleet surface the engine needs. Production: [`crate::peer::Peer`].
+/// Tests: [`FakeFleet`].
+#[allow(async_fn_in_trait)]
+pub trait Fleet {
+    /// One task on one host, by id. `Ok(None)` = no such task.
+    async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>>;
+    /// Dispatch an autonomous prompt; returns the queued task id.
+    async fn dispatch(
+        &self,
+        agent: &str,
+        prompt: &str,
+        initiator: Option<String>,
+    ) -> Result<String>;
+    /// Run a shell command; return its exit code and outputs.
+    async fn exec(&self, agent: &str, command: &str, timeout_ms: u64) -> Result<ExecOut>;
+}
+
+impl Fleet for crate::peer::Peer {
+    async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>> {
+        match self
+            .command(
+                agent,
+                Command::TaskGet {
+                    id: task_id.to_string(),
+                },
+            )
+            .await
+        {
+            Ok(CommandResult::Task { task }) => Ok(Some(task)),
+            Ok(CommandResult::Ok) => Ok(None),
+            Ok(other) => bail!("unexpected TaskGet answer from {agent}: {other:?}"),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn dispatch(
+        &self,
+        agent: &str,
+        prompt: &str,
+        initiator: Option<String>,
+    ) -> Result<String> {
+        match self
+            .command(
+                agent,
+                Command::TaskDispatch {
+                    prompt: prompt.to_string(),
+                    initiator,
+                },
+            )
+            .await
+        {
+            Ok(CommandResult::TaskQueued { id }) => Ok(id),
+            Ok(other) => bail!("unexpected TaskDispatch answer from {agent}: {other:?}"),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn exec(&self, agent: &str, command: &str, timeout_ms: u64) -> Result<ExecOut> {
+        match self
+            .command(
+                agent,
+                Command::Exec {
+                    command: command.to_string(),
+                    timeout_ms: Some(timeout_ms),
+                    cwd: None,
+                },
+            )
+            .await
+        {
+            Ok(CommandResult::Exec {
+                stdout,
+                stderr,
+                exit_code,
+                ..
+            }) => Ok(ExecOut {
+                exit_code,
+                stdout,
+                stderr,
+            }),
+            Ok(other) => bail!("unexpected Exec answer from {agent}: {other:?}"),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Default verify-command budget (remote-agent's exec default kills the whole
+/// group after its own timeout; we set ours explicitly).
+pub const VERIFY_TIMEOUT_MS: u64 = 600_000;
+
+/// One engine pass over the active workflows. Each workflow moves at most one
+/// step (verify included — it runs inline, same tick). Errors are notes, not
+/// aborts: one unreachable host must not stall the other workflows.
+pub async fn tick<F: Fleet>(store: &Store, fleet: &F, initiator: &str) {
+    let active = match store.list_active() {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!("drover tick: load workflows: {e}");
+            return;
+        }
+    };
+    for wf in active {
+        // Corrupt state row: not actionable — park it with a note (one write).
+        let Some(state) = wf.state_of() else {
+            let _ = store.set_note(&wf.id, "state unreadable — ignored by the engine");
+            continue;
+        };
+        let res = match state {
+            WfState::Armed => step_armed(store, fleet, &wf, initiator).await,
+            WfState::Approved => step_approved(store, fleet, &wf, initiator).await,
+            WfState::Fired => step_fired(store, fleet, &wf, initiator).await,
+            WfState::Verifying => step_verify(store, fleet, &wf, initiator, None).await,
+            WfState::NeedsHuman { .. } => Ok(()), // a human holds the next step
+            WfState::Ended { .. } => Ok(()),      // filtered out, kept exhaustive
+        };
+        if let Err(e) = res {
+            tracing::warn!("drover: workflow {}: {e}", wf.id);
+            let _ = store.set_note(&wf.id, &format!("tick error: {e}"));
+        }
+    }
+}
+
+/// `armed`: resolve the sources, apply the join, park or dispatch.
+async fn step_armed<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    initiator: &str,
+) -> Result<()> {
+    if wf.sources.is_empty() {
+        // Nothing to wait for — an empty join is vacuously met; a gated
+        // workflow still parks (a human may want to check first), the rest
+        // dispatch immediately.
+        return join_met(store, fleet, wf, &[], initiator).await;
+    }
+
+    let mut joined: Vec<(SourceRef, String, String)> = Vec::new();
+    let mut failed: Option<(SourceRef, String)> = None;
+    let mut pending = 0usize;
+    for src in &wf.sources {
+        let task = probe(fleet, &src.agent, &src.task).await;
+        match task {
+            Probe::Task(t) => match t.status {
+                TaskStatus::Done => {
+                    joined.push((src.clone(), "done".into(), t.result.unwrap_or_default()));
+                }
+                TaskStatus::Failed => {
+                    if failed.is_none() {
+                        failed = Some((src.clone(), t.error.unwrap_or_default()));
+                    }
+                }
+                _ => pending += 1,
+            },
+            Probe::Missing => pending += 1, // not created yet / wrong id
+            Probe::Unreachable(e) => {
+                let _ = store.set_note(
+                    &wf.id,
+                    &format!("source {}#{} unreachable: {e}", src.agent, src.task),
+                );
+                pending += 1;
+            }
+        }
+    }
+
+    let join_fn = |all: bool| -> bool {
+        if all {
+            pending == 0
+        } else {
+            !joined.is_empty() || failed.is_some()
+        }
+    };
+
+    match (wf.join, join_fn(wf.join == crate::workflow::Join::All)) {
+        (_, false) => {
+            // progress note: how far the barrier is
+            let _ = store.set_note(
+                &wf.id,
+                &format!(
+                    "waiting: {}/{} sources terminal",
+                    joined.len(),
+                    wf.sources.len()
+                ),
+            );
+            Ok(())
+        }
+        (crate::workflow::Join::All, true) => {
+            if let Some((src, err)) = failed {
+                let note = format!(
+                    "source {}#{} failed: {}",
+                    src.agent,
+                    src.task,
+                    crate::workflow::truncate(&err, 500)
+                );
+                let _ = store.set_ended(&wf.id, Ending::Blocked, Some(&note));
+                tracing::info!("drover: workflow {} blocked: {note}", wf.id);
+                return Ok(());
+            }
+            join_met(store, fleet, wf, &joined, initiator).await
+        }
+        (crate::workflow::Join::Any, true) => {
+            // First terminal source wins. A failed source counts as terminal
+            // for ANY (it "won" the race) — but the follow-up should know, so
+            // it rides as a failed context row.
+            let ctx: Vec<(SourceRef, String, String)> = joined
+                .first()
+                .cloned()
+                .map(|s| vec![s])
+                .unwrap_or_else(|| match failed {
+                    Some((src, err)) => vec![(src, "failed".into(), err)],
+                    None => vec![],
+                });
+            join_met(store, fleet, wf, &ctx, initiator).await
+        }
+    }
+}
+
+/// The join is met: park at the gate or dispatch the first iteration.
+async fn join_met<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    sources: &[(SourceRef, String, String)],
+    initiator: &str,
+) -> Result<()> {
+    if wf.require_gate {
+        let reason = format!(
+            "join met ({} source{}): approve to dispatch",
+            sources.len().max(1),
+            if sources.is_empty() { "" } else { "s" }
+        );
+        if store.set_needs_human(&wf.id, &reason)? {
+            tracing::info!("drover: workflow {} parked at gate: {reason}", wf.id);
+        }
+        return Ok(());
+    }
+    step_dispatch(store, fleet, wf, sources, initiator).await
+}
+
+/// `approved`: the gate is released — re-resolve the sources (they were
+/// terminal when we parked; re-probing is idempotent and cheaper than a
+/// context column) and dispatch the first iteration with their output.
+async fn step_approved<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    initiator: &str,
+) -> Result<()> {
+    let mut sources: Vec<(SourceRef, String, String)> = Vec::new();
+    let mut pending = 0usize;
+    for src in &wf.sources {
+        match probe(fleet, &src.agent, &src.task).await {
+            Probe::Task(t) => match t.status {
+                TaskStatus::Done => {
+                    sources.push((src.clone(), "done".into(), t.result.unwrap_or_default()))
+                }
+                TaskStatus::Failed => {
+                    sources.push((src.clone(), "failed".into(), t.error.unwrap_or_default()))
+                }
+                _ => pending += 1,
+            },
+            Probe::Missing | Probe::Unreachable(_) => pending += 1,
+        }
+    }
+    if pending > 0 {
+        // A source changed shape while we sat at the gate (task vanished,
+        // host dropped). Don't fire blind — park back at the gate for a human.
+        let reason = "sources changed while gated — re-check and re-approve";
+        let _ = store.set_note(&wf.id, reason);
+        tracing::warn!("drover: workflow {}: {reason}", wf.id);
+        return Ok(());
+    }
+    step_dispatch(store, fleet, wf, &sources, initiator).await
+}
+
+/// First dispatch (`armed`/`approved` via the join or the gate): sends the
+/// joined sources' output as prompt context. Retries after a failed verify
+/// go through [`step_redispatch`] instead — the sources already rode along.
+async fn step_dispatch<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    sources: &[(SourceRef, String, String)],
+    initiator: &str,
+) -> Result<()> {
+    let iteration = wf.iterations + 1;
+    let prompt = follow_up_prompt(wf, sources, iteration, None);
+    let task_id = fleet
+        .dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()))
+        .await?;
+    if store.set_fired(&wf.id, &task_id, iteration)? {
+        tracing::info!(
+            "drover: workflow {} fired: iteration {iteration}/{} → task {task_id} on {}",
+            wf.id,
+            wf.max_iterations,
+            wf.dst_agent
+        );
+    } else {
+        tracing::warn!(
+            "drover: workflow {}: lost fire race (state moved elsewhere)",
+            wf.id
+        );
+    }
+    Ok(())
+}
+
+/// `fired`: poll the follow-up task; terminal → verify or end.
+async fn step_fired<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    initiator: &str,
+) -> Result<()> {
+    let Some(task_id) = wf.fired_task.clone() else {
+        // Corrupt row (fired without task id): recover by re-dispatching.
+        tracing::warn!(
+            "drover: workflow {}: fired without task id — re-dispatching",
+            wf.id
+        );
+        return step_redispatch(store, fleet, wf, initiator, None).await;
+    };
+    let task = probe(fleet, &wf.dst_agent, &task_id);
+    let task = match task.await {
+        Probe::Task(t) => t,
+        Probe::Missing => {
+            let note = format!("follow-up task {task_id} vanished on {}", wf.dst_agent);
+            store.set_ended(&wf.id, Ending::Failed, Some(&note))?;
+            return Ok(());
+        }
+        Probe::Unreachable(e) => {
+            let _ = store.set_note(&wf.id, &format!("dst {} unreachable: {e}", wf.dst_agent));
+            return Ok(()); // retry next tick
+        }
+    };
+    match task.status {
+        TaskStatus::Done | TaskStatus::Failed => {
+            let output = match (&task.result, &task.error) {
+                (Some(r), _) => r.clone(),
+                (None, Some(e)) => e.clone(),
+                _ => String::new(),
+            };
+            if wf.verify.is_none() {
+                let (ending, note) = if task.status == TaskStatus::Done {
+                    (
+                        Ending::Done,
+                        format!(
+                            "follow-up done: {}",
+                            crate::workflow::truncate(&output, 500)
+                        ),
+                    )
+                } else {
+                    (
+                        Ending::Failed,
+                        format!(
+                            "follow-up failed: {}",
+                            crate::workflow::truncate(&output, 500)
+                        ),
+                    )
+                };
+                store.set_ended(&wf.id, ending, Some(&note))?;
+                tracing::info!("drover: workflow {} ended {ending:?}: {note}", wf.id);
+                return Ok(());
+            }
+            // Guard the transition to verifying, then verify inline.
+            if store.transition(&wf.id, "fired", "verifying")? {
+                step_verify(store, fleet, wf, initiator, Some(&output)).await
+            } else {
+                Ok(())
+            }
+        }
+        _ => Ok(()), // queued / running — keep waiting
+    }
+}
+
+/// `verifying`: run the verify command; exit 0 → done, else loop or exhaust.
+/// `prev_output` is the destination's output from this iteration (already
+/// known when we transitioned `fired → verifying` in the same tick).
+async fn step_verify<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    initiator: &str,
+    prev_output: Option<&str>,
+) -> Result<()> {
+    let Some(verify) = &wf.verify else {
+        // No verify step recorded but we are verifying: treat as done.
+        store.set_ended(&wf.id, Ending::Done, Some("verified (no verify step)"))?;
+        return Ok(());
+    };
+    let out = fleet
+        .exec(&verify.agent, &verify.command, VERIFY_TIMEOUT_MS)
+        .await?;
+    if out.ok() {
+        let note = format!(
+            "verified: exit 0{}",
+            if out.stdout.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", crate::workflow::truncate(out.stdout.trim(), 500))
+            }
+        );
+        store.set_ended(&wf.id, Ending::Done, Some(&note))?;
+        tracing::info!("drover: workflow {} verified — done", wf.id);
+        return Ok(());
+    }
+
+    // Verify failed: burn an iteration and loop, or exhaust.
+    let tail = format!(
+        "verify exit {}{}\n{}",
+        out.exit_code,
+        if out.stderr.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", crate::workflow::truncate(out.stderr.trim(), 300))
+        },
+        prev_output
+            .map(|p| format!(
+                "previous follow-up output:\n{}",
+                crate::workflow::truncate(p, 500)
+            ))
+            .unwrap_or_default(),
+    );
+    if wf.iterations >= wf.max_iterations {
+        let note = format!("verify failed after {} iteration(s): {tail}", wf.iterations);
+        store.set_ended(&wf.id, Ending::Exhausted, Some(&note))?;
+        tracing::warn!("drover: workflow {} exhausted: {tail}", wf.id);
+        return Ok(());
+    }
+    tracing::info!(
+        "drover: workflow {} verify failed (iteration {}/{}), looping",
+        wf.id,
+        wf.iterations,
+        wf.max_iterations
+    );
+    // Re-dispatch with the previous failure as context. Sources are already
+    // terminal (the join happened) — their output rode along in iteration 1;
+    // the verify tail explains this retry.
+    step_redispatch(store, fleet, wf, initiator, Some(&tail)).await
+}
+
+/// Re-dispatch a follow-up iteration: `fired|verifying → fired` with a fresh
+/// task id. The two callers: the verify-loop (a failed check, iterations
+/// remain) and crash recovery (a `fired` row that lost its task id). The
+/// sources' output is NOT re-attached — it rode along in the first dispatch;
+/// `previous` carries the retry's reason instead.
+async fn step_redispatch<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    initiator: &str,
+    previous: Option<&str>,
+) -> Result<()> {
+    let iteration = wf.iterations + 1;
+    let prompt = follow_up_prompt(wf, &[], iteration, previous);
+    let task_id = fleet
+        .dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()))
+        .await?;
+    if store.redispatch(&wf.id, &task_id, iteration)? {
+        tracing::info!(
+            "drover: workflow {} re-fired: iteration {iteration}/{} → task {task_id} on {}",
+            wf.id,
+            wf.max_iterations,
+            wf.dst_agent
+        );
+    } else {
+        tracing::warn!(
+            "drover: workflow {}: lost re-fire race (state moved)",
+            wf.id
+        );
+    }
+    Ok(())
+}
+
+enum Probe {
+    Task(AutonomousTask),
+    Missing,
+    Unreachable(String),
+}
+
+/// Probe one task with a short deadline (one dead host must not stall a tick).
+async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
+    match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fleet.task_get(agent, task_id)).await {
+        Ok(Ok(Some(t))) => Probe::Task(t),
+        Ok(Ok(None)) => Probe::Missing,
+        Ok(Err(e)) => Probe::Unreachable(e.to_string()),
+        Err(_) => Probe::Unreachable("probe timed out".into()),
+    }
+}
+
+/// The long-running engine: connect → tick loop → reconnect, forever.
+/// Publishes a [`crate::board::Board`] snapshot after every tick.
+pub async fn run(
+    cfg: crate::config::Config,
+    store: Arc<Store>,
+    board: crate::board::SharedBoard,
+    mut wake: mpsc::Receiver<()>,
+) {
+    const TICK: Duration = Duration::from_secs(5);
+    let mut backoff = Duration::from_secs(1);
+    const BACKOFF_MAX: Duration = Duration::from_secs(30);
+    loop {
+        let peer = match crate::peer::Peer::connect(&cfg).await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!("drover: connect failed: {e}");
+                board.write().await.connected = false;
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(BACKOFF_MAX);
+                continue;
+            }
+        };
+        backoff = Duration::from_secs(1);
+        {
+            let mut b = board.write().await;
+            b.connected = true;
+            b.room = cfg.room.clone();
+            b.session = peer.session().to_string();
+            b.me = peer.info().id.clone();
+        }
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(TICK) => {},
+                Some(()) = wake.recv() => {},
+            }
+            if !peer.alive() {
+                tracing::warn!("drover: relay link lost — reconnecting");
+                break;
+            }
+            tick(&store, &peer, &cfg.id).await;
+            publish(&board, &peer, &store).await;
+        }
+        board.write().await.connected = false;
+        // Give the socket tasks a moment to wind down before re-dialing.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Refresh the board snapshot (roster, journal, workflows).
+pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer, store: &Store) {
+    let roster = peer.roster().await;
+    let events = peer.events(40).await;
+    let workflows = store.list().unwrap_or_default();
+    let mut b = board.write().await;
+    b.agents = roster;
+    b.journal = events;
+    b.workflows = workflows;
+    b.updated_at = crate::now_ms();
+}
+
+// ============================================================================
+// Tests: the state machine against a fake fleet
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use crate::workflow::{Join, SourceRef, VerifyStep, Workflow};
+    use remote_agents_shared::AutonomousTask;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    /// Fleet double: tasks in a mutex map, dispatch/exec counters, scripted verify.
+    #[derive(Default)]
+    struct FakeFleet {
+        tasks: Mutex<BTreeMap<(String, String), AutonomousTask>>,
+        dispatched: Mutex<Vec<(String, String)>>, // (agent, prompt)
+        execs: Mutex<Vec<(String, String)>>,      // (agent, command)
+        /// Each exec call pops its result; empty → exit 0.
+        exec_results: Mutex<VecDeque<i32>>,
+    }
+
+    use std::collections::VecDeque;
+
+    impl Fleet for FakeFleet {
+        async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>> {
+            Ok(self
+                .tasks
+                .lock()
+                .unwrap()
+                .get(&(agent.to_string(), task_id.to_string()))
+                .cloned())
+        }
+        async fn dispatch(&self, agent: &str, prompt: &str, _i: Option<String>) -> Result<String> {
+            let id = format!("ft-{}", self.dispatched.lock().unwrap().len() + 1);
+            self.dispatched
+                .lock()
+                .unwrap()
+                .push((agent.into(), prompt.into()));
+            // The new follow-up starts Running.
+            self.tasks.lock().unwrap().insert(
+                (agent.to_string(), id.clone()),
+                task("p", TaskStatus::Running),
+            );
+            Ok(id)
+        }
+        async fn exec(&self, agent: &str, command: &str, _t: u64) -> Result<ExecOut> {
+            self.execs
+                .lock()
+                .unwrap()
+                .push((agent.into(), command.into()));
+            let code = self.exec_results.lock().unwrap().pop_front().unwrap_or(0);
+            Ok(ExecOut {
+                exit_code: code,
+                stdout: format!("exit {code}"),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    impl FakeFleet {
+        fn with_task(agent: &str, id: &str, status: TaskStatus, result: &str) -> Self {
+            let f = Self::default();
+            f.tasks
+                .lock()
+                .unwrap()
+                .insert((agent.into(), id.into()), task(result, status));
+            f
+        }
+        /// Complete a follow-up task (simulate the host finishing).
+        fn finish(&mut self, agent: &str, id: &str, status: TaskStatus) {
+            self.tasks
+                .lock()
+                .unwrap()
+                .insert((agent.into(), id.into()), task("done work", status));
+        }
+    }
+
+    fn task(result: &str, status: TaskStatus) -> AutonomousTask {
+        AutonomousTask {
+            id: "t".into(),
+            initiator: None,
+            prompt: "p".into(),
+            status,
+            result: (status == TaskStatus::Done).then(|| result.to_string()),
+            error: (status == TaskStatus::Failed).then(|| result.to_string()),
+            created_at: 1,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+        }
+    }
+
+    fn tmp_store(tag: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-engine-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        Store::load(dir.join("w.db"))
+    }
+
+    fn wf_all(srcs: &[(&str, &str)]) -> Workflow {
+        Workflow {
+            id: "w1".into(),
+            name: "test".into(),
+            sources: srcs
+                .iter()
+                .map(|(a, t)| SourceRef {
+                    agent: a.to_string(),
+                    task: t.to_string(),
+                })
+                .collect(),
+            join: Join::All,
+            dst_agent: "dst".into(),
+            prompt: "do it".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 42,
+        }
+    }
+
+    async fn state(store: &Store, id: &str) -> WfState {
+        store.get(id).unwrap().unwrap().state_of().unwrap()
+    }
+
+    #[tokio::test]
+    async fn all_join_waits_for_every_source() {
+        let s = tmp_store("alljoin");
+        s.insert(&wf_all(&[("a", "t1"), ("b", "t2")])).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src-a ok");
+
+        // Only t1 terminal → stays armed with a progress note.
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+        assert!(s
+            .get("w1")
+            .unwrap()
+            .unwrap()
+            .note
+            .unwrap()
+            .contains("waiting: 1/2"));
+
+        // A running second source is still not terminal.
+        let mut fleet = fleet;
+        fleet.finish("b", "t2", TaskStatus::Running);
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+
+        // Both done → fires exactly once.
+        fleet.finish("b", "t2", TaskStatus::Done);
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+        let fired = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+        // The prompt carries BOTH sources' context.
+        let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+        assert!(prompt.contains("a#t1 finished: done"));
+        assert!(prompt.contains("b#t2 finished: done"));
+
+        // No double fire on the next tick (task still running).
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+        let _ = fired;
+    }
+
+    #[tokio::test]
+    async fn all_join_blocks_when_a_source_fails() {
+        let s = tmp_store("blocked");
+        s.insert(&wf_all(&[("a", "t1"), ("b", "t2")])).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "ok");
+        let mut fleet = fleet;
+        fleet.finish("b", "t2", TaskStatus::Failed);
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Blocked
+            }
+        );
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 0, "must not fire");
+    }
+
+    #[tokio::test]
+    async fn any_join_fires_on_first_terminal_with_race_context() {
+        let s = tmp_store("anyjoin");
+        let mut wf = wf_all(&[("a", "t1"), ("b", "t2")]);
+        wf.join = Join::Any; // the test is about ANY semantics
+        s.insert(&wf).unwrap();
+        // t1 FAILED, t2 missing → the failed source wins the race, rides as ctx.
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Failed, "boom");
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+        assert!(prompt.contains("a#t1 finished: failed"));
+    }
+
+    #[tokio::test]
+    async fn no_verify_dst_done_ends_done_dst_failed_ends_failed() {
+        for (status, ending) in [
+            (TaskStatus::Done, Ending::Done),
+            (TaskStatus::Failed, Ending::Failed),
+        ] {
+            let s = tmp_store(&format!("noverify-{status:?}"));
+            let mut wf = wf_all(&[("a", "t1")]);
+            wf.dst_agent = "dst".into();
+            s.insert(&wf).unwrap();
+            let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+            tick(&s, &fleet, "drover").await; // join → fired
+            let mut fleet = fleet;
+            let ft = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+            fleet.finish("dst", &ft, status);
+            tick(&s, &fleet, "drover").await;
+            assert_eq!(
+                state(&s, "w1").await,
+                WfState::Ended { ending },
+                "dst {status:?} without verify"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn verify_pass_ends_done_same_tick() {
+        let s = tmp_store("verifypass");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.verify = Some(VerifyStep {
+            agent: "dst".into(),
+            command: "cargo test".into(),
+        });
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+        tick(&s, &fleet, "drover").await; // → fired
+        let mut fleet = fleet;
+        let ft = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+        fleet.finish("dst", &ft, TaskStatus::Done);
+        fleet.exec_results.lock().unwrap().push_back(0); // verify passes
+        tick(&s, &fleet, "drover").await; // fired → verifying → done in ONE tick
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Done
+            }
+        );
+        assert_eq!(fleet.execs.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn verify_fail_loops_then_exhausts() {
+        let s = tmp_store("exhaust");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.verify = Some(VerifyStep {
+            agent: "dst".into(),
+            command: "cargo test".into(),
+        });
+        wf.max_iterations = 2;
+        s.insert(&wf).unwrap();
+        let mut fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+        fleet.exec_results.lock().unwrap().push_back(1); // iter 1 verify fails
+        fleet.exec_results.lock().unwrap().push_back(1); // iter 2 verify fails
+
+        tick(&s, &fleet, "drover").await; // → fired (iter 1)
+        let ft1 = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+        fleet.finish("dst", &ft1, TaskStatus::Done);
+        tick(&s, &fleet, "drover").await; // verifying fails → loop → fired (iter 2)
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Fired,
+            "second iteration dispatched"
+        );
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 2);
+        // The retry prompt carries the verify failure context.
+        let p2 = fleet.dispatched.lock().unwrap()[1].1.clone();
+        assert!(p2.contains("previous iteration failed verify"));
+
+        let ft2 = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+        fleet.finish("dst", &ft2, TaskStatus::Done);
+        tick(&s, &fleet, "drover").await; // verifying fails at max → exhausted
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Exhausted
+            }
+        );
+        assert_eq!(
+            fleet.dispatched.lock().unwrap().len(),
+            2,
+            "budget respected"
+        );
+    }
+
+    #[tokio::test]
+    async fn gate_parks_until_approved_then_fires() {
+        let s = tmp_store("gate");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.require_gate = true;
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+
+        tick(&s, &fleet, "drover").await; // join met → park
+        assert!(matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }));
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 0);
+
+        tick(&s, &fleet, "drover").await; // parked → no-op tick
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 0, "gate holds");
+
+        assert!(s.approve("w1").unwrap()); // human approves
+        tick(&s, &fleet, "drover").await; // approved → fired
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancel_kills_from_gate_and_approved() {
+        for tag in ["cancel-gate", "cancel-approved"] {
+            let s = tmp_store(tag);
+            let mut wf = wf_all(&[("a", "t1")]);
+            wf.require_gate = true;
+            s.insert(&wf).unwrap();
+            let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+            tick(&s, &fleet, "drover").await; // → needs_human
+            if tag == "cancel-approved" {
+                assert!(s.approve("w1").unwrap()); // → approved first
+            }
+            assert!(s.cancel("w1").unwrap());
+            tick(&s, &fleet, "drover").await; // ended → no-op
+            assert_eq!(
+                state(&s, "w1").await,
+                WfState::Ended {
+                    ending: Ending::Cancelled
+                }
+            );
+            assert_eq!(fleet.dispatched.lock().unwrap().len(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn unreachable_source_is_patience_not_failure() {
+        let s = tmp_store("unreachable");
+        s.insert(&wf_all(&[("ghost", "t9")])).unwrap();
+        let fleet = FakeFleet::default(); // no tasks → Missing counts as pending
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+    }
+
+    #[tokio::test]
+    async fn empty_sources_dispatch_immediately_or_park_when_gated() {
+        let s = tmp_store("empty-ungated");
+        s.insert(&wf_all(&[])).unwrap();
+        let fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+
+        let s2 = tmp_store("empty-gated");
+        let mut wf = wf_all(&[]);
+        wf.require_gate = true;
+        s2.insert(&wf).unwrap();
+        tick(&s2, &fleet, "drover").await;
+        assert!(matches!(state(&s2, "w1").await, WfState::NeedsHuman { .. }));
+    }
+
+    #[tokio::test]
+    async fn fired_without_task_id_recovers_by_redispatch() {
+        let s = tmp_store("recover");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.state = "fired".into(); // corrupt: fired, no task
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1, "re-dispatched");
+    }
+}

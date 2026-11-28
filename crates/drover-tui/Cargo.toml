@@ -1,0 +1,24 @@
+[package]
+name = "drover-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The drover console: a ratatui board over a remote-agents fleet"
+
+[[bin]]
+name = "drover"
+path = "src/main.rs"
+
+[dependencies]
+drover-core = { path = "../drover-core" }
+tokio.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true

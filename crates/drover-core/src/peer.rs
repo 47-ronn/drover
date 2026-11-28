@@ -1,0 +1,407 @@
+//! The relay peer — drover's own connection to the room.
+//!
+//! Speaks the `remote-agents-shared` wire protocol (protobuf frames over a
+//! WebSocket, command payloads E2E-encrypted with the room cipher — the relay
+//! stays blind). This is a *thin* client compared to `remote-agent`'s loop:
+//! drover never executes peer commands and never opens UDP data channels; it
+//! authenticates, keeps the roster, sends commands, and awaits their results.
+//!
+//! ```text
+//! dial ──▶ ws /ws/room/<room> (Authorization: Bearer <token>)
+//!      ──▶ Auth{room, token, agent_info}   ─▶ AuthOk{session_id}
+//!      ──▶ ListAgents                       ─▶ AgentList / AgentJoined / AgentLeft
+//! command(agent, Command) ──▶ Command{request_id, target, payload}
+//!                          ◀── CommandResult{request_id, agent_id, result}
+//! ```
+
+use crate::config::Config;
+use anyhow::{bail, Context, Result};
+use futures::{SinkExt, StreamExt};
+use remote_agents_shared::{
+    AgentEvent, AgentInfo, ClientMessage, Command, CommandResult, ServerMessage, Target,
+};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot, RwLock};
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+/// Send a command, await its result — this long.
+const CMD_TIMEOUT: Duration = Duration::from_secs(60);
+/// Probe a source task — this long (a dead host must not stall a whole tick).
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Keepalive.
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+
+type Reply = std::result::Result<CommandResult, String>;
+type Pending = Arc<RwLock<HashMap<String, oneshot::Sender<Reply>>>>;
+
+/// A live connection to the relay: writer handle + reader-fed shared state.
+pub struct Peer {
+    tx: mpsc::Sender<Vec<u8>>,
+    pending: Pending,
+    roster: Arc<RwLock<Vec<AgentInfo>>>,
+    events: Arc<RwLock<VecDeque<String>>>,
+    alive: Arc<AtomicBool>,
+    session_id: String,
+    cipher: remote_agents_shared::Cipher,
+    info: AgentInfo,
+}
+
+impl Peer {
+    /// Dial + authenticate. Returns the peer and a join handle for the
+    /// reader/ping tasks (they end when the socket does; `alive` flips false).
+    /// A `DialErr::Auth` from a legacy relay is retried once with `?token=`.
+    pub async fn connect(cfg: &Config) -> Result<Peer> {
+        let ws_base = format!(
+            "{}/ws/room/{}",
+            cfg.relay_url.trim_end_matches('/'),
+            cfg.room
+        );
+        tracing::info!("drover: connecting to {ws_base}");
+        let info = cfg.agent_info();
+        let auth = ClientMessage::Auth {
+            room: cfg.room.clone(),
+            token: cfg.token.clone(),
+            agent_info: Some(Box::new(info.clone())),
+        };
+        let auth_bytes = auth
+            .to_proto_bytes()
+            .map_err(|e| anyhow::anyhow!("encode auth frame: {e:?}"))?;
+
+        let (stream, session_id) = match dial_auth(&ws_base, auth_bytes.clone(), &cfg.token).await {
+            Ok(pair) => pair,
+            Err(DialErr::Auth(reason)) => {
+                tracing::warn!(
+                    "relay rejected header auth ({reason}); retrying legacy ?token= URL"
+                );
+                let legacy = format!("{ws_base}?token={}", cfg.token);
+                match dial_auth(&legacy, auth_bytes, &cfg.token).await {
+                    Ok(pair) => pair,
+                    Err(DialErr::Auth(reason)) => bail!("relay auth failed: {reason}"),
+                    Err(DialErr::Other(e)) => return Err(e.context("connect relay")),
+                }
+            }
+            Err(DialErr::Other(e)) => return Err(e.context("connect relay")),
+        };
+        tracing::info!(
+            "drover: joined room '{}' as {} (session {})",
+            cfg.room,
+            info.id,
+            short(&session_id)
+        );
+
+        let (writer, mut reader) = stream.split();
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
+        let pending: Pending = Arc::new(RwLock::new(HashMap::new()));
+        let roster = Arc::new(RwLock::new(Vec::new()));
+        let events = Arc::new(RwLock::new(VecDeque::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let cipher = cfg.cipher();
+
+        // Writer: raw frames from the channel to the socket.
+        {
+            let alive = alive.clone();
+            let pending = pending.clone();
+            tokio::spawn(async move {
+                let mut writer = writer;
+                while let Some(bytes) = rx.recv().await {
+                    if writer.send(Message::Binary(bytes)).await.is_err() {
+                        break;
+                    }
+                }
+                // Channel closed or socket gone: fail every waiter.
+                alive.store(false, Ordering::Relaxed);
+                fail_all(&pending, "connection closed").await;
+                let _ = writer.close().await;
+            });
+        }
+
+        // Reader: frames → pending / roster / journal. Owns a cipher clone for
+        // decrypting results (the room derivation is fixed for the process).
+        {
+            let alive = alive.clone();
+            let pending = pending.clone();
+            let roster = roster.clone();
+            let events = events.clone();
+            let cipher = cipher.clone();
+            tokio::spawn(async move {
+                while let Some(frame) = reader.next().await {
+                    let Ok(Message::Binary(bytes)) = frame else {
+                        continue;
+                    };
+                    let Ok(msg) = ServerMessage::from_proto_bytes(&bytes) else {
+                        tracing::debug!("drover: undecodable frame ({} bytes)", bytes.len());
+                        continue;
+                    };
+                    handle_frame(msg, &cipher, &pending, &roster, &events).await;
+                }
+                alive.store(false, Ordering::Relaxed);
+                fail_all(&pending, "connection lost").await;
+            });
+        }
+
+        // Ping keepalive: a send failure means the writer/socket is gone.
+        {
+            let tx = tx.clone();
+            let alive = alive.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(PING_INTERVAL);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    tick.tick().await;
+                    if !alive.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let Ok(bytes) = ClientMessage::Ping.to_proto_bytes() else {
+                        return;
+                    };
+                    if tx.send(bytes).await.is_err() {
+                        alive.store(false, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            });
+        }
+
+        let p = Peer {
+            tx,
+            pending,
+            roster,
+            events,
+            alive,
+            session_id,
+            cipher,
+            info,
+        };
+        // Prime the roster (the reader fills it asynchronously).
+        let _ = p.send(ClientMessage::ListAgents).await;
+        Ok(p)
+    }
+
+    /// Still connected?
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    /// Room roster snapshot.
+    pub async fn roster(&self) -> Vec<AgentInfo> {
+        self.roster.read().await.clone()
+    }
+
+    /// Our identity as announced.
+    pub fn info(&self) -> &AgentInfo {
+        &self.info
+    }
+
+    /// Relay-assigned session id (short form for logs).
+    pub fn session(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Recent journal lines (roster changes, peer events), oldest first.
+    pub async fn events(&self, max: usize) -> Vec<String> {
+        let ev = self.events.read().await;
+        ev.iter().rev().take(max).cloned().collect()
+    }
+
+    /// Send a raw (proto-encoded) frame.
+    async fn send(&self, msg: ClientMessage) -> Result<()> {
+        let bytes = msg
+            .to_proto_bytes()
+            .map_err(|e| anyhow::anyhow!("encode frame: {e:?}"))?;
+        self.tx.send(bytes).await.context("relay writer is gone")
+    }
+
+    /// Dispatch one command to one agent and await its (decrypted) result.
+    pub async fn command(&self, agent: &str, cmd: Command) -> Result<CommandResult> {
+        if !self.alive() {
+            bail!("not connected");
+        }
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let payload = cmd
+            .encrypt(&self.cipher)
+            .map_err(|e| anyhow::anyhow!("encrypt command: {e:?}"))?;
+        let (tx_reply, rx_reply) = oneshot::channel::<Reply>();
+        self.pending
+            .write()
+            .await
+            .insert(request_id.clone(), tx_reply);
+
+        let sent = self
+            .send(ClientMessage::Command {
+                request_id: request_id.clone(),
+                target: Target::Agent {
+                    id: agent.to_string(),
+                },
+                payload,
+            })
+            .await;
+        if sent.is_err() {
+            self.pending.write().await.remove(&request_id);
+            bail!("send to {agent} failed");
+        }
+
+        let reply = timeout(CMD_TIMEOUT, rx_reply).await;
+        self.pending.write().await.remove(&request_id);
+        match reply {
+            Err(_) => bail!("no reply from {agent} within {CMD_TIMEOUT:?}"),
+            Ok(Err(_lost)) => bail!("connection dropped while awaiting {agent}"),
+            Ok(Ok(Err(e))) => bail!("{agent}: {e}"),
+            Ok(Ok(Ok(result))) => Ok(result),
+        }
+    }
+}
+
+/// Route one decrypted frame: command results resolve their waiter, roster
+/// changes update the shared roster, peer events land in the journal.
+async fn handle_frame(
+    msg: ServerMessage,
+    cipher: &remote_agents_shared::Cipher,
+    pending: &Pending,
+    roster: &Arc<RwLock<Vec<AgentInfo>>>,
+    events: &Arc<RwLock<VecDeque<String>>>,
+) {
+    match msg {
+        ServerMessage::CommandResult {
+            request_id, result, ..
+        } => {
+            let reply: Reply =
+                CommandResult::decrypt(&result, cipher).map_err(|e| format!("decrypt: {e}"));
+            resolve(pending, &request_id, reply).await;
+        }
+        ServerMessage::CommandError {
+            request_id, error, ..
+        } => {
+            resolve(pending, &request_id, Err(error)).await;
+        }
+        ServerMessage::AgentList { agents } => {
+            *roster.write().await = agents;
+        }
+        ServerMessage::AgentJoined { agent } => {
+            let mut r = roster.write().await;
+            r.retain(|a| a.id != agent.id);
+            r.push(*agent);
+        }
+        ServerMessage::AgentLeft { agent_id } => {
+            roster.write().await.retain(|a| a.id != agent_id);
+        }
+        ServerMessage::Event { agent_id, event } => {
+            let AgentEvent::TaskCompleted { task_id, status } = event;
+            push_event(events, format!("{agent_id}: task {task_id} → {status:?}")).await;
+        }
+        ServerMessage::Pong => {}
+        other => {
+            tracing::debug!("drover: frame: {other:?}");
+        }
+    }
+}
+
+/// Resolve a pending waiter (if it still waits) with the given reply.
+async fn resolve(pending: &Pending, request_id: &str, reply: Reply) {
+    if let Some(tx) = pending.write().await.remove(request_id) {
+        let _ = tx.send(reply);
+    }
+}
+
+/// Fail every waiter (socket died).
+async fn fail_all(pending: &Pending, why: &str) {
+    let mut p = pending.write().await;
+    for (_, tx) in p.drain() {
+        let _ = tx.send(Err(why.to_string()));
+    }
+}
+
+async fn push_event(events: &Arc<RwLock<VecDeque<String>>>, line: String) {
+    let mut ev = events.write().await;
+    ev.push_front(line);
+    ev.truncate(200);
+}
+
+/// Dial and authenticate; returns the stream + session id.
+async fn dial_auth(
+    url: &str,
+    auth_bytes: Vec<u8>,
+    token: &str,
+) -> std::result::Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, String), DialErr> {
+    let request = ws_request(url, token).map_err(DialErr::Other)?;
+    let (ws, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .map_err(|e| DialErr::Other(anyhow::anyhow!("{e}")))?;
+    let (mut write, mut read) = ws.split();
+    write
+        .send(Message::Binary(auth_bytes))
+        .await
+        .map_err(|e| DialErr::Other(anyhow::anyhow!("{e}")))?;
+
+    // Await AuthOk/AuthFailed with a deadline.
+    let verdict = timeout(Duration::from_secs(10), async {
+        loop {
+            match read.next().await {
+                Some(Ok(Message::Binary(bytes))) => {
+                    match ServerMessage::from_proto_bytes(&bytes) {
+                        Ok(ServerMessage::AuthOk { session_id }) => return Ok(session_id),
+                        Ok(ServerMessage::AuthFailed { reason }) => {
+                            return Err(DialErr::Auth(format!("Auth failed: {reason}")))
+                        }
+                        _ => continue, // ignore pre-auth frames (e.g. roster noise)
+                    }
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => return Err(DialErr::Other(anyhow::anyhow!("{e}"))),
+                None => return Err(DialErr::Other(anyhow::anyhow!("relay closed before auth"))),
+            }
+        }
+    })
+    .await
+    .map_err(|_| DialErr::Other(anyhow::anyhow!("auth timeout")))?;
+
+    let stream = write
+        .reunite(read)
+        .map_err(|e| DialErr::Other(anyhow::anyhow!("{e}")))?;
+    Ok((stream, verdict?))
+}
+
+/// Build the WS upgrade request with the token in the Authorization header
+/// (out of the URL → out of proxy logs). Mirrors remote-agent's private helper.
+fn ws_request(url: &str, token: &str) -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
+    let mut req = url.into_client_request().context("invalid relay URL")?;
+    if !token.is_empty() {
+        req.headers_mut().insert(
+            "authorization",
+            format!("Bearer {token}")
+                .parse()
+                .context("room token contains characters invalid in a header")?,
+        );
+    }
+    Ok(req)
+}
+
+fn short(s: &str) -> String {
+    s.chars().take(8).collect()
+}
+
+/// Dial failures that distinguish "wrong token" from "transport trouble".
+enum DialErr {
+    Auth(String),
+    Other(anyhow::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ws_request_puts_token_in_header_not_url() {
+        let req = super::ws_request("wss://relay.example/ws/room/dev", "tok-123").unwrap();
+        assert_eq!(
+            req.headers().get("authorization").unwrap(),
+            "Bearer tok-123"
+        );
+        let req_plain = super::ws_request("wss://relay.example/ws/room/dev", "").unwrap();
+        assert!(req_plain.headers().get("authorization").is_none());
+    }
+}

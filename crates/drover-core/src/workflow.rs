@@ -1,0 +1,405 @@
+//! The workflow model — "chains v2" semantics.
+//!
+//! A workflow is a bounded contract:
+//!
+//! ```text
+//! when [some|all] of these source tasks finish,
+//!   [maybe: wait for a human to approve,]
+//!   dispatch this prompt to that host,
+//!   [maybe: verify with a shell command there —
+//!     and while the check fails and iterations remain, dispatch again,]
+//! end with exactly one named ending.
+//! ```
+//!
+//! Every ending is explicit (`Ending`): a workflow can not silently vanish —
+//! it either succeeds (`done`), was never going to fire (`no-op`), lost a
+//! required source (`blocked`), its runner failed (`failed`), burned its
+//! iteration budget (`exhausted`), was parked too long / lost its fleet
+//! (`stalled`), or was killed (`cancelled`).
+//!
+//! State machine (stringly in SQLite, ranked in [`state_rank`]):
+//! `armed → [needs_human → approved] → fired → verifying → ended:<ending>`.
+
+use serde::{Deserialize, Serialize};
+
+/// One source condition: "task `task` on host `agent` reaching a terminal state".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SourceRef {
+    pub agent: String,
+    pub task: String,
+}
+
+/// Join semantics over the sources.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Join {
+    /// Fire when ALL sources are terminal (AND-join / fork-join barrier).
+    All,
+    /// Fire on the FIRST terminal source (ANY-join / race); the winner rides
+    /// into the follow-up context, later terminals are ignored.
+    Any,
+}
+
+impl Join {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Join::All),
+            "any" => Some(Join::Any),
+            _ => None,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Join::All => "all",
+            Join::Any => "any",
+        }
+    }
+}
+
+/// The post-follow-up verification step: a shell command on a host. `exit 0`
+/// ends the workflow `done`; anything else consumes an iteration (and once
+/// the budget is spent, ends it `exhausted`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VerifyStep {
+    /// Host to run the command on (usually the destination).
+    pub agent: String,
+    /// The shell command; exit code 0 = verified.
+    pub command: String,
+}
+
+/// The workflow's named endings. Terminal, exhaustive, stable strings on the
+/// wire/store (`ended:done`, …).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Ending {
+    /// Follow-up finished and (if set) the verify command passed.
+    Done,
+    /// Never fired: the join could not be met in a way that means work.
+    NoOp,
+    /// A required source ended failed (ALL-join) — the barrier is broken.
+    Blocked,
+    /// The destination runner itself failed.
+    Failed,
+    /// The verify command kept failing until the iteration budget ran out.
+    Exhausted,
+    /// Parked at the gate / lost its fleet for too long (v0: not auto-set).
+    Stalled,
+    /// Killed by a human.
+    Cancelled,
+}
+
+impl Ending {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Ending::Done => "done",
+            Ending::NoOp => "no-op",
+            Ending::Blocked => "blocked",
+            Ending::Failed => "failed",
+            Ending::Exhausted => "exhausted",
+            Ending::Stalled => "stalled",
+            Ending::Cancelled => "cancelled",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "done" => Some(Ending::Done),
+            "no-op" | "noop" => Some(Ending::NoOp),
+            "blocked" => Some(Ending::Blocked),
+            "failed" => Some(Ending::Failed),
+            "exhausted" => Some(Ending::Exhausted),
+            "stalled" => Some(Ending::Stalled),
+            "cancelled" => Some(Ending::Cancelled),
+            _ => None,
+        }
+    }
+    /// A happy end? `done` is the only one — `no-op` is at least harmless.
+    pub fn is_success(&self) -> bool {
+        matches!(self, Ending::Done | Ending::NoOp)
+    }
+}
+
+/// Live states of a workflow. `Ended` is terminal; everything else can still
+/// move. Stored stringly (`as_str`) with a monotone rank (see [`state_rank`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WfState {
+    /// Waiting for the source join.
+    Armed,
+    /// Sources joined; parked until a human approves (`require_gate`).
+    NeedsHuman { reason: String },
+    /// Human approved; the next tick dispatches.
+    Approved,
+    /// Follow-up dispatched on the destination; polling its task.
+    Fired,
+    /// Destination finished; running the verify command.
+    Verifying,
+    /// Terminal.
+    Ended { ending: Ending },
+}
+
+impl WfState {
+    /// Wire/store form. Kept lowercase and stable.
+    pub fn as_str(&self) -> String {
+        match self {
+            WfState::Armed => "armed".into(),
+            WfState::NeedsHuman { reason } => {
+                if reason.is_empty() {
+                    "needs_human".into()
+                } else {
+                    format!("needs_human:{reason}")
+                }
+            }
+            WfState::Approved => "approved".into(),
+            WfState::Fired => "fired".into(),
+            WfState::Verifying => "verifying".into(),
+            WfState::Ended { ending } => format!("ended:{}", ending.as_str()),
+        }
+    }
+
+    /// Parse a stored state string. Unknown text → `None` (callers treat as
+    /// corrupt and keep the local copy).
+    pub fn parse(s: &str) -> Option<Self> {
+        let (head, rest) = match s.split_once(':') {
+            Some((h, r)) => (h, r),
+            None => (s, ""),
+        };
+        match head.trim() {
+            "armed" => Some(WfState::Armed),
+            "needs_human" => Some(WfState::NeedsHuman {
+                reason: rest.to_string(),
+            }),
+            "approved" => Some(WfState::Approved),
+            "fired" => Some(WfState::Fired),
+            "verifying" => Some(WfState::Verifying),
+            // `rest` carries the ending: "done" | "no-op" | …
+            "ended" => Ending::parse(rest).map(|ending| WfState::Ended { ending }),
+            _ => None,
+        }
+    }
+
+    /// Terminal?
+    pub fn is_ended(&self) -> bool {
+        matches!(self, WfState::Ended { .. })
+    }
+}
+
+/// Monotone rank for store transitions: a stored state may only move to the
+/// SAME or a LATER rank; `ended:*` all share the top so one ending can replace
+/// another (both are final, the newest wins). Unknown/corrupt ranks lowest so
+/// it can never overwrite a live state.
+pub fn state_rank(s: &str) -> i64 {
+    let (head, _) = match s.split_once(':') {
+        Some((h, r)) => (h, r),
+        None => (s, ""),
+    };
+    match head.trim() {
+        "armed" => 1,
+        "needs_human" => 2,
+        "approved" => 3,
+        "fired" => 4,
+        "verifying" => 5,
+        "ended" => 6,
+        _ => i64::MIN,
+    }
+}
+
+/// A workflow (chain v2). See the module docs for the contract.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Workflow {
+    /// Unique id (uuid, chosen at `arm` time).
+    pub id: String,
+    /// Human label (shows on the board).
+    pub name: String,
+    /// Source conditions.
+    pub sources: Vec<SourceRef>,
+    /// Join semantics over `sources`.
+    pub join: Join,
+    /// Host that receives the follow-up.
+    pub dst_agent: String,
+    /// The follow-up prompt; source results are prepended as context.
+    pub prompt: String,
+    /// Optional verify step (see [`VerifyStep`]).
+    pub verify: Option<VerifyStep>,
+    /// Max dispatches of the follow-up (≥1). 1 = single pass, no retry loop.
+    pub max_iterations: u32,
+    /// Park at `needs_human` after the join, before the first dispatch.
+    pub require_gate: bool,
+    /// Live state (stringly in the store).
+    pub state: String,
+    /// Dispatches so far (counts the current `fired` one).
+    pub iterations: u32,
+    /// Follow-up task id on `dst_agent` once dispatched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_task: Option<String>,
+    /// Free-form note (progress, errors, verify tails…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Created timestamp (Unix ms).
+    pub created_at: u64,
+}
+
+impl Workflow {
+    /// The state as parsed model (corrupt string → `Armed` is NOT assumed;
+    /// callers that get `None` must keep the row untouched).
+    pub fn state_of(&self) -> Option<WfState> {
+        WfState::parse(&self.state)
+    }
+    pub fn is_active(&self) -> bool {
+        self.state_of().is_some_and(|s| !s.is_ended())
+    }
+    pub fn is_needs_human(&self) -> bool {
+        matches!(self.state_of(), Some(WfState::NeedsHuman { .. }))
+    }
+}
+
+/// Build the prompt actually dispatched to the destination: a header naming
+/// the workflow, each joined source's terminal status and (truncated) output,
+/// the iteration number, and then the operator's prompt.
+pub fn follow_up_prompt(
+    wf: &Workflow,
+    sources: &[(SourceRef, String, String)], // (src, status, output)
+    iteration: u32,
+    previous: Option<&str>, // why the previous iteration failed the verify
+) -> String {
+    let mut ctx = String::new();
+    for (i, (src, status, output)) in sources.iter().enumerate() {
+        let out = output.trim();
+        let out = if out.is_empty() { "(no output)" } else { out };
+        ctx.push_str(&format!(
+            "--- [{}] {}#{} finished: {} ---\n{}\n",
+            i + 1,
+            src.agent,
+            src.task,
+            status,
+            truncate(out, 4000),
+        ));
+    }
+    let prev = match previous {
+        Some(p) => format!(
+            "\n--- previous iteration failed verify ---\n{}\n",
+            truncate(p.trim(), 2000)
+        ),
+        None => String::new(),
+    };
+    format!(
+        "[workflow {} | {} | iteration {}/{}]\n\n{ctx}{prev}\n{}",
+        wf.id, wf.name, iteration, wf.max_iterations, wf.prompt,
+    )
+}
+
+/// Truncate for prompt context (chars, not bytes — safe on UTF-8 boundaries).
+pub fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max).collect();
+    format!("{cut}\n…(truncated)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_string_roundtrips() {
+        for s in [
+            WfState::Armed,
+            WfState::NeedsHuman {
+                reason: "join met (2/2)".into(),
+            },
+            WfState::Approved,
+            WfState::Fired,
+            WfState::Verifying,
+            WfState::Ended {
+                ending: Ending::Done,
+            },
+            WfState::Ended {
+                ending: Ending::Exhausted,
+            },
+        ] {
+            let str = s.as_str();
+            assert_eq!(WfState::parse(&str), Some(s), "roundtrip: {str}");
+        }
+        assert_eq!(
+            WfState::parse("ended:no-op"),
+            Some(WfState::Ended {
+                ending: Ending::NoOp
+            })
+        );
+        assert_eq!(WfState::parse("garbage"), None);
+    }
+
+    #[test]
+    fn rank_is_monotone_along_the_happy_path() {
+        let path = [
+            "armed",
+            "needs_human:x",
+            "approved",
+            "fired",
+            "verifying",
+            "ended:done",
+        ];
+        for w in path.windows(2) {
+            assert!(
+                state_rank(w[1]) >= state_rank(w[0]),
+                "{} should rank ≥ {}",
+                w[1],
+                w[0]
+            );
+        }
+        // every ending outranks every live state
+        for e in ["ended:failed", "ended:cancelled", "ended:exhausted"] {
+            assert!(state_rank(e) > state_rank("verifying"));
+        }
+        assert_eq!(state_rank("corrupt"), i64::MIN);
+    }
+
+    #[test]
+    fn follow_up_prompt_carries_headers_and_context() {
+        let wf = Workflow {
+            id: "w1".into(),
+            name: "release-checks".into(),
+            sources: vec![SourceRef {
+                agent: "web-1".into(),
+                task: "t1".into(),
+            }],
+            join: Join::All,
+            dst_agent: "web-1".into(),
+            prompt: "bump the version".into(),
+            verify: None,
+            max_iterations: 3,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 42,
+        };
+        let sources = vec![(
+            SourceRef {
+                agent: "web-1".into(),
+                task: "t1".into(),
+            },
+            "done".to_string(),
+            "all green".to_string(),
+        )];
+        let p = follow_up_prompt(&wf, &sources, 1, None);
+        assert!(p.contains("[workflow w1 | release-checks | iteration 1/3]"));
+        assert!(p.contains("web-1#t1 finished: done"));
+        assert!(p.contains("all green"));
+        assert!(p.trim_end().ends_with("bump the version"));
+
+        let p2 = follow_up_prompt(&wf, &sources, 2, Some("cargo test failed"));
+        assert!(p2.contains("iteration 2/3"));
+        assert!(p2.contains("previous iteration failed verify"));
+        assert!(p2.contains("cargo test failed"));
+    }
+
+    #[test]
+    fn truncate_is_char_safe_and_marks() {
+        let s = "юникод".repeat(100);
+        let t = truncate(&s, 10);
+        assert!(t.ends_with("…(truncated)"));
+        assert!(t.chars().count() <= 10 + 13);
+        assert_eq!(truncate("short", 10), "short");
+    }
+}
