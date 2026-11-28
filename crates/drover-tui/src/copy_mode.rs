@@ -199,6 +199,15 @@ pub fn slice_chars(s: &str, from_char: usize, to_char: usize) -> &str {
 
 /// What `y` copies: the selection (inclusive), or the current line.
 /// Multi-line selections keep inner lines whole; trailing spaces kept as-is.
+/// The text a `y` should put on the clipboard — or `None` when there is
+/// nothing (an empty line / an empty screen). Emitting an empty OSC52 would
+/// CLEAR the user's clipboard: found live by pressing `y` on a blank line
+/// under a prompt. Copy mode then stays open instead of silently wiping.
+pub fn yankable(state: &CopyState, lines: &[String]) -> Option<String> {
+    let text = text_to_copy(state, lines);
+    (!text.is_empty()).then_some(text)
+}
+
 pub fn text_to_copy(state: &CopyState, lines: &[String]) -> String {
     match selection_range(state) {
         Some((start, end)) => {
@@ -298,6 +307,32 @@ mod tests {
             cursor: Pos { row, col },
             anchor: None,
         }
+    }
+
+    // --- yankable (live bug: `y` on a blank line cleared the clipboard) ---
+
+    #[test]
+    fn yankable_is_none_on_a_blank_line() {
+        let ls = lines(&["prompt$ ", "", ""]);
+        assert_eq!(
+            yankable(&st(1, 0), &ls),
+            None,
+            "blank line = nothing to copy"
+        );
+        assert_eq!(yankable(&st(0, 0), &[]), None, "empty screen = nothing");
+    }
+
+    #[test]
+    fn yankable_returns_the_line_or_selection() {
+        let ls = lines(&["COPYMARK alpha", "", "tail"]);
+        // No selection: the current line, as text_to_copy does.
+        assert_eq!(yankable(&st(0, 0), &ls).as_deref(), Some("COPYMARK alpha"));
+        // A selection: exactly the selected cells.
+        let sel = CopyState {
+            cursor: Pos { row: 0, col: 7 },
+            anchor: Some(Pos { row: 0, col: 0 }),
+        };
+        assert_eq!(yankable(&sel, &ls).as_deref(), Some("COPYMARK"));
     }
 
     // --- classify ---
