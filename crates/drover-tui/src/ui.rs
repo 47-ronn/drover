@@ -44,6 +44,7 @@ use ratatui::{
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+use crate::agent_state::{self, AgentState};
 use crate::copy_mode::{self, CopyKey, CopyState, Pos};
 use crate::text_editor::TextEditor;
 
@@ -86,6 +87,8 @@ drover — the console
 
 [1] screen    the agent wrapper: live terminal, type + ⏎ sends into it
               ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k kill
+              agent state per pane (read off its screen, 1 Hz):
+                ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled returns
               ctrl+y / F2 copy mode: hjkl move · v select · shift+arrows
@@ -96,6 +99,7 @@ drover — the console
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
+              (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
               j/k move · ←/→ (or space) fold/unfold · click opens a branch
               ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
               ⏎ on a pane = jump to it · / search history · K key · d re-scan
@@ -117,6 +121,17 @@ pub struct Palette {
     pub peach: Color,
     pub border: Color,
 }
+/// P1.2 agent-state colors (one meaning per color): working green,
+/// waiting yellow (loud but not the red NEEDS YOU), idle dim, dead peach.
+pub fn state_color(s: AgentState) -> Color {
+    match s {
+        AgentState::Working => PAL.green,
+        AgentState::Waiting => PAL.yellow,
+        AgentState::Idle => PAL.subtext,
+        AgentState::Dead => PAL.peach,
+    }
+}
+
 pub const PAL: Palette = Palette {
     accent: Color::Cyan,
     text: Color::Reset,
@@ -352,6 +367,9 @@ struct Ui {
     /// Open tree branches ("host:<id>" / "cli:<id>:<label>").
     expanded: std::collections::HashSet<String>,
 
+    /// Per-pane activity (P1.2): last seen screen + detected state,
+    /// keyed `agent\0target`. Fed by `refresh_screen` + `peek_panes`.
+    pane_activity: std::collections::HashMap<String, PaneActivity>,
     /// Copy mode (P1.1): read-only cursor + selection over `screen`;
     /// keyboard is routed here while `Some`; screen re-reads are paused.
     copy: Option<CopyState>,
@@ -393,6 +411,65 @@ impl Ui {
     }
     fn pane(&self) -> Option<drover_core::remote_agents_shared::PaneInfo> {
         self.panes.get(self.pane_idx).cloned()
+    }
+    /// Detected state of a pane (P1.2), if we have seen its screen.
+    fn pane_state(&self, agent: &str, target: &str) -> Option<AgentState> {
+        if target.is_empty() {
+            return None;
+        }
+        self.pane_activity
+            .get(&pane_key(agent, target))
+            .map(|a| a.state)
+    }
+    /// Record a freshly read screen for a pane and re-detect its state.
+    fn note_pane_text(&mut self, agent: &str, target: &str, command: &str, text: &str, dead: bool) {
+        let key = pane_key(agent, target);
+        let changed = self
+            .pane_activity
+            .get(&key)
+            .map(|a| a.last_text != text)
+            .unwrap_or(false);
+        let state = agent_state::detect_active(text, command, dead, changed);
+        self.pane_activity.insert(
+            key,
+            PaneActivity {
+                state,
+                last_text: text.to_string(),
+            },
+        );
+    }
+    /// 1 Hz peek at every pane of the selected agent (not just the visible
+    /// one), so `● working / ◐ waiting / ✓ idle` is honest across the strip
+    /// and the tree. Same wired `PaneRead` as the screen view, through
+    /// `Ui::cmd` (send-only peers fail fast; every call is time-bounded).
+    fn peek_panes(&mut self) {
+        let name = self.agent_name();
+        if name.is_empty() {
+            return;
+        }
+        // In screen view the visible pane is read separately (with scrollback).
+        let skip = if self.view == View::Screen {
+            self.pane().map(|p| p.target.clone())
+        } else {
+            None
+        };
+        let panes = self.panes.clone();
+        for p in panes.iter().filter(|p| !p.dead) {
+            if skip.as_deref() == Some(p.target.as_str()) {
+                continue;
+            }
+            if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self
+                .cmd(
+                    &name,
+                    drover_core::remote_agents_shared::Command::PaneRead {
+                        target: p.target.clone(),
+                        history: 0,
+                    },
+                )
+            {
+                self.note_pane_text(&name, &p.target, &p.command, &text, p.dead);
+            }
+        }
     }
     /// Issue one wire command (blocking reply).
     ///
@@ -505,6 +582,23 @@ impl Ui {
                 self.panes.clear();
             }
         }
+        // P1.2: forget activity for panes that vanished; dead panes say so.
+        let prefix = format!("{name}\u{0}");
+        let live: std::collections::HashSet<&str> =
+            self.panes.iter().map(|p| p.target.as_str()).collect();
+        self.pane_activity
+            .retain(|k, _| !k.starts_with(&prefix) || live.contains(&k[prefix.len()..]));
+        for p in &self.panes {
+            if p.dead {
+                self.pane_activity.insert(
+                    pane_key(&name, &p.target),
+                    PaneActivity {
+                        state: AgentState::Dead,
+                        last_text: String::new(),
+                    },
+                );
+            }
+        }
         // An agent with no panes must not keep showing the previous agent's
         // screen (found live: the title said `local` over `kkk`'s output).
         if self.panes.is_empty() {
@@ -533,6 +627,7 @@ impl Ui {
                 history: want,
             },
         ) {
+            self.note_pane_text(&name, &p.target, &p.command, &text, p.dead);
             self.screen = text;
             self.history = want;
         }
@@ -635,6 +730,7 @@ fn app(
         tree_idx: 0,
         tree_offset: 0,
         expanded: std::collections::HashSet::new(),
+        pane_activity: std::collections::HashMap::new(),
         copy: None,
         modal: None,
         detail: None,
@@ -662,13 +758,21 @@ fn app(
         } else {
             // No key: poll the agent screen at ~1 Hz in the screen view.
             ui.ticks = ui.ticks.wrapping_add(1);
-            if ui.view == View::Screen
-                && ui.modal.is_none()
-                && ui.copy.is_none()
-                && ui.detail.is_none()
-                && ui.ticks % 4 == 0
-            {
-                ui.refresh_screen();
+            if ui.ticks % 4 == 0 {
+                match ui.view {
+                    // No key: poll the agent screen at ~1 Hz in the screen view…
+                    View::Screen
+                        if ui.modal.is_none() && ui.copy.is_none() && ui.detail.is_none() =>
+                    {
+                        ui.refresh_screen();
+                        ui.peek_panes(); // …and the rest of the strip (P1.2)
+                    }
+                    // …and peek every pane on the selected host in the tree.
+                    View::Hosts if ui.modal.is_none() && ui.detail.is_none() => {
+                        ui.peek_panes();
+                    }
+                    _ => {}
+                }
             }
         }
         ui.toasts
@@ -1102,6 +1206,17 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
 // The compozy session-list lesson: things that belong to a host nest UNDER it
 // and draw with tree rails (├─ / └─), collapsed until asked. Here a host
 // opens into the CLIs found on it, and a CLI into the panes running it.
+
+/// Per-pane activity (P1.2): last seen screen + detected state.
+struct PaneActivity {
+    state: AgentState,
+    last_text: String,
+}
+
+/// Key for `Ui::pane_activity`.
+fn pane_key(agent: &str, target: &str) -> String {
+    format!("{agent}\u{0}{target}")
+}
 
 /// One row of the hosts tree.
 #[derive(Debug, Clone)]
@@ -2446,6 +2561,11 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
                 Style::new().fg(PAL.subtext),
             )]
         } else {
+            let strip_agent = board
+                .agents
+                .get(ui.agent_idx)
+                .map(|a| a.name.clone())
+                .unwrap_or_default();
             ui.panes
                 .iter()
                 .enumerate()
@@ -2458,14 +2578,21 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
                     } else {
                         Style::new().fg(PAL.subtext)
                     };
-                    vec![
-                        Span::styled(format!(" {:>2}:{}", i + 1, p.window), style),
-                        if p.dead {
-                            Span::styled("✝", Style::new().fg(PAL.peach))
-                        } else {
-                            Span::raw("")
-                        },
-                    ]
+                    // P1.2: agent state icon (unknown = no marker).
+                    let state = if p.dead {
+                        Some(AgentState::Dead)
+                    } else {
+                        ui.pane_state(&strip_agent, &p.target)
+                    };
+                    let mut spans =
+                        vec![Span::styled(format!(" {:>2}:{}", i + 1, p.window), style)];
+                    if let Some(st) = state {
+                        spans.push(Span::styled(
+                            format!(" {}", st.icon()),
+                            Style::new().fg(state_color(st)),
+                        ));
+                    }
+                    spans
                 })
                 .collect()
         };
@@ -2515,7 +2642,12 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
             String::new()
         };
         let copy_badge = if in_copy { " [COPY]" } else { "" };
-        let title = format!(" {agent_name} {pane_target}{tail}{copy_badge}");
+        // P1.2: agent state in the title (icon + label), when known.
+        let state_badge = match ui.pane_state(&agent_name, &pane_target) {
+            Some(st) => format!(" {} {}", st.icon(), st.label()),
+            None => String::new(),
+        };
+        let title = format!(" {agent_name} {pane_target}{tail}{copy_badge}{state_badge}");
         let screen = Paragraph::new(lines)
             .block(simple_block(&title))
             .wrap(Wrap { trim: false });
@@ -2751,13 +2883,34 @@ fn render_hosts(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect) 
         } else {
             Style::new().fg(PAL.text)
         };
-        let mut spans = vec![
-            Span::styled(
-                format!("{}{}", r.prefix, r.caret),
-                Style::new().fg(PAL.subtext),
-            ),
-            Span::styled(r.label.clone(), base),
-        ];
+        let mut spans = vec![Span::styled(
+            format!("{}{}", r.prefix, r.caret),
+            Style::new().fg(PAL.subtext),
+        )];
+        // P1.2: agent-state icon on pane rows (unknown = no marker).
+        if r.kind == TreeKind::Pane {
+            if let Some(pi) = r.pane_idx {
+                if let Some(p) = ui.panes.get(pi) {
+                    let agent = board
+                        .agents
+                        .get(r.agent_idx)
+                        .map(|a| a.name.as_str())
+                        .unwrap_or("");
+                    let state = if p.dead {
+                        Some(AgentState::Dead)
+                    } else {
+                        ui.pane_state(agent, &p.target)
+                    };
+                    if let Some(st) = state {
+                        spans.push(Span::styled(
+                            format!("{} ", st.icon()),
+                            Style::new().fg(state_color(st)),
+                        ));
+                    }
+                }
+            }
+        }
+        spans.push(Span::styled(r.label.clone(), base));
         if !r.detail.is_empty() {
             spans.push(Span::styled(
                 format!("  {}", r.detail),
@@ -3472,11 +3625,41 @@ mod key_close_tests {
             tree_idx: 0,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
             copy: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn note_pane_text_tracks_change_and_detects_state() {
+        let mut ui = bare_ui();
+        // silent shell command, no prompt → working
+        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Working));
+        // shell back at prompt, unchanged → idle
+        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$", false);
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Idle));
+        // output changed since last sample → working
+        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$\ntick 1", false);
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Working));
+        // a question on screen → waiting
+        ui.note_pane_text(
+            "kkk",
+            "ra:bash.0",
+            "bash",
+            "kkk@host$\nContinue? [y/n]",
+            false,
+        );
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        // dead pane → dead
+        ui.note_pane_text("kkk", "ra:bash.0", "bash", "whatever", true);
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Dead));
+        // unknown pane / empty target → None
+        assert_eq!(ui.pane_state("kkk", "nope"), None);
+        assert_eq!(ui.pane_state("kkk", ""), None);
     }
 
     fn esc() -> KeyEvent {

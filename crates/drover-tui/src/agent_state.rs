@@ -1,0 +1,401 @@
+//! P1.2 — agent state from the last lines of a pane's screen.
+//!
+//! remote-agents reports only what tmux knows (`PaneInfo`: command + dead);
+//! whether an agent CLI is *working*, *waiting for you*, or *idle* has to be
+//! read off the terminal itself. This is the pure layer: heuristics over the
+//! tail of the captured screen, tested on fixtures of real opencode / claude /
+//! codex / shell output. Rendering and tracking live in `ui.rs`.
+//!
+//! States (backlog P1.2): `●` working · `◐` waiting · `✓` idle · `✝` dead.
+
+/// What a pane is doing right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// Busy: spinner, "esc to interrupt", output actively changing.
+    Working,
+    /// Needs a human: question, confirmation, permission/approval prompt.
+    Waiting,
+    /// Nothing happening; sitting at a prompt (or static output).
+    Idle,
+    /// Pane process exited (tmux dead pane).
+    Dead,
+}
+
+impl AgentState {
+    /// One-cell marker for the pane strip and the tree.
+    pub fn icon(self) -> &'static str {
+        match self {
+            AgentState::Working => "●",
+            AgentState::Waiting => "◐",
+            AgentState::Idle => "✓",
+            AgentState::Dead => "✝",
+        }
+    }
+
+    /// Short label for the screen title / tests.
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentState::Working => "working",
+            AgentState::Waiting => "waiting",
+            AgentState::Idle => "idle",
+            AgentState::Dead => "dead",
+        }
+    }
+}
+
+/// How many trailing non-empty lines are inspected.
+const TAIL_LINES: usize = 12;
+
+/// Spinner braille block (U+2800..=U+28FF) — claude/opencode/codex busy glyphs.
+fn is_spinner_char(c: char) -> bool {
+    ('\u{2800}'..='\u{28ff}').contains(&c)
+}
+
+/// "prompt vs busy-spinner vs question": markers that an agent is busy.
+const WORKING_MARKERS: &[&str] = &[
+    "esc to interrupt",
+    "esc interrupt",
+    "esc to stop",
+    "ctrl+c to interrupt",
+    "ctrl+c to stop",
+    "ctrl+c to cancel",
+    "ctrl+c to abort",
+    "ctrl+c to exit",
+    "(working",
+    "working…",
+    "working...",
+    "working on",
+    "generating…",
+    "generating...",
+    "streaming",
+    "thinking…",
+    "thinking...",
+    "running tool",
+    "running command",
+    "executing",
+];
+
+/// Markers that a human is being asked something (confirmation, approval,
+/// permission, an open question). Checked BEFORE working markers: a claude
+/// permission dialog sits next to "esc to cancel", not "esc to interrupt".
+const WAITING_MARKERS: &[&str] = &[
+    "(y/n)",
+    "[y/n]",
+    "(y/n",
+    "y/n",
+    "yes/no",
+    "[yes/no]",
+    "y/n]",
+    "press enter",
+    "press any key",
+    "press return",
+    "press space",
+    "hit enter",
+    "do you want",
+    "would you like",
+    "are you sure",
+    "proceed?",
+    "continue?",
+    "confirm",
+    "approve",
+    "approval",
+    "permission",
+    "allow this",
+    "allow always",
+    "needs your input",
+    "waiting for input",
+    "waiting for your",
+    "esc to cancel",
+];
+
+/// Shells are not agent CLIs; a shell at a prompt is idle. (Kept separate so
+/// callers can tell "no markers in output" from "agent CLI ready".)
+pub fn is_shell(command: &str) -> bool {
+    matches!(
+        command.trim(),
+        "" | "bash" | "sh" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "nu" | "pwsh"
+    )
+}
+
+/// Last `TAIL_LINES` non-empty lines of the screen.
+fn tail(screen: &str) -> Vec<String> {
+    let mut lines: Vec<String> = screen
+        .lines()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let keep = lines.len().saturating_sub(TAIL_LINES);
+    lines.split_off(keep)
+}
+
+/// Pure detector: what is this pane doing, from its last screen lines?
+///
+/// `screen` is the visible screen (ANSI already stripped by the host);
+/// `dead` is tmux's pane-dead flag.
+pub fn detect(screen: &str, dead: bool) -> AgentState {
+    if dead {
+        return AgentState::Dead;
+    }
+    let tail = tail(screen);
+    if tail.is_empty() {
+        return AgentState::Idle;
+    }
+    let lower: Vec<String> = tail.iter().map(|l| l.to_lowercase()).collect();
+    let hay = lower.join("\n");
+
+    // 1. Waiting first: a permission dialog also shows a cancel keybind.
+    if WAITING_MARKERS.iter().any(|m| hay.contains(m)) {
+        return AgentState::Waiting;
+    }
+    // 2. An unanswered question at the bottom (agent CLIs and shells alike:
+    //    `read -p "Continue? "`, claude's question tool, …).
+    if let Some(last) = lower.last() {
+        if last.trim_end().ends_with('?') {
+            return AgentState::Waiting;
+        }
+    }
+    // 3. Busy spinner anywhere in the tail…
+    if lower.iter().any(|l| l.chars().any(is_spinner_char)) {
+        return AgentState::Working;
+    }
+    // 4. …or an explicit interrupt keybind / working line.
+    if WORKING_MARKERS.iter().any(|m| hay.contains(m)) {
+        return AgentState::Working;
+    }
+    // 5. Everything else: idle. (No marker in a shell spewing output is not
+    //    proof of idleness — the caller can upgrade via `detect_active`.)
+    AgentState::Idle
+}
+
+/// `detect` + activity tracking. Pure, tested. `command` is tmux's
+/// `pane_current_command`. `changed` = screen text differs from last sample.
+///  * screen changed since last sample → working (output streaming);
+///  * a plain shell NOT sitting at its prompt (and showing no marker) →
+///    working (`sleep 5`, `make`, `htop`… run silently);
+///  * dead and waiting always win.
+pub fn detect_active(screen: &str, command: &str, dead: bool, changed: bool) -> AgentState {
+    match detect(screen, dead) {
+        // a shell sitting at its prompt is idle, even if the prompt just
+        // redrew after a command finished…
+        AgentState::Idle if is_shell(command) && shell_at_prompt(screen) => AgentState::Idle,
+        // …otherwise output streaming (`changed`) or a silently running
+        // command (not at a prompt) means working.
+        AgentState::Idle if changed => AgentState::Working,
+        AgentState::Idle if is_shell(command) && !shell_at_prompt(screen) => AgentState::Working,
+        other => other,
+    }
+}
+
+/// Shell prompt endings at the bottom of the screen ($ / # / % / > / ❯).
+fn shell_at_prompt(screen: &str) -> bool {
+    let last = match tail(screen).last() {
+        Some(l) => l.trim_end().to_string(),
+        None => return true, // nothing on screen: nothing running
+    };
+    last.ends_with('$')
+        || last.ends_with('#')
+        || last.ends_with('%')
+        || last.ends_with('>')
+        || last.ends_with('❯')
+        || last.is_empty()
+}
+
+// ── tests ──────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Fixtures shaped like real captures (tmux capture-pane, ANSI stripped).
+
+    /// opencode idle at its input box (no interrupt keybind at idle).
+    const OPENCODE_IDLE: &str = "\
+ ┃
+ ┃
+ ┃  Build  ▾
+ ┃  kimi-k2   opencode
+ ┃
+ ╹
+  OpenCode 1.0 · ~/dev/drover
+ tab agents  ctrl+p commands";
+
+    /// opencode busy (`esc interrupt` in the footer).
+    const OPENCODE_WORKING: &str = "\
+ Reading crates/drover-tui/src/ui.rs
+
+ ┃
+ ┃  Build  ▾
+ ┃  kimi-k2   opencode
+ ┃
+ ╹
+ esc interrupt";
+
+    /// claude busy with a spinner + interrupt hint.
+    const CLAUDE_WORKING: &str = "\
+⏺ Running tests
+
+✻ Pondering… (12s · esc to interrupt)
+──────────────────────────────────────
+> ";
+
+    /// claude permission dialog: needs a human; `esc to cancel`, not interrupt.
+    const CLAUDE_WAITING: &str = "\
+Do you want to make this edit to ui.rs?
+
+❯ 1. Yes
+  2. Yes, and don't ask again this session
+  3. No, and tell Claude what to do differently (esc)
+
+esc to cancel";
+
+    /// codex busy.
+    const CODEX_WORKING: &str = "\
+• Working (23s • esc to interrupt)
+";
+
+    /// plain shell idle at prompt.
+    const SHELL_IDLE: &str = "\
+kkk@host ~/dev/drover $ ls
+README.md  crates
+kkk@host ~/dev/drover $";
+
+    /// shell asking for confirmation.
+    const SHELL_WAITING: &str = "\
+kkk@host ~/dev/drover $ rm -i old.txt
+rm: remove regular file 'old.txt'?";
+
+    /// agent asking an open question at the bottom.
+    const AGENT_QUESTION: &str = "\
+I can refactor this two ways.
+
+Should I keep the public API stable?";
+
+    #[test]
+    fn opencode_idle_is_idle() {
+        assert_eq!(detect(OPENCODE_IDLE, false), AgentState::Idle);
+    }
+
+    #[test]
+    fn opencode_busy_esc_interrupt_is_working() {
+        assert_eq!(detect(OPENCODE_WORKING, false), AgentState::Working);
+    }
+
+    #[test]
+    fn claude_spinner_and_esc_to_interrupt_is_working() {
+        assert_eq!(detect(CLAUDE_WORKING, false), AgentState::Working);
+    }
+
+    #[test]
+    fn braille_spinner_alone_is_working() {
+        assert_eq!(detect("doing things\n⠋", false), AgentState::Working);
+        assert_eq!(detect("⠙ fetching", false), AgentState::Working);
+    }
+
+    #[test]
+    fn claude_permission_dialog_is_waiting_not_working() {
+        // The dialog mentions "esc to cancel"; working needs "esc to interrupt".
+        assert_eq!(detect(CLAUDE_WAITING, false), AgentState::Waiting);
+    }
+
+    #[test]
+    fn codex_working() {
+        assert_eq!(detect(CODEX_WORKING, false), AgentState::Working);
+    }
+
+    #[test]
+    fn shell_at_prompt_is_idle() {
+        assert_eq!(detect(SHELL_IDLE, false), AgentState::Idle);
+    }
+
+    #[test]
+    fn shell_question_is_waiting_input() {
+        assert_eq!(detect(SHELL_WAITING, false), AgentState::Waiting);
+    }
+
+    #[test]
+    fn confirmation_variants_are_waiting() {
+        for s in [
+            "Continue? [y/n]",
+            "Overwrite? (y/n)",
+            "Really? (yes/no)",
+            "Press enter to continue",
+            "Do you want to proceed?",
+            "Permission required: run `cargo test`?",
+            "1. Approve  2. Reject",
+        ] {
+            assert_eq!(detect(s, false), AgentState::Waiting, "case: {s}");
+        }
+    }
+
+    #[test]
+    fn open_question_at_bottom_is_waiting() {
+        assert_eq!(detect(AGENT_QUESTION, false), AgentState::Waiting);
+    }
+
+    #[test]
+    fn dead_pane_is_dead() {
+        assert_eq!(detect("anything", true), AgentState::Dead);
+        // even with working markers on screen
+        assert_eq!(detect(CLAUDE_WORKING, true), AgentState::Dead);
+    }
+
+    #[test]
+    fn empty_screen_is_idle() {
+        assert_eq!(detect("", false), AgentState::Idle);
+        assert_eq!(detect("\n\n   \n", false), AgentState::Idle);
+    }
+
+    #[test]
+    fn markers_match_case_insensitively() {
+        assert_eq!(detect("ESC TO INTERRUPT", false), AgentState::Working);
+        assert_eq!(detect("ARE YOU SURE?", false), AgentState::Waiting);
+    }
+
+    #[test]
+    fn question_inside_output_only_counts_at_the_bottom() {
+        // a '?' in scrollback with a fresh prompt after it is not waiting
+        let s = "What is this?\nsome answer text\nkkk@host $";
+        assert_eq!(detect(s, false), AgentState::Idle);
+    }
+
+    #[test]
+    fn activity_upgrades_idle_to_working_but_not_waiting_or_dead() {
+        // output streaming (not at a prompt): working
+        assert_eq!(
+            detect_active("kkk@host $\ntick 1", "bash", false, true),
+            AgentState::Working
+        );
+        // shell back at prompt, even if it just redrew: idle
+        assert_eq!(
+            detect_active(SHELL_IDLE, "bash", false, true),
+            AgentState::Idle
+        );
+        assert_eq!(
+            detect_active(SHELL_IDLE, "bash", false, false),
+            AgentState::Idle
+        );
+        // waiting / dead always win
+        assert_eq!(
+            detect_active(CLAUDE_WAITING, "claude", false, true),
+            AgentState::Waiting
+        );
+        assert_eq!(detect_active("x", "bash", true, true), AgentState::Dead);
+    }
+
+    #[test]
+    fn silent_shell_command_is_working() {
+        // no markers, no output, but NOT at a prompt → running
+        let s = "kkk@host ~/dev/drover $ sleep 5";
+        assert_eq!(detect_active(s, "bash", false, false), AgentState::Working);
+        // …while the same shape on an agent CLI (not a shell) stays idle
+        assert_eq!(detect_active(s, "opencode", false, false), AgentState::Idle);
+    }
+
+    #[test]
+    fn shell_detection() {
+        assert!(is_shell("bash"));
+        assert!(is_shell("sh"));
+        assert!(!is_shell("opencode"));
+        assert!(!is_shell("claude"));
+    }
+}
