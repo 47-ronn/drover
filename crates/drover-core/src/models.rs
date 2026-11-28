@@ -235,6 +235,56 @@ pub struct ModelStatus {
     pub key: Masked,
 }
 
+/// The models a host's CLI offers (live `opencode models` / nothing for the
+/// rest — their CLIs don't list). `provider/model` lines, as printed.
+pub fn list_models<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<Vec<String>> {
+    if d.kind != AgentKind::Opencode {
+        // claude/codex/gemini/qwen CLIs have no portable "list models".
+        return Ok(Vec::new());
+    }
+    let out = cmd.run(
+        agent,
+        Command::Exec {
+            command: "opencode models 2>/dev/null".into(),
+            timeout_ms: Some(30_000),
+            cwd: None,
+        },
+    )?;
+    let CommandResult::Exec {
+        stdout, exit_code, ..
+    } = out
+    else {
+        bail!("opencode models: unexpected answer");
+    };
+    if exit_code != 0 {
+        return Ok(Vec::new());
+    }
+    Ok(stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && l.contains('/'))
+        .map(str::to_string)
+        .collect())
+}
+
+/// The auth slots a host's opencode has configured (auth.json keys) — the
+/// providers a key can be set for / switched between.
+pub fn list_providers<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<Vec<String>> {
+    if d.kind != AgentKind::Opencode {
+        return Ok(Vec::new());
+    }
+    let Some(p) = d.paths().key_path else {
+        return Ok(Vec::new());
+    };
+    let doc = read_json_opt(cmd, agent, &p)?;
+    let mut names: Vec<String> = doc
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    Ok(names)
+}
+
 /// Read one agent's model + key state from its host (key masked).
 pub fn inspect<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<ModelStatus> {
     let kind = d.kind;

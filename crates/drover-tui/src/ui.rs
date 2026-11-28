@@ -132,15 +132,19 @@ impl View {
 // === modal overlays =======================================================
 
 #[derive(Debug, Clone)]
-enum Modal {
-    /// Start a pane on an agent (the "wrap an agent" action).
+pub(crate) enum Modal {
+    /// Start a pane on an agent (the "wrap an agent" action): the CLI is a
+    /// PICKER (shell / opencode / claude / codex — auto-detected per host),
+    /// not free text — typing an agent CLI by hand was unusable.
     PaneForm {
         field: usize,
         agent: TextEditor,
         name: TextEditor,
-        command: TextEditor,
+        /// Index into CLI_TEMPLATES (detected for this host).
+        cli_idx: usize,
     },
-    /// Arm a workflow (simplified: name, dst, prompt, verify, gate).
+    /// Arm a workflow (name, dst, prompt, verify, gate). The dst field has a
+    /// hint from the roster (Fleet agents — press ↑↓ in it to pick).
     ArmForm {
         field: usize,
         name: TextEditor,
@@ -156,17 +160,26 @@ enum Modal {
         topic: TextEditor,
         payload: TextEditor,
     },
-    /// Set the model of (agent, kind).
-    ModelForm {
+    /// Set the model of (agent, kind): pick from the CLI's LIVE model list
+    /// (`opencode models`), not type blind. Empty list = free-text fallback.
+    ModelPicker {
         agent: String,
         kind: AgentKind,
-        value: TextEditor,
+        models: Vec<String>,
+        current: Option<String>,
+        cursor: usize,
     },
-    /// Set the API key of (agent, kind).
+    /// Set the API key of (agent, kind), for a picked provider.
     KeyForm {
         agent: String,
         kind: AgentKind,
         provider: String,
+        value: TextEditor,
+    },
+    /// Set the model as free text (no live list available).
+    ModelForm {
+        agent: String,
+        kind: AgentKind,
         value: TextEditor,
     },
     /// Yes/no confirm.
@@ -174,12 +187,49 @@ enum Modal {
         question: String,
         then_do: Box<Action>,
     },
-    /// Info text (errors, hints) — any key closes.
+    /// Info text (help, errors) — any key closes.
     Info { title: String, body: String },
 }
 
+/// Pane CLI templates: what a "wrap an agent" pane runs. The first that
+/// resolves on the host wins (checked per host at modal open).
+const CLI_TEMPLATES: &[(&str, &str)] = &[
+    ("shell", ""), // plain bash — you type the rest
+    ("opencode", "opencode"),
+    ("claude", "claude"),
+    ("codex", "codex"),
+];
+
+/// Which templates actually exist on `agent` (by PATH probe through the wire).
+fn detect_cli_templates(cmd: &models::ReqCmd<'_>, agent: &str) -> Vec<usize> {
+    use drover_core::models::Cmd;
+    let probe = CLI_TEMPLATES
+        .iter()
+        .enumerate()
+        .skip(1) // shell always offered
+        .map(|(i, (_, bin))| format!("command -v {bin} >/dev/null 2>&1 && echo yes_{i}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut out = vec![0usize];
+    if let Ok(drover_core::remote_agents_shared::CommandResult::Exec { stdout, .. }) = cmd.run(
+        agent,
+        drover_core::remote_agents_shared::Command::Exec {
+            command: format!("{{ {probe}; }} 2>/dev/null"),
+            timeout_ms: Some(10_000),
+            cwd: None,
+        },
+    ) {
+        for (i, _) in CLI_TEMPLATES.iter().enumerate().skip(1) {
+            if stdout.contains(&format!("yes_{i}")) {
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
-enum Action {
+pub(crate) enum Action {
     KillPane { agent: String, target: String },
     CancelWorkflow { id: String },
 }
@@ -378,7 +428,14 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
-    // A modal swallows everything.
+    // Quit is reachable EVERYWHERE — a modal must never swallow the exit
+    // (the "dead keyboard" bug: with a form open, ctrl+q did nothing and
+    // the console felt hung).
+    if ctrl && matches!(code, KeyCode::Char('q') | KeyCode::Char('c')) {
+        return Err(anyhow!(QUIT));
+    }
+
+    // A modal swallows the rest.
     if let Some(modal) = ui.modal.clone() {
         return modal_key(ui, modal, &key);
     }
@@ -472,14 +529,14 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Char(c) if !ctrl => ui.input.push(c),
         // Pane lifecycle.
         KeyCode::Char('p') if ctrl => {
-            let agent = TextEditor::from(ui.agent_name().as_str());
-            let name = TextEditor::new("", true);
-            let command = TextEditor::new("", true);
+            let agent = ui.agent_name();
+            // Which CLIs exist on the picked host (shell always offered).
+            let clis = detect_cli_templates(&models::ReqCmd(&ui.req), &agent);
             ui.modal = Some(Modal::PaneForm {
                 field: 0,
-                agent,
-                name,
-                command,
+                agent: TextEditor::from(agent.as_str()),
+                name: TextEditor::new("", true),
+                cli_idx: clis.first().copied().unwrap_or(0),
             });
         }
         KeyCode::Char('k') if ctrl => {
@@ -605,13 +662,29 @@ fn model_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             };
             let current = models::inspect(&models::ReqCmd(&ui.req), &a.id, d)
                 .ok()
-                .and_then(|s| s.model)
-                .unwrap_or_default();
-            ui.modal = Some(Modal::ModelForm {
-                agent: a.id.clone(),
-                kind: d.kind,
-                value: TextEditor::from(current.as_str()),
-            });
+                .and_then(|s| s.model);
+            // The LIVE model list from the host's CLI (opencode models):
+            // picking beats typing blind. Empty → free-text form.
+            let list = models::list_models(&models::ReqCmd(&ui.req), &a.id, d).unwrap_or_default();
+            if list.is_empty() {
+                ui.modal = Some(Modal::ModelForm {
+                    agent: a.id.clone(),
+                    kind: d.kind,
+                    value: TextEditor::from(current.as_deref().unwrap_or("")),
+                });
+            } else {
+                let cursor = current
+                    .as_ref()
+                    .and_then(|c| list.iter().position(|m| m == c))
+                    .unwrap_or(0);
+                ui.modal = Some(Modal::ModelPicker {
+                    agent: a.id.clone(),
+                    kind: d.kind,
+                    models: list,
+                    current,
+                    cursor,
+                });
+            }
         }
         KeyCode::Char('K') => {
             let Some(a) = ui.agent() else { return Ok(()) };
@@ -623,10 +696,20 @@ fn model_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 toast(ui, format!("no editable CLI on {}", a.name), true);
                 return Ok(());
             };
+            // Providers from the host's auth slots; default = openrouter,
+            // or the first existing slot if openrouter is absent.
+            let mut providers =
+                models::list_providers(&models::ReqCmd(&ui.req), &a.id, d).unwrap_or_default();
+            if !providers.contains(&models::DEFAULT_KEY_PROVIDER.to_string()) {
+                providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
+            }
             ui.modal = Some(Modal::KeyForm {
                 agent: a.id.clone(),
                 kind: d.kind,
-                provider: models::DEFAULT_KEY_PROVIDER.into(),
+                provider: providers
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| models::DEFAULT_KEY_PROVIDER.into()),
                 value: TextEditor::new("", true),
             });
         }
@@ -684,45 +767,87 @@ fn modal_key(ui: &mut Ui, modal: Modal, key: &KeyEvent) -> Result<()> {
             field,
             agent,
             name,
-            command,
+            cli_idx,
         } => {
-            let (mut f, mut a, mut n, mut c) = (field, agent, name, command);
-            let mut fields: [&mut TextEditor; 3] = [&mut a, &mut n, &mut c];
-            match form3(&mut f, &mut fields[..], key) {
-                None => {
+            let (mut f, mut a, mut n, mut ci) = (field, agent, name, cli_idx);
+            let clis = detect_cli_templates(&models::ReqCmd(&ui.req), a.trim());
+            let mut fields: [&mut TextEditor; 2] = [&mut a, &mut n];
+            let n_rows = 3usize; // agent, name, cli picker
+            let mut action = None;
+            match key.code {
+                KeyCode::Down | KeyCode::Tab => f = (f + 1) % n_rows,
+                KeyCode::Up | KeyCode::BackTab => f = f.saturating_sub(1),
+                KeyCode::Left if f == 2 => {
+                    // previous offered CLI
+                    let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
+                    ci = clis[pos.saturating_sub(1)];
+                }
+                KeyCode::Right if f == 2 => {
+                    let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
+                    ci = *clis.get((pos + 1).min(clis.len() - 1)).unwrap_or(&0);
+                }
+                KeyCode::Char(' ') if f == 2 => {
+                    let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
+                    ci = *clis.get((pos + 1) % clis.len().max(1)).unwrap_or(&0);
+                }
+                KeyCode::Esc => {
                     ui.modal = None;
                 }
-                Some(()) if key.code == KeyCode::Enter => {
+                KeyCode::Enter => {
                     ui.modal = None;
-                    let cmd_opt = if c.trim().is_empty() {
-                        None
-                    } else {
-                        Some(c.trim().to_string())
-                    };
-                    match ui.cmd(
-                        a.trim(),
-                        drover_core::remote_agents_shared::Command::PaneStart {
-                            name: n.trim().to_string(),
-                            command: cmd_opt,
-                            cwd: None,
-                        },
-                    ) {
-                        Ok(_) => {
-                            toast(ui, format!("pane '{}' on {}", n.trim(), a.trim()), false);
-                            ui.refresh_panes();
-                            ui.refresh_screen();
-                        }
-                        Err(e) => toast(ui, format!("start pane: {e}"), true),
+                    action = Some((a.trim().to_string(), n.trim().to_string(), ci));
+                }
+                _ => {
+                    if let Some(b) = fields.get_mut(f) {
+                        b.handle_key(key);
                     }
                 }
-                Some(()) => {
-                    ui.modal = Some(Modal::PaneForm {
-                        field: f,
-                        agent: a,
-                        name: n,
-                        command: c,
-                    });
+            }
+            if let Some((agent_s, name_s, ci)) = action {
+                // Default name = the CLI's name (typing one is optional).
+                let name_s = if name_s.is_empty() {
+                    CLI_TEMPLATES
+                        .get(ci)
+                        .map(|(n, _)| n.to_string())
+                        .unwrap_or_else(|| "pane".into())
+                } else {
+                    name_s
+                };
+                let command = CLI_TEMPLATES
+                    .get(ci)
+                    .map(|(_, c)| c.to_string())
+                    .unwrap_or_default();
+                let cmd_opt = if command.is_empty() {
+                    None
+                } else {
+                    Some(command)
+                };
+                match ui.cmd(
+                    &agent_s,
+                    drover_core::remote_agents_shared::Command::PaneStart {
+                        name: name_s.clone(),
+                        command: cmd_opt,
+                        cwd: None,
+                    },
+                ) {
+                    Ok(_) => {
+                        toast(
+                            ui,
+                            format!("pane '{name_s}' ({}) on {agent_s}", cli_label(ci)),
+                            false,
+                        );
+                        ui.refresh_panes();
+                        ui.refresh_screen();
+                    }
+                    Err(e) => toast(ui, format!("start pane: {e}"), true),
                 }
+            } else if ui.modal.is_some() {
+                ui.modal = Some(Modal::PaneForm {
+                    field: f,
+                    agent: a,
+                    name: n,
+                    cli_idx: ci,
+                });
             }
             Ok(())
         }
@@ -847,6 +972,69 @@ fn modal_key(ui: &mut Ui, modal: Modal, key: &KeyEvent) -> Result<()> {
                     });
                 }
             }
+            Ok(())
+        }
+        Modal::ModelPicker {
+            agent,
+            kind,
+            models: list,
+            current,
+            cursor,
+        } => {
+            let n = list.len();
+            let mut c = cursor;
+            match key.code {
+                KeyCode::Esc => ui.modal = None,
+                KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
+                KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
+                KeyCode::Enter => {
+                    ui.modal = None;
+                    let pick = list.get(c).cloned().unwrap_or_default();
+                    let det = models::detect(&models::ReqCmd(&ui.req), &agent)
+                        .ok()
+                        .and_then(|l| l.into_iter().find(|d| d.kind == kind))
+                        .unwrap_or(models::Detected {
+                            kind,
+                            home: String::new(),
+                        });
+                    match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, &pick) {
+                        Ok(()) => toast(ui, format!("{} model → {}", kind.as_str(), pick), false),
+                        Err(e) => toast(ui, format!("set model: {e}"), true),
+                    }
+                }
+                _ => {
+                    // Filter-as-you-type? v0: keep the cursor model simple.
+                    // Any char jumps to the first prefix match.
+                    if let KeyCode::Char(ch) = key.code {
+                        if let Some(pos) = list
+                            .iter()
+                            .position(|m| m.starts_with(&ch.to_lowercase().to_string()))
+                            .or_else(|| {
+                                list.iter().position(|m| {
+                                    m.to_lowercase().starts_with(&ch.to_lowercase().to_string())
+                                })
+                            })
+                        {
+                            c = pos;
+                        }
+                    }
+                    ui.modal = Some(Modal::ModelPicker {
+                        agent,
+                        kind,
+                        models: list,
+                        current,
+                        cursor: c,
+                    });
+                    return Ok(());
+                }
+            }
+            ui.modal = Some(Modal::ModelPicker {
+                agent,
+                kind,
+                models: list,
+                current,
+                cursor: c,
+            });
             Ok(())
         }
         Modal::ModelForm { agent, kind, value } => {
@@ -1413,24 +1601,46 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &Modal) {
             field,
             agent,
             name,
-            command,
-        } => (
-            " start a pane (wrap an agent) ",
-            vec![
-                form_line("on agent", agent, *field == 0),
-                form_line("name", name, *field == 1),
-                form_line("command", command, *field == 2),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "tab next · ⏎ start · esc cancel",
-                    Style::new().fg(PAL.subtext),
-                )),
-                Line::from(Span::styled(
-                    "empty command = a plain shell (type your agent CLI in it)",
-                    Style::new().fg(PAL.subtext),
-                )),
-            ],
-        ),
+            cli_idx,
+        } => {
+            // Labels for ALL templates with the current one marked — the
+            // ←/→ picker cycles the DETECTED subset (rendered dim if absent).
+            let all: Vec<String> = CLI_TEMPLATES
+                .iter()
+                .enumerate()
+                .map(|(i, (n, _))| {
+                    let mark = if i == *cli_idx { "◀" } else { " " };
+                    format!("{mark}{n}")
+                })
+                .collect();
+            (
+                " start a pane (wrap an agent) ",
+                vec![
+                    form_line("on agent", agent, *field == 0),
+                    form_line("name", name, *field == 1),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<10}", "cli"),
+                            if *field == 2 {
+                                Style::new().fg(PAL.accent).bold()
+                            } else {
+                                Style::new().fg(PAL.subtext)
+                            },
+                        ),
+                        Span::styled(cli_label(*cli_idx), Style::new().fg(PAL.accent)),
+                        Span::styled(
+                            format!("   {} ←/→ pick (detected on this host)", all.join(" ")),
+                            Style::new().fg(PAL.subtext),
+                        ),
+                    ]),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "tab next · ⏎ start · esc cancel · name optional (defaults to the cli)",
+                        Style::new().fg(PAL.subtext),
+                    )),
+                ],
+            )
+        }
         Modal::ArmForm {
             field,
             name,
@@ -1488,6 +1698,58 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &Modal) {
                 Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
             ],
         ),
+        Modal::ModelPicker {
+            kind,
+            models: list,
+            current,
+            cursor,
+            ..
+        } => {
+            // A scrollable list of the host's LIVE models (opencode models),
+            // the cursor row highlighted; the current model marked.
+            let height = 12usize.min(list.len());
+            let start = cursor.saturating_sub(height / 2);
+            let mut rows: Vec<Line> = vec![Line::from(format!(
+                " {} models — j/k move · ⏎ set · esc cancel",
+                kind.as_str()
+            ))];
+            if let Some(cur) = current {
+                rows.push(Line::from(Span::styled(
+                    format!("current: {cur}"),
+                    Style::new().fg(PAL.subtext),
+                )));
+            }
+            rows.push(Line::from(""));
+            for (i, m) in list.iter().enumerate().skip(start).take(height) {
+                let sel = i == *cursor;
+                let style = if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.text)
+                };
+                let mark = if Some(m) == current.as_ref() {
+                    " ●"
+                } else {
+                    ""
+                };
+                rows.push(Line::from(vec![
+                    Span::styled(format!("{:>4} ", i + 1), Style::new().fg(PAL.subtext)),
+                    Span::styled(format!("{m}{mark}"), style),
+                ]));
+            }
+            if list.len() > height {
+                rows.push(Line::from(Span::styled(
+                    format!("… {} of {}", start + height, list.len()),
+                    Style::new().fg(PAL.subtext),
+                )));
+            }
+            rows.push(Line::from(""));
+            rows.push(Line::from(Span::styled(
+                "type a letter to jump to its first match",
+                Style::new().fg(PAL.subtext),
+            )));
+            (" pick a model ", rows)
+        }
         Modal::KeyForm {
             kind,
             provider,
@@ -1500,6 +1762,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &Modal) {
                     "{} · provider {} — ⏎ writes:",
                     kind.as_str(),
                     provider
+                )),
+                Line::from(Span::styled(
+                    "providers on this host: openrouter / anthropic / … (auth.json slots)",
+                    Style::new().fg(PAL.subtext),
                 )),
                 Line::from(""),
                 form_line("", value, true),
@@ -1536,6 +1802,11 @@ fn form_line(label: &str, value: &TextEditor, focused: bool) -> Line<'static> {
         spans.push(Span::styled("▏", Style::new().fg(PAL.accent)));
     }
     Line::from(spans)
+}
+
+/// The template's label (shell / opencode / claude / codex).
+fn cli_label(i: usize) -> &'static str {
+    CLI_TEMPLATES.get(i).map(|(n, _)| *n).unwrap_or("shell")
 }
 
 /// Herdr's popup geometry: centered, ≥6×4.
