@@ -13,6 +13,11 @@ path = "src/main.rs"
 
 [dependencies]
 drover-core = { path = "../drover-core" }
+# Pinned for the TLS provider: rustls needs exactly one of aws-lc-rs/ring,
+# and nothing else in the tree enables either — so the first wss://
+# handshake (the DEFAULT relay is wss) panicked on provider
+# auto-detection. main() installs ring explicitly.
+rustls.workspace = true
 tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true

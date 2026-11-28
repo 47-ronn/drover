@@ -171,6 +171,12 @@ fn drover_log_path() -> std::path::PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // rustls: exactly ONE CryptoProvider must be installed process-wide
+    // before the first TLS handshake — the default relay is wss://, and
+    // nothing else in the tree enables a provider feature, so
+    // auto-detection panics. ring is what remote-agents-mcp uses; match it.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     // Console mode owns the terminal: engine logs would corrupt the TUI.
     // Route them to a log file (drover.log next to the store) instead;
     // RUST_LOG still controls the level. Subcommands & headless print as usual.
