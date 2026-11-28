@@ -219,10 +219,22 @@ impl Peer {
     }
 
     /// Dispatch one command to one agent and await its (decrypted) result.
+    /// `agent` may be an agent ID or an agent NAME (resolved via the roster —
+    /// humans type names; the board shows both, `local` is a name).
     pub async fn command(&self, agent: &str, cmd: Command) -> Result<CommandResult> {
         if !self.alive() {
             bail!("not connected");
         }
+        // Name → id: the roster is authoritative. Exact id (or unknown) passes
+        // through untouched — the reply names the miss either way.
+        let target = match self.roster().await.iter().find(|a| a.id == agent) {
+            Some(_) => agent.to_string(), // already an id
+            None => match self.roster().await.iter().find(|a| a.name == agent) {
+                Some(hit) => hit.id.clone(),
+                None => agent.to_string(), // let the relay say "no matching"
+            },
+        };
+        let agent = target.as_str();
         let request_id = uuid::Uuid::new_v4().to_string();
         let payload = cmd
             .encrypt(&self.cipher)

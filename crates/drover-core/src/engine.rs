@@ -16,7 +16,7 @@ use anyhow::{bail, Result};
 use remote_agents_shared::{AutonomousTask, Command, CommandResult, TaskStatus};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// What one `Exec` on a host produced (verify commands consume this).
 #[derive(Debug, Clone)]
@@ -727,13 +727,47 @@ async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
     }
 }
 
+/// A UI→engine request: run one wire command on a host through the current
+/// peer. The console thread cannot own the peer (the engine loop does), so
+/// it funnels commands through here and awaits the oneshot reply.
+pub enum UiRequest {
+    Cmd {
+        agent: String,
+        cmd: Command,
+        reply: oneshot::Sender<std::result::Result<CommandResult, String>>,
+    },
+}
+
+impl UiRequest {
+    /// Convenience sender-side constructor.
+    pub fn cmd(
+        agent: impl Into<String>,
+        c: Command,
+    ) -> (
+        Self,
+        oneshot::Receiver<std::result::Result<CommandResult, String>>,
+    ) {
+        let (tx, rx) = oneshot::channel();
+        (
+            UiRequest::Cmd {
+                agent: agent.into(),
+                cmd: c,
+                reply: tx,
+            },
+            rx,
+        )
+    }
+}
+
 /// The long-running engine: connect → tick loop → reconnect, forever.
-/// Publishes a [`crate::board::Board`] snapshot after every tick.
+/// Publishes a [`crate::board::Board`] snapshot after every tick, and serves
+/// [`UiRequest`]s from the console between ticks.
 pub async fn run(
     cfg: crate::config::Config,
     store: Arc<Store>,
     board: crate::board::SharedBoard,
     mut wake: mpsc::Receiver<()>,
+    mut req_rx: mpsc::Receiver<UiRequest>,
 ) {
     const TICK: Duration = Duration::from_secs(5);
     let mut backoff = Duration::from_secs(1);
@@ -761,6 +795,16 @@ pub async fn run(
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {},
                 Some(()) = wake.recv() => {},
+                Some(req) = req_rx.recv() => {
+                    if !peer.alive() {
+                        let UiRequest::Cmd { reply, .. } = req;
+                        let _ = reply.send(Err("drover is offline (reconnecting)".into()));
+                        break;
+                    }
+                    serve(&peer, req).await;
+                }
+                // A dead link fails its requests and reconnects.
+                else => break,
             }
             if !peer.alive() {
                 tracing::warn!("drover: relay link lost — reconnecting");
@@ -773,6 +817,13 @@ pub async fn run(
         // Give the socket tasks a moment to wind down before re-dialing.
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+/// Answer one UI request through the live peer.
+async fn serve(peer: &crate::peer::Peer, req: UiRequest) {
+    let UiRequest::Cmd { agent, cmd, reply } = req;
+    let res = peer.command(&agent, cmd).await.map_err(|e| e.to_string());
+    let _ = reply.send(res);
 }
 
 /// Refresh the board snapshot (roster, journal, workflows, messages).

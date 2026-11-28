@@ -13,6 +13,8 @@ pub mod config;
 pub mod declare;
 pub mod engine;
 pub mod envelope;
+pub mod localagent;
+pub mod models;
 pub mod peer;
 pub mod store;
 pub mod workflow;
@@ -20,7 +22,16 @@ pub mod workflow;
 pub use board::{Board, SharedBoard};
 pub use config::Config;
 pub use declare::AGENTS_MD;
+pub use engine::UiRequest;
 pub use envelope::Envelope;
+pub use localagent::{detect_runner, isolate_dir, LocalAgent};
+pub use models::{
+    detect, inspect, mask_key, set_key, set_model, AgentKind, Cmd, Detected, Masked, ModelStatus,
+    DEFAULT_KEY_PROVIDER,
+};
+/// The wire protocol crate, re-exported so the TUI (and downstream) can build
+/// wire commands without depending on the transport crate directly.
+pub use remote_agents_shared;
 pub use remote_agents_shared::AgentInfo;
 pub use store::{Event, Store};
 pub use workflow::{Ending, Join, SourceRef, VerifyStep, WfState, Workflow};

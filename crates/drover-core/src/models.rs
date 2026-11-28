@@ -1,0 +1,691 @@
+//! Models & provider keys manager — change what the fleet's agents run,
+//! from drover, without opening a single one of them.
+//!
+//! The use case that shaped this: opencode on a host goes through OpenRouter;
+//! the key rotates; you should not have to SSH in and run the CLI. Drover
+//! *detects* which agent CLIs a host has (`command -v`), *reads* each one's
+//! config/model/key state, and *writes* changes back — over the same
+//! E2E-encrypted wire (Exec / ReadFile / WriteFile), from the TUI.
+//!
+//! Per-agent knowledge (paths and field shapes) lives here, kept deliberately
+//! small and defensive — a missing config is an empty one, a broken file is
+//! an error, never a guess:
+//!
+//! | kind     | model                                   | api key                                   |
+//! |----------|-----------------------------------------|-------------------------------------------|
+//! | claude   | `~/.claude/settings.json` `.model`      | `.env.ANTHROPIC_API_KEY`                  |
+//! | opencode | `~/.config/opencode/opencode.json` `.model` | `~/.local/share/opencode/auth.json` `[provider].key` |
+//! | codex    | `~/.codex/config.toml` `model`          | `~/.codex/auth.json` `OPENAI_API_KEY`     |
+//! | gemini/qwen | detected, listed, not editable (their CLIs take model/key per run) |
+//!
+//! Keys never render in full: [`mask_key`] keeps a head + a tail so a human
+//! can tell *which* key it is without the TUI (or a screenshot) leaking it.
+
+use anyhow::{bail, Context, Result};
+use remote_agents_shared::{Command, CommandResult};
+use serde::{Deserialize, Serialize};
+
+/// Anything that abstracts "run a wire command on a host" — the TUI funnels
+/// commands through the engine's peer via the [`crate::engine::UiRequest`]
+/// channel (blocking send + blocking reply) in production; tests use an
+/// in-memory fake. Sync on purpose: the console thread owns no runtime.
+pub trait Cmd {
+    fn run(&self, agent: &str, cmd: Command) -> Result<CommandResult>;
+}
+
+/// Run a command through the UI request channel (the production `Cmd`).
+pub struct ReqCmd<'a>(pub &'a tokio::sync::mpsc::Sender<crate::engine::UiRequest>);
+
+impl Cmd for ReqCmd<'_> {
+    fn run(&self, agent: &str, cmd: Command) -> Result<CommandResult> {
+        let (msg, rx) = crate::engine::UiRequest::cmd(agent, cmd);
+        self.0
+            .blocking_send(msg)
+            .map_err(|_| anyhow::anyhow!("drover engine is gone"))?;
+        // blocking_recv: Result<Reply, RecvError> — Reply itself is
+        // Result<CommandResult, String>. Flatten both.
+        rx.blocking_recv()
+            .map_err(|_| anyhow::anyhow!("drover engine is gone (no reply)"))?
+            .map_err(anyhow::Error::msg)
+    }
+}
+
+/// The coding-agent CLIs we know how to configure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    Claude,
+    Opencode,
+    Codex,
+    Gemini,
+    Qwen,
+}
+
+impl AgentKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AgentKind::Claude => "claude",
+            AgentKind::Opencode => "opencode",
+            AgentKind::Codex => "codex",
+            AgentKind::Gemini => "gemini",
+            AgentKind::Qwen => "qwen",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "claude" => Some(AgentKind::Claude),
+            "opencode" => Some(AgentKind::Opencode),
+            "codex" => Some(AgentKind::Codex),
+            "gemini" => Some(AgentKind::Gemini),
+            "qwen" => Some(AgentKind::Qwen),
+            _ => None,
+        }
+    }
+    /// Whether drover can edit this kind's model/key on a host.
+    pub fn editable(&self) -> bool {
+        matches!(
+            self,
+            AgentKind::Claude | AgentKind::Opencode | AgentKind::Codex
+        )
+    }
+}
+
+/// One detection result: an installed CLI + the host user's home dir.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Detected {
+    pub kind: AgentKind,
+    pub home: String,
+}
+
+/// A key value as shown to a human: never the full secret.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Masked {
+    pub present: bool,
+    pub hint: String,
+}
+
+impl Masked {
+    fn of(key: &str) -> Self {
+        Masked {
+            present: true,
+            hint: mask_key(key),
+        }
+    }
+    fn none() -> Self {
+        Masked {
+            present: false,
+            hint: "(unset)".into(),
+        }
+    }
+}
+
+/// `sk-or-v1-abcdef1234` → `sk-or…1234` (head 6, tail 4, ellipsis between).
+/// Short values collapse to a bare head; empty → "(unset)".
+pub fn mask_key(key: &str) -> String {
+    let k = key.trim();
+    if k.is_empty() {
+        return "(unset)".into();
+    }
+    let chars: Vec<char> = k.chars().collect();
+    if chars.len() <= 10 {
+        return chars.iter().take(4).collect();
+    }
+    let head: String = chars.iter().take(6).collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// Which provider slot the key editor targets. Opencode's `auth.json` is
+/// keyed by provider id (`{"openrouter": {"key": …}}`); claude/codex have a
+/// single slot each and ignore this.
+pub const DEFAULT_KEY_PROVIDER: &str = "openrouter";
+
+/// One exec that answers everything detection needs: `$HOME` plus which of
+/// the known CLIs resolve. One round trip per host.
+const DETECT_CMD: &str = r#"printf 'home=%s\n' "$HOME"; for a in claude opencode codex gemini qwen; do command -v "$a" >/dev/null 2>&1 && printf 'has=%s\n' "$a"; done"#;
+
+/// Detect the agent CLIs installed for a user on `agent`'s host.
+/// The canonical order (claude → opencode → codex → gemini → qwen) is kept.
+pub fn detect<C: Cmd>(cmd: &C, agent: &str) -> Result<Vec<Detected>> {
+    let out = cmd
+        .run(
+            agent,
+            Command::Exec {
+                command: DETECT_CMD.into(),
+                timeout_ms: Some(15_000),
+                cwd: None,
+            },
+        )
+        .with_context(|| format!("detect on {agent}"))?;
+    let CommandResult::Exec {
+        stdout, exit_code, ..
+    } = out
+    else {
+        bail!("detect on {agent}: unexpected answer");
+    };
+    if exit_code != 0 {
+        bail!("detect on {agent}: exit {exit_code}");
+    }
+    let mut home = String::new();
+    let mut kinds: Vec<AgentKind> = Vec::new();
+    for line in stdout.lines() {
+        if let Some(h) = line.strip_prefix("home=") {
+            home = h.trim().to_string();
+        } else if let Some(a) = line.strip_prefix("has=") {
+            if let Some(kind) = AgentKind::parse(a.trim()) {
+                kinds.push(kind);
+            }
+        }
+    }
+    const ORDER: [AgentKind; 5] = [
+        AgentKind::Claude,
+        AgentKind::Opencode,
+        AgentKind::Codex,
+        AgentKind::Gemini,
+        AgentKind::Qwen,
+    ];
+    Ok(ORDER
+        .iter()
+        .filter(|k| kinds.contains(k))
+        .map(|k| Detected {
+            kind: *k,
+            home: home.clone(),
+        })
+        .collect())
+}
+
+/// Config file paths per kind (absolute, under the detected `$HOME`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paths {
+    pub model_path: String,
+    pub key_path: Option<String>,
+}
+
+impl Detected {
+    pub fn paths(&self) -> Paths {
+        let home = self.home.trim_end_matches('/');
+        match self.kind {
+            AgentKind::Claude => Paths {
+                model_path: format!("{home}/.claude/settings.json"),
+                // the key lives in the same settings.json env block
+                key_path: None,
+            },
+            AgentKind::Opencode => Paths {
+                model_path: format!("{home}/.config/opencode/opencode.json"),
+                key_path: Some(format!("{home}/.local/share/opencode/auth.json")),
+            },
+            AgentKind::Codex => Paths {
+                model_path: format!("{home}/.codex/config.toml"),
+                key_path: Some(format!("{home}/.codex/auth.json")),
+            },
+            AgentKind::Gemini | AgentKind::Qwen => Paths {
+                model_path: String::new(),
+                key_path: None,
+            },
+        }
+    }
+}
+
+/// What a host's config says about one detected agent: current model and the
+/// (masked) key. Read-only; never returns the key itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelStatus {
+    pub kind: AgentKind,
+    pub model: Option<String>,
+    pub key: Masked,
+}
+
+/// Read one agent's model + key state from its host (key masked).
+pub fn inspect<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<ModelStatus> {
+    let kind = d.kind;
+    if !kind.editable() {
+        // gemini/qwen: presence only — their CLIs take model/keys per run.
+        return Ok(ModelStatus {
+            kind,
+            model: None,
+            key: Masked::none(),
+        });
+    }
+    let paths = d.paths();
+    let (model, key) = match kind {
+        AgentKind::Claude => {
+            // settings.json may not exist yet (fresh host) → empty doc.
+            let model_doc = read_json_opt(cmd, agent, &paths.model_path)?;
+            let model = model_doc
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let key = model_doc
+                .pointer("/env/ANTHROPIC_API_KEY")
+                .and_then(|v| v.as_str())
+                .map(Masked::of)
+                .unwrap_or_else(Masked::none);
+            (model, key)
+        }
+        AgentKind::Opencode => {
+            // config may be absent (fresh host); auth.json absent → no key.
+            let model_doc = read_json_opt(cmd, agent, &paths.model_path)?;
+            let model = model_doc
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let key = paths
+                .key_path
+                .as_deref()
+                .and_then(|p| read_json_opt(cmd, agent, p).ok())
+                .and_then(|doc| {
+                    doc.get(DEFAULT_KEY_PROVIDER)
+                        .and_then(|v| v.get("key"))
+                        .and_then(|v| v.as_str())
+                        .map(Masked::of)
+                })
+                .unwrap_or_else(Masked::none);
+            (model, key)
+        }
+        AgentKind::Codex => {
+            // codex config is TOML; model is the top-level `model` string.
+            let text = read_text(cmd, agent, &paths.model_path).unwrap_or_default();
+            let model = toml::from_str::<toml::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("model").cloned())
+                .and_then(|v| v.as_str().map(str::to_string));
+            let key = paths
+                .key_path
+                .as_deref()
+                .and_then(|p| read_json_opt(cmd, agent, p).ok())
+                .and_then(|doc| {
+                    doc.get("OPENAI_API_KEY")
+                        .and_then(|v| v.as_str())
+                        .map(Masked::of)
+                })
+                .unwrap_or_else(Masked::none);
+            (model, key)
+        }
+        AgentKind::Gemini | AgentKind::Qwen => (None, Masked::none()),
+    };
+    Ok(ModelStatus { kind, model, key })
+}
+
+/// Change the model an agent runs. Writes the host's config file back
+/// (requires edit/bypass mode — the local drover agent is bypass by design;
+/// remote hosts are whatever their operator set; the error says so).
+pub fn set_model<C: Cmd>(cmd: &C, agent: &str, d: &Detected, model: &str) -> Result<()> {
+    if !d.kind.editable() {
+        bail!(
+            "{} config is not editable from drover (detected only)",
+            d.kind.as_str()
+        );
+    }
+    let model = model.trim();
+    if model.is_empty() {
+        bail!("model must not be empty");
+    }
+    let paths = d.paths();
+    match d.kind {
+        AgentKind::Claude | AgentKind::Opencode => {
+            let mut doc = read_json_opt(cmd, agent, &paths.model_path)?;
+            if let Some(obj) = doc.as_object_mut() {
+                obj.insert("model".into(), model.into());
+            }
+            write_json(cmd, agent, &paths.model_path, &doc)
+        }
+        AgentKind::Codex => {
+            let text = read_text(cmd, agent, &paths.model_path).unwrap_or_default();
+            let mut val: toml::Value =
+                toml::from_str(&text).unwrap_or_else(|_| toml::Value::Table(Default::default()));
+            if let toml::Value::Table(t) = &mut val {
+                t.insert("model".into(), toml::Value::String(model.into()));
+            }
+            let out = toml::to_string(&val).context("serialize codex config")?;
+            write_text(cmd, agent, &paths.model_path, &out)
+        }
+        AgentKind::Gemini | AgentKind::Qwen => bail!("not editable"),
+    }
+}
+
+/// Set the provider API key. `provider` keys the opencode auth.json slot
+/// ("openrouter", …); claude/codex have a single slot and ignore it.
+pub fn set_key<C: Cmd>(
+    cmd: &C,
+    agent: &str,
+    d: &Detected,
+    key: &str,
+    provider: &str,
+) -> Result<()> {
+    if !d.kind.editable() {
+        bail!("{} keys are not editable from drover", d.kind.as_str());
+    }
+    let key = key.trim();
+    if key.is_empty() {
+        bail!("key must not be empty");
+    }
+    let paths = d.paths();
+    match d.kind {
+        AgentKind::Claude => {
+            let mut doc = read_json_opt(cmd, agent, &paths.model_path)?;
+            // settings.json `env` object → ANTHROPIC_API_KEY (Claude Code reads
+            // provider env from settings; BASE_URL rides untouched).
+            if !doc.get("env").map(|v| v.is_object()).unwrap_or(false) {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert("env".into(), serde_json::json!({}));
+                }
+            }
+            if let Some(env) = doc.get_mut("env").and_then(|v| v.as_object_mut()) {
+                env.insert("ANTHROPIC_API_KEY".into(), key.into());
+            }
+            write_json(cmd, agent, &paths.model_path, &doc)
+        }
+        AgentKind::Opencode => {
+            let p = paths
+                .key_path
+                .clone()
+                .context("opencode auth path missing (internal error)")?;
+            let mut doc = read_json_opt(cmd, agent, &p)?;
+            if !doc.get(provider).map(|v| v.is_object()).unwrap_or(false) {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert(provider.into(), serde_json::json!({}));
+                }
+            }
+            if let Some(slot) = doc.get_mut(provider) {
+                if let Some(obj) = slot.as_object_mut() {
+                    obj.insert("key".into(), key.into());
+                }
+            }
+            write_json(cmd, agent, &p, &doc)
+        }
+        AgentKind::Codex => {
+            let p = paths
+                .key_path
+                .clone()
+                .context("codex auth path missing (internal error)")?;
+            let mut doc = read_json_opt(cmd, agent, &p)?;
+            if let Some(obj) = doc.as_object_mut() {
+                obj.insert("OPENAI_API_KEY".into(), key.into());
+            }
+            write_json(cmd, agent, &p, &doc)
+        }
+        AgentKind::Gemini | AgentKind::Qwen => bail!("not editable"),
+    }
+}
+
+// === file I/O over the wire ==============================================
+
+fn read_text<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<String> {
+    if path.is_empty() {
+        bail!("no config path for this agent");
+    }
+    let res = cmd
+        .run(agent, Command::ReadFile { path: path.into() })
+        .with_context(|| format!("read {path} on {agent}"))?;
+    match res {
+        CommandResult::File { content, .. } => Ok(content),
+        CommandResult::Ok => bail!("{path}: not found on {agent}"),
+        other => bail!("read {path}: unexpected answer {other:?}"),
+    }
+}
+
+fn read_json<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<serde_json::Value> {
+    let text = read_text(cmd, agent, path)?;
+    if text.trim().is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    serde_json::from_str(&text).with_context(|| format!("{path} on {agent}: parse JSON"))
+}
+
+/// `read_json`, but a missing file is an EMPTY document (a fresh host has no
+/// settings yet) — callers create the config on write. The "missing" check
+/// walks the whole anyhow chain: the top context is `read … on …`, the
+/// cause carries the actual "not found".
+fn read_json_opt<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<serde_json::Value> {
+    read_json(cmd, agent, path).or_else(|e| {
+        let missing = e
+            .chain()
+            .any(|c| c.to_string().contains("not found") || c.to_string().contains("No such file"));
+        if missing {
+            Ok(serde_json::json!({}))
+        } else {
+            Err(e)
+        }
+    })
+}
+
+fn write_text<C: Cmd>(cmd: &C, agent: &str, path: &str, content: &str) -> Result<()> {
+    if path.is_empty() {
+        bail!("no config path for this agent");
+    }
+    cmd.run(
+        agent,
+        Command::WriteFile {
+            path: path.into(),
+            content: content.into(),
+            create_backup: true,
+        },
+    )
+    .map(|_| ())
+    .with_context(|| {
+        format!("write {path} on {agent} (plan mode blocks writes — set edit/bypass first)")
+    })
+}
+
+fn write_json<C: Cmd>(cmd: &C, agent: &str, path: &str, doc: &serde_json::Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(doc).context("serialize config")?;
+    write_text(cmd, agent, path, &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// In-memory host: path → content; exec answers a scripted blob.
+    #[derive(Default)]
+    struct Fake {
+        files: RefCell<HashMap<String, String>>,
+        detect_out: String,
+        write_err: Option<String>,
+    }
+
+    impl Cmd for Fake {
+        fn run(&self, _agent: &str, cmd: Command) -> Result<CommandResult> {
+            match cmd {
+                Command::Exec { .. } => Ok(CommandResult::Exec {
+                    stdout: self.detect_out.clone(),
+                    stderr: String::new(),
+                    exit_code: 0,
+                    duration_ms: None,
+                    timed_out: None,
+                }),
+                Command::ReadFile { path } => self
+                    .files
+                    .borrow()
+                    .get(&path)
+                    .map(|c| {
+                        Ok(CommandResult::File {
+                            content: c.clone(),
+                            size: c.len() as u64,
+                        })
+                    })
+                    .unwrap_or_else(|| bail_mock_read(&path)),
+                Command::WriteFile { path, content, .. } => {
+                    if let Some(e) = &self.write_err {
+                        bail!("{e}");
+                    }
+                    self.files.borrow_mut().insert(path, content);
+                    Ok(CommandResult::Ok)
+                }
+                _ => bail!("unexpected command"),
+            }
+        }
+    }
+
+    /// A read of a missing file: matches the wire behavior (agent → error).
+    fn bail_mock_read(path: &str) -> Result<CommandResult> {
+        bail!("read {path}: not found")
+    }
+
+    fn detected(kind: AgentKind) -> Detected {
+        Detected {
+            kind,
+            home: "/home/op".into(),
+        }
+    }
+
+    #[test]
+    fn detect_parses_home_and_kinds_in_canonical_order() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=qwen\nhas=opencode\nhas=claude\n".into(),
+            ..Default::default()
+        };
+        let d = detect(&f, "web-1").unwrap();
+        let kinds: Vec<AgentKind> = d.iter().map(|x| x.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![AgentKind::Claude, AgentKind::Opencode, AgentKind::Qwen]
+        );
+        assert_eq!(d[0].home, "/home/op");
+    }
+
+    #[test]
+    fn claude_model_and_key_roundtrip() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=claude\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.claude/settings.json".into(),
+                r#"{"model":"sonnet","env":{"ANTHROPIC_BASE_URL":"https://x.y"}}"#.into(),
+            )])),
+            ..Default::default()
+        };
+        let d = detected(AgentKind::Claude);
+        let st = inspect(&f, "local", &d).unwrap();
+        assert_eq!(st.model.as_deref(), Some("sonnet"));
+        assert!(!st.key.present, "no ANTHROPIC_API_KEY yet");
+
+        set_model(&f, "local", &d, "opus-4").unwrap();
+        set_key(&f, "local", &d, "sk-ant-api12-XYZ999", "ignored").unwrap();
+
+        let raw = f.files.borrow()["/home/op/.claude/settings.json"].clone();
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(doc["model"], "opus-4");
+        assert_eq!(doc["env"]["ANTHROPIC_API_KEY"], "sk-ant-api12-XYZ999");
+        // the pre-existing env field survived the round trip
+        assert_eq!(doc["env"]["ANTHROPIC_BASE_URL"], "https://x.y");
+    }
+
+    #[test]
+    fn opencode_openrouter_key_roundtrip() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=opencode\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.local/share/opencode/auth.json".into(),
+                r#"{"anthropic":{"key":"sk-a"}}"#.into(),
+            )])),
+            ..Default::default()
+        };
+        let d = detected(AgentKind::Opencode);
+        // model config missing → None; anthropic key seen but not under openrouter.
+        let st = inspect(&f, "local", &d).unwrap();
+        assert_eq!(st.model, None);
+        assert!(!st.key.present);
+
+        set_model(&f, "local", &d, "openrouter/anthropic/claude-4.5").unwrap();
+        set_key(
+            &f,
+            "local",
+            &d,
+            "sk-or-v1-aaaaaabbbbbbcccc",
+            DEFAULT_KEY_PROVIDER,
+        )
+        .unwrap();
+
+        let cfg: serde_json::Value =
+            serde_json::from_str(&f.files.borrow()["/home/op/.config/opencode/opencode.json"])
+                .unwrap();
+        assert_eq!(cfg["model"], "openrouter/anthropic/claude-4.5");
+        let auth: serde_json::Value =
+            serde_json::from_str(&f.files.borrow()["/home/op/.local/share/opencode/auth.json"])
+                .unwrap();
+        assert_eq!(
+            auth[DEFAULT_KEY_PROVIDER]["key"],
+            "sk-or-v1-aaaaaabbbbbbcccc"
+        );
+        // the pre-existing anthropic slot survived
+        assert_eq!(auth["anthropic"]["key"], "sk-a");
+
+        // and the masked hint shows head 6 + tail 4, never the middle
+        let st = inspect(&f, "local", &d).unwrap();
+        assert_eq!(st.key.hint, "sk-or-…cccc");
+        assert!(st.key.hint.len() < 24, "the mask never shows the full key");
+    }
+
+    #[test]
+    fn codex_toml_model_and_auth_key() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=codex\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.codex/config.toml".into(),
+                "model = \"gpt-5.2\"\n\n[profile.x]\nquiet = true\n".into(),
+            )])),
+            ..Default::default()
+        };
+        let d = detected(AgentKind::Codex);
+        let st = inspect(&f, "local", &d).unwrap();
+        assert_eq!(st.model.as_deref(), Some("gpt-5.2"));
+
+        set_model(&f, "local", &d, "o4-mini").unwrap();
+        set_key(&f, "local", &d, "sk-open1234567890abcd", "").unwrap();
+
+        let raw = f.files.borrow()["/home/op/.codex/config.toml"].clone();
+        let val: toml::Value = toml::from_str(&raw).unwrap();
+        assert_eq!(val.get("model").and_then(|v| v.as_str()), Some("o4-mini"));
+        // the profile table survived
+        assert_eq!(
+            val.get("profile")
+                .and_then(|p| p.get("x"))
+                .and_then(|q| q.get("quiet"))
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        let auth: serde_json::Value =
+            serde_json::from_str(&f.files.borrow()["/home/op/.codex/auth.json"]).unwrap();
+        assert_eq!(auth["OPENAI_API_KEY"], "sk-open1234567890abcd");
+    }
+
+    #[test]
+    fn gemini_is_detected_but_not_editable() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=gemini\n".into(),
+            ..Default::default()
+        };
+        let d = detect(&f, "web-1").unwrap();
+        assert_eq!(d[0].kind, AgentKind::Gemini);
+        let st = inspect(&f, "web-1", &d[0]).unwrap();
+        assert_eq!(st.model, None);
+        assert!(!st.key.present);
+        assert!(set_model(&f, "web-1", &d[0], "m").is_err());
+        assert!(set_key(&f, "web-1", &d[0], "k", "p").is_err());
+    }
+
+    #[test]
+    fn write_failure_names_the_mode() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=claude\n".into(),
+            write_err: Some("plan mode blocks writes".into()),
+            ..Default::default()
+        };
+        let d = detected(AgentKind::Claude);
+        let err = set_model(&f, "web-1", &d, "opus").unwrap_err().to_string();
+        assert!(
+            err.contains("plan mode"),
+            "error tells the operator what to do: {err}"
+        );
+    }
+
+    #[test]
+    fn keys_mask_head_and_tail() {
+        assert_eq!(mask_key("sk-or-v1-abcdef123456"), "sk-or-…3456");
+        assert_eq!(mask_key("short123"), "shor");
+        assert_eq!(mask_key(""), "(unset)");
+        assert_eq!(mask_key("  \n"), "(unset)");
+    }
+}

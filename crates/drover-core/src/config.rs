@@ -125,11 +125,16 @@ fn hostname_or(fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-fn default_db_path() -> std::path::PathBuf {
+/// The data dir the store defaults to (`~/.local/share/drover`), exposed so
+/// the console-mode log file can live next to the store.
+pub fn data_dir() -> std::path::PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("drover")
-        .join("workflows.db")
+}
+
+fn default_db_path() -> std::path::PathBuf {
+    data_dir().join("workflows.db")
 }
 
 /// The drover config directory: `~/.config/drover` (XDG-respecting). Holds

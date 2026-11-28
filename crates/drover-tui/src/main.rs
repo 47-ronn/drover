@@ -61,6 +61,15 @@ struct Cli {
     #[arg(long)]
     config_dir: Option<PathBuf>,
 
+    /// Disable the local agent companion (drover alone, send-only)
+    #[arg(long)]
+    no_local_agent: bool,
+
+    /// Explicit runner for the local agent's autonomous tasks (e.g.
+    /// "opencode run"); default: auto-detect opencode/claude/codex
+    #[arg(long)]
+    local_runner: Option<String>,
+
     /// Run the engine without the console (daemon mode)
     #[arg(long)]
     headless: bool,
@@ -145,14 +154,48 @@ enum Cmd {
     Dump,
 }
 
+/// The console-mode log file: next to the store (drover.log), so `drover.log`
+/// diagnostics live where the data does.
+fn drover_log_path() -> std::path::PathBuf {
+    // Prefer the same dir as --db if given, else the data default.
+    let db = std::env::args()
+        .position(|a| a == "--db")
+        .and_then(|i| std::env::args().nth(i + 1))
+        .map(std::path::PathBuf::from);
+    let dir = db
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(drover_core::config::data_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("drover.log")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    // Console mode owns the terminal: engine logs would corrupt the TUI.
+    // Route them to a log file (drover.log next to the store) instead;
+    // RUST_LOG still controls the level. Subcommands & headless print as usual.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let subcommands = [
+        "arm", "send", "list", "approve", "cancel", "log", "inbox", "dump",
+    ];
+    let has_sub = args.iter().any(|a| subcommands.contains(&a.as_str()));
+    let is_headless = args.iter().any(|a| a == "--headless");
+    let is_console = !has_sub && !is_headless;
+    let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    if is_console {
+        let log_path = drover_log_path();
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)?;
+        tracing_subscriber::fmt()
+            .with_env_filter(log_filter)
+            .with_writer(std::sync::Mutex::new(file))
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(log_filter).init();
+    }
 
     let cli = Cli::parse();
     let cfg = Config::resolve(
@@ -172,7 +215,17 @@ async fn main() -> Result<()> {
             manage(&cfg, &store, cmd, cli.config_dir.as_deref()).await?;
             Ok(())
         }
-        None => run_console(&cfg, store, cli.headless, cli.config_dir.as_deref()).await,
+        None => {
+            run_console(
+                &cfg,
+                store,
+                cli.headless,
+                cli.config_dir.as_deref(),
+                cli.no_local_agent,
+                cli.local_runner.as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -433,13 +486,17 @@ fn age_stamp(at: u64) -> String {
     format!("[d{date:05} {h:02}:{m:02}:{s:02}]")
 }
 
-/// Default mode: engine task + console (or headless engine). Loads the
-/// declared workflows (`workflows.d/*.toml`) and writes `AGENTS.md` first.
+/// Default mode: local agent companion + engine + console (or headless
+/// engine). Loads the declared workflows (`workflows.d/*.toml`) and writes
+/// `AGENTS.md` first. Console `q` / Ctrl-C tears the companion down (its
+/// whole process group), so nothing outlives drover.
 async fn run_console(
     cfg: &Config,
     store: Arc<Store>,
     headless: bool,
     config_dir: Option<&std::path::Path>,
+    no_local_agent: bool,
+    local_runner: Option<&str>,
 ) -> Result<()> {
     // Config-as-files: AGENTS.md + declarative workflows (Herdr).
     let cdir = config_dir
@@ -455,8 +512,14 @@ async fn run_console(
         Err(e) => tracing::warn!("drover: config dir: {e}"),
     }
 
+    // The local agent companion (Herdr's "your machine is a first-class
+    // peer"): drover standalone is a complete fleet — panes, autonomous
+    // tasks, file ops on THIS machine through the same room.
+    let companion = drover_core::localagent::spawn(cfg, local_runner, no_local_agent)?;
+
     let shared_board = board::shared();
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
+    let (req_tx, req_rx) = tokio::sync::mpsc::channel::<drover_core::UiRequest>(64);
 
     let engine_cfg = cfg.clone();
     let engine_store = store.clone();
@@ -466,14 +529,24 @@ async fn run_console(
         engine_store,
         engine_board,
         wake_rx,
+        req_rx,
     ));
 
-    if headless {
-        let _ = engine.await;
-        return Ok(());
+    let outcome = if headless {
+        // Headless: Ctrl-C is the only exit — make it clean.
+        tokio::signal::ctrl_c().await?;
+        engine.abort();
+        Ok(())
+    } else {
+        // Console owns the terminal; errors propagate out.
+        let res = ui::run(shared_board, store, wake_tx, req_tx);
+        engine.abort();
+        res
+    };
+
+    // Teardown: the companion dies with us, its whole process group.
+    if let Some(a) = &companion {
+        a.kill();
     }
-    // Console owns the terminal; errors propagate out.
-    let res = ui::run(shared_board, store, wake_tx);
-    engine.abort();
-    res
+    outcome
 }
