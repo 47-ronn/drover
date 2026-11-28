@@ -2,3 +2,6 @@ target/
 Cargo.lock.orig
 *.log
 .DS_Store
+
+# Local iteration docs (prompt, wave journal, backlog) — not for the repo.
+/docs/
