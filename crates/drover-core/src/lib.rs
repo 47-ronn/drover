@@ -10,15 +10,19 @@
 
 pub mod board;
 pub mod config;
+pub mod declare;
 pub mod engine;
+pub mod envelope;
 pub mod peer;
 pub mod store;
 pub mod workflow;
 
 pub use board::{Board, SharedBoard};
 pub use config::Config;
+pub use declare::AGENTS_MD;
+pub use envelope::Envelope;
 pub use remote_agents_shared::AgentInfo;
-pub use store::Store;
+pub use store::{Event, Store};
 pub use workflow::{Ending, Join, SourceRef, VerifyStep, WfState, Workflow};
 
 /// Milliseconds since the Unix epoch (matches `remote_agent::autonomous::now_ms`).

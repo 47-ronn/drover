@@ -7,17 +7,37 @@
 //! overwrite a live one. Every transition is one UPDATE with a `WHERE state`
 //! guard, executed inside the connection's mutex — atomic per row.
 
+use crate::envelope::Envelope;
 use crate::now_ms;
 use crate::workflow::{state_rank, Ending, Join, SourceRef, VerifyStep, Workflow};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+/// One recorded run event (the journal behind `drover log`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Event {
+    /// Timestamp (Unix ms).
+    pub at: u64,
+    /// Kind: armed | parked | approved | fired | redispatch | state | verify |
+    /// ended | message …
+    pub kind: String,
+    /// The workflow or envelope id it belongs to.
+    pub reference: String,
+    /// Human-readable evidence (task ids, exit codes, tails, notes).
+    pub detail: String,
+}
 
 /// Column list shared by every SELECT — positional order for `row_to_wf`.
 const WF_COLS: &str = "id, name, sources, join_mode, dst_agent, prompt, verify, \
                        max_iterations, require_gate, state, iterations, fired_task, note, created_at, \
-                       state_changed_at";
+                       state_changed_at, wake_at";
+
+/// Column list shared by every envelope SELECT — positional for `row_to_env`.
+const ENV_COLS: &str =
+    "id, to_agent, topic, payload, from_agent, state, task_id, reply, created_at, delivered_at";
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -47,14 +67,15 @@ impl Store {
     /// Insert a freshly-armed workflow. A duplicate id is a quiet no-op (the
     /// armer gets `false`) — not an error — so re-arming after a lost reply is
     /// safe. Uses `ON CONFLICT DO NOTHING` (plain INSERT would raise).
+    /// Records an `armed` event.
     pub fn insert(&self, wf: &Workflow) -> Result<bool> {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
                 "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, verify,
                                        max_iterations, require_gate, state, iterations, fired_task, note, created_at,
-                                       state_changed_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+                                       state_changed_at, wake_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
                  ON CONFLICT(id) DO NOTHING",
                 rusqlite::params![
                     wf.id,
@@ -76,9 +97,23 @@ impl Store {
                     wf.note,
                     wf.created_at as i64,
                     wf.state_changed_at as i64,
+                    wf.wake_at.map(|t| t as i64),
                 ],
             )
             .context("insert workflow")?;
+        if n == 1 {
+            self.record_locked(
+                &conn,
+                "armed",
+                &wf.id,
+                &format!(
+                    "join {} over {} source(s) → dst {}",
+                    wf.join.as_str(),
+                    wf.sources.len(),
+                    wf.dst_agent
+                ),
+            )?;
+        }
         Ok(n == 1)
     }
 
@@ -100,6 +135,20 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let mut stmt = conn.prepare(&format!("SELECT {WF_COLS} FROM workflows WHERE id = ?1"))?;
         let mut rows = stmt.query_map([id], row_to_wf)?;
+        match rows.next() {
+            Some(w) => Ok(Some(w?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Find a workflow by its human name (the declared-file load key).
+    /// Newest first — one name should exist once in practice.
+    pub fn find_by_name(&self, name: &str) -> Result<Option<Workflow>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {WF_COLS} FROM workflows WHERE name = ?1 ORDER BY created_at DESC LIMIT 1"
+        ))?;
+        let mut rows = stmt.query_map([name], row_to_wf)?;
         match rows.next() {
             Some(w) => Ok(Some(w?)),
             None => Ok(None),
@@ -128,6 +177,9 @@ impl Store {
                 rusqlite::params![id, to, cur, now_ms()],
             )
             .context("transition workflow")?;
+        if n == 1 {
+            self.record_locked(&conn, "state", id, &format!("{cur} → {to}"))?;
+        }
         Ok(n == 1)
     }
 
@@ -142,6 +194,14 @@ impl Store {
                 rusqlite::params![id, fired_task, iterations as i64, now_ms()],
             )
             .context("set fired")?;
+        if n == 1 {
+            self.record_locked(
+                &conn,
+                "fired",
+                id,
+                &format!("iteration {iterations} → task {fired_task}"),
+            )?;
+        }
         Ok(n == 1)
     }
 
@@ -158,6 +218,14 @@ impl Store {
                 rusqlite::params![id, fired_task, iterations as i64, now_ms()],
             )
             .context("redispatch workflow")?;
+        if n == 1 {
+            self.record_locked(
+                &conn,
+                "redispatch",
+                id,
+                &format!("iteration {iterations} → task {fired_task}"),
+            )?;
+        }
         Ok(n == 1)
     }
 
@@ -170,6 +238,9 @@ impl Store {
                 rusqlite::params![id, format!("needs_human:{reason}"), reason, now_ms()],
             )
             .context("set needs_human")?;
+        if n == 1 {
+            self.record_locked(&conn, "parked", id, reason)?;
+        }
         Ok(n == 1)
     }
 
@@ -184,6 +255,9 @@ impl Store {
                 rusqlite::params![id, now_ms()],
             )
             .context("approve workflow")?;
+        if n == 1 {
+            self.record_locked(&conn, "approved", id, "gate released by a human")?;
+        }
         Ok(n == 1)
     }
 
@@ -199,6 +273,14 @@ impl Store {
                 rusqlite::params![id, to, note, now_ms()],
             )
             .context("set ended")?;
+        if n == 1 {
+            self.record_locked(
+                &conn,
+                "ended",
+                id,
+                &format!("{} — {}", ending.as_str(), note.unwrap_or("(no note)")),
+            )?;
+        }
         Ok(n == 1)
     }
 
@@ -214,6 +296,172 @@ impl Store {
             rusqlite::params![id, note],
         )
         .context("set workflow note")?;
+        Ok(())
+    }
+
+    /// Append one recorded event (the run journal — every fire, verify,
+    /// ending, delivery; `drover log` prints it). `reference` is the workflow
+    /// or envelope id it belongs to.
+    pub fn record(&self, kind: &str, reference: &str, detail: &str) -> Result<()> {
+        let conn = self.db.lock().unwrap();
+        self.record_locked(&conn, kind, reference, detail)
+    }
+
+    /// `record` for a caller that already holds the connection mutex
+    /// (transition methods — never deadlock: both take the one mutex).
+    fn record_locked(
+        &self,
+        conn: &Connection,
+        kind: &str,
+        reference: &str,
+        detail: &str,
+    ) -> Result<()> {
+        conn.execute(
+            "INSERT INTO events (at, kind, reference, detail) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![now_ms(), kind, reference, detail],
+        )
+        .context("record event")?;
+        Ok(())
+    }
+
+    /// Recorded events for one workflow/envelope id, newest last.
+    pub fn events(&self, reference: &str) -> Result<Vec<Event>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT at, kind, reference, detail FROM events WHERE reference = ?1 ORDER BY at, rowid",
+        )?;
+        let rows = stmt.query_map([reference], |r| {
+            Ok(Event {
+                at: r.get::<_, i64>(0)?.max(0) as u64,
+                kind: r.get(1)?,
+                reference: r.get(2)?,
+                detail: r.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for e in rows {
+            out.push(e?);
+        }
+        Ok(out)
+    }
+
+    // === Fleet messages (envelopes) =======================================
+
+    /// Queue a message for delivery on the next engine tick.
+    pub fn queue_envelope(
+        &self,
+        to_agent: &str,
+        topic: &str,
+        payload: &str,
+        from: &str,
+    ) -> Result<crate::envelope::Envelope> {
+        let env = crate::envelope::Envelope {
+            id: uuid::Uuid::new_v4().to_string(),
+            to_agent: to_agent.to_string(),
+            topic: topic.to_string(),
+            payload: payload.to_string(),
+            from: from.to_string(),
+            state: "queued".into(),
+            task_id: None,
+            reply: None,
+            created_at: now_ms(),
+            delivered_at: None,
+        };
+        {
+            let conn = self.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO envelopes (id, to_agent, topic, payload, from_agent, state, task_id, reply, created_at, delivered_at)
+                 VALUES (?1,?2,?3,?4,?5,'queued',NULL,NULL,?6,NULL)",
+                rusqlite::params![
+                    env.id,
+                    env.to_agent,
+                    env.topic,
+                    env.payload,
+                    env.from,
+                    env.created_at as i64
+                ],
+            )
+            .context("queue envelope")?;
+            self.record_locked(
+                &conn,
+                "message",
+                &env.id,
+                &format!("queued for {} — topic '{}'", env.to_agent, env.topic),
+            )?;
+        }
+        Ok(env)
+    }
+
+    /// All envelopes, newest first.
+    pub fn envelopes(&self) -> Result<Vec<crate::envelope::Envelope>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {ENV_COLS} FROM envelopes ORDER BY created_at DESC"
+        ))?;
+        let rows = stmt.query_map([], row_to_env)?;
+        let mut out = Vec::new();
+        for e in rows {
+            out.push(e?);
+        }
+        Ok(out)
+    }
+
+    /// Envelopes still waiting to be delivered.
+    pub fn queued_envelopes(&self) -> Result<Vec<crate::envelope::Envelope>> {
+        Ok(self
+            .envelopes()?
+            .into_iter()
+            .filter(|e| e.is_queued())
+            .collect())
+    }
+
+    /// Envelopes delivered, answer not collected yet.
+    pub fn delivered_envelopes(&self) -> Result<Vec<crate::envelope::Envelope>> {
+        Ok(self
+            .envelopes()?
+            .into_iter()
+            .filter(|e| e.is_delivered())
+            .collect())
+    }
+
+    /// Mark delivered (the host accepted the dispatch; `task_id` is its task).
+    pub fn set_envelope_delivered(&self, id: &str, task_id: &str) -> Result<()> {
+        let conn = self.db.lock().unwrap();
+        conn.execute(
+            "UPDATE envelopes SET state = 'delivered', task_id = ?2, delivered_at = ?3 WHERE id = ?1",
+            rusqlite::params![id, task_id, now_ms()],
+        )
+        .context("mark envelope delivered")?;
+        self.record_locked(&conn, "message", id, &format!("delivered → task {task_id}"))?;
+        Ok(())
+    }
+
+    /// Record the destination AI's answer (the task finished).
+    pub fn set_envelope_replied(&self, id: &str, reply: &str) -> Result<()> {
+        let conn = self.db.lock().unwrap();
+        conn.execute(
+            "UPDATE envelopes SET state = 'replied', reply = ?2 WHERE id = ?1",
+            rusqlite::params![id, reply],
+        )
+        .context("record envelope reply")?;
+        self.record_locked(
+            &conn,
+            "message",
+            id,
+            &format!("reply: {}", crate::workflow::truncate(reply.trim(), 200)),
+        )?;
+        Ok(())
+    }
+
+    /// Mark failed (the task failed, or the reply could not be collected).
+    pub fn set_envelope_failed(&self, id: &str, why: &str) -> Result<()> {
+        let conn = self.db.lock().unwrap();
+        conn.execute(
+            "UPDATE envelopes SET state = 'failed', reply = COALESCE(?2, reply) WHERE id = ?1",
+            rusqlite::params![id, why],
+        )
+        .context("fail envelope")?;
+        self.record_locked(&conn, "message", id, &format!("failed: {why}"))?;
         Ok(())
     }
 
@@ -249,6 +497,22 @@ fn row_to_wf(row: &rusqlite::Row) -> rusqlite::Result<Workflow> {
         note: row.get(12)?,
         created_at: row.get::<_, i64>(13)?.max(0) as u64,
         state_changed_at: row.get::<_, i64>(14)?.max(0) as u64,
+        wake_at: row.get::<_, Option<i64>>(15)?.map(|t| t.max(0) as u64),
+    })
+}
+
+fn row_to_env(row: &rusqlite::Row) -> rusqlite::Result<Envelope> {
+    Ok(Envelope {
+        id: row.get(0)?,
+        to_agent: row.get(1)?,
+        topic: row.get(2)?,
+        payload: row.get(3)?,
+        from: row.get(4)?,
+        state: row.get(5)?,
+        task_id: row.get(6)?,
+        reply: row.get(7)?,
+        created_at: row.get::<_, i64>(8)?.max(0) as u64,
+        delivered_at: row.get::<_, Option<i64>>(9)?.map(|t| t.max(0) as u64),
     })
 }
 
@@ -268,8 +532,7 @@ fn init_schema(conn: &Connection) -> Result<()> {
             iterations     INTEGER NOT NULL,
             fired_task     TEXT,
             note           TEXT,
-            created_at     INTEGER NOT NULL,
-            state_changed_at INTEGER NOT NULL DEFAULT 0
+            created_at     INTEGER NOT NULL
         )",
         [],
     )
@@ -279,6 +542,63 @@ fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .context("create workflows index")?;
+
+    // === v0.2 migrations ================================================
+    // wake_at: nullable deadline column. Plain ALTER (the table above only
+    // creates it for FRESH stores).
+    let wake = conn.execute("ALTER TABLE workflows ADD COLUMN wake_at INTEGER", []);
+    if let Err(e) = wake {
+        // "duplicate column name" = an existing v0.2 store; anything else is real.
+        let msg = e.to_string();
+        if !msg.contains("duplicate column") {
+            return Err(anyhow::anyhow!("migrate workflows.wake_at: {msg}"));
+        }
+    }
+    // state_changed_at: v0.1.1 column — same pattern (fresh CREATE TABLE above
+    // lacks it; ALTER both for old and new stores).
+    let sca = conn.execute(
+        "ALTER TABLE workflows ADD COLUMN state_changed_at INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    if let Err(e) = sca {
+        let msg = e.to_string();
+        if !msg.contains("duplicate column") {
+            return Err(anyhow::anyhow!("migrate workflows.state_changed_at: {msg}"));
+        }
+    }
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS envelopes (
+            id           TEXT PRIMARY KEY,
+            to_agent     TEXT NOT NULL,
+            topic        TEXT NOT NULL,
+            payload      TEXT NOT NULL,
+            from_agent   TEXT NOT NULL,
+            state        TEXT NOT NULL,
+            task_id      TEXT,
+            reply        TEXT,
+            created_at   INTEGER NOT NULL,
+            delivered_at INTEGER
+        )",
+        [],
+    )
+    .context("create envelopes schema")?;
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS events (
+            at        INTEGER NOT NULL,
+            kind      TEXT NOT NULL,
+            reference TEXT NOT NULL,
+            detail    TEXT NOT NULL
+        )",
+        [],
+    )
+    .context("create events schema")?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_reference ON events(reference, at)",
+        [],
+    )
+    .context("create events index")?;
     Ok(())
 }
 
@@ -336,6 +656,7 @@ mod tests {
             note: None,
             created_at: crate::now_ms(),
             state_changed_at: crate::now_ms(),
+            wake_at: None,
         }
     }
 

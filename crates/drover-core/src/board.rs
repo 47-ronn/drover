@@ -4,6 +4,7 @@
 //! the console renders them; CLI `dump` serializes them. Nobody but the
 //! engine writes; everybody reads `Arc<RwLock<Board>>`.
 
+use crate::envelope::Envelope;
 use crate::workflow::Workflow;
 use remote_agents_shared::AgentInfo;
 use std::sync::Arc;
@@ -17,6 +18,8 @@ pub struct Board {
     pub agents: Vec<AgentInfo>,
     /// All workflows, newest first (history included).
     pub workflows: Vec<Workflow>,
+    /// Fleet messages (envelopes), newest first — delivery state + replies.
+    pub envelopes: Vec<Envelope>,
     /// Journal tail (peer events, newest first).
     pub journal: Vec<String>,
     /// Are we connected to the relay?

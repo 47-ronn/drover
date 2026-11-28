@@ -1,0 +1,324 @@
+//! Workflow definitions as files — Herdr's config-as-files + AGENTS.md.
+//!
+//! `~/.config/drover/workflows.d/*.toml` holds declarative workflow
+//! definitions. On every start drover creates the directory, writes an
+//! `AGENTS.md` into `~/.config/drover/` describing the DSL (so any agent — or
+//! human — can read it and add workflows by editing files), and loads each
+//! `*.toml` whose `name` is not yet in the store (idempotent per name).
+//!
+//! Files can be synced fleet-wide with remote-agent's own `sync_dir` — the
+//! orchestrator's config is just files, editable by the same agents it
+//! orchestrates.
+
+use crate::store::Store;
+use crate::workflow::{Join, SourceRef, VerifyStep, Workflow};
+use anyhow::{Context, Result};
+use serde::Deserialize;
+
+/// `~/.config/drover/AGENTS.md` — the self-description of the workflow DSL.
+pub const AGENTS_MD: &str = r#"# Drover — workflows as files
+
+`~/.config/drover/workflows.d/*.toml` defines fleet workflows. Drover loads
+every file on start; a file whose `name` already exists in the store is
+skipped (idempotent — restart re-arms nothing that is already armed, and
+never re-runs a finished name unless you rename it).
+
+## Schema
+
+```toml
+# ~/.config/drover/workflows.d/<anything>.toml
+name     = "release-checks"            # required, unique — the load key
+dst      = "web-1"                      # required: host that runs the follow-up
+prompt   = "bump the version and commit" # required: the follow-up itself
+
+join     = "all"                       # "all" (default): fire when EVERY source
+                                      # is terminal; "any": fire on the FIRST
+sources  = [{ agent = "web-1", task = "t1" }]  # or [[sources]] blocks (0+)
+gate     = false                       # park at NEEDS YOU until a human approves
+verify   = "cargo test --workspace"     # optional: shell command on dst (or
+verify_on = "web-1"                    #   verify_on); exit 0 ends the workflow
+                                       #   done, a failure re-dispatches up to
+                                       #   max_iter, then ends exhausted
+max_iter = 3                           # dispatch budget (default 1)
+wake_in  = 3600                        # optional: seconds after arming — fire
+                                       #   even if the join is not met yet (a
+                                       #   pure timer when no sources are set)
+```
+
+`[[sources]]` may be repeated:
+
+```toml
+[[sources]]
+agent = "web-1"
+task  = "t1"
+[[sources]]
+agent = "web-2"
+task  = "t2"
+```
+
+## Endings
+
+Every workflow ends in exactly one named ending:
+`done`, `no-op`, `blocked` (an ALL source failed), `failed` (the destination
+failed), `exhausted` (verify kept failing), `stalled` (no progress for 6 h —
+a gated workflow never stalls, a human holds it), `cancelled`.
+
+## Operating
+
+```bash
+drover list                      # states + notes
+drover log <workflow-id|name>    # recorded events: every fire, verify, ending
+drover send --to web-2 --topic review --payload '…'   # message a WORKING agent
+drover inbox                     # the message conversation + replies
+drover approve <id>              # release a gated workflow (or y in the console)
+drover cancel <id>              # end one (or x in the console)
+```
+
+The console (`drover --room … --token …`) shows the board: every host, every
+workflow, who holds the next step. NEEDS YOU is the only loud color.
+
+## Conductor recipe (parallel delivery)
+
+Split a spec across hosts, each in its own git worktree, then merge:
+
+1. `drover send --to <planner> --topic spec --payload '<the spec + "split into
+   N independent slices, reply JSON [{title, prompt}]">'` — read the slices
+   from `drover inbox`.
+2. For each slice, arm a workflow with `dst` = one host, `prompt` including
+   `git worktree add …` + the slice prompt, `verify` = the tests.
+3. Arm a final workflow whose `sources` are the slice follow-up tasks
+   (`join = "all"`), `prompt` = merge the worktrees + open a PR.
+
+Files here are plain TOML — edit freely, drop a new one in, and the next
+drover start picks it up.
+"#;
+
+/// One TOML workflow definition (the on-disk shape; see [`AGENTS_MD`]).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Declared {
+    pub name: String,
+    pub dst: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub join: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<DeclaredSource>,
+    #[serde(default)]
+    pub gate: bool,
+    #[serde(default)]
+    pub max_iter: Option<u32>,
+    #[serde(default)]
+    pub verify: Option<String>,
+    #[serde(default)]
+    pub verify_on: Option<String>,
+    /// Seconds after arming — wake even if the join is not met.
+    #[serde(default)]
+    pub wake_in: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredSource {
+    pub agent: String,
+    pub task: String,
+}
+
+impl Declared {
+    /// Parse one definition from TOML text.
+    pub fn from_toml(text: &str) -> Result<Self> {
+        toml::from_str(text).context("workflow file")
+    }
+
+    /// Convert to a live `Workflow` (armed, fresh id, now-stamped).
+    pub fn into_workflow(self) -> Result<Workflow> {
+        let join = match self.join.as_deref() {
+            None => Join::All,
+            Some(s) => {
+                Join::parse(s).with_context(|| format!("join must be all|any, got '{s}'"))?
+            }
+        };
+        let verify = match (&self.verify, &self.verify_on) {
+            (Some(command), host) => Some(VerifyStep {
+                agent: host.clone().unwrap_or_else(|| self.dst.clone()),
+                command: command.clone(),
+            }),
+            (None, Some(_)) => {
+                return Err(anyhow::anyhow!(
+                    "verify_on without verify — drop it or add verify"
+                ))
+            }
+            (None, None) => None,
+        };
+        let now = crate::now_ms();
+        Ok(Workflow {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: self.name.clone(),
+            sources: self
+                .sources
+                .into_iter()
+                .map(|s| SourceRef {
+                    agent: s.agent,
+                    task: s.task,
+                })
+                .collect(),
+            join,
+            dst_agent: self.dst,
+            prompt: self.prompt,
+            verify,
+            max_iterations: self.max_iter.unwrap_or(1).max(1),
+            require_gate: self.gate,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: self.wake_in.map(|s| now + s * 1000),
+        })
+    }
+}
+
+/// Create `~/.config/drover/` + `workflows.d/`, write `AGENTS.md` if missing.
+/// Returns the workflows directory.
+pub fn ensure_config_dir(config_dir: &std::path::Path) -> Result<std::path::PathBuf> {
+    let wf_dir = config_dir.join("workflows.d");
+    std::fs::create_dir_all(&wf_dir).context("create drover config dir")?;
+    let agents_md = config_dir.join("AGENTS.md");
+    if !agents_md.exists() {
+        std::fs::write(&agents_md, AGENTS_MD).context("write AGENTS.md")?;
+    }
+    Ok(wf_dir)
+}
+
+/// Load every `*.toml` in `dir` and insert those whose `name` is new.
+/// Returns (armed, skipped) names. A broken file is a warning, not a failure
+/// (one bad file must not take the orchestrator down).
+pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usize)> {
+    let mut armed = 0usize;
+    let mut skipped = 0usize;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return Ok((0, 0)), // no dir → nothing declared
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!("drover: skip {}: {e}", path.display());
+                continue;
+            }
+        };
+        let wf = match Declared::from_toml(&text).and_then(|d| d.into_workflow()) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("drover: skip {}: {e}", path.display());
+                continue;
+            }
+        };
+        if store.find_by_name(&wf.name)?.is_some() {
+            skipped += 1;
+            continue;
+        }
+        store.insert(&wf).context("insert declared workflow")?;
+        tracing::info!("drover: armed '{}' from {}", wf.name, path.display());
+        armed += 1;
+    }
+    Ok((armed, skipped))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOML_FULL: &str = r#"
+name = "release-checks"
+dst = "web-1"
+prompt = "bump the version and commit"
+join = "any"
+gate = true
+max_iter = 3
+verify = "cargo test --workspace"
+verify_on = "web-2"
+wake_in = 3600
+
+[[sources]]
+agent = "web-1"
+task = "t1"
+[[sources]]
+agent = "web-2"
+task = "t2"
+"#;
+
+    #[test]
+    fn parses_and_converts_full_definition() {
+        let d = Declared::from_toml(TOML_FULL).unwrap();
+        let wf = d.into_workflow().unwrap();
+        assert_eq!(wf.name, "release-checks");
+        assert_eq!(wf.dst_agent, "web-1");
+        assert_eq!(wf.join, Join::Any);
+        assert!(wf.require_gate);
+        assert_eq!(wf.max_iterations, 3);
+        assert_eq!(wf.sources.len(), 2);
+        assert_eq!(wf.verify.as_ref().unwrap().agent, "web-2");
+        assert_eq!(
+            wf.verify.as_ref().unwrap().command,
+            "cargo test --workspace"
+        );
+        assert!(
+            wf.wake_at.is_some(),
+            "wake_in converts to an absolute deadline"
+        );
+        assert_eq!(wf.state, "armed");
+    }
+
+    #[test]
+    fn minimal_definition_defaults_to_all_join_no_gate() {
+        let d = Declared::from_toml("name = \"x\"\ndst = \"a\"\nprompt = \"go\"\n").unwrap();
+        let wf = d.into_workflow().unwrap();
+        assert_eq!(wf.join, Join::All);
+        assert!(!wf.require_gate);
+        assert_eq!(wf.max_iterations, 1);
+        assert!(wf.verify.is_none());
+        assert!(wf.sources.is_empty());
+        assert!(wf.wake_at.is_none());
+    }
+
+    #[test]
+    fn unknown_field_or_missing_required_is_rejected() {
+        assert!(
+            Declared::from_toml("name = \"x\"\ndst = \"a\"\n").is_err(),
+            "no prompt"
+        );
+        assert!(
+            Declared::from_toml("name = \"x\"\ndst = \"a\"\nprompt = \"go\"\nbogus = 1\n").is_err(),
+            "deny_unknown_fields"
+        );
+    }
+
+    #[test]
+    fn load_is_idempotent_per_name() {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-decl-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.toml"), TOML_FULL).unwrap();
+        let store = crate::Store::load(dir.join("s.db"));
+
+        let (armed, skipped) = load_declared(&store, &dir).unwrap();
+        assert_eq!((armed, skipped), (1, 0));
+        // Second load: same name → skipped, never re-armed.
+        let (armed, skipped) = load_declared(&store, &dir).unwrap();
+        assert_eq!((armed, skipped), (0, 1));
+        assert_eq!(store.list().unwrap().len(), 1);
+    }
+}

@@ -132,6 +132,15 @@ fn default_db_path() -> std::path::PathBuf {
         .join("workflows.db")
 }
 
+/// The drover config directory: `~/.config/drover` (XDG-respecting). Holds
+/// `AGENTS.md` (the self-describing workflow DSL) and `workflows.d/*.toml`
+/// (declarative workflow definitions, auto-loaded on start).
+pub fn config_dir() -> std::path::PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from(".config"))
+        .join("drover")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

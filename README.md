@@ -19,10 +19,14 @@
 
 - **Workflows (chains v2)** — "when these tasks finish, dispatch this prompt there":
   - **multi-source join**: arm on N source tasks with `all` or `any` semantics (fork-join),
-  - **verify-and-loop**: after the follow-up finishes, run a verify command on a host; a failing verify re-dispatches up to `max_iterations` (bounded by design, like a CI pipeline — no runaway agent loops),
+  - **wake conditions**: a deadline after arming — the workflow fires *even if the join is not met*; pending sources ride along as explicit `timeout` rows (a pure timer when no sources are set),
+  - **verify-and-loop**: after the follow-up finishes, run a verify command on a host; a failing verify re-dispatches up to `max_iterations` (bounded by design — no runaway agent loops),
   - **human gate**: park the workflow at `NEEDS YOU` until a human approves (from the console, or `drover approve <id>`),
   - **stalled**: a workflow waiting with no progress for 6 h (dead source/dst host) ends `stalled` — a parked `needs_human` waits forever, a human holds it,
   - **named endings**: every workflow ends in exactly one of `done`, `no-op`, `blocked`, `failed`, `exhausted`, `stalled`, `cancelled` — no zombie states.
+- **Fleet messages** — `drover send --to <agent> --topic <t> --payload '…'` delivers an envelope *into the working context of a running agent* (it lands in the host AI's input mid-flight, Herdr-style); the agent's answer is collected back and shown in `drover inbox`. Two agents exchanging intermediate results — not just follow-ups after a task finishes.
+- **Recorded runs** — every arm, park, approve, fire, wake, verify, ending, delivery, and reply lands in a run journal: `drover log <id|name>` prints the evidence.
+- **Workflows as files** — `~/.config/drover/workflows.d/*.toml` declares workflows (auto-armed on start, idempotent per name), and `~/.config/drover/AGENTS.md` self-describes the DSL to any agent — the same files `sync_dir` can distribute fleet-wide.
 - **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you). `⏎` opens the full contract of a workflow or the card of a host; `Tab` moves the focus (workflows / fleet / journal), `j/k` moves within it.
 - **Persistence** — workflows live in SQLite (`~/.local/share/drover/workflows.db`); restart drover and running workflows continue, parked ones stay parked.
 
@@ -60,12 +64,29 @@ drover arm \
   --prompt "bump the version and commit" \
   --verify-on web-1 --verify "cargo test --workspace" \
   --max-iter 3 \
-  --gate
+  --gate \
+  --wake-in 3600            # optional: fire in 1 h even if the join isn't met
 
 drover list          # workflows + states
+drover log <id|name> # the recorded run: every fire, verify, ending — the evidence
 drover approve <id>  # release a parked (gated) workflow
 drover cancel <id>   # end a workflow
 drover dump          # everything as JSON (for scripts)
+
+# Message a WORKING agent mid-flight (its reply is collected back):
+drover send --to web-2 --topic review --payload 'take another look at the diff'
+drover inbox                     # envelopes + replies, newest first
+git diff | drover send --to web-2 --topic patch -  # stdin payload works too
+
+# Or declare workflows as files (auto-armed on start, idempotent per name):
+mkdir -p ~/.config/drover/workflows.d
+cat > ~/.config/drover/workflows.d/briefing.toml <<'EOF'
+name = "daily-briefing"
+dst = "web-1"
+prompt = "summarize today's commits"
+wake_in = 3600
+EOF
+# The DSL is self-documented in ~/.config/drover/AGENTS.md (written on start).
 ```
 
 Inside the console: `Tab` cycles the focus (workflows / fleet / journal), `j/k` moves within it, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `q` quits.
@@ -81,8 +102,11 @@ armed ──(sources joined)──▶ [needs_human ──(approve)──▶ appr
    fired ──(dst failed, no verify)──────────────────────▶ ended: failed
    verifying ──(exit ≠ 0, iters < max)──▶ fired (next iteration)
    verifying ──(exit ≠ 0, iters = max)──▶ ended: exhausted
+   armed ──(wake deadline passes, join unmet)──▶ fired (sources ride as `timeout`)
    any waiting state ──(no progress for 6 h)───────────▶ ended: stalled
    (needs_human is exempt: it waits on a person, not the fleet)
+
+messages: queued ──(engine tick: TaskDispatch)──▶ delivered ──(task terminal)──▶ replied | failed
 ```
 
 ## Workspace layout

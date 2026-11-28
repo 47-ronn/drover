@@ -174,7 +174,7 @@ pub(crate) async fn tick_at<F: Fleet>(
         }
 
         let res = match state {
-            WfState::Armed => step_armed(store, fleet, &wf, initiator).await,
+            WfState::Armed => step_armed(store, fleet, &wf, initiator, now).await,
             WfState::Approved => step_approved(store, fleet, &wf, initiator).await,
             WfState::Fired => step_fired(store, fleet, &wf, initiator).await,
             WfState::Verifying => step_verify(store, fleet, &wf, initiator, None).await,
@@ -186,25 +186,122 @@ pub(crate) async fn tick_at<F: Fleet>(
             let _ = store.set_note(&wf.id, &format!("tick error: {e}"));
         }
     }
+
+    // Fleet messages: deliver queued envelopes, collect replies of delivered
+    // ones. Same tick, after the workflows — delivery IS a TaskDispatch, so
+    // a message reaches a WORKING agent mid-flight (Herdr's report-in-input),
+    // and its answer comes back as the task result.
+    deliver_envelopes(store, fleet, initiator).await;
+    collect_replies(store, fleet).await;
 }
 
-/// `armed`: resolve the sources, apply the join, park or dispatch.
+/// Deliver every queued envelope: message-wrapped prompt → TaskDispatch on the
+/// destination. A dispatch failure keeps it queued (retry next tick); a
+/// success marks it delivered with its task id.
+async fn deliver_envelopes<F: Fleet>(store: &Store, fleet: &F, initiator: &str) {
+    let queued = match store.queued_envelopes() {
+        Ok(q) => q,
+        Err(e) => {
+            tracing::warn!("drover: load envelopes: {e}");
+            return;
+        }
+    };
+    for env in queued {
+        let prompt = crate::envelope::envelope_prompt(&env);
+        match fleet
+            .dispatch(&env.to_agent, &prompt, Some(initiator.to_string()))
+            .await
+        {
+            Ok(task_id) => {
+                if let Err(e) = store.set_envelope_delivered(&env.id, &task_id) {
+                    tracing::warn!("drover: envelope {}: mark delivered: {e}", env.id);
+                } else {
+                    tracing::info!(
+                        "drover: message {} → {} (topic '{}') as task {task_id}",
+                        env.id,
+                        env.to_agent,
+                        env.topic
+                    );
+                }
+            }
+            Err(e) => {
+                // Destination down / rejects: keep queued, retry next tick.
+                let _ = store.record("message", &env.id, &format!("delivery retry: {e}"));
+                tracing::debug!("drover: envelope {}: {e}", env.id);
+            }
+        }
+    }
+}
+
+/// Collect replies of delivered envelopes: poll their task; terminal → record
+/// the reply (or the failure).
+async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
+    let delivered = match store.delivered_envelopes() {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("drover: load delivered envelopes: {e}");
+            return;
+        }
+    };
+    for env in delivered {
+        let Some(task_id) = env.task_id.clone() else {
+            let _ = store.set_envelope_failed(&env.id, "delivered without a task id");
+            continue;
+        };
+        match probe(fleet, &env.to_agent, &task_id).await {
+            Probe::Task(t) => match t.status {
+                TaskStatus::Done => {
+                    let reply = t.result.unwrap_or_default();
+                    if let Err(e) = store.set_envelope_replied(&env.id, &reply) {
+                        tracing::warn!("drover: envelope {}: record reply: {e}", env.id);
+                    } else {
+                        tracing::info!(
+                            "drover: message {} replied: {}",
+                            env.id,
+                            crate::workflow::truncate(reply.trim(), 200)
+                        );
+                    }
+                }
+                TaskStatus::Failed => {
+                    let _ = store.set_envelope_failed(
+                        &env.id,
+                        &t.error.unwrap_or_else(|| "task failed".into()),
+                    );
+                }
+                _ => {} // queued / running — the host AI is still answering
+            },
+            Probe::Missing => {
+                let _ = store.set_envelope_failed(&env.id, "task vanished on the destination");
+            }
+            // Unreachable: retry next tick (stays `delivered`).
+            Probe::Unreachable(_) => {}
+        }
+    }
+}
+
+/// `armed`: resolve the sources, apply the join (or the wake deadline), park
+/// or dispatch. The wake condition ([`Workflow::wake_at`], Compozy's
+/// "wake when time passes") fires the join even while sources are pending —
+/// whatever finished rides along, everything else is marked `timeout` in the
+/// context.
 async fn step_armed<F: Fleet>(
     store: &Store,
     fleet: &F,
     wf: &Workflow,
     initiator: &str,
+    now: u64,
 ) -> Result<()> {
     if wf.sources.is_empty() {
         // Nothing to wait for — an empty join is vacuously met; a gated
         // workflow still parks (a human may want to check first), the rest
-        // dispatch immediately.
+        // dispatch immediately. (A pure timer = empty sources + wake_at; the
+        // wake check below covers the armed case where a gate held it.)
         return join_met(store, fleet, wf, &[], initiator).await;
     }
 
     let mut joined: Vec<(SourceRef, String, String)> = Vec::new();
     let mut failed: Option<(SourceRef, String)> = None;
-    let mut pending = 0usize;
+    let mut pending: Vec<SourceRef> = Vec::new();
     for src in &wf.sources {
         let task = probe(fleet, &src.agent, &src.task).await;
         match task {
@@ -217,53 +314,58 @@ async fn step_armed<F: Fleet>(
                         failed = Some((src.clone(), t.error.unwrap_or_default()));
                     }
                 }
-                _ => pending += 1,
+                _ => pending.push(src.clone()),
             },
-            Probe::Missing => pending += 1, // not created yet / wrong id
-            Probe::Unreachable(e) => {
-                let _ = store.set_note(
-                    &wf.id,
-                    &format!("source {}#{} unreachable: {e}", src.agent, src.task),
-                );
-                pending += 1;
-            }
+            Probe::Missing | Probe::Unreachable(_) => pending.push(src.clone()),
         }
     }
 
     let join_fn = |all: bool| -> bool {
         if all {
-            pending == 0
+            pending.is_empty()
         } else {
             !joined.is_empty() || failed.is_some()
         }
     };
 
+    // Wake condition: the deadline passed → the join is MET regardless.
+    // Pending sources ride as explicit `timeout` rows so the follow-up knows.
+    let woken = wf.wake_at.is_some_and(|t| now >= t);
     match (wf.join, join_fn(wf.join == crate::workflow::Join::All)) {
-        (_, false) => {
-            // progress note: how far the barrier is
-            let _ = store.set_note(
+        (crate::workflow::Join::All, true) => {
+            // No wake: a failed source breaks the barrier — end blocked.
+            if !woken {
+                if let Some((src, err)) = failed {
+                    let note = format!(
+                        "source {}#{} failed: {}",
+                        src.agent,
+                        src.task,
+                        crate::workflow::truncate(&err, 500)
+                    );
+                    let _ = store.set_ended(&wf.id, Ending::Blocked, Some(&note));
+                    tracing::info!("drover: workflow {} blocked: {note}", wf.id);
+                    return Ok(());
+                }
+                return join_met(store, fleet, wf, &joined, initiator).await;
+            }
+            // Woken: fire with whatever finished; failed/pending rows ride along.
+            let _ = store.record(
+                "wake",
                 &wf.id,
                 &format!(
-                    "waiting: {}/{} sources terminal",
-                    joined.len(),
+                    "deadline passed with {}/{} sources pending — firing",
+                    pending.len(),
                     wf.sources.len()
                 ),
             );
-            Ok(())
-        }
-        (crate::workflow::Join::All, true) => {
+            let mut ctx = joined;
             if let Some((src, err)) = failed {
-                let note = format!(
-                    "source {}#{} failed: {}",
-                    src.agent,
-                    src.task,
-                    crate::workflow::truncate(&err, 500)
-                );
-                let _ = store.set_ended(&wf.id, Ending::Blocked, Some(&note));
-                tracing::info!("drover: workflow {} blocked: {note}", wf.id);
-                return Ok(());
+                ctx.push((src, "failed".into(), err));
             }
-            join_met(store, fleet, wf, &joined, initiator).await
+            for src in pending {
+                ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
+            }
+            join_met(store, fleet, wf, &ctx, initiator).await
         }
         (crate::workflow::Join::Any, true) => {
             // First terminal source wins. A failed source counts as terminal
@@ -278,6 +380,44 @@ async fn step_armed<F: Fleet>(
                     None => vec![],
                 });
             join_met(store, fleet, wf, &ctx, initiator).await
+        }
+        // Deadline passed with the join NOT met: fire anyway — every pending
+        // source is an explicit `timeout` row in the context (Compozy wake).
+        (_, false) if woken => {
+            let _ = store.record(
+                "wake",
+                &wf.id,
+                &format!(
+                    "deadline passed with {}/{} sources pending — firing",
+                    pending.len(),
+                    wf.sources.len()
+                ),
+            );
+            let mut ctx = joined;
+            if let Some((src, err)) = failed {
+                ctx.push((src, "failed".into(), err));
+            }
+            for src in pending {
+                ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
+            }
+            join_met(store, fleet, wf, &ctx, initiator).await
+        }
+        (_, false) => {
+            // progress note: how far the barrier is, and when the wake fires
+            let deadline = wf
+                .wake_at
+                .filter(|t| *t > now)
+                .map(|t| format!(" or wake in {}", fmt_age(t - now)))
+                .unwrap_or_default();
+            let _ = store.set_note(
+                &wf.id,
+                &format!(
+                    "waiting: {}/{} sources terminal{deadline}",
+                    joined.len(),
+                    wf.sources.len()
+                ),
+            );
+            Ok(())
         }
     }
 }
@@ -305,16 +445,20 @@ async fn join_met<F: Fleet>(
 }
 
 /// `approved`: the gate is released — re-resolve the sources (they were
-/// terminal when we parked; re-probing is idempotent and cheaper than a
-/// context column) and dispatch the first iteration with their output.
+/// terminal when we parked; re-probing is idempotent) and dispatch the first
+/// iteration with their output. A source that changed shape while we sat at
+/// the gate re-parks (don't fire blind) — UNLESS the wake deadline passed:
+/// then pending sources ride as explicit `timeout` rows (the deadline is the
+/// event, same semantics as [`step_armed`]).
 async fn step_approved<F: Fleet>(
     store: &Store,
     fleet: &F,
     wf: &Workflow,
     initiator: &str,
 ) -> Result<()> {
+    let now = crate::now_ms();
     let mut sources: Vec<(SourceRef, String, String)> = Vec::new();
-    let mut pending = 0usize;
+    let mut pending: Vec<SourceRef> = Vec::new();
     for src in &wf.sources {
         match probe(fleet, &src.agent, &src.task).await {
             Probe::Task(t) => match t.status {
@@ -324,18 +468,24 @@ async fn step_approved<F: Fleet>(
                 TaskStatus::Failed => {
                     sources.push((src.clone(), "failed".into(), t.error.unwrap_or_default()))
                 }
-                _ => pending += 1,
+                _ => pending.push(src.clone()),
             },
-            Probe::Missing | Probe::Unreachable(_) => pending += 1,
+            Probe::Missing | Probe::Unreachable(_) => pending.push(src.clone()),
         }
     }
-    if pending > 0 {
-        // A source changed shape while we sat at the gate (task vanished,
-        // host dropped). Don't fire blind — park back at the gate for a human.
-        let reason = "sources changed while gated — re-check and re-approve";
-        let _ = store.set_note(&wf.id, reason);
-        tracing::warn!("drover: workflow {}: {reason}", wf.id);
-        return Ok(());
+    if !pending.is_empty() {
+        let woken = wf.wake_at.is_some_and(|t| now >= t);
+        if !woken {
+            // A source changed shape while we sat at the gate (task vanished,
+            // host dropped). Don't fire blind — park back at the gate.
+            let reason = "sources changed while gated — re-check and re-approve";
+            let _ = store.set_note(&wf.id, reason);
+            tracing::warn!("drover: workflow {}: {reason}", wf.id);
+            return Ok(());
+        }
+        for src in pending {
+            sources.push((src, "timeout".into(), "(not terminal at wake)".into()));
+        }
     }
     step_dispatch(store, fleet, wf, &sources, initiator).await
 }
@@ -557,6 +707,16 @@ pub fn fmt_age(ms: u64) -> String {
     }
 }
 
+/// How long until an absolute deadline ("in 5h 3m") — CLI output for `wake_in`.
+pub fn fmt_age_until(deadline: u64) -> String {
+    let now = crate::now_ms();
+    if deadline <= now {
+        "now".into()
+    } else {
+        format!("in {}", fmt_age(deadline - now))
+    }
+}
+
 /// Probe one task with a short deadline (one dead host must not stall a tick).
 async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
     match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fleet.task_get(agent, task_id)).await {
@@ -615,15 +775,17 @@ pub async fn run(
     }
 }
 
-/// Refresh the board snapshot (roster, journal, workflows).
+/// Refresh the board snapshot (roster, journal, workflows, messages).
 pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer, store: &Store) {
     let roster = peer.roster().await;
     let events = peer.events(40).await;
     let workflows = store.list().unwrap_or_default();
+    let envelopes = store.envelopes().unwrap_or_default();
     let mut b = board.write().await;
     b.agents = roster;
     b.journal = events;
     b.workflows = workflows;
+    b.envelopes = envelopes;
     b.updated_at = crate::now_ms();
 }
 
@@ -756,6 +918,7 @@ mod tests {
             note: None,
             created_at: crate::now_ms(),
             state_changed_at: crate::now_ms(),
+            wake_at: None,
         }
     }
 
@@ -1070,5 +1233,111 @@ mod tests {
         assert_eq!(fmt_age(45 * 60_000), "45m");
         assert_eq!(fmt_age(7 * 60 * 60 * 1000 + 12 * 60_000), "7h 12m");
         assert_eq!(fmt_age((2 * 24 + 3) * 60 * 60 * 1000), "2d 3h");
+    }
+
+    #[tokio::test]
+    async fn wake_deadline_fires_with_pending_as_timeout_rows() {
+        let s = tmp_store("wake");
+        let mut wf = wf_all(&[("a", "t1"), ("ghost", "t9")]);
+        let now = crate::now_ms();
+        wf.wake_at = Some(now + 1000); // fires 1s after arming
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src-a ok");
+
+        // Before the deadline: one of two sources terminal → still armed.
+        tick_at(&s, &fleet, "drover", now, 6 * 60 * 60 * 1000).await;
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+
+        // After the deadline: fires anyway; the pending source rides as a
+        // `timeout` row, the done one keeps its output.
+        tick_at(&s, &fleet, "drover", now + 2000, 6 * 60 * 60 * 1000).await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+        assert!(prompt.contains("a#t1 finished: done"));
+        assert!(prompt.contains("src-a ok"));
+        assert!(
+            prompt.contains("ghost#t9 finished: timeout"),
+            "pending sources are explicit"
+        );
+        assert!(prompt.contains("not terminal at wake"));
+        // And the wake is recorded in the run journal.
+        let kinds: Vec<String> = s
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind.clone())
+            .collect();
+        assert!(kinds.iter().any(|k| k == "wake"));
+    }
+
+    #[tokio::test]
+    async fn envelope_delivers_and_collects_the_reply() {
+        let s = tmp_store("envelope");
+        let env = s
+            .queue_envelope("web-2", "review", "take another look", "drover-test")
+            .unwrap();
+        assert!(s.queued_envelopes().unwrap().len() == 1);
+        assert!(s.envelopes().unwrap()[0].is_queued());
+
+        let fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await; // delivery tick
+        let delivered = s.envelopes().unwrap();
+        assert_eq!(delivered[0].state, "delivered");
+        let task_id = delivered[0].task_id.clone().unwrap();
+        // The dispatch carries the message header + reply instruction.
+        let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+        assert!(prompt.contains("[message"));
+        assert!(prompt.contains("topic: review"));
+        assert!(prompt.contains("take another look"));
+
+        // The destination AI answers → the reply lands on the envelope.
+        let mut fleet = fleet;
+        fleet.finish("web-2", &task_id, TaskStatus::Done);
+        fleet
+            .tasks
+            .lock()
+            .unwrap()
+            .get_mut(&("web-2".to_string(), task_id.clone()))
+            .unwrap()
+            .result = Some("looked again, LGTM".into());
+        tick(&s, &fleet, "drover").await; // collect tick
+        let replied = s.envelopes().unwrap();
+        assert_eq!(replied[0].state, "replied");
+        assert_eq!(replied[0].reply.as_deref(), Some("looked again, LGTM"));
+        assert!(s.queued_envelopes().unwrap().is_empty());
+        assert!(s.delivered_envelopes().unwrap().is_empty());
+        // The whole exchange is in the run journal.
+        let kinds: Vec<String> = s
+            .events(&env.id)
+            .unwrap()
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect();
+        assert_eq!(kinds, vec!["message", "message", "message"]);
+    }
+
+    #[tokio::test]
+    async fn failed_reply_fails_the_envelope_not_the_engine() {
+        let s = tmp_store("envelope-fail");
+        s.queue_envelope("web-2", "ask", "what's the status?", "drover-test")
+            .unwrap();
+        let mut fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await; // deliver
+        let task_id = s.envelopes().unwrap()[0].task_id.clone().unwrap();
+        fleet.finish("web-2", &task_id, TaskStatus::Failed);
+        tick(&s, &fleet, "drover").await; // collect → failed
+        assert_eq!(s.envelopes().unwrap()[0].state, "failed");
+        // The engine itself is fine: a second queue still delivers next tick.
+        s.queue_envelope("web-2", "retry", "now?", "drover-test")
+            .unwrap();
+        tick(&s, &fleet, "drover").await;
+        // Newest first: the retry (delivered), then the failed ask.
+        let states: Vec<String> = s
+            .envelopes()
+            .unwrap()
+            .iter()
+            .map(|e| e.state.clone())
+            .collect();
+        assert_eq!(states, vec!["delivered".to_string(), "failed".to_string()]);
     }
 }

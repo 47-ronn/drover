@@ -1,14 +1,16 @@
 //! `drover` — the fleet workflow console.
 //!
 //! Default: connect + open the board. Subcommands manage the store without a
-//! connection (`arm`, `list`, `approve`, `cancel`, `dump`) — approvals land in
-//! the shared SQLite and the running engine picks them up on its next tick.
+//! connection (`arm`, `send`, `list`, `approve`, `cancel`, `log`, `inbox`,
+//! `dump`) — approvals and messages land in the shared SQLite and the
+//! running engine picks them up on its next tick.
 
 mod ui;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use drover_core::{board, Config, Store, Workflow};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -55,6 +57,10 @@ struct Cli {
     #[arg(long)]
     db: Option<PathBuf>,
 
+    /// Config dir (default: ~/.config/drover — AGENTS.md + workflows.d/)
+    #[arg(long)]
+    config_dir: Option<PathBuf>,
+
     /// Run the engine without the console (daemon mode)
     #[arg(long)]
     headless: bool,
@@ -64,7 +70,7 @@ struct Cli {
 enum Cmd {
     /// Arm a new workflow (stored immediately; the running engine picks it up)
     Arm {
-        /// Workflow name (shows on the board)
+        /// Workflow name (shows on the board; the declared-file load key)
         #[arg(long)]
         name: String,
         /// Source task "<agent>:<task>" (repeat for several)
@@ -91,9 +97,46 @@ enum Cmd {
         /// Park at a gate until a human approves
         #[arg(long)]
         gate: bool,
+        /// Wake condition: seconds after arming — fire even if the join is
+        /// not met (a pure timer when no sources are set)
+        #[arg(long)]
+        wake_in: Option<u64>,
+        /// Arm from a TOML definition (see ~/.config/drover/AGENTS.md);
+        /// flags override the file
+        #[arg(long = "from-file")]
+        from_file: Option<PathBuf>,
+    },
+    /// Send a message to a host's AI mid-flight (an envelope: it lands in the
+    /// agent's input; the reply is collected back). Payload from --payload or
+    /// stdin.
+    Send {
+        /// Destination agent id
+        #[arg(long)]
+        to: String,
+        /// Subject/routing tag ("review", "progress", …)
+        #[arg(long)]
+        topic: String,
+        /// Message body (omit to read it from stdin — pipes welcome)
+        #[arg(long)]
+        payload: Option<String>,
+        /// Sender id (default: this drover's agent id)
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// The message conversation: envelopes + replies, newest first
+    Inbox {
+        /// Show the full payload/reply of this envelope id
+        #[arg(long)]
+        full: Option<String>,
     },
     /// List workflows (all states)
     List,
+    /// The recorded events of a run: every arm, park, approve, fire, wake,
+    /// verify, ending, delivery, reply — the run's evidence.
+    Log {
+        /// Workflow or envelope id (or a workflow name)
+        id: String,
+    },
     /// Approve a parked workflow (releases its gate)
     Approve { id: String },
     /// Cancel a workflow
@@ -126,15 +169,21 @@ async fn main() -> Result<()> {
 
     match &cli.cmd {
         Some(cmd) => {
-            manage(&cfg, &store, cmd)?;
+            manage(&cfg, &store, cmd, cli.config_dir.as_deref()).await?;
             Ok(())
         }
-        None => run_console(&cfg, store, cli.headless).await,
+        None => run_console(&cfg, store, cli.headless, cli.config_dir.as_deref()).await,
     }
 }
 
-/// Store-only subcommands: no relay connection needed.
-fn manage(cfg: &Config, store: &Store, cmd: &Cmd) -> Result<()> {
+/// Store-only subcommands: no relay connection needed. (`config_dir` is used
+/// only by the console path — kept in the signature for symmetry.)
+async fn manage(
+    cfg: &Config,
+    store: &Store,
+    cmd: &Cmd,
+    _config_dir: Option<&std::path::Path>,
+) -> Result<()> {
     match cmd {
         Cmd::Arm {
             name,
@@ -146,30 +195,64 @@ fn manage(cfg: &Config, store: &Store, cmd: &Cmd) -> Result<()> {
             verify,
             max_iter,
             gate,
+            wake_in,
+            from_file,
         } => {
-            let sources = drover_core::store::parse_sources(sources)?;
-            let join = drover_core::Join::parse(join).context("--join expects all|any")?;
-            let verify = verify.as_ref().map(|command| drover_core::VerifyStep {
-                agent: verify_on.clone().unwrap_or_else(|| dst.clone()),
-                command: command.clone(),
-            });
-            let wf = Workflow {
-                id: uuid::Uuid::new_v4().to_string(),
-                name: name.clone(),
-                sources,
-                join,
-                dst_agent: dst.clone(),
-                prompt: prompt.clone(),
-                verify,
-                max_iterations: (*max_iter).max(1),
-                require_gate: *gate,
-                state: "armed".into(),
-                iterations: 0,
-                fired_task: None,
-                note: None,
-                created_at: drover_core::now_ms(),
-                state_changed_at: drover_core::now_ms(),
+            let mut wf = if let Some(path) = from_file {
+                let text = std::fs::read_to_string(path)
+                    .with_context(|| format!("read {}", path.display()))?;
+                drover_core::declare::Declared::from_toml(&text)
+                    .with_context(|| format!("parse {}", path.display()))?
+                    .into_workflow()?
+            } else {
+                Workflow {
+                    id: String::new(), // filled below
+                    name: String::new(),
+                    sources: Vec::new(),
+                    join: drover_core::Join::All,
+                    dst_agent: String::new(),
+                    prompt: String::new(),
+                    verify: None,
+                    max_iterations: 1,
+                    require_gate: false,
+                    state: "armed".into(),
+                    iterations: 0,
+                    fired_task: None,
+                    note: None,
+                    created_at: 0,
+                    state_changed_at: 0,
+                    wake_at: None,
+                }
             };
+            // Flags override the file (name too — a re-run of a file's content).
+            wf.id = uuid::Uuid::new_v4().to_string();
+            wf.name = name.clone();
+            if !sources.is_empty() {
+                wf.sources = drover_core::store::parse_sources(sources)?;
+            }
+            if let Some(j) = drover_core::Join::parse(join) {
+                wf.join = j;
+            } else {
+                return Err(anyhow::anyhow!("--join expects all|any"));
+            }
+            wf.dst_agent = dst.clone();
+            wf.prompt = prompt.clone();
+            if let Some(v) = verify {
+                wf.verify = Some(drover_core::VerifyStep {
+                    agent: verify_on.clone().unwrap_or_else(|| dst.clone()),
+                    command: v.clone(),
+                });
+            } else if verify_on.is_some() {
+                anyhow::bail!("--verify-on without --verify — drop it or add --verify");
+            }
+            wf.max_iterations = (*max_iter).max(1);
+            wf.require_gate = *gate;
+            let now = drover_core::now_ms();
+            wf.created_at = now;
+            wf.state_changed_at = now;
+            wf.wake_at = wake_in.map(|s| now + s * 1000);
+            wf.state = "armed".into();
+
             let id = wf.id.clone();
             store.insert(&wf).context("arm workflow")?;
             println!("armed workflow {id}");
@@ -179,13 +262,122 @@ fn manage(cfg: &Config, store: &Store, cmd: &Cmd) -> Result<()> {
                 wf.sources.len(),
                 wf.dst_agent
             );
+            if let Some(t) = wf.wake_at {
+                println!(
+                    "  wake: fires anyway at {}",
+                    drover_core::engine::fmt_age_until(t)
+                );
+            }
             if *gate {
                 println!("  gated: run `drover approve {id}` when the board shows NEEDS YOU");
             }
+            println!("  watch: drover list  ·  evidence: drover log {id}");
+            Ok(())
+        }
+        Cmd::Send {
+            to,
+            topic,
+            payload,
+            from,
+        } => {
+            let payload = match payload {
+                Some(p) => p.clone(),
+                None => {
+                    let mut buf = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut buf)
+                        .context("read payload from stdin")?;
+                    buf
+                }
+            };
+            let from = from.clone().unwrap_or_else(|| cfg.id.clone());
+            let env = store.queue_envelope(to, topic, &payload, &from)?;
+            println!("queued message {} → {} (topic '{}')", env.id, to, topic);
             println!(
-                "  watch: drover list  (engine: drover --room {} …)",
-                cfg.room
+                "  a running drover delivers it on its next tick (drover inbox for the reply)"
             );
+            Ok(())
+        }
+        Cmd::Inbox { full } => {
+            if let Some(id) = full {
+                let all = store.envelopes()?;
+                let Some(env) = all.iter().find(|e| &e.id == id) else {
+                    anyhow::bail!("no envelope {id}");
+                };
+                println!(
+                    "message {}  topic {}  → {}",
+                    env.id, env.topic, env.to_agent
+                );
+                println!(
+                    "from {}  state {}  queued {}",
+                    env.from,
+                    env.state,
+                    drover_core::engine::fmt_age(
+                        drover_core::now_ms().saturating_sub(env.created_at)
+                    )
+                );
+                println!("--- payload ---\n{}\n--- end ---", env.payload);
+                if let Some(r) = &env.reply {
+                    println!("--- reply ---\n{r}\n--- end ---");
+                }
+                return Ok(());
+            }
+            let all = store.envelopes()?;
+            if all.is_empty() {
+                println!("no messages (drover send --to <agent> --topic <t> --payload '…')");
+                return Ok(());
+            }
+            for e in all {
+                let age = drover_core::engine::fmt_age(
+                    drover_core::now_ms().saturating_sub(e.created_at),
+                );
+                let tail = e
+                    .reply
+                    .clone()
+                    .unwrap_or_else(|| e.state.clone())
+                    .replace('\n', " ");
+                let tail = drover_core::workflow::truncate(&tail, 60);
+                println!(
+                    "{:<38} {:<10} → {:<14} {:>6}  {}",
+                    e.id, e.topic, e.to_agent, age, tail
+                );
+            }
+            Ok(())
+        }
+        Cmd::Log { id } => {
+            // Workflow id, workflow name, or envelope id.
+            let reference = match store.get(id)? {
+                Some(_) => id.clone(),
+                None => match store.find_by_name(id)? {
+                    Some(wf) => wf.id,
+                    None => id.clone(), // envelope ids live in the same journal
+                },
+            };
+            let events = store.events(&reference)?;
+            let wf_name = store
+                .get(&reference)?
+                .map(|w| w.name)
+                .or_else(|| {
+                    store
+                        .envelopes()
+                        .ok()
+                        .and_then(|e| e.into_iter().find(|e| e.id == reference))
+                        .map(|e| format!("message {}", e.id))
+                })
+                .unwrap_or_default();
+            if events.is_empty() {
+                println!("no events recorded for {id}");
+                return Ok(());
+            }
+            println!("== {reference} ({wf_name}) ==");
+            for e in events {
+                println!(
+                    "{}  {:<10} {}",
+                    age_stamp(e.at),
+                    e.kind,
+                    drover_core::workflow::truncate(&e.detail, 400)
+                );
+            }
             Ok(())
         }
         Cmd::List => {
@@ -233,8 +425,36 @@ fn manage(cfg: &Config, store: &Store, cmd: &Cmd) -> Result<()> {
     }
 }
 
-/// Default mode: engine task + console (or headless engine).
-async fn run_console(cfg: &Config, store: Arc<Store>, headless: bool) -> Result<()> {
+/// A readable local timestamp for `drover log` (UTC HH:MM:SS + age).
+fn age_stamp(at: u64) -> String {
+    let secs = at / 1000;
+    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    let date = secs / 86_400; // days since epoch — enough to tell runs apart
+    format!("[d{date:05} {h:02}:{m:02}:{s:02}]")
+}
+
+/// Default mode: engine task + console (or headless engine). Loads the
+/// declared workflows (`workflows.d/*.toml`) and writes `AGENTS.md` first.
+async fn run_console(
+    cfg: &Config,
+    store: Arc<Store>,
+    headless: bool,
+    config_dir: Option<&std::path::Path>,
+) -> Result<()> {
+    // Config-as-files: AGENTS.md + declarative workflows (Herdr).
+    let cdir = config_dir
+        .map(Into::into)
+        .unwrap_or_else(drover_core::config::config_dir);
+    match drover_core::declare::ensure_config_dir(&cdir) {
+        Ok(wf_dir) => {
+            let (armed, skipped) = drover_core::declare::load_declared(&store, &wf_dir)?;
+            if armed > 0 || skipped > 0 {
+                println!("workflows.d: {armed} armed, {skipped} skipped (already known)");
+            }
+        }
+        Err(e) => tracing::warn!("drover: config dir: {e}"),
+    }
+
     let shared_board = board::shared();
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
 

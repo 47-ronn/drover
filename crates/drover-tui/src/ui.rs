@@ -248,9 +248,10 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             Span::raw(format!("  {} ", board.title())),
             link,
             Span::raw(format!(
-                "  agents {}  workflows {}",
+                "  agents {}  workflows {}  messages {}",
                 board.agents.len(),
-                board.workflows.len()
+                board.workflows.len(),
+                board.envelopes.len()
             )),
         ]);
         f.render_widget(title, header);

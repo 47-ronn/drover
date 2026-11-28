@@ -1,0 +1,118 @@
+//! Fleet messages — agent-to-agent envelopes, Herdr-style.
+//!
+//! Herdr's insight: an agent starts a helper with a report address, the helper's
+//! report lands *in the parent's input*, and the parent's reply comes back —
+//! nobody copies anything between windows. Drover implements exactly that
+//! shape over the transport primitives remote-agent ALREADY has:
+//!
+//! ```text
+//! drover send --to web-2 --topic review --payload '…'
+//!   → envelope queued (state: queued)
+//!   → engine tick: envelope_prompt → Command::TaskDispatch on web-2
+//!     (the message lands IN the host AI's input — mid-flight, not after a
+//!      workflow follow-up; the host AI answers it as a normal prompt)
+//!   → envelope delivered (state: delivered, task_id recorded)
+//!   → engine polls the task: terminal → reply recorded (state: replied)
+//! drover inbox  → the whole conversation, newest first
+//! ```
+//!
+//! No transport changes: `TaskDispatch`/`TaskGet` ARE the envelope carrier —
+//! the host's AI reads the message as a prompt, so delivery is into its
+//! working context, and its answer returns as the task result.
+
+use serde::{Deserialize, Serialize};
+
+/// One envelope in drover's message store.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Envelope {
+    /// Unique id (uuid, chosen at queue time).
+    pub id: String,
+    /// Destination agent id.
+    pub to_agent: String,
+    /// Subject/routing tag ("review", "progress", "handoff").
+    pub topic: String,
+    /// The message body (opaque text: markdown, JSON, a patch — the peers
+    /// agree on the meaning).
+    pub payload: String,
+    /// Sender agent id (defaults to this drover's peer id).
+    pub from: String,
+    /// queued | delivered | replied | failed
+    pub state: String,
+    /// Follow-up task id on `to_agent` once delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// The destination AI's answer, once the task finished (the reply).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    /// Queued timestamp (Unix ms).
+    pub created_at: u64,
+    /// Delivered timestamp (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<u64>,
+}
+
+impl Envelope {
+    /// Still waiting to be handed to the destination?
+    pub fn is_queued(&self) -> bool {
+        self.state == "queued"
+    }
+    /// Delivered, answer not collected yet?
+    pub fn is_delivered(&self) -> bool {
+        self.state == "delivered"
+    }
+}
+
+/// The prompt actually dispatched to the destination: the message with a
+/// header naming sender and topic, and an instruction to reply — the reply is
+/// the envelope's answer (it returns via the task result).
+pub fn envelope_prompt(env: &Envelope) -> String {
+    format!(
+        "[message {id} | topic: {topic} | from: {from} | delivered by drover]\n\n{payload}\n\n---\n\
+         The fleet orchestrator delivered the message above to you. Read it; if it asks \
+         something of you, do it. Reply with a short summary of what you did (or what you \
+         think of it) — your reply goes back to the sender.",
+        id = env.id,
+        topic = env.topic,
+        from = env.from,
+        payload = env.payload.trim(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> Envelope {
+        Envelope {
+            id: "m1".into(),
+            to_agent: "web-2".into(),
+            topic: "review".into(),
+            payload: "take another look at the diff".into(),
+            from: "drover-kkk".into(),
+            state: "queued".into(),
+            task_id: None,
+            reply: None,
+            created_at: 42,
+            delivered_at: None,
+        }
+    }
+
+    #[test]
+    fn prompt_carries_header_topic_sender_and_reply_instruction() {
+        let p = envelope_prompt(&env());
+        assert!(p.contains("[message m1 | topic: review | from: drover-kkk"));
+        assert!(p.contains("take another look at the diff"));
+        assert!(p.contains("Reply with a short summary"), "asks for a reply");
+    }
+
+    #[test]
+    fn state_helpers() {
+        let mut e = env();
+        assert!(e.is_queued());
+        e.state = "delivered".into();
+        assert!(e.is_delivered());
+        assert!(!e.is_queued());
+        e.state = "replied".into();
+        assert!(!e.is_delivered() && !e.is_queued());
+    }
+}
