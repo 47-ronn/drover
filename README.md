@@ -21,8 +21,9 @@
   - **multi-source join**: arm on N source tasks with `all` or `any` semantics (fork-join),
   - **verify-and-loop**: after the follow-up finishes, run a verify command on a host; a failing verify re-dispatches up to `max_iterations` (bounded by design, like a CI pipeline — no runaway agent loops),
   - **human gate**: park the workflow at `NEEDS YOU` until a human approves (from the console, or `drover approve <id>`),
+  - **stalled**: a workflow waiting with no progress for 6 h (dead source/dst host) ends `stalled` — a parked `needs_human` waits forever, a human holds it,
   - **named endings**: every workflow ends in exactly one of `done`, `no-op`, `blocked`, `failed`, `exhausted`, `stalled`, `cancelled` — no zombie states.
-- **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you).
+- **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you). `⏎` opens the full contract of a workflow or the card of a host; `Tab` moves the focus (workflows / fleet / journal), `j/k` moves within it.
 - **Persistence** — workflows live in SQLite (`~/.local/share/drover/workflows.db`); restart drover and running workflows continue, parked ones stay parked.
 
 Drover is a **send-only peer** (`accepts_commands: false`): it is visible in the room and dispatches work, but never executes commands from other peers. Hosts can't drive the orchestrator.
@@ -30,8 +31,14 @@ Drover is a **send-only peer** (`accepts_commands: false`): it is visible in the
 ## Install
 
 ```bash
+# From source
 git clone https://github.com/47-ronn/drover && cd drover
 cargo build --release          # → target/release/drover
+
+# Or the prebuilt binary for your platform (each release attaches all six):
+curl -fsSL -o drover https://github.com/47-ronn/drover/releases/latest/download/drover-x86_64-unknown-linux-musl
+chmod +x drover && ./drover --version
+# checksums: <url>.sha256 — verify with `sha256sum -c drover-x86_64-unknown-linux-musl.sha256`
 ```
 
 ## Usage
@@ -61,7 +68,7 @@ drover cancel <id>   # end a workflow
 drover dump          # everything as JSON (for scripts)
 ```
 
-Inside the console: `j/k` select, `y` approve the selected `NEEDS YOU` workflow, `x` cancel, `r` force a tick, `q` quit.
+Inside the console: `Tab` cycles the focus (workflows / fleet / journal), `j/k` moves within it, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `q` quits.
 
 ## How a workflow runs
 
@@ -74,6 +81,8 @@ armed ──(sources joined)──▶ [needs_human ──(approve)──▶ appr
    fired ──(dst failed, no verify)──────────────────────▶ ended: failed
    verifying ──(exit ≠ 0, iters < max)──▶ fired (next iteration)
    verifying ──(exit ≠ 0, iters = max)──▶ ended: exhausted
+   any waiting state ──(no progress for 6 h)───────────▶ ended: stalled
+   (needs_human is exempt: it waits on a person, not the fleet)
 ```
 
 ## Workspace layout

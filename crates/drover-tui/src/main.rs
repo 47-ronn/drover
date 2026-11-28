@@ -168,6 +168,7 @@ fn manage(cfg: &Config, store: &Store, cmd: &Cmd) -> Result<()> {
                 fired_task: None,
                 note: None,
                 created_at: drover_core::now_ms(),
+                state_changed_at: drover_core::now_ms(),
             };
             let id = wf.id.clone();
             store.insert(&wf).context("arm workflow")?;

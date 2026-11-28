@@ -121,10 +121,30 @@ impl Fleet for crate::peer::Peer {
 /// group after its own timeout; we set ours explicitly).
 pub const VERIFY_TIMEOUT_MS: u64 = 600_000;
 
+/// A workflow that sits in a *waiting* state (armed / approved / fired /
+/// verifying) with no transition for this long ends `stalled`. Waiting on a
+/// human (`needs_human`) is exempt — that is the point of a gate. Six hours
+/// comfortably covers a transatlantic task, a slow CI verify, and one
+/// relay reconnect blip, while still ending a workflow whose source or
+/// destination host died for good.
+pub const STALL_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
+
 /// One engine pass over the active workflows. Each workflow moves at most one
 /// step (verify included — it runs inline, same tick). Errors are notes, not
 /// aborts: one unreachable host must not stall the other workflows.
 pub async fn tick<F: Fleet>(store: &Store, fleet: &F, initiator: &str) {
+    tick_at(store, fleet, initiator, crate::now_ms(), STALL_AFTER_MS).await
+}
+
+/// [`tick`] with an injected clock and stall budget (tests; the board could
+/// call it with a synced clock too).
+pub(crate) async fn tick_at<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    initiator: &str,
+    now: u64,
+    stall_after: u64,
+) {
     let active = match store.list_active() {
         Ok(a) => a,
         Err(e) => {
@@ -138,6 +158,21 @@ pub async fn tick<F: Fleet>(store: &Store, fleet: &F, initiator: &str) {
             let _ = store.set_note(&wf.id, "state unreadable — ignored by the engine");
             continue;
         };
+
+        // Stalled: a waiting state with no transition for `stall_after`.
+        // `needs_human` waits on a person, not on the fleet — never auto-stalls.
+        if matches!(
+            state,
+            WfState::Armed | WfState::Approved | WfState::Fired | WfState::Verifying
+        ) && now.saturating_sub(wf.state_changed_at) >= stall_after
+        {
+            let age = fmt_age(now.saturating_sub(wf.state_changed_at));
+            let note = format!("no progress in '{}' for {age} — stalled", wf.state);
+            let _ = store.set_ended(&wf.id, Ending::Stalled, Some(&note));
+            tracing::warn!("drover: workflow {} stalled: {}", wf.id, note);
+            continue;
+        }
+
         let res = match state {
             WfState::Armed => step_armed(store, fleet, &wf, initiator).await,
             WfState::Approved => step_approved(store, fleet, &wf, initiator).await,
@@ -509,6 +544,19 @@ enum Probe {
     Unreachable(String),
 }
 
+/// Human-readable age ("7h 12m", "2d 3h", "45m") for stall notes and the board.
+pub fn fmt_age(ms: u64) -> String {
+    let mins = ms / 60_000;
+    let (h, m) = (mins / 60, mins % 60);
+    if h >= 24 {
+        format!("{}d {}h", h / 24, h % 24)
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else {
+        format!("{m}m")
+    }
+}
+
 /// Probe one task with a short deadline (one dead host must not stall a tick).
 async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
     match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fleet.task_get(agent, task_id)).await {
@@ -706,7 +754,8 @@ mod tests {
             iterations: 0,
             fired_task: None,
             note: None,
-            created_at: 42,
+            created_at: crate::now_ms(),
+            state_changed_at: crate::now_ms(),
         }
     }
 
@@ -958,5 +1007,68 @@ mod tests {
         tick(&s, &fleet, "drover").await;
         assert_eq!(state(&s, "w1").await, WfState::Fired);
         assert_eq!(fleet.dispatched.lock().unwrap().len(), 1, "re-dispatched");
+    }
+
+    #[tokio::test]
+    async fn waiting_states_stall_after_the_budget() {
+        let s = tmp_store("stall");
+        s.insert(&wf_all(&[("ghost", "t9")])).unwrap();
+        let fleet = FakeFleet::default(); // ghost host has no tasks → stays armed
+                                          // Clock anchored to the row's own timestamps (insert stamps real now).
+        let now = crate::now_ms();
+        let hour = 60 * 60 * 1000;
+
+        // Fresh workflow ticks normally (age 0 < budget).
+        tick_at(&s, &fleet, "drover", now, 6 * hour).await;
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+
+        // Same state 7h later → ended:stalled, with the age in the note.
+        tick_at(&s, &fleet, "drover", now + 7 * hour, 6 * hour).await;
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Stalled
+            }
+        );
+        let wf = s.get("w1").unwrap().unwrap();
+        assert!(wf.note.unwrap().contains("7h"), "note carries the age");
+        // And a stalled row leaves the working set.
+        assert!(s.list_active().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn needs_human_never_auto_stalls() {
+        let s = tmp_store("gate-stall");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.require_gate = true;
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+        let now = crate::now_ms();
+
+        tick_at(&s, &fleet, "drover", now, 6 * 60 * 60 * 1000).await; // parks
+        assert!(matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }));
+
+        // A year at the gate: still parked — a HUMAN holds this state.
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now + 365 * 24 * 60 * 60 * 1000,
+            6 * 60 * 60 * 1000,
+        )
+        .await;
+        assert!(
+            matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }),
+            "the gate is human-controlled; no auto-stall"
+        );
+        // Approving still works after all that time.
+        assert!(s.approve("w1").unwrap());
+    }
+
+    #[test]
+    fn age_formats_human_units() {
+        assert_eq!(fmt_age(45 * 60_000), "45m");
+        assert_eq!(fmt_age(7 * 60 * 60 * 1000 + 12 * 60_000), "7h 12m");
+        assert_eq!(fmt_age((2 * 24 + 3) * 60 * 60 * 1000), "2d 3h");
     }
 }

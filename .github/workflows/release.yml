@@ -1,0 +1,117 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Build the `drover` console binary for each platform. Same matrix as
+  # remote-agents-mcp (the transport this orchestrates): static musl for any
+  # distro, native glibc where the allocator matters, both macs, windows.
+  # ---------------------------------------------------------------------------
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest,   target: x86_64-apple-darwin }
+          - { os: macos-latest,   target: aarch64-apple-darwin }
+          # Static musl build → no glibc dependency, runs on any Linux distro.
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-musl }
+          # ARM64 Linux (Graviton, Raspberry Pi, …) built natively on an arm
+          # runner — no cross toolchain needed.
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          # Native glibc build → dynamically linked; preferred on standard
+          # distros (the ratatui console over long-lived SSH sessions).
+          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install musl tools
+        if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Set crate version from tag
+        # Force bash so this runs identically on the Windows runner (whose
+        # default shell is PowerShell, with no `sed` and no `${VAR#v}`); Git
+        # Bash on windows-latest provides both.
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          # Stamp the workspace version so the binary reports the release
+          # version (drover --version), not the in-repo 0.1.0.
+          sed -i -E "0,/^version = \".*\"/s//version = \"$ver\"/" Cargo.toml
+
+      - name: Build binaries
+        run: cargo build --release --target ${{ matrix.target }} -p drover-tui
+
+      - name: Test (release version)
+        run: cargo test --workspace --target ${{ matrix.target }}
+        # The engine's state machine is host-independent; run the suite on the
+        # release build once (linux x86_64) to keep the others fast.
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+
+      - name: Package (unix)
+        if: runner.os != 'Windows'
+        run: |
+          dist="drover-${{ matrix.target }}"
+          mkdir -p "$dist"
+          cp "target/${{ matrix.target }}/release/drover" "$dist/"
+          tar -czf "$dist.tar.gz" "$dist"
+          # Raw single binary for direct download (curl the release URL),
+          # with a SHA-256 sidecar.
+          cp "target/${{ matrix.target }}/release/drover" "drover-${{ matrix.target }}"
+          sha256sum "drover-${{ matrix.target }}" > "drover-${{ matrix.target }}.sha256"
+
+      - name: Package (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dist = "drover-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/drover.exe" $dist
+          Compress-Archive -Path $dist -DestinationPath "$dist.zip"
+          $bin = "drover-${{ matrix.target }}.exe"
+          Copy-Item "target/${{ matrix.target }}/release/drover.exe" $bin
+          $hash = (Get-FileHash $bin -Algorithm SHA256).Hash.ToLower()
+          "$hash  $bin" | Out-File -Encoding ascii -NoNewline "$bin.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: |
+            drover-*.tar.gz
+            drover-*.zip
+            drover-${{ matrix.target }}*
+
+  # ---------------------------------------------------------------------------
+  # Attach all platform archives to the GitHub release.
+  # ---------------------------------------------------------------------------
+  release:
+    name: release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Attach binaries to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true

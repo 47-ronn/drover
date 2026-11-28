@@ -235,6 +235,12 @@ pub struct Workflow {
     pub note: Option<String>,
     /// Created timestamp (Unix ms).
     pub created_at: u64,
+    /// Last state-transition timestamp (Unix ms) — drives the stalled check
+    /// ([`crate::engine`]): a workflow that sits in a *waiting* state (armed /
+    /// approved / fired / verifying) without progress for too long ends
+    /// `stalled`. `needs_human` is exempt — a human holds it, deliberately.
+    #[serde(default)]
+    pub state_changed_at: u64,
 }
 
 impl Workflow {
@@ -373,6 +379,7 @@ mod tests {
             fired_task: None,
             note: None,
             created_at: 42,
+            state_changed_at: 42,
         };
         let sources = vec![(
             SourceRef {

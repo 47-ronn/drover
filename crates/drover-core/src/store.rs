@@ -7,6 +7,7 @@
 //! overwrite a live one. Every transition is one UPDATE with a `WHERE state`
 //! guard, executed inside the connection's mutex — atomic per row.
 
+use crate::now_ms;
 use crate::workflow::{state_rank, Ending, Join, SourceRef, VerifyStep, Workflow};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
@@ -15,7 +16,8 @@ use std::sync::Mutex;
 
 /// Column list shared by every SELECT — positional order for `row_to_wf`.
 const WF_COLS: &str = "id, name, sources, join_mode, dst_agent, prompt, verify, \
-                       max_iterations, require_gate, state, iterations, fired_task, note, created_at";
+                       max_iterations, require_gate, state, iterations, fired_task, note, created_at, \
+                       state_changed_at";
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -50,8 +52,9 @@ impl Store {
         let n = conn
             .execute(
                 "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, verify,
-                                       max_iterations, require_gate, state, iterations, fired_task, note, created_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                                       max_iterations, require_gate, state, iterations, fired_task, note, created_at,
+                                       state_changed_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
                  ON CONFLICT(id) DO NOTHING",
                 rusqlite::params![
                     wf.id,
@@ -72,6 +75,7 @@ impl Store {
                     wf.fired_task,
                     wf.note,
                     wf.created_at as i64,
+                    wf.state_changed_at as i64,
                 ],
             )
             .context("insert workflow")?;
@@ -120,8 +124,8 @@ impl Store {
         }
         let n = conn
             .execute(
-                "UPDATE workflows SET state = ?2 WHERE id = ?1 AND state = ?3",
-                rusqlite::params![id, to, cur],
+                "UPDATE workflows SET state = ?2, state_changed_at = ?4 WHERE id = ?1 AND state = ?3",
+                rusqlite::params![id, to, cur, now_ms()],
             )
             .context("transition workflow")?;
         Ok(n == 1)
@@ -133,9 +137,9 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3
+                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4
                  WHERE id = ?1 AND state IN ('armed', 'approved')",
-                rusqlite::params![id, fired_task, iterations as i64],
+                rusqlite::params![id, fired_task, iterations as i64, now_ms()],
             )
             .context("set fired")?;
         Ok(n == 1)
@@ -149,9 +153,9 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3
+                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4
                  WHERE id = ?1 AND state IN ('fired', 'verifying')",
-                rusqlite::params![id, fired_task, iterations as i64],
+                rusqlite::params![id, fired_task, iterations as i64, now_ms()],
             )
             .context("redispatch workflow")?;
         Ok(n == 1)
@@ -162,8 +166,8 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE workflows SET state = ?2, note = ?3 WHERE id = ?1 AND state = 'armed'",
-                rusqlite::params![id, format!("needs_human:{reason}"), reason],
+                "UPDATE workflows SET state = ?2, note = ?3, state_changed_at = ?4 WHERE id = ?1 AND state = 'armed'",
+                rusqlite::params![id, format!("needs_human:{reason}"), reason, now_ms()],
             )
             .context("set needs_human")?;
         Ok(n == 1)
@@ -175,9 +179,9 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE workflows SET state = 'approved'
+                "UPDATE workflows SET state = 'approved', state_changed_at = ?2
                  WHERE id = ?1 AND state LIKE 'needs_human%'",
-                rusqlite::params![id],
+                rusqlite::params![id, now_ms()],
             )
             .context("approve workflow")?;
         Ok(n == 1)
@@ -190,8 +194,9 @@ impl Store {
         let to = format!("ended:{}", ending.as_str());
         let n = conn
             .execute(
-                "UPDATE workflows SET state = ?2, note = COALESCE(?3, note) WHERE id = ?1 AND state <> ?2",
-                rusqlite::params![id, to, note],
+                "UPDATE workflows SET state = ?2, note = COALESCE(?3, note), state_changed_at = ?4
+                 WHERE id = ?1 AND state <> ?2",
+                rusqlite::params![id, to, note, now_ms()],
             )
             .context("set ended")?;
         Ok(n == 1)
@@ -243,6 +248,7 @@ fn row_to_wf(row: &rusqlite::Row) -> rusqlite::Result<Workflow> {
         fired_task: row.get(11)?,
         note: row.get(12)?,
         created_at: row.get::<_, i64>(13)?.max(0) as u64,
+        state_changed_at: row.get::<_, i64>(14)?.max(0) as u64,
     })
 }
 
@@ -262,7 +268,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             iterations     INTEGER NOT NULL,
             fired_task     TEXT,
             note           TEXT,
-            created_at     INTEGER NOT NULL
+            created_at     INTEGER NOT NULL,
+            state_changed_at INTEGER NOT NULL DEFAULT 0
         )",
         [],
     )
@@ -327,20 +334,22 @@ mod tests {
             iterations: 0,
             fired_task: None,
             note: None,
-            created_at: 42,
+            created_at: crate::now_ms(),
+            state_changed_at: crate::now_ms(),
         }
     }
 
     #[test]
     fn insert_list_roundtrip_preserves_everything() {
         let s = tmp_store("roundtrip");
-        assert!(s.insert(&wf("w1")).unwrap());
+        let original = wf("w1");
+        assert!(s.insert(&original).unwrap());
         assert!(
             !s.insert(&wf("w1")).unwrap(),
             "second insert of same id must fail"
         );
         let got = s.get("w1").unwrap().unwrap();
-        assert_eq!(got, wf("w1"));
+        assert_eq!(got, original);
         assert_eq!(s.list_active().unwrap().len(), 1);
     }
 

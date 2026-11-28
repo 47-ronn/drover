@@ -17,6 +17,7 @@ pub mod workflow;
 
 pub use board::{Board, SharedBoard};
 pub use config::Config;
+pub use remote_agents_shared::AgentInfo;
 pub use store::Store;
 pub use workflow::{Ending, Join, SourceRef, VerifyStep, WfState, Workflow};
 
