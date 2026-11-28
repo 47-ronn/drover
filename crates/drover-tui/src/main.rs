@@ -7,6 +7,7 @@
 
 mod modal_tests;
 mod text_editor;
+mod tree_tests;
 mod ui;
 
 pub use text_editor::TextEditor;

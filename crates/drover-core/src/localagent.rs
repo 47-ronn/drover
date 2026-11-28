@@ -61,12 +61,17 @@ pub fn detect_runner() -> Option<Vec<String>> {
     };
     if which("opencode") {
         // One -c string: `exec 0</dev/null` closes stdin for the wrapper AND
-        // the exec'd opencode (no held-open pipe to wait on); `--` ends
-        // opencode's flag parsing so the appended prompt is the prompt.
+        // the exec'd opencode (no held-open pipe to wait on). The prompt is
+        // appended to the runner argv, and with `bash -c SCRIPT ARG…` the
+        // first ARG becomes $0 — so a trailing placeholder pins $0="drover"
+        // and `"$@"` passes the prompt through. Without it opencode got NO
+        // message ("Error: You must provide a message") and every local
+        // follow-up failed.
         return Some(vec![
             "bash".into(),
             "-c".into(),
-            "exec 0</dev/null; exec opencode run --".into(),
+            r#"exec 0</dev/null; exec opencode run -- "$@""#.into(),
+            "drover".into(),
         ]);
     }
     let pick = if which("claude") {
@@ -76,6 +81,8 @@ pub fn detect_runner() -> Option<Vec<String>> {
     } else {
         return None;
     };
+    // `claude -p` / `codex exec` take the prompt as a plain argv element —
+    // no shell involved, so the agent's appended prompt lands where it must.
     Some(pick.split_whitespace().map(str::to_string).collect())
 }
 
@@ -307,13 +314,22 @@ mod tests {
             assert!(!argv[0].is_empty());
             if argv[1] == "-c" {
                 // the wrapper: the -c payload may contain spaces (it is one
-                // shell line), and must close stdin for opencode.
-                assert!(argv.len() == 3, "wrapper is bash -c <line>");
+                // shell line), must close stdin for opencode, and MUST route
+                // the appended prompt through "$@" — with `bash -c SCRIPT
+                // ARG` the first ARG is $0, so without the placeholder the
+                // prompt vanished and opencode answered "You must provide a
+                // message".
+                assert_eq!(argv.len(), 4, "wrapper is bash -c <line> <argv0>");
                 assert!(
                     argv[2].contains("0</dev/null"),
                     "closes the held-open stdin pipe"
                 );
                 assert!(argv[2].contains("opencode"));
+                assert!(
+                    argv[2].contains("\"$@\""),
+                    "prompt must ride \"$@\", not become $0"
+                );
+                assert_eq!(argv[3], "drover", "the $0 placeholder");
             } else {
                 assert!(argv.iter().all(|a| !a.contains(char::is_whitespace)));
             }

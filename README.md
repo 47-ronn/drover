@@ -36,11 +36,17 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 
 | View | What it is | Keys |
 |---|---|---|
-| `[1] screen` | the agent wrapper: live pane screen, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `ctrl+p` start pane · `ctrl+k` kill |
-| `[2] workflows` | the board, grouped NEEDS YOU / running / waiting / ended | `j/k` move · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` details |
-| `[3] hosts` | each host as it really is: CLIs, models, keys — and its **existing dialogs**, auto-indexed at startup by the host's own agent | `j/k` host · `⏎` dialogs (pick → resume) · `/` search the whole history (BM25) · `m` model · `K` api key · `d` re-scan |
+| `[1] screen` | the agent wrapper: live pane screen with **scrollback**, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `PgUp/PgDn` scroll · `ctrl+u/ctrl+d` half page · `ctrl+e` live · `ctrl+p` start pane · `ctrl+k` kill |
+| `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen |
+| `[3] hosts` | the fleet as a **tree**: host → its CLIs → the panes running each CLI, plus its **existing dialogs** (auto-indexed at startup by the host's own agent) | `j/k` move · `←/→` or `space` fold/unfold · click opens a branch · `⏎` on a host = dialogs (pick → resume), on a CLI = its model, on a pane = jump to it · `/` search the whole history (BM25) · `m` model · `K` api key · `d` re-scan |
 
 Everywhere: `Tab` cycles views; `1`/`2`/`3` jump in the list views (in the screen view digits type into the pane — it *is* the agent's keyboard); `F1` help; `ctrl+q` quits from anywhere, even mid-form. Forms are real text inputs (cursor, arrows, kill/yank — the TextEditor ported from Herdr). Keys are masked; the API key editor never renders the full secret.
+
+**The header is a status bar** and the only loud thing on it is red: `!! N needs you`, visible from every view. Workflow transitions arrive as toasts (`needs you`, `fired → verifying`, `ended: done/failed`) wherever you are — the compozy rule that a run waiting on a human must never be quiet.
+
+**Mouse works**: click a host in the sidebar, a workflow row, or the `needs you` list; the wheel scrolls the terminal (and moves lists). The screen view says where your input goes (`input ▏ … → ra:opencode.0`) and how far back you are (`scrolled -40 · end/ctrl+e live`).
+
+**The fleet is a tree, not a flat list** (the compozy session-list lesson). A host row collapses by default and opens into the CLIs found on it (`├─` / `└─` rails), each CLI opens into the panes currently running it, and every level carries its own counts (`1 cli · 21 dialogs`, `3 panes`). Clicking a host opens it; clicking a pane row jumps straight into that pane's live screen. Rows are ordered stably (drivable hosts first, this orchestrator last), so reconnects never shuffle the list under your cursor.
 
 **Nothing is manual on the hosts view.** At startup — and whenever a host joins — drover asks each agent for what it already knows: which agent CLIs the host has (`SessionList`/exec over the same E2E-encrypted wire), and the host's full **dialog history index** (the remote agent maintains a BM25 index over every claude/opencode/codex transcript on its host). The console just shows it: pick a dialog and resume it in place (the host continues it with full context, as an autonomous task), or search everything that host ever discussed.
 

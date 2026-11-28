@@ -521,6 +521,16 @@ async fn step_dispatch<F: Fleet>(
     Ok(())
 }
 
+/// A task status as one lowercase word (for notes).
+fn status_word(s: TaskStatus) -> &'static str {
+    match s {
+        TaskStatus::Queued => "queued",
+        TaskStatus::Running => "running",
+        TaskStatus::Done => "done",
+        TaskStatus::Failed => "failed",
+    }
+}
+
 /// `fired`: poll the follow-up task; terminal → verify or end.
 async fn step_fired<F: Fleet>(
     store: &Store,
@@ -551,10 +561,21 @@ async fn step_fired<F: Fleet>(
     };
     match task.status {
         TaskStatus::Done | TaskStatus::Failed => {
-            let output = match (&task.result, &task.error) {
+            let raw = match (&task.result, &task.error) {
                 (Some(r), _) => r.clone(),
                 (None, Some(e)) => e.clone(),
                 _ => String::new(),
+            };
+            // Notes travel to the board and the TUI: no escape codes, and
+            // never a dangling "failed: " with nothing after it.
+            let raw = crate::workflow::strip_ansi(&raw);
+            let output = if raw.trim().is_empty() {
+                match task.exit_code {
+                    Some(code) => format!("(no output; exit {code})"),
+                    None => format!("(no output; task {})", status_word(task.status)),
+                }
+            } else {
+                raw
             };
             if wf.verify.is_none() {
                 let (ending, note) = if task.status == TaskStatus::Done {
@@ -608,12 +629,13 @@ async fn step_verify<F: Fleet>(
         .exec(&verify.agent, &verify.command, VERIFY_TIMEOUT_MS)
         .await?;
     if out.ok() {
+        let stdout = crate::workflow::strip_ansi(out.stdout.trim());
         let note = format!(
             "verified: exit 0{}",
-            if out.stdout.trim().is_empty() {
+            if stdout.is_empty() {
                 String::new()
             } else {
-                format!(" — {}", crate::workflow::truncate(out.stdout.trim(), 500))
+                format!(" — {}", crate::workflow::truncate(&stdout, 500))
             }
         );
         store.set_ended(&wf.id, Ending::Done, Some(&note))?;
@@ -622,13 +644,14 @@ async fn step_verify<F: Fleet>(
     }
 
     // Verify failed: burn an iteration and loop, or exhaust.
+    let stderr = crate::workflow::strip_ansi(out.stderr.trim());
     let tail = format!(
         "verify exit {}{}\n{}",
         out.exit_code,
-        if out.stderr.trim().is_empty() {
+        if stderr.is_empty() {
             String::new()
         } else {
-            format!(" — {}", crate::workflow::truncate(out.stderr.trim(), 300))
+            format!(" — {}", crate::workflow::truncate(&stderr, 300))
         },
         prev_output
             .map(|p| format!(
@@ -933,7 +956,18 @@ async fn serve(peer: &crate::peer::Peer, board: &crate::board::SharedBoard, req:
 
 /// Refresh the board snapshot (roster, journal, workflows, messages).
 pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer, store: &Store) {
-    let roster = peer.roster().await;
+    let mut roster = peer.roster().await;
+    // A stable order: hosts you can drive first (by name), send-only peers
+    // (this orchestrator) last. The relay's roster arrives in join order,
+    // which shuffles on every reconnect — a list that jumps under the cursor
+    // is unusable.
+    roster.sort_by(|a, b| {
+        (!a.accepts_commands, a.name.to_lowercase(), a.id.clone()).cmp(&(
+            !b.accepts_commands,
+            b.name.to_lowercase(),
+            b.id.clone(),
+        ))
+    });
     let events = peer.events(40).await;
     let workflows = store.list().unwrap_or_default();
     let envelopes = store.envelopes().unwrap_or_default();

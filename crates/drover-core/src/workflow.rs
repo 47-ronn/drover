@@ -300,6 +300,33 @@ pub fn follow_up_prompt(
 }
 
 /// Truncate for prompt context (chars, not bytes — safe on UTF-8 boundaries).
+/// Strip ANSI CSI/SGR escape sequences. Runner output ("Error: ..." in
+/// colour) lands in board notes, and the TUI renders notes raw — escape
+/// codes would otherwise show as garbage in the contract pane.
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                // CSI parameter/intermediate bytes, then one final byte.
+                for b in chars.by_ref() {
+                    if ('@'..='~').contains(&b) {
+                        break;
+                    }
+                }
+            } else {
+                // Two-character escape (ESC 7, ESC =, …).
+                chars.next();
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -407,6 +434,17 @@ mod tests {
         assert!(p2.contains("iteration 2/3"));
         assert!(p2.contains("previous iteration failed verify"));
         assert!(p2.contains("cargo test failed"));
+    }
+
+    #[test]
+    fn strip_ansi_removes_sgr_and_keeps_text() {
+        // What a runner actually prints on failure (colour codes and all).
+        let raw = "\u{1b}[91m\u{1b}[1mError: \u{1b}[0mYou must provide a message\n";
+        assert_eq!(strip_ansi(raw), "Error: You must provide a message\n");
+        // No escapes → untouched; lone/odd escapes don't panic or swallow text.
+        assert_eq!(strip_ansi("plain"), "plain");
+        assert_eq!(strip_ansi("a\u{1b}7b"), "ab");
+        assert_eq!(strip_ansi(""), "");
     }
 
     #[test]

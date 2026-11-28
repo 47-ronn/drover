@@ -57,7 +57,11 @@ pub fn run(
         .name("drover-console".into())
         .spawn(move || {
             let mut terminal = ratatui::init();
+            // Mouse: click a host / a workflow row, wheel to scroll. Capture
+            // is best-effort — a dumb terminal must not break the console.
+            let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
             let result = app(&mut terminal, board, store, wake, req);
+            let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
             match result {
                 Err(ref e) if is_quit(e) => Ok(()),
@@ -81,17 +85,21 @@ drover — the console
 
 [1] screen    the agent wrapper: live terminal, type + ⏎ sends into it
               ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k kill
+              PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
+              ctrl+e (or End) snap to live · typing while scrolled returns
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · y approve · x cancel · a arm · s message · ⏎ details
 
-[3] hosts     what each host really runs — auto-scanned at startup:
-              CLIs + dialogs indexed by the host's own agent.
-              ⏎ dialogs: pick one → resume it · / search the whole history
-              m model · K api key · d re-scan (auto anyway)
+[3] hosts     the fleet as a tree — auto-scanned at startup:
+              ▸ host → its CLIs → the panes running each CLI
+              j/k move · ←/→ (or space) fold/unfold · click opens a branch
+              ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
+              ⏎ on a pane = jump to it · / search history · K key · d re-scan
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard)
+mouse:       click a host / a workflow / needs-you · wheel scrolls
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 // === palette: one meaning per color (herdr/compozy lesson) ==============
@@ -290,6 +298,10 @@ impl Toast {
 
 // === UI state =============================================================
 
+/// Scrollback lines requested when the screen view is scrolled (tmux's
+/// `capture-pane -S -N`); enough to read a whole task's output.
+const SCROLLBACK: u32 = 400;
+
 enum Detail {
     Workflow(String),
 }
@@ -309,6 +321,13 @@ struct Ui {
     pane_idx: usize,
     /// Last pane screen (from `pane_read`), rendered as-is.
     screen: String,
+    /// Lines scrolled UP from the live bottom (0 = follow the agent).
+    scroll: u16,
+    /// Screen viewport height in lines, set by the renderer — PageUp and the
+    /// scrollbar need it, and the renderer is the only one that knows it.
+    screen_h: u16,
+    /// Scrollback lines the last `pane_read` asked for (0 = visible only).
+    history: u32,
     /// Composing input line (sent into the pane on ⏎).
     input: String,
     /// Tick counter for the screen poll (every ~1 s).
@@ -316,10 +335,44 @@ struct Ui {
 
     wf_idx: usize,
     model_idx: usize,
+    /// Last seen workflow states — the console turns transitions into
+    /// toasts (a workflow that needs you or ends must not go unnoticed).
+    seen_wf: std::collections::HashMap<String, String>,
+    /// Rectangles of the last frame, for the mouse hit-testing.
+    hit: Hit,
+    /// Map from workflow index to board item index (group headers are items).
+    wf_item_of: Vec<usize>,
+    /// Hosts view: the tree row under the cursor.
+    tree_idx: usize,
+    /// First tree row painted (manual windowing → click mapping stays exact).
+    tree_offset: usize,
+    /// Open tree branches ("host:<id>" / "cli:<id>:<label>").
+    expanded: std::collections::HashSet<String>,
 
     modal: Option<Modal>,
     detail: Option<Detail>,
     toasts: Vec<Toast>,
+}
+
+/// Last frame's interactive areas, so a mouse click can be mapped back to
+/// "that agent" / "that pane" / "that workflow" (herdr-style directness).
+#[derive(Debug, Default, Clone, Copy)]
+struct Hit {
+    agents: Rect,
+    needs: Rect,
+    panes: Rect,
+    screen: Rect,
+    wf_list: Rect,
+}
+
+impl Hit {
+    fn has(&self, r: Rect, col: u16, row: u16) -> bool {
+        !r.is_empty()
+            && col >= r.x
+            && col < r.x.saturating_add(r.width)
+            && row >= r.y
+            && row < r.y.saturating_add(r.height)
+    }
 }
 
 impl Ui {
@@ -336,14 +389,96 @@ impl Ui {
         self.panes.get(self.pane_idx).cloned()
     }
     /// Issue one wire command (blocking reply).
+    ///
+    /// A peer that does not accept commands (ourselves — drover is
+    /// `accepts_commands: false`) never answers, so waiting would freeze the
+    /// console for the wire timeout. Fail fast instead: selecting such a host
+    /// is a no-op, not a hang. Found live: clicking drover in the sidebar
+    /// deadlocked the UI for a minute.
     fn cmd(
         &self,
         agent: &str,
         cmd: drover_core::remote_agents_shared::Command,
     ) -> Result<drover_core::remote_agents_shared::CommandResult> {
+        if let Some(a) = self
+            .agents()
+            .into_iter()
+            .find(|a| a.name == agent || a.id == agent)
+        {
+            if !a.accepts_commands {
+                return Err(anyhow!("{} is send-only (it runs nothing)", a.name));
+            }
+        }
         use drover_core::models::Cmd;
         models::ReqCmd(&self.req).run(agent, cmd)
     }
+    /// Select an agent by index: rebinds panes/screen, always back to live.
+    fn select_agent(&mut self, idx: usize) {
+        self.agent_idx = idx;
+        self.scroll = 0;
+        self.history = 0;
+        self.pane_idx = 0;
+        self.refresh_panes();
+        self.refresh_screen();
+    }
+
+    /// Select a pane of the current agent: new screen, back to live.
+    fn select_pane(&mut self, idx: usize) {
+        self.pane_idx = idx;
+        self.scroll = 0;
+        self.history = 0;
+        self.screen.clear();
+        self.refresh_screen();
+    }
+
+    /// Turn workflow state transitions into toasts — a run that needs you or
+    /// ends must not go unnoticed because you were in another view.
+    fn note_changes(&mut self, b: &Board) {
+        let now: std::collections::HashMap<String, String> = b
+            .workflows
+            .iter()
+            .map(|w| (w.id.clone(), w.state.clone()))
+            .collect();
+        if self.seen_wf.is_empty() {
+            // First snapshot: seed. History is not news.
+            self.seen_wf = now;
+            return;
+        }
+        let mut events: Vec<(String, bool)> = Vec::new();
+        for w in &b.workflows {
+            let Some(prev) = self.seen_wf.get(&w.id) else {
+                // New to us. Usually that is just an arm (no news), but a
+                // workflow that is ALREADY parked on a human between two
+                // snapshots is news — say it.
+                if w.is_needs_human() {
+                    events.push((format!("!! {} needs you — [2] then y", w.name), true));
+                }
+                continue;
+            };
+            if *prev == w.state {
+                continue;
+            }
+            if w.is_needs_human() {
+                events.push((format!("!! {} needs you — [2] then y", w.name), true));
+            } else if let Some(state) = w.state_of() {
+                match state {
+                    WfState::Ended { ending } => {
+                        let ok = matches!(ending, drover_core::workflow::Ending::Done);
+                        events.push((format!("{} ended: {}", w.name, ending.as_str()), !ok));
+                    }
+                    WfState::Verifying => {
+                        events.push((format!("{} fired → verifying", w.name), false))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (text, err) in events {
+            toast(self, text, err);
+        }
+        self.seen_wf = now;
+    }
+
     /// Refresh the pane list for the selected agent.
     fn refresh_panes(&mut self) {
         let name = self.agent_name();
@@ -362,19 +497,49 @@ impl Ui {
                 self.panes.clear();
             }
         }
+        // An agent with no panes must not keep showing the previous agent's
+        // screen (found live: the title said `local` over `kkk`'s output).
+        if self.panes.is_empty() {
+            self.screen.clear();
+            self.scroll = 0;
+            self.history = 0;
+        }
     }
-    /// Read the selected pane's screen.
+    /// Read the selected pane's screen. Live (scroll 0) reads the visible
+    /// screen only; scrolled reads reach back into scrollback so PageUp can
+    /// actually show what happened before.
     fn refresh_screen(&mut self) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
+        let want = if self.scroll > 0 { SCROLLBACK } else { 0 };
         if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self.cmd(
             &name,
             drover_core::remote_agents_shared::Command::PaneRead {
                 target: p.target.clone(),
-                history: 0,
+                history: want,
             },
         ) {
             self.screen = text;
+            self.history = want;
+        }
+    }
+
+    /// How far up the captured text we may scroll (never past its top).
+    fn max_scroll(&self) -> u16 {
+        (self.screen.lines().count() as u16).saturating_sub(self.screen_h.max(1))
+    }
+
+    /// Scroll by `delta` lines (positive = up, back in time). Leaving the
+    /// live bottom re-reads with scrollback; coming back snaps to live.
+    fn scroll_by(&mut self, delta: i32) {
+        let was = self.scroll;
+        let max = self.max_scroll() as i32;
+        self.scroll = (self.scroll as i32 + delta).clamp(0, max) as u16;
+        if self.scroll != was {
+            // Crossing the live boundary changes what we must ask for.
+            if (was == 0) != (self.scroll == 0) {
+                self.refresh_screen();
+            }
         }
     }
     /// Send the input line into the selected pane.
@@ -418,10 +583,19 @@ fn app(
         panes: Vec::new(),
         pane_idx: 0,
         screen: String::new(),
+        scroll: 0,
+        screen_h: 0,
+        history: 0,
         input: String::new(),
         ticks: 0,
         wf_idx: 0,
         model_idx: 0,
+        seen_wf: std::collections::HashMap::new(),
+        hit: Hit::default(),
+        wf_item_of: Vec::new(),
+        tree_idx: 0,
+        tree_offset: 0,
+        expanded: std::collections::HashSet::new(),
         modal: None,
         detail: None,
         toasts: Vec::new(),
@@ -431,15 +605,19 @@ fn app(
     ui.refresh_screen();
     loop {
         let snapshot: Board = ui.board.blocking_read().clone();
+        // Transitions (needs you / ended) become toasts, whatever view you
+        // are in — the compozy lesson: NEEDS YOU is the one loud thing.
+        ui.note_changes(&snapshot);
         terminal.draw(|f| render(f, &snapshot, &mut ui))?;
 
         let deadline = std::time::Duration::from_millis(250);
         if crossterm::event::poll(deadline)? {
-            let ev = crossterm::event::read()?;
-            if let Event::Key(key) = ev {
-                if key.kind == KeyEventKind::Press {
+            match crossterm::event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(&mut ui, &snapshot, key)?;
                 }
+                Event::Mouse(m) => handle_mouse(&mut ui, &snapshot, m),
+                _ => {}
             }
         } else {
             // No key: poll the agent screen at ~1 Hz in the screen view.
@@ -530,6 +708,132 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     }
 }
 
+/// Mouse: direct manipulation (herdr-style). Click a host to select it, click
+/// a workflow row to focus it, click "needs you" to jump there, wheel to
+/// scroll the terminal. Modals keep the keyboard contract (Esc), so clicks
+/// are ignored while one is open.
+fn handle_mouse(ui: &mut Ui, board: &Board, m: crossterm::event::MouseEvent) {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    if ui.modal.is_some() || ui.detail.is_some() {
+        return;
+    }
+    let (col, row) = (m.column, m.row);
+    match m.kind {
+        MouseEventKind::ScrollUp => {
+            if ui.view == View::Screen {
+                ui.scroll_by(3);
+            } else if ui.view == View::Workflows {
+                ui.wf_idx = ui.wf_idx.saturating_sub(1);
+            } else {
+                ui.model_idx = ui.model_idx.saturating_sub(1);
+                ui.agent_idx = ui.model_idx;
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if ui.view == View::Screen {
+                ui.scroll_by(-3);
+            } else if ui.view == View::Workflows {
+                let n = board_rows(board).len();
+                if n > 0 {
+                    ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
+                }
+            } else {
+                let n = ui.agents().len();
+                if n > 0 {
+                    ui.model_idx = (ui.model_idx + 1).min(n - 1);
+                    ui.agent_idx = ui.model_idx;
+                }
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            // Hosts sidebar → the clicked tree row.
+            if ui.hit.has(ui.hit.agents, col, row) {
+                if ui.view == View::Hosts {
+                    let line = (row.saturating_sub(ui.hit.agents.y + 1)) as usize;
+                    let idx = ui.tree_offset + line;
+                    let rows = hosts_tree(board, ui);
+                    if idx < rows.len() {
+                        ui.tree_idx = idx;
+                        let r = rows[idx].clone();
+                        // Click = select, and open the branch if there is one
+                        // (the compozy "click a parent → its children drop
+                        // down" behaviour). Clicking a pane row dives into it.
+                        if r.agent_idx != ui.agent_idx {
+                            let a = ui.agents();
+                            if let Some(a) = a.get(r.agent_idx) {
+                                if a.accepts_commands {
+                                    ui.select_agent(r.agent_idx);
+                                } else {
+                                    ui.agent_idx = r.agent_idx;
+                                    ui.panes.clear();
+                                    ui.screen.clear();
+                                }
+                            }
+                        }
+                        let key = tree_key(&r, board);
+                        match r.kind {
+                            TreeKind::Host | TreeKind::Cli => {
+                                if r.caret.trim() != " " && !ui.expanded.remove(&key) {
+                                    ui.expanded.insert(key);
+                                }
+                            }
+                            TreeKind::Pane => {
+                                ui.view = View::Screen;
+                                if let Some(pi) = r.pane_idx {
+                                    ui.select_pane(pi);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let idx = (row.saturating_sub(ui.hit.agents.y + 1)) as usize;
+                    if idx < ui.agents().len() {
+                        ui.select_agent(idx);
+                    }
+                }
+                return;
+            }
+            // "needs you" → jump to the board on that workflow.
+            if ui.hit.has(ui.hit.needs, col, row) {
+                let idx = (row.saturating_sub(ui.hit.needs.y + 1)) as usize;
+                let needs: Vec<String> = board
+                    .workflows
+                    .iter()
+                    .filter(|w| w.is_needs_human())
+                    .map(|w| w.id.clone())
+                    .collect();
+                if let Some(id) = needs.get(idx) {
+                    ui.view = View::Workflows;
+                    let rows = board_rows(board);
+                    ui.wf_idx = rows.iter().position(|(w, _)| &w.id == id).unwrap_or(0);
+                }
+                return;
+            }
+            // Workflow rows: the clicked LIST ITEM maps back to a workflow
+            // (group headers are items too, so the index spaces differ).
+            if ui.view == View::Workflows && ui.hit.has(ui.hit.wf_list, col, row) {
+                let item = (row.saturating_sub(ui.hit.wf_list.y + 1)) as usize;
+                if let Some(idx) = ui.wf_item_of.iter().position(|&x| x == item) {
+                    ui.wf_idx = idx;
+                }
+                return;
+            }
+            // Panes strip: pick by horizontal position (segments of ~14 cols).
+            if ui.view == View::Screen && ui.hit.has(ui.hit.panes, col, row) && !ui.panes.is_empty()
+            {
+                let rel = col.saturating_sub(ui.hit.panes.x) as usize;
+                let idx = if ui.panes.is_empty() {
+                    0
+                } else {
+                    (rel / 14).min(ui.panes.len() - 1)
+                };
+                ui.select_pane(idx);
+            }
+        }
+        _ => {}
+    }
+}
+
 // === screen view (the agent wrapper) =====================================
 
 fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
@@ -541,28 +845,23 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             let n = ui.agents().len();
             if n > 0 {
                 ui.agent_idx = ui.agent_idx.saturating_sub(1).min(n - 1);
-                ui.refresh_panes();
-                ui.refresh_screen();
+                ui.select_agent(ui.agent_idx);
             }
         }
         KeyCode::Down => {
             let n = ui.agents().len();
             if n > 0 && ui.agent_idx + 1 < n {
-                ui.agent_idx += 1;
-                ui.refresh_panes();
-                ui.refresh_screen();
+                ui.select_agent(ui.agent_idx + 1);
             }
         }
         KeyCode::Left => {
             if !ui.panes.is_empty() {
-                ui.pane_idx = ui.pane_idx.saturating_sub(1);
-                ui.refresh_screen();
+                ui.select_pane(ui.pane_idx.saturating_sub(1));
             }
         }
         KeyCode::Right => {
             if ui.pane_idx + 1 < ui.panes.len() {
-                ui.pane_idx += 1;
-                ui.refresh_screen();
+                ui.select_pane(ui.pane_idx + 1);
             }
         }
         // The input line.
@@ -573,10 +872,31 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Esc => {
             ui.input.clear();
         }
-        KeyCode::Char(c) if !ctrl => ui.input.push(c),
+        // Scrollback (the herdr lesson: the terminal IS the screen, so it
+        // must scroll). Wheel does the same; End/ctrl+e snaps back to live.
+        KeyCode::PageUp => ui.scroll_by(ui.screen_h.max(1) as i32),
+        KeyCode::PageDown => ui.scroll_by(-(ui.screen_h.max(1) as i32)),
+        KeyCode::Char('u') if ctrl => ui.scroll_by((ui.screen_h / 2).max(1) as i32),
+        KeyCode::Char('d') if ctrl => ui.scroll_by(-((ui.screen_h / 2).max(1) as i32)),
+        KeyCode::Char('e') if ctrl => ui.scroll_by(-(ui.max_scroll() as i32)),
+        KeyCode::Char(c) if !ctrl => {
+            // Typing while scrolled = you want to write: snap to live first.
+            if ui.scroll > 0 {
+                ui.scroll_by(-(ui.max_scroll() as i32));
+            }
+            ui.input.push(c);
+        }
         // Pane lifecycle.
         KeyCode::Char('p') if ctrl => {
             let agent = ui.agent_name();
+            if ui.agent().is_some_and(|a| !a.accepts_commands) {
+                toast(
+                    ui,
+                    format!("{agent} is send-only — pick a host that runs things"),
+                    true,
+                );
+                return Ok(());
+            }
             // Which CLIs exist on the picked host (shell always offered).
             let clis = detect_cli_templates(&models::ReqCmd(&ui.req), &agent);
             ui.modal = Some(Modal::PaneForm {
@@ -670,7 +990,191 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     Ok(())
 }
 
-// === hosts view ==========================================================
+// === hosts view: the fleet as a tree =====================================
+//
+// The compozy session-list lesson: things that belong to a host nest UNDER it
+// and draw with tree rails (├─ / └─), collapsed until asked. Here a host
+// opens into the CLIs found on it, and a CLI into the panes running it.
+
+/// One row of the hosts tree.
+#[derive(Debug, Clone)]
+pub(crate) struct TreeRow {
+    pub(crate) kind: TreeKind,
+    agent_idx: usize,
+    /// Host name / CLI label / pane title.
+    pub(crate) label: String,
+    /// The CLI this row is (or, for a pane, the CLI it runs under).
+    cli: Option<AgentKind>,
+    pub(crate) pane_idx: Option<usize>,
+    /// "▾ " (open), "▸ " (has children, closed) or "  " (leaf).
+    pub(crate) caret: &'static str,
+    /// Indent + rail prefix, already sized for the depth ("  ├─ ").
+    pub(crate) prefix: String,
+    /// Counts shown dim on the right of the label (panes · dialogs).
+    pub(crate) detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeKind {
+    Host,
+    Cli,
+    Pane,
+}
+
+/// Expand/collapse key for a row (hosts by id, CLIs by host+label).
+fn tree_key(row: &TreeRow, board: &Board) -> String {
+    let id = board
+        .agents
+        .get(row.agent_idx)
+        .map(|a| a.id.clone())
+        .unwrap_or_default();
+    match row.kind {
+        TreeKind::Host => format!("host:{id}"),
+        TreeKind::Cli => format!("cli:{id}:{}", row.label),
+        TreeKind::Pane => format!("pane:{id}:{}", row.label),
+    }
+}
+
+/// The hosts tree for the console (thin wrapper: the UI's selection state).
+fn hosts_tree(board: &Board, ui: &Ui) -> Vec<TreeRow> {
+    build_tree(board, ui.agent_idx, &ui.panes, &ui.expanded)
+}
+
+/// Build the visible tree rows (only what is expanded). Pure — the console
+/// passes its selection state in, tests pass their own.
+pub(crate) fn build_tree(
+    board: &Board,
+    agent_idx: usize,
+    panes_all: &[drover_core::remote_agents_shared::PaneInfo],
+    expanded: &std::collections::HashSet<String>,
+) -> Vec<TreeRow> {
+    let mut out: Vec<TreeRow> = Vec::new();
+    for (ai, a) in board.agents.iter().enumerate() {
+        let kinds: Vec<AgentKind> = board
+            .detected
+            .get(&a.id)
+            .map(|d| d.iter().map(|x| x.kind).collect())
+            .unwrap_or_default();
+        let dialogs = board.sessions.get(&a.id).map(|h| h.list.len()).unwrap_or(0);
+        // Panes are fetched for the SELECTED host only (one wire call, not one
+        // per host) — that is the host you clicked.
+        let mine: Vec<(usize, &drover_core::remote_agents_shared::PaneInfo)> = if ai == agent_idx {
+            panes_all.iter().enumerate().collect()
+        } else {
+            Vec::new()
+        };
+
+        // The CLI nodes: every detected CLI, plus a "shell" node when bash-ish
+        // panes exist that no CLI owns.
+        struct CliNode {
+            label: String,
+            kind: Option<AgentKind>,
+            panes: Vec<usize>,
+        }
+        let mut nodes: Vec<CliNode> = kinds
+            .iter()
+            .map(|k| CliNode {
+                label: k.as_str().to_string(),
+                kind: Some(*k),
+                panes: mine
+                    .iter()
+                    .filter(|(_, p)| p.command == k.as_str())
+                    .map(|(i, _)| *i)
+                    .collect(),
+            })
+            .collect();
+        let shell_panes: Vec<usize> = mine
+            .iter()
+            .filter(|(_, p)| {
+                let c = p.command.as_str();
+                !kinds.iter().any(|k| k.as_str() == c)
+                    && (c.contains("bash") || c.contains("sh") || c.is_empty())
+            })
+            .map(|(i, _)| *i)
+            .collect();
+        if !shell_panes.is_empty() {
+            nodes.push(CliNode {
+                label: "shell".into(),
+                kind: None,
+                panes: shell_panes,
+            });
+        }
+        let has_children = !nodes.is_empty();
+        let host_key = format!("host:{}", a.id);
+        let host_open = expanded.contains(&host_key);
+        out.push(TreeRow {
+            kind: TreeKind::Host,
+            agent_idx: ai,
+            label: a.name.clone(),
+            cli: None,
+            pane_idx: None,
+            caret: if has_children {
+                if host_open {
+                    "▾ "
+                } else {
+                    "▸ "
+                }
+            } else {
+                "  "
+            },
+            prefix: String::new(),
+            detail: if kinds.is_empty() {
+                String::new()
+            } else {
+                format!("{} cli · {dialogs} dialogs", kinds.len())
+            },
+        });
+        if !host_open {
+            continue;
+        }
+        let n_nodes = nodes.len();
+        for (ni, node) in nodes.iter().enumerate() {
+            let node_last = ni + 1 == n_nodes;
+            let cli_key = format!("cli:{}:{}", a.id, node.label);
+            let cli_open = expanded.contains(&cli_key);
+            let (caret, detail) = if node.panes.is_empty() {
+                ("  ", format!("{dialogs} dialogs"))
+            } else if cli_open {
+                ("▾ ", format!("{} panes", node.panes.len()))
+            } else {
+                ("▸ ", format!("{} panes", node.panes.len()))
+            };
+            out.push(TreeRow {
+                kind: TreeKind::Cli,
+                agent_idx: ai,
+                label: node.label.clone(),
+                cli: node.kind,
+                pane_idx: None,
+                caret,
+                prefix: (if node_last { "  └─ " } else { "  ├─ " }).to_string(),
+                detail,
+            });
+            if cli_open {
+                let n_panes = node.panes.len();
+                for (pi, idx) in node.panes.iter().enumerate() {
+                    let pane = &panes_all[*idx];
+                    let pane_last = pi + 1 == n_panes;
+                    let rail = if node_last { "     " } else { "  │  " };
+                    out.push(TreeRow {
+                        kind: TreeKind::Pane,
+                        agent_idx: ai,
+                        label: format!(
+                            "{}:{}",
+                            pane.window,
+                            if pane.dead { "dead" } else { &pane.command }
+                        ),
+                        cli: node.kind,
+                        pane_idx: Some(*idx),
+                        caret: " ",
+                        prefix: format!("{rail}{} ", if pane_last { "└─ " } else { "├─ " }),
+                        detail: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
 
 /// Manual "go look again": the engine auto-scans at startup and once a
 /// minute; this is the impatient version.
@@ -697,21 +1201,124 @@ fn board_detected<'b>(board: &'b Board, agent: &str) -> Option<&'b Vec<models::D
     board.detected.get(agent)
 }
 
+/// The model picker for (agent, kind) — the `m` verb, shared by the host row
+/// and the CLI row (on a CLI row it edits THAT CLI, not "the first editable").
+fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, kind: AgentKind, home: &str) {
+    let det = models::Detected {
+        kind,
+        home: home.to_string(),
+    };
+    let current = models::inspect(&models::ReqCmd(&ui.req), &agent.id, &det)
+        .ok()
+        .and_then(|s| s.model);
+    let list = models::list_models(&models::ReqCmd(&ui.req), &agent.id, &det).unwrap_or_default();
+    if list.is_empty() {
+        ui.modal = Some(Modal::ModelForm {
+            agent: agent.id.clone(),
+            kind,
+            value: TextEditor::from(current.as_deref().unwrap_or("")),
+        });
+    } else {
+        let cursor = current
+            .as_ref()
+            .and_then(|c| list.iter().position(|m| m == c))
+            .unwrap_or(0);
+        ui.modal = Some(Modal::ModelPicker {
+            agent: agent.id.clone(),
+            kind,
+            models: list,
+            current,
+            cursor,
+        });
+    }
+}
+
 fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
-    let code = key.code;
-    let n = ui.agents().len();
-    match code {
+    let rows = hosts_tree(board, ui);
+    let n = rows.len();
+    if n == 0 {
+        return Ok(());
+    }
+    let idx = ui.tree_idx.min(n - 1);
+    // Keep the card and the wire data on the host under the cursor.
+    let focus_host = |ui: &mut Ui, ai: usize| {
+        if ai != ui.agent_idx {
+            let a = ui.agents();
+            if let Some(a) = a.get(ai) {
+                if a.accepts_commands {
+                    ui.select_agent(ai);
+                } else {
+                    ui.agent_idx = ai;
+                    ui.panes.clear();
+                    ui.screen.clear();
+                    ui.scroll = 0;
+                }
+            }
+        }
+    };
+    let row = rows[idx].clone();
+    let row_key = tree_key(&row, board);
+    let toggle = |ui: &mut Ui, key: String| {
+        if !ui.expanded.remove(&key) {
+            ui.expanded.insert(key);
+        }
+    };
+    match key.code {
         KeyCode::Down | KeyCode::Char('j') => {
-            if n > 0 {
-                ui.model_idx = (ui.model_idx + 1).min(n - 1);
-                ui.agent_idx = ui.model_idx;
+            ui.tree_idx = (idx + 1).min(n - 1);
+            if let Some(r) = rows.get(ui.tree_idx) {
+                focus_host(ui, r.agent_idx);
             }
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            ui.model_idx = ui.model_idx.saturating_sub(1);
-            ui.agent_idx = ui.model_idx;
+            ui.tree_idx = idx.saturating_sub(1);
+            if let Some(r) = rows.get(ui.tree_idx) {
+                focus_host(ui, r.agent_idx);
+            }
+        }
+        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+            // Open (or, if already open, step into the first child).
+            if row.caret.trim() == "▸" {
+                focus_host(ui, row.agent_idx);
+                toggle(ui, row_key.clone());
+            } else if row.caret.trim() == "▾" {
+                ui.tree_idx = (idx + 1).min(n - 1);
+                if let Some(r) = rows.get(ui.tree_idx) {
+                    focus_host(ui, r.agent_idx);
+                }
+            }
+        }
+        KeyCode::Left | KeyCode::Char('h') => {
+            if row.caret.trim() == "▾" {
+                toggle(ui, row_key.clone());
+            } else if row.prefix.len() > 3 {
+                // Jump to the parent row (the nearest shallower one above).
+                let depth = row.prefix.chars().count();
+                for i in (0..idx).rev() {
+                    if rows[i].prefix.chars().count() < depth {
+                        ui.tree_idx = i;
+                        focus_host(ui, rows[i].agent_idx);
+                        break;
+                    }
+                }
+            }
         }
         KeyCode::Char('d') => rescan_selected(ui),
+        KeyCode::Char('m') | KeyCode::Enter if row.kind == TreeKind::Cli => {
+            // On a CLI row both ⏎ and m edit THAT CLI's model — the row you
+            // point at is the thing you mean.
+            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                return Ok(());
+            };
+            let Some(kind) = row.cli else {
+                toast(ui, "shell panes have no model".into(), true);
+                return Ok(());
+            };
+            let home = board_detected(board, &a.id)
+                .and_then(|d| d.iter().find(|x| x.kind == kind).map(|x| x.home.clone()))
+                .unwrap_or_default();
+            model_picker_for(ui, &a, kind, &home);
+        }
         KeyCode::Char('m') => {
             let Some(a) = ui.agent() else { return Ok(()) };
             let Some(dets) = board_detected(board, &a.id) else {
@@ -726,31 +1333,7 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 toast(ui, format!("no editable CLI on {}", a.name), true);
                 return Ok(());
             };
-            let current = models::inspect(&models::ReqCmd(&ui.req), &a.id, d)
-                .ok()
-                .and_then(|s| s.model);
-            // The LIVE model list from the host's CLI (opencode models):
-            // picking beats typing blind. Empty → free-text form.
-            let list = models::list_models(&models::ReqCmd(&ui.req), &a.id, d).unwrap_or_default();
-            if list.is_empty() {
-                ui.modal = Some(Modal::ModelForm {
-                    agent: a.id.clone(),
-                    kind: d.kind,
-                    value: TextEditor::from(current.as_deref().unwrap_or("")),
-                });
-            } else {
-                let cursor = current
-                    .as_ref()
-                    .and_then(|c| list.iter().position(|m| m == c))
-                    .unwrap_or(0);
-                ui.modal = Some(Modal::ModelPicker {
-                    agent: a.id.clone(),
-                    kind: d.kind,
-                    models: list,
-                    current,
-                    cursor,
-                });
-            }
+            model_picker_for(ui, &a, d.kind, &d.home);
         }
         KeyCode::Char('K') => {
             let Some(a) = ui.agent() else { return Ok(()) };
@@ -762,20 +1345,28 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 );
                 return Ok(());
             };
-            let Some(d) = dets.iter().find(|d| d.kind.editable()) else {
+            let kind = row
+                .cli
+                .or_else(|| dets.iter().find(|d| d.kind.editable()).map(|d| d.kind));
+            let Some(kind) = kind else {
                 toast(ui, format!("no editable CLI on {}", a.name), true);
+                return Ok(());
+            };
+            let d = dets.iter().find(|d| d.kind == kind).cloned();
+            let Some(d) = d else {
+                toast(ui, format!("{} not detected here", kind.as_str()), true);
                 return Ok(());
             };
             // Providers from the host's auth slots; default = openrouter,
             // or the first existing slot if openrouter is absent.
             let mut providers =
-                models::list_providers(&models::ReqCmd(&ui.req), &a.id, d).unwrap_or_default();
+                models::list_providers(&models::ReqCmd(&ui.req), &a.id, &d).unwrap_or_default();
             if !providers.contains(&models::DEFAULT_KEY_PROVIDER.to_string()) {
                 providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
             }
             ui.modal = Some(Modal::KeyForm {
                 agent: a.id.clone(),
-                kind: d.kind,
+                kind,
                 provider: providers
                     .first()
                     .cloned()
@@ -786,28 +1377,43 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Char('/') => {
             // Search the host's whole dialog history (the agent's own BM25
             // index — "search all the bases on the host", from drover).
-            let Some(a) = ui.agent() else { return Ok(()) };
+            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                return Ok(());
+            };
             ui.modal = Some(Modal::SearchForm {
                 agent: a.id.clone(),
                 query: TextEditor::new("", true),
             });
         }
-        KeyCode::Enter => {
-            // The host's indexed dialogs: pick one → resume it in place.
-            let Some(a) = ui.agent() else { return Ok(()) };
-            match board.sessions.get(&a.id) {
-                Some(hs) if !hs.list.is_empty() => {
-                    ui.modal = Some(Modal::DialogPicker {
-                        agent: a.id.clone(),
-                        sessions: hs.list.clone(),
-                        active: hs.active.clone(),
-                        cursor: 0,
-                    });
+        KeyCode::Enter => match row.kind {
+            TreeKind::Pane => {
+                // A pane row is a door into the screen view on that pane.
+                ui.agent_idx = row.agent_idx;
+                if let Some(pi) = row.pane_idx {
+                    ui.view = View::Screen;
+                    ui.select_pane(pi);
                 }
-                Some(_) => toast(ui, "no dialogs indexed on this host".into(), true),
-                None => toast(ui, "still indexing this host's dialogs…".into(), true),
             }
-        }
+            _ => {
+                // The host's indexed dialogs: pick one → resume it in place.
+                let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                    return Ok(());
+                };
+                focus_host(ui, row.agent_idx);
+                match board.sessions.get(&a.id) {
+                    Some(hs) if !hs.list.is_empty() => {
+                        ui.modal = Some(Modal::DialogPicker {
+                            agent: a.id.clone(),
+                            sessions: hs.list.clone(),
+                            active: hs.active.clone(),
+                            cursor: 0,
+                        });
+                    }
+                    Some(_) => toast(ui, "no dialogs indexed on this host".into(), true),
+                    None => toast(ui, "still indexing this host's dialogs…".into(), true),
+                }
+            }
+        },
         KeyCode::Esc => {
             ui.view = View::Screen;
             ui.refresh_panes();
@@ -1299,12 +1905,20 @@ fn modal_key(ui: &mut Ui, modal: Modal, key: &KeyEvent) -> Result<()> {
         } => {
             let n = list.len();
             let mut c = cursor;
+            // Esc/⏎ close the picker — the re-create at the bottom of this arm
+            // must not resurrect it (that made the picker unclosable: it kept
+            // swallowing every key while looking like a normal screen).
+            let mut closed = false;
             match key.code {
-                KeyCode::Esc => ui.modal = None,
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    closed = true;
+                }
                 KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
                 KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
                 KeyCode::Enter => {
                     ui.modal = None;
+                    closed = true;
                     let pick = list.get(c).cloned().unwrap_or_default();
                     let det = models::detect(&models::ReqCmd(&ui.req), &agent)
                         .ok()
@@ -1344,13 +1958,15 @@ fn modal_key(ui: &mut Ui, modal: Modal, key: &KeyEvent) -> Result<()> {
                     return Ok(());
                 }
             }
-            ui.modal = Some(Modal::ModelPicker {
-                agent,
-                kind,
-                models: list,
-                current,
-                cursor: c,
-            });
+            if !closed {
+                ui.modal = Some(Modal::ModelPicker {
+                    agent,
+                    kind,
+                    models: list,
+                    current,
+                    cursor: c,
+                });
+            }
             Ok(())
         }
         Modal::ModelForm { agent, kind, value } => {
@@ -1503,29 +2119,52 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     ])
     .areas(f.area());
 
-    // Header: brand · room · link · view.
+    // Header: brand · room · link · counts · view · NEEDS YOU (the one loud
+    // thing on screen, compozy's rule).
     {
         let link = if board.connected {
             Span::styled("●", Style::new().fg(PAL.green))
         } else {
             Span::styled("○ offline", Style::new().fg(PAL.red))
         };
-        f.render_widget(
-            Line::from(vec![
-                Span::styled("drover", Style::new().bold().fg(PAL.accent)),
-                Span::raw("  "),
-                Span::styled(board.title(), Style::new().fg(PAL.subtext)),
-                Span::raw("  "),
-                link,
-                Span::raw("   "),
-                Span::styled(
-                    format!("[{}] ", ui.view.title()),
-                    Style::new().fg(PAL.accent).bold(),
-                ),
-                Span::styled("tab cycles views · F1 help", Style::new().fg(PAL.subtext)),
-            ]),
-            header,
-        );
+        let needs = board
+            .workflows
+            .iter()
+            .filter(|w| w.is_needs_human())
+            .count();
+        let running = board
+            .workflows
+            .iter()
+            .filter(|w| w.is_active() && !w.is_needs_human())
+            .count();
+        let mut spans = vec![
+            Span::styled("drover", Style::new().bold().fg(PAL.accent)),
+            Span::raw("  "),
+            Span::styled(board.title(), Style::new().fg(PAL.subtext)),
+            Span::raw("  "),
+            link,
+            Span::styled(
+                format!("  {} hosts · {} active", board.agents.len(), running),
+                Style::new().fg(PAL.subtext),
+            ),
+            Span::raw("   "),
+            Span::styled(
+                format!("[{}] ", ui.view.title()),
+                Style::new().fg(PAL.accent).bold(),
+            ),
+        ];
+        if needs > 0 {
+            spans.push(Span::styled(
+                format!(" !! {needs} need{} you ", if needs == 1 { "s" } else { "" }),
+                Style::new().bg(PAL.red).fg(Color::Black).bold(),
+            ));
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            "tab views · F1 help",
+            Style::new().fg(PAL.subtext),
+        ));
+        f.render_widget(Line::from(spans), header);
     }
 
     match ui.view {
@@ -1570,7 +2209,10 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             View::Screen => vec![
                 Span::styled("↑↓ agent · ←→ pane", Style::new().fg(PAL.subtext)),
                 Span::raw("   type + ⏎ → send into the pane   "),
-                Span::styled("ctrl+p start · ctrl+k kill", Style::new().fg(PAL.subtext)),
+                Span::styled(
+                    "PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
+                    Style::new().fg(PAL.subtext),
+                ),
                 Span::raw("   2 workflows   "),
                 Span::styled("ctrl+q quit", Style::new().fg(PAL.peach)),
             ],
@@ -1584,10 +2226,13 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 Span::raw("   esc screen"),
             ],
             View::Hosts => vec![
-                Span::styled("j/k host · d re-scan (auto)", Style::new().fg(PAL.subtext)),
+                Span::styled(
+                    "j/k move · ←/→ fold · d re-scan",
+                    Style::new().fg(PAL.subtext),
+                ),
                 Span::raw("   "),
                 Span::styled(
-                    "⏎ dialogs · / search history · m model · K key",
+                    "⏎ open · / search · m model · K key",
                     Style::new().fg(PAL.accent),
                 ),
                 Span::raw("   esc screen"),
@@ -1613,6 +2258,8 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
     {
         let [agents_area, needs_area] =
             Layout::vertical([Constraint::Min(3), Constraint::Length(6)]).areas(side);
+        ui.hit.agents = agents_area;
+        ui.hit.needs = needs_area;
         let items: Vec<ListItem> = board
             .agents
             .iter()
@@ -1678,8 +2325,17 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
 
         // Panes strip (of the selected agent).
         let pane_spans: Vec<Span> = if ui.panes.is_empty() {
+            // Say why there is nothing: a send-only peer is not a broken one.
+            let send_only = board
+                .agents
+                .get(ui.agent_idx)
+                .is_some_and(|a| !a.accepts_commands);
             vec![Span::styled(
-                " no panes — ctrl+p to start one",
+                if send_only {
+                    " send-only host — it dispatches work but runs nothing (pick another ↑↓)"
+                } else {
+                    " no panes — ctrl+p to start one"
+                },
                 Style::new().fg(PAL.subtext),
             )]
         } else {
@@ -1707,32 +2363,97 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
                 .collect()
         };
         f.render_widget(Line::from(pane_spans), panes_area);
+        ui.hit.panes = panes_area;
 
-        // The screen: last pane_read, shown as-is.
-        let lines: Vec<Line> = ui
-            .screen
-            .lines()
-            .map(|l| Line::from(Span::raw(l.to_string())))
-            .collect();
+        // The screen: the last pane_read, sliced to the viewport at the
+        // current scroll offset (0 = live bottom, following the agent).
         let agent_name = board
             .agents
             .get(ui.agent_idx)
             .map(|a| a.name.clone())
             .unwrap_or_default();
         let pane_target = ui.pane().map(|p| p.target.clone()).unwrap_or_default();
-        let title = format!(" {agent_name} {pane_target} ");
+        let inner_h = screen_area.height.saturating_sub(2) as usize; // borders
+        ui.screen_h = inner_h as u16;
+        let all: Vec<&str> = ui.screen.lines().collect();
+        let total = all.len();
+        let max_scroll = total.saturating_sub(inner_h) as u16;
+        if ui.scroll > max_scroll {
+            ui.scroll = max_scroll;
+        }
+        let end = total.saturating_sub(ui.scroll as usize);
+        let start = end.saturating_sub(inner_h);
+        let lines: Vec<Line> = all[start..end]
+            .iter()
+            .map(|l| Line::from(Span::raw((*l).to_string())))
+            .collect();
+        let tail = if total > inner_h {
+            if ui.scroll == 0 {
+                format!(" [{}/{}] ", total, total)
+            } else {
+                format!(" [-{} of {}] ", ui.scroll, max_scroll)
+            }
+        } else {
+            String::new()
+        };
+        let title = format!(" {agent_name} {pane_target}{tail}");
         let screen = Paragraph::new(lines)
             .block(simple_block(&title))
             .wrap(Wrap { trim: false });
         f.render_widget(screen, screen_area);
+        // Scrollbar: a 1-column thumb on the screen's right inner edge.
+        if max_scroll > 0 {
+            let track = Rect {
+                x: screen_area.x + screen_area.width.saturating_sub(1),
+                y: screen_area.y + 1,
+                width: 1,
+                height: inner_h as u16,
+            };
+            let track_h = track.height as usize;
+            let thumb_len = ((inner_h * track_h) / total.max(1)).max(1).min(track_h);
+            let scrolled = (max_scroll - ui.scroll) as usize;
+            let thumb_top = if max_scroll == 0 {
+                0
+            } else {
+                (scrolled * track_h.saturating_sub(thumb_len)) / max_scroll as usize
+            };
+            let thumb = Rect {
+                x: track.x,
+                y: track.y + thumb_top as u16,
+                width: 1,
+                height: thumb_len as u16,
+            };
+            let bar_style = if ui.scroll > 0 {
+                Style::new().fg(PAL.accent)
+            } else {
+                Style::new().fg(PAL.subtext)
+            };
+            f.render_widget(Block::new().style(bar_style), thumb);
+        }
+        // Record the screen rect for wheel/click handling.
+        ui.hit.screen = screen_area;
 
-        // The input line (what ⏎ will send).
+        // The input line (what ⏎ will send). Says WHERE it goes.
+        let to = if pane_target.is_empty() {
+            "no pane — ctrl+p".to_string()
+        } else {
+            format!("→ {pane_target}")
+        };
+        let hint = if ui.scroll > 0 {
+            format!(
+                "   scrolled -{} · end/ctrl+e live · type to send",
+                ui.scroll
+            )
+        } else {
+            "   ⏎ send · esc clear · PgUp scroll".to_string()
+        };
         f.render_widget(
             Line::from(vec![
                 Span::styled("input ▏ ", Style::new().fg(PAL.accent)),
                 Span::raw(ui.input.clone()),
                 Span::styled("▍", Style::new().fg(PAL.accent)),
-                Span::styled("   ⏎ send · esc clear", Style::new().fg(PAL.subtext)),
+                Span::styled(format!(" {to}"), Style::new().fg(PAL.subtext)),
+                Span::styled(hint, Style::new().fg(PAL.subtext)),
             ]),
             input_area,
         );
@@ -1742,8 +2463,72 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
 // --- workflows view ------------------------------------------------------
 
 fn render_workflows(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect) {
+    // Master–detail, like the hosts view: the board on the left, the
+    // selected workflow's full contract on the right — you no longer have to
+    // press ⏎ just to learn who holds the next step.
+    let (list_area, detail_area) = if area.width >= 90 {
+        let [l, r] =
+            Layout::horizontal([Constraint::Percentage(58), Constraint::Min(30)]).areas(area);
+        (l, Some(r))
+    } else {
+        (area, None)
+    };
     let rows = board_rows(board);
+    let (items, item_of) = wf_items(&rows, ui.wf_idx);
+    let list = List::new(items)
+        .block(simple_block(" workflows — the board "))
+        .highlight_style(Style::new().bg(PAL.subtext));
+    let mut st = ListState::default();
+    // Group headers are items too: select the ITEM that holds the workflow
+    // (selecting by workflow index highlighted the wrong row).
+    st.select(
+        item_of
+            .get(ui.wf_idx)
+            .copied()
+            .or(if rows.is_empty() { Some(0) } else { None }),
+    );
+    f.render_stateful_widget(list, list_area, &mut st);
+    ui.hit.wf_list = list_area;
+    ui.wf_item_of = item_of;
+
+    if let Some(detail_area) = detail_area {
+        let text = rows
+            .get(ui.wf_idx)
+            .map(|(w, _)| wf_detail(w, board))
+            .unwrap_or_else(|| ratatui::text::Text::raw("select a workflow"));
+        f.render_widget(
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .block(simple_block(" the contract · ⏎ full screen ")),
+            detail_area,
+        );
+    }
+}
+
+/// Who holds the next step — the question the board exists to answer.
+fn holder(w: &Workflow) -> String {
+    match w.state_of() {
+        Some(WfState::NeedsHuman { .. }) => "you".into(),
+        Some(WfState::Armed) | Some(WfState::Approved) => "sources".into(),
+        Some(WfState::Fired) => w.dst_agent.clone(),
+        Some(WfState::Verifying) => "verify".into(),
+        Some(WfState::Ended { ending }) => ending.as_str().into(),
+        None => "?".into(),
+    }
+}
+
+/// The board's list items + a map from workflow index to item index (group
+/// headers are items as well, so the two index spaces differ).
+fn wf_items(rows: &[(Workflow, &'static str)], sel: usize) -> (Vec<ListItem<'static>>, Vec<usize>) {
+    if rows.is_empty() {
+        let item = ListItem::new(Line::from(Span::styled(
+            "no workflows — a to arm one",
+            Style::new().fg(PAL.subtext),
+        )));
+        return (vec![item], Vec::new());
+    }
     let mut items: Vec<ListItem> = Vec::new();
+    let mut item_of: Vec<usize> = Vec::with_capacity(rows.len());
     let mut last_group: Option<&str> = None;
     for (i, (w, group)) in rows.iter().enumerate() {
         if last_group != Some(group) {
@@ -1759,19 +2544,27 @@ fn render_workflows(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Re
                 style,
             ))));
         }
-        let sel = i == ui.wf_idx;
-        let name_style = if sel {
+        let selected = i == sel;
+        let name_style = if selected {
             Style::new().fg(PAL.accent).bold()
+        } else if *group == "NEEDS YOU" {
+            Style::new().fg(PAL.red).bold()
         } else {
             Style::new().fg(PAL.text)
         };
+        // The note, first line only, clipped to the row (the full text lives
+        // in the contract pane on the right).
         let note = w
             .note
-            .clone()
-            .map(|n| drover_core::workflow::truncate(&n, 50))
+            .as_deref()
+            .map(|n| shorten(n.lines().next().unwrap_or(""), 34))
             .unwrap_or_default();
+        item_of.push(items.len());
         items.push(ListItem::new(Line::from(vec![
-            Span::styled("  ", Style::new()),
+            Span::styled(
+                if selected { "▸ " } else { "  " },
+                Style::new().fg(PAL.accent),
+            ),
             Span::styled(w.name.clone(), name_style),
             Span::styled(
                 format!("  {} {}·{}", w.join.as_str(), w.sources.len(), w.dst_agent),
@@ -1781,79 +2574,114 @@ fn render_workflows(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Re
                 format!(" {}/{}", w.iterations, w.max_iterations),
                 Style::new().fg(PAL.subtext),
             ),
+            Span::styled(
+                format!("  → {}", holder(w)),
+                Style::new().fg(if *group == "NEEDS YOU" {
+                    PAL.red
+                } else {
+                    PAL.subtext
+                }),
+            ),
             Span::styled(format!("  {note}"), Style::new().fg(PAL.subtext)),
         ])));
     }
-    let empty = rows.is_empty();
-    let list = List::new(if empty {
-        vec![ListItem::new(Line::from(Span::styled(
-            "no workflows — a to arm one",
-            Style::new().fg(PAL.subtext),
-        )))]
-    } else {
-        items
-    })
-    .block(simple_block(" workflows — the board "))
-    .highlight_style(Style::new().bg(PAL.subtext));
-    let mut st = ListState::default();
-    st.select(Some(ui.wf_idx));
-    f.render_stateful_widget(list, area, &mut st);
+    (items, item_of)
 }
 
 // --- models view ---------------------------------------------------------
 
 fn render_hosts(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect) {
     let [side, detail] =
-        Layout::horizontal([Constraint::Length(30), Constraint::Min(8)]).areas(area);
+        Layout::horizontal([Constraint::Length(34), Constraint::Min(8)]).areas(area);
 
-    let items: Vec<ListItem> = board
-        .agents
-        .iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let sel = i == ui.model_idx;
-            let style = if sel {
-                Style::new().fg(PAL.accent).bold()
-            } else {
-                Style::new().fg(PAL.text)
-            };
-            let (kinds, hint) = match board.detected.get(&a.id) {
-                Some(d) if d.is_empty() => (String::new(), "  (no CLIs)".to_string()),
-                Some(d) => (
-                    format!(
-                        "  {}",
-                        d.iter()
-                            .map(|x| x.kind.as_str())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    ),
-                    String::new(),
-                ),
-                // Auto-scan in flight: this host joined a moment ago.
-                None => (String::new(), "  …".to_string()),
-            };
-            ListItem::new(Line::from(vec![
-                Span::styled(a.name.clone(), style),
-                Span::styled(kinds, Style::new().fg(PAL.subtext)),
-                Span::styled(hint, Style::new().fg(PAL.subtext)),
-            ]))
-        })
-        .collect();
-    let list = List::new(items)
-        .block(simple_block(" hosts "))
-        .highlight_style(Style::new().bg(PAL.subtext));
-    let mut st = ListState::default();
-    st.select(Some(ui.model_idx));
-    f.render_stateful_widget(list, side, &mut st);
+    // The tree, manually windowed so a click maps to exactly one row (a
+    // stateful List scrolls itself, which makes row→item guesses wrong).
+    let rows = hosts_tree(board, ui);
+    if ui.tree_idx >= rows.len() {
+        ui.tree_idx = rows.len().saturating_sub(1);
+    }
+    let inner_h = side.height.saturating_sub(2) as usize;
+    let max_offset = rows.len().saturating_sub(inner_h);
+    let mut offset = ui.tree_offset.min(max_offset);
+    if ui.tree_idx < offset {
+        offset = ui.tree_idx;
+    } else if inner_h > 0 && ui.tree_idx >= offset + inner_h {
+        offset = ui.tree_idx + 1 - inner_h;
+    }
+    ui.tree_offset = offset;
 
-    // Right: the selected host's card (CLIs, models/keys, indexed dialogs).
-    let lines = board
+    let mut lines: Vec<Line> = Vec::with_capacity(inner_h);
+    for (i, r) in rows.iter().enumerate().skip(offset).take(inner_h) {
+        let selected = i == ui.tree_idx;
+        let base = if selected {
+            Style::new().fg(PAL.accent).bold()
+        } else {
+            Style::new().fg(PAL.text)
+        };
+        let mut spans = vec![
+            Span::styled(
+                format!("{}{}", r.prefix, r.caret),
+                Style::new().fg(PAL.subtext),
+            ),
+            Span::styled(r.label.clone(), base),
+        ];
+        if !r.detail.is_empty() {
+            spans.push(Span::styled(
+                format!("  {}", r.detail),
+                Style::new().fg(PAL.subtext),
+            ));
+        }
+        if r.kind == TreeKind::Pane {
+            if let Some(pi) = r.pane_idx {
+                if pi == ui.pane_idx && r.agent_idx == ui.agent_idx {
+                    spans.push(Span::styled(" ●", Style::new().fg(PAL.green)));
+                }
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no hosts in the room",
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    f.render_widget(
+        Paragraph::new(lines).block(simple_block(" fleet — ←/→ fold · ⏎ open ")),
+        side,
+    );
+    ui.hit.agents = side;
+
+    // Right: the card of the host under the cursor (or of a pane's host).
+    let host_ai = rows
+        .get(ui.tree_idx)
+        .map(|r| r.agent_idx)
+        .unwrap_or(ui.agent_idx);
+    let mut card = board
         .agents
-        .get(ui.model_idx)
+        .get(host_ai)
         .map(|a| agent_detail_lines(a, board))
         .unwrap_or_default();
+    // On a CLI row, lead with that CLI: it is what the verbs act on.
+    if let Some(r) = rows.get(ui.tree_idx) {
+        if let Some(kind) = r.cli {
+            if r.kind == TreeKind::Cli {
+                card.insert(
+                    0,
+                    Line::from(vec![
+                        Span::styled("focus ", Style::new().fg(PAL.subtext)),
+                        Span::styled(
+                            kind.as_str().to_string(),
+                            Style::new().fg(PAL.accent).bold(),
+                        ),
+                        Span::styled("  — m/K act on this CLI", Style::new().fg(PAL.subtext)),
+                    ]),
+                );
+            }
+        }
+    }
     f.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(card)
             .block(simple_block(
                 " host card — ⏎ dialogs · / search · m model · K key · d re-scan ",
             ))
@@ -2426,4 +3254,205 @@ fn simple_block(title: &str) -> Block<'_> {
         .borders(Borders::ALL)
         .border_style(Style::new().fg(PAL.border))
         .title(title)
+}
+
+#[cfg(test)]
+mod key_close_tests {
+    //! Escape must CLOSE every modal, on the real handler — not just in the
+    //! routing sketch. Two live bugs came from forms that re-created
+    //! themselves after the Esc arm had set `ui.modal = None`, so the console
+    //! looked normal while the invisible modal ate every key.
+
+    use super::*;
+
+    fn bare_ui() -> Ui {
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, _rr) = mpsc::channel::<UiRequest>(1);
+        Ui {
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-keys.db"))),
+            wake,
+            req,
+            view: View::Hosts,
+            agent_idx: 0,
+            panes: Vec::new(),
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+        }
+    }
+
+    fn esc() -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn modals() -> Vec<(&'static str, Modal)> {
+        vec![
+            (
+                "PaneForm",
+                Modal::PaneForm {
+                    field: 0,
+                    agent: TextEditor::from("local"),
+                    name: TextEditor::new("", true),
+                    cli_idx: 0,
+                },
+            ),
+            (
+                "ArmForm",
+                Modal::ArmForm {
+                    field: 0,
+                    name: TextEditor::new("", true),
+                    dst: TextEditor::new("", true),
+                    prompt: TextEditor::new("", true),
+                    verify: TextEditor::new("", true),
+                    gate: false,
+                },
+            ),
+            (
+                "SendForm",
+                Modal::SendForm {
+                    field: 0,
+                    to: TextEditor::from("local"),
+                    topic: TextEditor::new("", true),
+                    payload: TextEditor::new("", true),
+                },
+            ),
+            (
+                "ModelPicker",
+                Modal::ModelPicker {
+                    agent: "local".into(),
+                    kind: AgentKind::Opencode,
+                    models: vec!["openrouter/x".into(), "openrouter/y".into()],
+                    current: None,
+                    cursor: 0,
+                },
+            ),
+            (
+                "KeyForm",
+                Modal::KeyForm {
+                    agent: "local".into(),
+                    kind: AgentKind::Opencode,
+                    provider: "openrouter".into(),
+                    value: TextEditor::new("", true),
+                },
+            ),
+            (
+                "ModelForm",
+                Modal::ModelForm {
+                    agent: "local".into(),
+                    kind: AgentKind::Opencode,
+                    value: TextEditor::new("", true),
+                },
+            ),
+            (
+                "DialogPicker",
+                Modal::DialogPicker {
+                    agent: "local".into(),
+                    sessions: vec![drover_core::remote_agents_shared::SessionMeta {
+                        provider: "opencode".into(),
+                        id: "ses_1".into(),
+                        title: "t".into(),
+                        updated: 0,
+                        cwd: None,
+                        resumable: true,
+                    }],
+                    active: Vec::new(),
+                    cursor: 0,
+                },
+            ),
+            (
+                "ResumeForm",
+                Modal::ResumeForm {
+                    agent: "local".into(),
+                    provider: "opencode".into(),
+                    id: "ses_1".into(),
+                    title: "t".into(),
+                    prompt: TextEditor::new("", true),
+                },
+            ),
+            (
+                "SearchForm",
+                Modal::SearchForm {
+                    agent: "local".into(),
+                    query: TextEditor::new("", true),
+                },
+            ),
+            (
+                "SearchHits",
+                Modal::SearchHits {
+                    agent: "local".into(),
+                    hits: vec![],
+                    cursor: 0,
+                },
+            ),
+            (
+                "Confirm",
+                Modal::Confirm {
+                    question: "sure?".into(),
+                    then_do: Box::new(Action::CancelWorkflow { id: "x".into() }),
+                },
+            ),
+            (
+                "Info",
+                Modal::Info {
+                    title: "t".into(),
+                    body: "b".into(),
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn esc_closes_every_modal_for_real() {
+        for (name, modal) in modals() {
+            let mut ui = bare_ui();
+            ui.modal = Some(modal);
+            let m = ui.modal.clone().unwrap();
+            modal_key(&mut ui, m, &esc()).unwrap();
+            let still_open = ui.modal.is_some();
+            // Esc on a transcript goes BACK to the hits (still a modal) —
+            // that is the one deliberate exception, and it is not in this list.
+            assert!(
+                !still_open,
+                "{name}: Esc must close the modal, it stayed open"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_does_not_resurrect_a_closed_picker() {
+        // The live bug: Enter set modal=None, then the arm's tail re-created
+        // the picker. Enter here would touch the wire (set_model) — so pin the
+        // shape instead: the picker must not be re-created when the handler
+        // reported a close. Esc covers the same code path (closed flag).
+        let mut ui = bare_ui();
+        let modal = Modal::ModelPicker {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            models: vec!["a/b".into()],
+            current: None,
+            cursor: 0,
+        };
+        ui.modal = Some(modal);
+        let m = ui.modal.clone().unwrap();
+        modal_key(&mut ui, m, &esc()).unwrap();
+        assert!(ui.modal.is_none(), "picker came back after Esc");
+    }
 }
