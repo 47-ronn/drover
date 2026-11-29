@@ -37,7 +37,7 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 | View | What it is | Keys |
 |---|---|---|
 | `[1] screen` | the agent wrapper: live pane screen with **scrollback**, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `PgUp/PgDn` scroll · `ctrl+u/ctrl+d` half page · `ctrl+e` live · **`ctrl+t` direct (keys → agent)** · `ctrl+p` start pane · `ctrl+k` kill · **`ctrl+y`/`F2` copy mode**: `hjkl`/arrows move · `PgUp/PgDn` · `g/G` · `v` select · `shift+arrows` extend · `y` yank via **OSC52** · `esc` exit |
-| `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `PgUp/PgDn` page · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen · **`t` transcript** of the fired task (full output, `PgUp/PgDn`, `esc`) · **`/` live filter** (type to narrow by name/agent/note, `Enter` keeps, `esc` clears; `PgUp/PgDn` page the matches) |
+| `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `PgUp/PgDn` page · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen · **`t` transcript** of the fired task (full output, `PgUp/PgDn`, `esc`) · **`/` live filter** (type to narrow by name/agent/note, `Enter` keeps, `esc` clears; `PgUp/PgDn` page the matches). In the arm form, the **src row's `p`** picks sources from the dst host's live tasks (`⏎` toggle, `g` merge, `esc` cancel) |
 | `[3] hosts` | the fleet as a **tree**: host → its CLIs → the panes running each CLI, plus its **existing dialogs** (auto-indexed at startup by the host's own agent) | `j/k` move · `←/→` or `space` fold/unfold · click opens a branch · `⏎` on a host = dialogs (pick → resume), on a CLI = its model, on a pane = jump to it · `/` search the whole history (BM25) · `m` model · `K` api key · `d` re-scan |
 
 **Command palette (`ctrl+k`)** in the management views (`[2] workflows`, `[3] hosts`): a type-to-filter menu of that view's commands — type to narrow, `↑↓`/`j/k` to pick, `⏎` to run, `esc` to close. The agent's own terminal (`[1] screen`) keeps its keys: there `ctrl+k` is still **kill pane**, not a menu.
@@ -104,6 +104,11 @@ drover log <id|name> # the recorded run: every fire, verify, ending — the evid
 drover approve <id>  # release a parked (gated) workflow
 drover cancel <id>   # end a workflow
 drover dump          # everything as JSON (for scripts)
+
+# Or arm from the console: `a` on the [2] workflows board → the arm form.
+# The `src` row's `p` opens the dst host's LIVE tasks (`task_list`) — pick
+# one or more with ⏎, `g` merges them into the workflow (the same
+# `--src host:task` list you'd type on the CLI, minus the guessing).
 
 # Message a WORKING agent mid-flight (its reply is collected back):
 drover send --to web-2 --topic review --payload 'take another look at the diff'

@@ -44,6 +44,7 @@ fn every_modal_is_esc_closable_and_ctrl_q_reachable() {
         "SearchHits",
         "TranscriptView",
         "TaskTranscript",
+        "SrcPicker",
         "Confirm",
         "Info",
     ];
@@ -105,6 +106,14 @@ fn route_sample(closed: &mut bool, modal: Modal, key: crossterm::event::KeyEvent
                 *closed = true;
             }
         }
+        // Esc on the src picker (P3 #10) goes BACK to the arm form it was
+        // opened from (typed fields are carried) — same contract: Esc always
+        // leaves the current modal, and the picker never survives to eat keys.
+        Modal::SrcPicker(_) => {
+            if is_esc {
+                *closed = true;
+            }
+        }
         _ => {
             if is_esc {
                 *closed = true;
@@ -121,14 +130,15 @@ fn sample_modal(name: &str) -> Modal {
             name: TextEditor::new("", true),
             cli_idx: 0,
         },
-        "ArmForm" => Modal::ArmForm {
+        "ArmForm" => Modal::ArmForm(crate::ui::ArmFormData {
             field: 0,
             name: TextEditor::new("", true),
             dst: TextEditor::new("", true),
             prompt: TextEditor::new("", true),
             verify: TextEditor::new("", true),
             gate: false,
-        },
+            sources: Vec::new(),
+        }),
         "SendForm" => Modal::SendForm {
             field: 0,
             to: TextEditor::from("local"),
@@ -216,6 +226,32 @@ fn sample_modal(name: &str) -> Modal {
             },
             scroll: 0,
         },
+        "SrcPicker" => Modal::SrcPicker(crate::ui::SrcPickerState {
+            form: crate::ui::ArmFormData {
+                field: 4,
+                name: TextEditor::new("", true),
+                dst: TextEditor::from("local"),
+                prompt: TextEditor::new("", true),
+                verify: TextEditor::new("", true),
+                gate: false,
+                sources: Vec::new(),
+            },
+            agent: "local".into(),
+            tasks: vec![drover_core::remote_agents_shared::AutonomousTask {
+                id: "t-1".into(),
+                initiator: None,
+                prompt: "p".into(),
+                status: drover_core::remote_agents_shared::TaskStatus::Running,
+                result: None,
+                error: None,
+                created_at: 0,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            }],
+            picked: Vec::new(),
+            cursor: 0,
+        }),
         "Confirm" => Modal::Confirm {
             question: "sure?".into(),
             then_do: Box::new(crate::ui::Action::CancelWorkflow { id: "x".into() }),
