@@ -107,6 +107,8 @@ drover — the console
               esc clears) · N of M in the header
               a → arm form: src row (p) = pick from the dst host's LIVE
               tasks — ⏎ toggle · g merge into the workflow · esc cancel
+              or type agent:task pairs free; malformed tokens (no ':') are
+              dropped WITH a warning toast, never silently
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
@@ -2787,7 +2789,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 KeyCode::Enter => {
                     // submit — the src buffer becomes Workflow.sources.
                     ui.modal = None;
-                    let sources = crate::src_picker::parse_sources_text(&sr.to_string());
+                    let src_text = sr.to_string();
+                    // P3 #10-dobor: don't drop malformed src tokens silently.
+                    let skipped = crate::src_picker::skipped_tokens(&src_text);
+                    let sources = crate::src_picker::parse_sources_text(&src_text);
                     let wf = Workflow {
                         id: uuid::Uuid::new_v4().to_string(),
                         name: nm.trim().to_string(),
@@ -2816,6 +2821,16 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     match ui.store.insert(&wf) {
                         Ok(true) => {
                             toast(ui, format!("armed '{}'", wf.name), false);
+                            if !skipped.is_empty() {
+                                toast(
+                                    ui,
+                                    format!(
+                                        "skipped malformed sources: {} — use agent:task",
+                                        skipped.join(" ")
+                                    ),
+                                    true,
+                                );
+                            }
                             let _ = ui.wake.try_send(());
                         }
                         Ok(false) => toast(ui, "workflow id exists".into(), true),
@@ -6498,5 +6513,47 @@ mod src_picker_tests {
             "typed --src text becomes the submitted Workflow.sources"
         );
         assert!(ui.modal.is_none(), "Enter submits the arm form");
+    }
+
+    #[test]
+    fn submit_with_malformed_src_toasts_a_warning_and_drops_only_the_bad_tokens() {
+        // P3 #10-dobor guard: typing `web-1:a1 foo g3` and Entering must not
+        // arm with a silently-truncated source list — the malformed tokens are
+        // reported in a toast, only the well-formed ones reach the workflow.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut f = match arm_form("local") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 4; // the src row
+        ui.modal = Some(Modal::ArmForm(f));
+        for ch in "web-1:a1 stale-ref g3".chars() {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let wfs = ui.store.list().unwrap();
+        let wf = wfs
+            .first()
+            .unwrap_or_else(|| panic!("Enter must insert a workflow"));
+        assert_eq!(
+            wf.sources,
+            vec![drover_core::SourceRef {
+                agent: "web-1".into(),
+                task: "a1".into()
+            }],
+            "only well-formed agent:task sources reach the workflow"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("skipped malformed sources") && t.text.contains("g3")),
+            "the dropped tokens are reported in a warning toast, not silently"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("armed")),
+            "the workflow still arms"
+        );
+        assert!(ui.modal.is_none(), "Enter submits, form closes");
     }
 }
