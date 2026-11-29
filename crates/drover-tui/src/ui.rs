@@ -146,14 +146,25 @@ ctrl+q quits from anywhere; esc backs out of anything.";
 // === palette: one meaning per color (herdr/compozy lesson) ==============
 
 pub struct Palette {
+    /// Focus, selection, brand, the caret — gruvbox blue (aqua-ish, calm).
     pub accent: Color,
+    /// Body text. Left as the terminal's own foreground: on a gruvbox
+    /// terminal that IS fg1 #ebdbb2, and a light terminal stays readable.
     pub text: Color,
+    /// Secondary info, labels, hints — gruvbox gray.
     pub subtext: Color,
+    /// OK / live / done.
     pub green: Color,
+    /// Running, waiting-on-a-source, over budget.
     pub yellow: Color,
+    /// NEEDS YOU, failures — the one loud colour.
     pub red: Color,
+    /// Warnings, dead panes, direct mode.
     pub peach: Color,
+    /// Frames and dividers — gruvbox bg3, visible without shouting.
     pub border: Color,
+    /// Text drawn ON a strong background (red badge, selected row).
+    pub on_accent: Color,
 }
 /// P1.2 agent-state colors (one meaning per color): working green,
 /// waiting yellow (loud but not the red NEEDS YOU), idle dim, dead peach.
@@ -166,15 +177,19 @@ pub fn state_color(s: AgentState) -> Color {
     }
 }
 
+// Gruvbox (morhetz/gruvbox, MIT). Dark palette, medium contrast — the theme
+// the console is designed against. Truecolor values; a 256-colour terminal
+// maps them to the nearest gruvbox cube entry.
 pub const PAL: Palette = Palette {
-    accent: Color::Cyan,
-    text: Color::Reset,
-    subtext: Color::DarkGray,
-    green: Color::Green,
-    yellow: Color::Yellow,
-    red: Color::Red,
-    peach: Color::Rgb(250, 179, 135),
-    border: Color::DarkGray,
+    accent: Color::Rgb(0x83, 0xa5, 0x98),    // blue
+    text: Color::Reset,                      // fg1 #ebdbb2 on a gruvbox terminal
+    subtext: Color::Rgb(0x92, 0x83, 0x74),   // gray
+    green: Color::Rgb(0xb8, 0xbb, 0x26),     // green
+    yellow: Color::Rgb(0xfa, 0xbd, 0x2f),    // yellow
+    red: Color::Rgb(0xfb, 0x49, 0x34),       // red
+    peach: Color::Rgb(0xfe, 0x80, 0x19),     // orange
+    border: Color::Rgb(0x66, 0x5c, 0x54),    // bg3
+    on_accent: Color::Rgb(0x28, 0x28, 0x28), // bg0 — ink on colour blocks
 };
 
 // === views ================================================================
@@ -3258,7 +3273,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         if needs > 0 {
             spans.push(Span::styled(
                 format!(" !! {needs} need{} you ", if needs == 1 { "s" } else { "" }),
-                Style::new().bg(PAL.red).fg(Color::Black).bold(),
+                Style::new().bg(PAL.red).fg(PAL.on_accent).bold(),
             ));
             spans.push(Span::raw(" "));
         }
@@ -4915,7 +4930,7 @@ fn styled_copy_line(
     let cursor_col = cursor
         .filter(|c| c.row == row)
         .map(|c| c.col.min(len.saturating_sub(1)));
-    let sel_style = Style::new().bg(PAL.accent).fg(Color::Black);
+    let sel_style = Style::new().bg(PAL.accent).fg(PAL.on_accent);
     let cur_style = Style::new().add_modifier(Modifier::REVERSED);
     let mut spans: Vec<Span<'static>> = Vec::with_capacity(len + 1);
     let mut col = 0usize;
@@ -5872,9 +5887,14 @@ mod direct_mode_tests {
             let mut b = board.blocking_write();
             b.agents = vec![agent("local")];
         }
+        // A UNIQUE store per test: a fixed temp path leaked workflows between
+        // test runs (and between tests), so `store.list().first()` could
+        // return another run's row — the "typed src lost a source" failure
+        // was exactly that, not a parser bug.
+        let store = std::env::temp_dir().join(format!("drover-direct-{}.db", uuid::Uuid::new_v4()));
         let ui = Ui {
             board,
-            store: Arc::new(Store::load(std::env::temp_dir().join("drover-direct.db"))),
+            store: Arc::new(Store::load(store)),
             wake,
             req,
             view: View::Screen,
