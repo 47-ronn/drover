@@ -137,7 +137,7 @@ fn sample_modal(name: &str) -> Modal {
             prompt: TextEditor::new("", true),
             verify: TextEditor::new("", true),
             gate: false,
-            sources: Vec::new(),
+            src: TextEditor::new("", true),
         }),
         "SendForm" => Modal::SendForm {
             field: 0,
@@ -234,7 +234,7 @@ fn sample_modal(name: &str) -> Modal {
                 prompt: TextEditor::new("", true),
                 verify: TextEditor::new("", true),
                 gate: false,
-                sources: Vec::new(),
+                src: TextEditor::new("", true),
             },
             agent: "local".into(),
             tasks: vec![drover_core::remote_agents_shared::AutonomousTask {

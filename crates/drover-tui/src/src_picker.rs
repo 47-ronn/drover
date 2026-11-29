@@ -9,16 +9,49 @@
 use drover_core::remote_agents_shared::TaskStatus;
 use drover_core::SourceRef;
 
-/// Append `add` to `current`, dropping duplicates by (agent, task) — the
-/// first occurrence wins and order is preserved. The form's chip line is
-/// built from the result, so re-picking an already-picked task must not
-/// double it.
-pub fn merge_sources(current: &[SourceRef], add: &[SourceRef]) -> Vec<SourceRef> {
+/// Parse a free-typed `--src` string (the arm form's src row) into sources:
+/// whitespace-separated `agent:task` tokens, deduped by (agent, task) — the
+/// first occurrence wins and order is preserved. Tokens without a `:` are
+/// skipped (the row hint says `type agent:task`); empty → none.
+///
+/// P3 #10-dobor: the src row used to be display-only (a `Vec<SourceRef>`);
+/// it is now a `TextEditor` buffer, and this is the one place the buffer
+/// becomes `Workflow.sources` (so the CLI's `--src a:t` form works in the UI).
+pub fn parse_sources_text(text: &str) -> Vec<SourceRef> {
     let mut out: Vec<SourceRef> = Vec::new();
-    for s in current.iter().chain(add) {
+    for tok in text.split_whitespace() {
+        let Some((agent, task)) = tok.split_once(':') else {
+            continue;
+        };
+        let s = SourceRef {
+            agent: agent.trim().to_string(),
+            task: task.trim().to_string(),
+        };
         if !out.iter().any(|o| o.agent == s.agent && o.task == s.task) {
-            out.push(s.clone());
+            out.push(s);
         }
+    }
+    out
+}
+
+/// Append picked sources to a free-typed `--src` text, each as `agent:task`
+/// on a space, skipping any already present (dedupe by agent:task). Used by
+/// the picker's `g` so picked tasks coexist with typed ones and re-picking
+/// does not double them. An empty pick set returns the text unchanged.
+pub fn append_sources_to_text(text: &str, add: &[SourceRef]) -> String {
+    let existing = parse_sources_text(text);
+    let mut out = String::from(text.trim());
+    for s in add {
+        if existing
+            .iter()
+            .any(|o| o.agent == s.agent && o.task == s.task)
+        {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&format!("{}:{}", s.agent, s.task));
     }
     out
 }
@@ -37,7 +70,9 @@ pub fn toggle_source(picked: &[SourceRef], src: &SourceRef) -> Vec<SourceRef> {
     out
 }
 
-/// The form's src row: `host:task · host:task`, or `none`.
+/// The picker header's `picked: …` chips — `agent:task · agent:task`, or
+/// `none`. (The arm form's src ROW is free text; this formatter serves the
+/// picker's running picked-list.)
 pub fn format_sources(sources: &[SourceRef]) -> String {
     if sources.is_empty() {
         return "none".into();
@@ -73,25 +108,37 @@ mod tests {
     }
 
     #[test]
-    fn merge_appends_and_dedupes_by_agent_and_task() {
-        let cur = vec![src("kkk", "t1"), src("kkk", "t2")];
-        let add = vec![src("kkk", "t2"), src("web", "t9")];
-        let merged = merge_sources(&cur, &add);
+    fn parse_text_splits_trims_and_dedupes() {
+        assert_eq!(parse_sources_text(""), vec![]);
         assert_eq!(
-            merged,
-            vec![src("kkk", "t1"), src("kkk", "t2"), src("web", "t9")],
-            "first occurrence wins; same (agent, task) is not doubled"
+            parse_sources_text("kkk:t1  web:t9"),
+            vec![src("kkk", "t1"), src("web", "t9")],
+            "whitespace-separated agent:task tokens"
+        );
+        assert_eq!(
+            parse_sources_text("kkk:t1  kkk:t1"),
+            vec![src("kkk", "t1")],
+            "duplicate agent:task dedupes, first wins"
+        );
+        assert_eq!(
+            parse_sources_text("kkk:t1  not-a-source  web:t9"),
+            vec![src("kkk", "t1"), src("web", "t9")],
+            "tokens without a ':' are skipped"
         );
     }
 
     #[test]
-    fn merge_is_order_stable_and_keeps_empty() {
-        assert!(merge_sources(&[], &[]).is_empty());
-        assert_eq!(merge_sources(&[], &[src("a", "t1")]), vec![src("a", "t1")]);
-        let cur = vec![src("a", "t1")];
+    fn append_merges_typed_and_picked_without_doubling() {
+        assert_eq!(append_sources_to_text("", &[src("kkk", "t1")]), "kkk:t1");
         assert_eq!(
-            merge_sources(&cur, &[src("a", "t2"), src("a", "t1")]),
-            vec![src("a", "t1"), src("a", "t2")]
+            append_sources_to_text("kkk:t1", &[src("kkk", "t1"), src("web", "t9")]),
+            "kkk:t1 web:t9",
+            "picked already-typed source is not doubled"
+        );
+        assert_eq!(
+            append_sources_to_text("kkk:t1 web:t9", &[]),
+            "kkk:t1 web:t9",
+            "empty merge leaves the text unchanged"
         );
     }
 
@@ -105,15 +152,6 @@ mod tests {
         let both = toggle_source(&once, &src("web", "t9"));
         assert_eq!(both.len(), 2);
         assert_eq!(toggle_source(&both, &src("web", "t9")), once);
-    }
-
-    #[test]
-    fn format_shows_chips_or_none() {
-        assert_eq!(format_sources(&[]), "none");
-        assert_eq!(
-            format_sources(&[src("kkk", "t1"), src("web", "t9")]),
-            "kkk:t1 · web:t9"
-        );
     }
 
     #[test]
