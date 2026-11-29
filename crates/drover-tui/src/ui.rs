@@ -98,6 +98,7 @@ drover — the console
                 arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
               ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
                 ends · v select · shift+arrows extend · PgUp/PgDn · g/G ·
+                / search (type, ⏎ jump, n/N repeat, ⌕ i/n in the footer) ·
                 y yank (OSC52) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
@@ -513,6 +514,14 @@ struct Ui {
     /// Copy mode (P1.1): read-only cursor + selection over `screen`;
     /// keyboard is routed here while `Some`; screen re-reads are paused.
     copy: Option<CopyState>,
+    /// Copy search (P1.1 dobor): the `/` prompt buffer while editing.
+    copy_search: Option<String>,
+    /// Last committed search query — what `n`/`N` repeat.
+    copy_last: Option<String>,
+    /// Where the last search jump landed: (0-based index, total matches) for
+    /// the footer `⌕ i/n`. Computed at jump time (copy mode pauses screen
+    /// re-reads, so the lines cannot drift under a live indicator).
+    copy_hit: Option<(usize, usize)>,
     modal: Option<Modal>,
     detail: Option<Detail>,
     toasts: Vec<Toast>,
@@ -1018,6 +1027,9 @@ fn app(
         expanded: std::collections::HashSet::new(),
         pane_activity: std::collections::HashMap::new(),
         copy: None,
+        copy_search: None,
+        copy_last: None,
+        copy_hit: None,
         modal: None,
         detail: None,
         toasts: Vec::new(),
@@ -1340,11 +1352,37 @@ fn handle_mouse(ui: &mut Ui, board: &Board, m: crossterm::event::MouseEvent) {
 /// `scroll`, no re-read needed — scrollback is already captured), and yanks.
 fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
     let Some(cp) = ui.copy else { return Ok(()) };
+    // The search prompt swallows keys FIRST (herdr's route_copy_search_prompt_key):
+    // Esc cancels the PROMPT (copy mode stays), Enter commits the jump.
+    if ui.copy_search.is_some() {
+        match key.code {
+            KeyCode::Esc => ui.copy_search = None,
+            KeyCode::Enter => {
+                let q = ui.copy_search.take().unwrap_or_default();
+                if !q.is_empty() {
+                    ui.copy_last = Some(q);
+                    copy_search_jump(ui, &cp, true);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(q) = ui.copy_search.as_mut() {
+                    q.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(q) = ui.copy_search.as_mut() {
+                    q.push(c);
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
     let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
     let page = ui.screen_h.max(1) as usize;
     match copy_mode::classify_copy_key(key.code, key.modifiers) {
         CopyKey::Ignore => {}
-        CopyKey::Exit => ui.copy = None,
+        CopyKey::Exit => exit_copy(ui),
         CopyKey::ToggleAnchor => ui.copy = Some(copy_mode::toggle_anchor(&cp)),
         CopyKey::Move(m) => {
             ui.copy = Some(copy_mode::apply_motion(&cp, &lines, m, page));
@@ -1355,8 +1393,47 @@ fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
             sync_copy_scroll(ui, lines.len());
         }
         CopyKey::Yank => yank_copy(ui, &cp, &lines),
+        CopyKey::SearchStart => ui.copy_search = Some(String::new()),
+        CopyKey::SearchNext => copy_search_jump(ui, &cp, true),
+        CopyKey::SearchPrev => copy_search_jump(ui, &cp, false),
     }
     Ok(())
+}
+
+/// Leave copy mode for real: the prompt, the last query and the footer
+/// indicator must not survive it. A stale `copy_search` would keep eating
+/// keys on the screen view — the same class as a resurrected modal.
+fn exit_copy(ui: &mut Ui) {
+    ui.copy = None;
+    ui.copy_search = None;
+    ui.copy_last = None;
+    ui.copy_hit = None;
+}
+
+/// Jump to the last query's match (`n`/`N`, or the commit of a fresh one).
+/// The footer indicator `⌕ i/n` is recomputed AT the jump so it always
+/// describes the landed cursor; no query / no match → say so in a toast.
+fn copy_search_jump(ui: &mut Ui, cp: &CopyState, forward: bool) {
+    let Some(q) = ui.copy_last.clone() else {
+        toast(ui, "no search yet — / first".into(), true);
+        return;
+    };
+    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+    let hit = if forward {
+        copy_mode::find_next(&lines, cp.cursor, &q)
+    } else {
+        copy_mode::find_prev(&lines, cp.cursor, &q)
+    };
+    let Some(pos) = hit else {
+        ui.copy_hit = None;
+        toast(ui, format!("no match: {q}"), true);
+        return;
+    };
+    let matches = copy_mode::all_matches(&lines, &q);
+    let idx = copy_mode::match_index(&matches, pos).unwrap_or(0);
+    ui.copy = Some(copy_mode::search_jump(cp, &lines, &q, forward));
+    ui.copy_hit = Some((idx, matches.len()));
+    sync_copy_scroll(ui, lines.len());
 }
 
 /// Keep the copy cursor inside the visible window by nudging `scroll`.
@@ -1377,7 +1454,7 @@ fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
     };
     let n = text.chars().count();
     emit_osc52(&text);
-    ui.copy = None;
+    exit_copy(ui);
     toast(ui, format!("copied {n} chars · OSC52"), false);
 }
 
@@ -3641,17 +3718,34 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
                 input_area,
             );
         } else if in_copy {
-            // Copy mode hides the input line; the hint says the keys.
-            f.render_widget(
-                Line::from(vec![
-                    Span::styled("copy ▏ ", Style::new().fg(PAL.accent).bold()),
-                    Span::styled(
-                        "hjkl/arrows move · PgUp/PgDn · g/G · v select · shift+arrows extend · y yank · esc exit",
-                        Style::new().fg(PAL.subtext),
-                    ),
-                ]),
-                input_area,
-            );
+            // Copy mode hides the input line; the hint says the keys. While
+            // the `/` prompt is open it IS the line (query + cursor).
+            if let Some(q) = ui.copy_search.clone() {
+                f.render_widget(
+                    Line::from(vec![
+                        Span::styled("copy ▏ /", Style::new().fg(PAL.accent).bold()),
+                        Span::styled(q, Style::new().fg(PAL.text)),
+                        Span::styled("▍", Style::new().fg(PAL.accent)),
+                        Span::styled("  ⏎ jump · esc cancel", Style::new().fg(PAL.subtext)),
+                    ]),
+                    input_area,
+                );
+            } else {
+                let hit = ui
+                    .copy_hit
+                    .map_or(String::new(), |(i, n)| format!("  ⌕ {}/{}", i + 1, n));
+                f.render_widget(
+                    Line::from(vec![
+                        Span::styled("copy ▏ ", Style::new().fg(PAL.accent).bold()),
+                        Span::styled(
+                            "hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · shift+arrows extend · y yank · esc exit",
+                            Style::new().fg(PAL.subtext),
+                        ),
+                        Span::styled(hit, Style::new().fg(PAL.accent)),
+                    ]),
+                    input_area,
+                );
+            }
         } else {
             f.render_widget(
                 Line::from(vec![
@@ -5027,6 +5121,9 @@ mod key_close_tests {
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
             copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -5316,6 +5413,118 @@ mod key_close_tests {
     }
 
     #[test]
+    fn copy_search_jumps_repeats_and_esc_cancels_the_prompt_not_copy_mode() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = "alpha err beta\nmid err tail\nplain".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        let k = |c: KeyCode| key(c, KeyModifiers::NONE);
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert!(ui.copy.is_some(), "ctrl+y must enter copy mode");
+        // `/` opens the prompt; typed chars land in it, NOT in the pane.
+        handle_key(&mut ui, &board, k(KeyCode::Char('/'))).unwrap();
+        assert_eq!(ui.copy_search.as_deref(), Some(""));
+        for c in "err".chars() {
+            handle_key(&mut ui, &board, k(KeyCode::Char(c))).unwrap();
+        }
+        assert_eq!(ui.copy_search.as_deref(), Some("err"));
+        assert!(
+            ui.input.is_empty(),
+            "the prompt must not type into the pane"
+        );
+        // Enter commits: prompt closes, cursor lands on the first match
+        // ("alpha err beta": col 6), footer indicator 1/2.
+        handle_key(&mut ui, &board, k(KeyCode::Enter)).unwrap();
+        assert!(ui.copy.is_some());
+        assert!(ui.copy_search.is_none());
+        assert_eq!(ui.copy.unwrap().cursor, Pos { row: 0, col: 6 });
+        assert_eq!(ui.copy_hit, Some((0, 2)));
+        // `n` repeats forward: the second match (row 1, col 4), 2/2.
+        handle_key(&mut ui, &board, k(KeyCode::Char('n'))).unwrap();
+        assert_eq!(ui.copy.unwrap().cursor, Pos { row: 1, col: 4 });
+        assert_eq!(ui.copy_hit, Some((1, 2)));
+        // `N` goes back.
+        handle_key(&mut ui, &board, k(KeyCode::Char('N'))).unwrap();
+        assert_eq!(ui.copy.unwrap().cursor, Pos { row: 0, col: 6 });
+        assert_eq!(ui.copy_hit, Some((0, 2)));
+        // Esc cancels the PROMPT first — copy mode must survive it.
+        handle_key(&mut ui, &board, k(KeyCode::Char('/'))).unwrap();
+        assert!(ui.copy_search.is_some());
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(ui.copy_search.is_none(), "Esc cancels the prompt");
+        assert!(ui.copy.is_some(), "copy mode stays open after the prompt");
+        // Empty prompt + Enter: closes without jumping or inventing a query.
+        handle_key(&mut ui, &board, k(KeyCode::Char('/'))).unwrap();
+        handle_key(&mut ui, &board, k(KeyCode::Enter)).unwrap();
+        assert!(ui.copy_search.is_none());
+        assert_eq!(ui.copy_last.as_deref(), Some("err"), "no phantom query");
+        // Second Esc leaves copy mode for real (and the search state with it).
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(ui.copy.is_none());
+        assert!(ui.copy_search.is_none() && ui.copy_last.is_none() && ui.copy_hit.is_none());
+        // Ordinary typing works again.
+        handle_key(&mut ui, &board, k(KeyCode::Char('x'))).unwrap();
+        assert_eq!(ui.input, "x");
+    }
+
+    #[test]
+    fn copy_search_without_a_query_toasts_and_exit_clears_the_state() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = "one err two".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        let k = |c: KeyCode| key(c, KeyModifiers::NONE);
+        handle_key(&mut ui, &board, k(KeyCode::F(2))).unwrap();
+        // `n` before any `/`: no crash, an honest toast.
+        handle_key(&mut ui, &board, k(KeyCode::Char('n'))).unwrap();
+        assert!(ui.copy.is_some());
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("no search yet")),
+            "toast says what happened"
+        );
+        // Search a needle that does not match: a toast, no stale indicator.
+        handle_key(&mut ui, &board, k(KeyCode::Char('/'))).unwrap();
+        handle_key(&mut ui, &board, k(KeyCode::Char('z'))).unwrap();
+        handle_key(&mut ui, &board, k(KeyCode::Enter)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("no match")),
+            "no match is said, not silent"
+        );
+        assert!(ui.copy_hit.is_none());
+        // yank exits via exit_copy: nothing of the search survives.
+        ui.copy_last = Some("err".into());
+        ui.copy_hit = Some((0, 1));
+        handle_key(&mut ui, &board, k(KeyCode::Char('y'))).unwrap();
+        assert!(ui.copy.is_none(), "y yanks and exits");
+        assert!(ui.copy_last.is_none() && ui.copy_hit.is_none());
+    }
+
+    #[test]
     fn copy_mode_yank_copies_and_exits() {
         let mut ui = bare_ui();
         ui.view = View::Screen;
@@ -5530,6 +5739,9 @@ mod key_close_tests {
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
             copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -5617,6 +5829,9 @@ mod key_close_tests {
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
             copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -5955,6 +6170,9 @@ mod direct_mode_tests {
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
             copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -6116,6 +6334,9 @@ mod workflow_filter_tests {
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
             copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -6327,6 +6548,9 @@ mod journal_tests {
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
             copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -6456,6 +6680,9 @@ mod journal_tests {
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
             copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),

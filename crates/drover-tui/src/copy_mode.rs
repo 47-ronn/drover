@@ -63,6 +63,12 @@ pub enum CopyKey {
     Extend(Motion),
     /// `v` — toggle selection anchor.
     ToggleAnchor,
+    /// `/` — open the search prompt (buffer lives in the Ui, not here).
+    SearchStart,
+    /// `n` — jump to the next match of the last query (wraps).
+    SearchNext,
+    /// `N` — jump to the previous match of the last query (wraps).
+    SearchPrev,
     /// `y` — yank (copy) selection or current line, exit copy mode.
     Yank,
     /// `esc` — exit copy mode.
@@ -82,6 +88,9 @@ pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
     match code {
         KeyCode::Esc => CopyKey::Exit,
         KeyCode::Char('v') => CopyKey::ToggleAnchor,
+        KeyCode::Char('/') => CopyKey::SearchStart,
+        KeyCode::Char('n') => CopyKey::SearchNext,
+        KeyCode::Char('N') => CopyKey::SearchPrev,
         KeyCode::Char('y') => CopyKey::Yank,
         KeyCode::Char('h') => CopyKey::Move(Motion::Left),
         KeyCode::Left if shift => CopyKey::Extend(Motion::Left),
@@ -206,6 +215,81 @@ fn next_word_end(lines: &[String], row: usize, col: usize) -> usize {
         }
     }
     col
+}
+
+// === search (P1.1 dobor): / prompt, Enter jump, n/N repeat =================
+
+/// All match START positions of `needle`, row-major. Literal match (no
+/// regex), char-safe: needle and line are both walked as CHARS, so a match
+/// position is always a valid `Pos`.
+pub fn all_matches(lines: &[String], needle: &str) -> Vec<Pos> {
+    let mut out = Vec::new();
+    if needle.is_empty() {
+        return out;
+    }
+    let nch: Vec<char> = needle.chars().collect();
+    for (row, line) in lines.iter().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        if chars.len() < nch.len() {
+            continue;
+        }
+        for col in 0..=(chars.len() - nch.len()) {
+            if chars[col..col + nch.len()] == nch[..] {
+                out.push(Pos { row, col });
+            }
+        }
+    }
+    out
+}
+
+/// First match strictly AFTER `from` (row-major order), wrapping once back to
+/// the first match; `None` when the needle matches nothing. Strictly-after is
+/// what makes `n` advance instead of parking on the cursor's own match.
+pub fn find_next(lines: &[String], from: Pos, needle: &str) -> Option<Pos> {
+    let ms = all_matches(lines, needle);
+    if ms.is_empty() {
+        return None;
+    }
+    match ms.iter().copied().find(|p| *p > from) {
+        Some(p) => Some(p),
+        None => ms.first().copied(),
+    }
+}
+
+/// Last match strictly BEFORE `from`, wrapping once back to the last match.
+pub fn find_prev(lines: &[String], from: Pos, needle: &str) -> Option<Pos> {
+    let ms = all_matches(lines, needle);
+    if ms.is_empty() {
+        return None;
+    }
+    match ms.iter().copied().rev().find(|p| *p < from) {
+        Some(p) => Some(p),
+        None => ms.last().copied(),
+    }
+}
+
+/// Jump: move the cursor onto the match, KEEP the anchor — searching inside
+/// an active selection stretches it (`v`, then `/err` ⏎, then `y` yanks from
+/// the anchor to the error line). No match → the state is unchanged (the
+/// caller says so in a toast).
+pub fn search_jump(state: &CopyState, lines: &[String], needle: &str, forward: bool) -> CopyState {
+    let hit = if forward {
+        find_next(lines, state.cursor, needle)
+    } else {
+        find_prev(lines, state.cursor, needle)
+    };
+    match hit {
+        Some(p) => CopyState {
+            cursor: clamp_to(lines, p),
+            anchor: state.anchor,
+        },
+        None => *state,
+    }
+}
+
+/// 0-based index of `pos` inside `matches` (by value; for the footer `⌕ i/n`).
+pub fn match_index(matches: &[Pos], pos: Pos) -> Option<usize> {
+    matches.iter().position(|p| *p == pos)
 }
 
 /// Clamp a position into the text (empty text → `(0,0)`).
@@ -759,6 +843,115 @@ mod tests {
         );
         // non-word keys stay Ignore.
         assert_eq!(classify_copy_key(KeyCode::Char('p'), n), CopyKey::Ignore);
+    }
+
+    // --- search (P1.1 dobor) ---
+
+    #[test]
+    fn all_matches_finds_row_major_char_safe() {
+        let l = lines(&["err one", "x", "two err err", "err"]);
+        let ms = all_matches(&l, "err");
+        assert_eq!(
+            ms,
+            vec![
+                Pos { row: 0, col: 0 },
+                Pos { row: 2, col: 4 },
+                Pos { row: 2, col: 8 },
+                Pos { row: 3, col: 0 },
+            ]
+        );
+        // Overlapping starts are each reported ("aaa" has two "aa").
+        assert_eq!(all_matches(&lines(&["aaa"]), "aa").len(), 2);
+        // Empty needle / no match → nothing.
+        assert!(all_matches(&l, "").is_empty());
+        assert!(all_matches(&l, "zzz").is_empty());
+        // Char-safe: the multibyte needle matches at a char (not byte) index.
+        let m = all_matches(&lines(&["héllo→世界 err"]), "err");
+        assert_eq!(m, vec![Pos { row: 0, col: 9 }]);
+    }
+
+    #[test]
+    fn find_next_is_strictly_after_and_wraps() {
+        let l = lines(&["err one", "plain", "err again"]);
+        let m = |r: usize| {
+            all_matches(&l, "err")
+                .into_iter()
+                .find(|p| p.row == r)
+                .unwrap()
+        };
+        // On the first match: `n` goes to the NEXT one, not parks in place.
+        assert_eq!(find_next(&l, m(0), "err"), Some(Pos { row: 2, col: 0 }));
+        // On the last match: wraps to the first.
+        assert_eq!(find_next(&l, m(2), "err"), Some(Pos { row: 0, col: 0 }));
+        // From between the matches: the next one.
+        assert_eq!(
+            find_next(&l, Pos { row: 0, col: 3 }, "err"),
+            Some(Pos { row: 2, col: 0 })
+        );
+        // Past everything on an empty screen or a dead needle → None.
+        assert_eq!(find_next(&l, Pos { row: 0, col: 0 }, "zzz"), None);
+        assert_eq!(find_next(&[], Pos { row: 0, col: 0 }, "err"), None);
+    }
+
+    #[test]
+    fn find_prev_is_strictly_before_and_wraps() {
+        let l = lines(&["err one", "plain", "err again"]);
+        let first = Pos { row: 0, col: 0 };
+        // Before the first match → wraps to the LAST one.
+        assert_eq!(find_prev(&l, first, "err"), Some(Pos { row: 2, col: 0 }));
+        // On the last match → the first one (strictly before; here wrapped).
+        assert_eq!(find_prev(&l, Pos { row: 2, col: 0 }, "err"), Some(first));
+        // No match → None.
+        assert_eq!(find_prev(&l, first, "zzz"), None);
+    }
+
+    #[test]
+    fn search_jump_moves_and_keeps_the_anchor() {
+        let l = lines(&["alpha err", "beta", "err again"]);
+        // Selection active: search stretches it to the match instead of
+        // dropping the anchor.
+        let s = CopyState {
+            cursor: Pos { row: 0, col: 0 },
+            anchor: Some(Pos { row: 0, col: 2 }),
+        };
+        let j = search_jump(&s, &l, "err", true);
+        assert_eq!(j.cursor, Pos { row: 0, col: 6 });
+        assert_eq!(j.anchor, Some(Pos { row: 0, col: 2 }));
+        assert_eq!(
+            selection_range(&j),
+            Some((Pos { row: 0, col: 2 }, Pos { row: 0, col: 6 }))
+        );
+        // No match: untouched (the caller toasts instead).
+        let j = search_jump(&s, &l, "zzz", true);
+        assert_eq!(j, s);
+        // Backward jump lands on the last match.
+        let j = search_jump(&st(0, 0), &l, "err", false);
+        assert_eq!(j.cursor, Pos { row: 2, col: 0 });
+    }
+
+    #[test]
+    fn match_index_finds_the_landed_hit() {
+        let l = lines(&["err one", "plain", "err again"]);
+        let ms = all_matches(&l, "err");
+        assert_eq!(match_index(&ms, Pos { row: 2, col: 0 }), Some(1));
+        assert_eq!(match_index(&ms, Pos { row: 9, col: 9 }), None);
+    }
+
+    #[test]
+    fn classify_search_keys() {
+        let n = KeyModifiers::NONE;
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('/'), n),
+            CopyKey::SearchStart
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('n'), n),
+            CopyKey::SearchNext
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('N'), n),
+            CopyKey::SearchPrev
+        );
     }
 
     // --- selection ---
