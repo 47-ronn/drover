@@ -10,6 +10,7 @@ mod copy_mode;
 mod keys;
 mod modal_tests;
 mod notify;
+mod palette;
 mod text_editor;
 mod transcript;
 mod tree_tests;
