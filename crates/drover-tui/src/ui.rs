@@ -118,6 +118,11 @@ ctrl+k        command palette (workflows & hosts — the management views):
               own terminal ([1] screen) keeps its keys — ctrl+k is still
               kill-pane there.
 
+F3 event journal (from any view): what the engine/peer observed — the
+              connection, hosts joining/leaving, task transitions, auto-scans.
+              Type to filter by host or text · j/k move · PgUp/PgDn page ·
+              g/G top/end · esc close.
+
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard)
 mouse:       click a host / a workflow / needs-you · wheel scrolls
@@ -295,6 +300,17 @@ pub(crate) enum Modal {
         /// The filter the user types ("N of M" shown).
         query: String,
         /// Index into the FILTERED list (clamped on filter change).
+        cursor: usize,
+    },
+    /// P2 #9 orchestrator event journal (F3): the tail of what the engine and
+    /// peer observed — connection lifecycle, hosts joining/leaving, task
+    /// transitions, auto-scans. Read-only; type to filter, esc closes.
+    Journal {
+        /// Full snapshot (newest first) as the board reported it.
+        entries: Vec<drover_core::board::JournalLine>,
+        /// The filter the user types (against host + line).
+        query: String,
+        /// Index into the FILTERED (visible) list.
         cursor: usize,
     },
 }
@@ -1025,6 +1041,17 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
                 body: HELP.into(),
+            });
+            return Ok(());
+        }
+        // P2 #9: F3 — the orchestrator event journal: the peer/engine tail
+        // the board collected but nothing showed until now. Works from any
+        // view; read-only, type to filter, esc closes.
+        KeyCode::F(3) => {
+            ui.modal = Some(Modal::Journal {
+                entries: board.journal.clone(),
+                query: String::new(),
+                cursor: 0,
             });
             return Ok(());
         }
@@ -2116,6 +2143,105 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
             }
         }
+        Modal::Journal {
+            entries,
+            mut query,
+            mut cursor,
+        } => {
+            let n = crate::journal::visible(&entries, &query).len();
+            cursor = crate::journal::clamp_cursor(cursor, n);
+            // Write the mutated state back after every edit; the Esc/Enter
+            // arms close outright and never re-create the modal. Navigation
+            // (j/k, PgUp/PgDn, g/G) is dispatched BEFORE the printable arm —
+            // same order as the workflows-board filter, so j/k stay moves
+            // while a query is being typed.
+            let reopen = |ui: &mut Ui,
+                          entries: Vec<drover_core::board::JournalLine>,
+                          query: String,
+                          cursor: usize| {
+                ui.modal = Some(Modal::Journal {
+                    entries,
+                    query,
+                    cursor,
+                });
+            };
+            match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    reopen(
+                        ui,
+                        entries,
+                        query,
+                        crate::journal::move_cursor(cursor, n, 1),
+                    );
+                    Ok(())
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    reopen(
+                        ui,
+                        entries,
+                        query,
+                        crate::journal::move_cursor(cursor, n, -1),
+                    );
+                    Ok(())
+                }
+                KeyCode::PageDown => {
+                    reopen(
+                        ui,
+                        entries,
+                        query,
+                        crate::journal::move_cursor(cursor, n, crate::journal::JOURNAL_PAGE as i64),
+                    );
+                    Ok(())
+                }
+                KeyCode::PageUp => {
+                    reopen(
+                        ui,
+                        entries,
+                        query,
+                        crate::journal::move_cursor(
+                            cursor,
+                            n,
+                            -(crate::journal::JOURNAL_PAGE as i64),
+                        ),
+                    );
+                    Ok(())
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    reopen(ui, entries, query, 0);
+                    Ok(())
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    reopen(ui, entries, query, n.saturating_sub(1));
+                    Ok(())
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    let n = crate::journal::visible(&entries, &query).len();
+                    reopen(ui, entries, query, crate::journal::clamp_cursor(cursor, n));
+                    Ok(())
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    let n = crate::journal::visible(&entries, &query).len();
+                    reopen(ui, entries, query, crate::journal::clamp_cursor(cursor, n));
+                    Ok(())
+                }
+                KeyCode::Enter => {
+                    // Read-only: Enter is just another way to close.
+                    ui.modal = None;
+                    Ok(())
+                }
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    Ok(())
+                }
+                _ => {
+                    // Unknown key: modal stays open (unchanged).
+                    reopen(ui, entries, query, cursor);
+                    Ok(())
+                }
+            }
+        }
         Modal::Confirm { question, then_do } => {
             if matches!(key.code, KeyCode::Char('y') | KeyCode::Enter) {
                 ui.modal = None;
@@ -2892,7 +3018,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ));
         }
         spans.push(Span::styled(
-            "tab views · F1 help",
+            "tab views · F1 help · F3 journal",
             Style::new().fg(PAL.subtext),
         ));
         f.render_widget(Line::from(spans), header);
@@ -3709,10 +3835,86 @@ fn render_palette(
     f.render_widget(p, area);
 }
 
+/// Render the event journal (P2 #9): a query line, then the windowed event
+/// rows with the selected one highlighted. Newest on top (the board reports
+/// newest first); age is relative — seconds matter, the journal is read right
+/// after the fact.
+fn render_journal(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    entries: &[drover_core::board::JournalLine],
+    query: &str,
+    cursor: &mut usize,
+) {
+    let filtered = crate::journal::visible(entries, query);
+    let n = filtered.len();
+    *cursor = crate::journal::clamp_cursor(*cursor, n);
+
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.saturating_sub(3).max(1);
+    let start = crate::journal::window_start(*cursor, body_h);
+    let now = drover_core::now_ms();
+    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
+    rows.push(Line::from(Span::styled(
+        format!(" {query}▕  {n} of {}", entries.len()),
+        Style::new().fg(PAL.accent).bold(),
+    )));
+    for (i, e) in filtered.iter().enumerate().skip(start).take(body_h) {
+        let host = e.agent.as_deref().unwrap_or("relay");
+        let age = crate::journal::age(now.saturating_sub(e.t));
+        let sel = i == *cursor;
+        rows.push(Line::from(vec![
+            Span::styled(if sel { "▸ " } else { "  " }, Style::new().fg(PAL.accent)),
+            Span::styled(format!("{age:>8} "), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                format!("{:<16}", host),
+                if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.accent)
+                },
+            ),
+            Span::styled(
+                shorten(&e.line, 56),
+                if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.text)
+                },
+            ),
+        ]));
+    }
+    if n == 0 {
+        rows.push(Line::from(Span::styled(
+            "no events match",
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    rows.push(Line::from(Span::styled(
+        "type to filter · j/k move · PgUp/PgDn page · g/G top/end · esc close",
+        Style::new().fg(PAL.subtext),
+    )));
+    let title = if query.is_empty() {
+        " event journal · orchestrator ".to_string()
+    } else {
+        format!(" event journal · {query} ")
+    };
+    let p = Paragraph::new(rows)
+        .block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_style(Style::new().fg(PAL.accent))
+                .title(title),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(p, area);
+}
+
 fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     let popup = match modal {
         Modal::TaskTranscript { .. } => centered(area, 92, 88),
         Modal::Palette { .. } => centered(area, 44, 50),
+        Modal::Journal { .. } => centered(area, 92, 70),
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
@@ -3736,6 +3938,16 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     } = modal
     {
         render_palette(f, popup, items, query, cursor);
+        return;
+    }
+    // P2 #9 journal: its own renderer (query line + windowed rows).
+    if let Modal::Journal {
+        entries,
+        query,
+        cursor,
+    } = modal
+    {
+        render_journal(f, popup, entries, query, cursor);
         return;
     }
     let (title, lines): (&str, Vec<Line>) = match modal {
@@ -4090,6 +4302,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         Modal::TaskTranscript { .. } => unreachable!(),
         // handled above (own renderer, early return)
         Modal::Palette { .. } => unreachable!(),
+        // handled above (own renderer, early return)
+        Modal::Journal { .. } => unreachable!(),
     };
     let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::new()
@@ -4477,6 +4691,25 @@ mod key_close_tests {
                 "Palette",
                 Modal::Palette {
                     items: palette::workflow_cmds(),
+                    query: String::new(),
+                    cursor: 0,
+                },
+            ),
+            (
+                "Journal",
+                Modal::Journal {
+                    entries: vec![
+                        drover_core::board::JournalLine {
+                            t: 0,
+                            agent: Some("kkk".into()),
+                            line: "host joined".into(),
+                        },
+                        drover_core::board::JournalLine {
+                            t: 0,
+                            agent: None,
+                            line: "connected · session ab12".into(),
+                        },
+                    ],
                     query: String::new(),
                     cursor: 0,
                 },
@@ -5224,5 +5457,221 @@ mod workflow_filter_tests {
         let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         k.kind = KeyEventKind::Press;
         k
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    //! P2 #9: F3 opens the orchestrator event journal, type filters by
+    //! host/text on the REAL handler (modal_key), j/k + PgUp/PgDn + g/G move
+    //! the cursor, Esc closes for real. Guards the "journal swallows the
+    //! keyboard after Esc" class of bug.
+    use super::*;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn esc() -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn ev(agent: Option<&str>, line: &str) -> drover_core::board::JournalLine {
+        drover_core::board::JournalLine {
+            t: 1_700_000_000_000,
+            agent: agent.map(String::from),
+            line: line.into(),
+        }
+    }
+
+    fn board_with_journal() -> (Ui, drover_core::board::Board) {
+        let ui = Ui {
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal.db"))),
+            wake: mpsc::channel::<()>(1).0,
+            req: mpsc::channel::<UiRequest>(1).0,
+            view: View::Workflows,
+            agent_idx: 0,
+            panes: Vec::new(),
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.journal = vec![
+                ev(Some("kkk"), "host joined"),
+                ev(Some("kkk"), "scanned · 3 clis"),
+                ev(None, "connected · session ab12"),
+                ev(Some("beta"), "task t-9 → Failed"),
+            ];
+        }
+        let board = ui.board.blocking_read().clone();
+        (ui, board)
+    }
+
+    #[test]
+    fn f3_opens_the_journal_tail_from_a_list_view() {
+        let (mut ui, board) = board_with_journal();
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal {
+                entries,
+                query,
+                cursor,
+            }) => {
+                assert_eq!(entries.len(), 4, "the board tail is snapshotted");
+                assert_eq!(*query, "", "fresh filter");
+                assert_eq!(*cursor, 0);
+            }
+            other => panic!("F3 must open the journal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typing_filters_and_arrows_move_for_real() {
+        let (mut ui, board) = board_with_journal();
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        // Type `e` — only the beta host's line matches ("beta", "Failed");
+        // a, d, l, t would also type (j/k/g/G are navigation, like the board).
+        handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal { query, cursor, .. }) => {
+                assert_eq!(query, "e");
+                assert_eq!(*cursor, 0);
+            }
+            _ => panic!("modal stays open"),
+        }
+        // `j` moves WITHIN the shown rows (`e` matches 3: kkk scan, relay
+        // connect, beta task) and never types.
+        handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal { query, cursor, .. }) => {
+                assert_eq!(query, "e", "j does not type");
+                assert_eq!(*cursor, 1);
+            }
+            _ => panic!("modal stays open"),
+        }
+        // Backspace clears the filter; the full tail is visible again and
+        // j/k now have rows to walk.
+        handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal { query, cursor, .. }) => {
+                assert_eq!(query, "");
+                assert_eq!(*cursor, 2, "j walks the visible rows");
+            }
+            _ => panic!("modal stays open"),
+        }
+        handle_key(&mut ui, &board, press(KeyCode::Char('k'))).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal { cursor, .. }) => {
+                assert_eq!(*cursor, 1, "k walks back up");
+            }
+            _ => panic!("modal stays open"),
+        }
+        // A nonsense query empties the visible set and clamps to 0.
+        handle_key(&mut ui, &board, press(KeyCode::Char('z'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('z'))).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal { query, cursor, .. }) => {
+                assert_eq!(query, "zz");
+                assert_eq!(*cursor, 0, "clamped when nothing matches");
+            }
+            _ => panic!("modal stays open"),
+        }
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(ui.modal.is_none(), "Esc must close the journal");
+    }
+
+    #[test]
+    fn page_home_end_and_esc_for_real() {
+        let mut ui = Ui {
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal2.db"))),
+            wake: mpsc::channel::<()>(1).0,
+            req: mpsc::channel::<UiRequest>(1).0,
+            view: View::Workflows,
+            agent_idx: 0,
+            panes: Vec::new(),
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.journal = (0..25)
+                .map(|i| ev(Some("kkk"), &format!("event {i}")))
+                .collect();
+        }
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        // PgDn steps by a page; PgUp back; Home/End jump.
+        handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 10, .. })));
+        handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 20, .. })));
+        handle_key(&mut ui, &board, press(KeyCode::End)).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 24, .. })));
+        handle_key(&mut ui, &board, press(KeyCode::Home)).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
+        // g/G too.
+        handle_key(&mut ui, &board, press(KeyCode::Char('G'))).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 24, .. })));
+        handle_key(&mut ui, &board, press(KeyCode::Char('g'))).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
+        // Esc closes for real — the guard class (see key_close_tests).
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(ui.modal.is_none(), "Esc must close the journal");
     }
 }

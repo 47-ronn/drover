@@ -22,7 +22,7 @@ pub struct Board {
     /// Fleet messages (envelopes), newest first — delivery state + replies.
     pub envelopes: Vec<Envelope>,
     /// Journal tail (peer events, newest first).
-    pub journal: Vec<String>,
+    pub journal: Vec<JournalLine>,
     /// Are we connected to the relay?
     pub connected: bool,
     /// Our agent id.
@@ -47,6 +47,19 @@ pub struct HostSessions {
     pub list: Vec<SessionMeta>,
     /// Ids of the sessions currently LIVE on the host (running right now).
     pub active: Vec<String>,
+}
+
+/// One orchestrator event in the console journal (P2 #9): connection
+/// lifecycle, fleet hosts joining/leaving, task transitions, auto-scans.
+/// The engine/peer push these; F3 in the console shows the tail.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct JournalLine {
+    /// When the event happened (Unix ms, [`crate::now_ms`]).
+    pub t: u64,
+    /// The host the event is about — `None` = the relay/connection itself.
+    pub agent: Option<String>,
+    /// Short description, e.g. `task t-12 → Failed` or `host joined`.
+    pub line: String,
 }
 
 impl Board {

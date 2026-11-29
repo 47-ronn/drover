@@ -19,7 +19,7 @@ pub mod peer;
 pub mod store;
 pub mod workflow;
 
-pub use board::{Board, HostSessions, SharedBoard};
+pub use board::{Board, HostSessions, JournalLine, SharedBoard};
 pub use config::Config;
 pub use declare::AGENTS_MD;
 pub use engine::UiRequest;

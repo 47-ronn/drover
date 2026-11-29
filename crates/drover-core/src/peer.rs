@@ -49,7 +49,7 @@ pub struct Peer {
     tx: mpsc::Sender<Vec<u8>>,
     pending: Pending,
     roster: Arc<RwLock<Vec<AgentInfo>>>,
-    events: Arc<RwLock<VecDeque<String>>>,
+    events: Arc<RwLock<VecDeque<crate::board::JournalLine>>>,
     alive: Arc<AtomicBool>,
     session_id: String,
     cipher: remote_agents_shared::Cipher,
@@ -106,6 +106,12 @@ impl Peer {
         let events = Arc::new(RwLock::new(VecDeque::new()));
         let alive = Arc::new(AtomicBool::new(true));
         let cipher = cfg.cipher();
+        push_event(
+            &events,
+            None,
+            format!("connected · session {}", short(&session_id)),
+        )
+        .await;
 
         // Writer: raw frames from the channel to the socket.
         {
@@ -207,10 +213,17 @@ impl Peer {
         &self.session_id
     }
 
-    /// Recent journal lines (roster changes, peer events), oldest first.
-    pub async fn events(&self, max: usize) -> Vec<String> {
+    /// Recent journal lines (connection lifecycle, roster changes, task
+    /// transitions), newest first — what the console's F3 journal shows.
+    pub async fn events(&self, max: usize) -> Vec<crate::board::JournalLine> {
         let ev = self.events.read().await;
-        ev.iter().rev().take(max).cloned().collect()
+        ev.iter().take(max).cloned().collect()
+    }
+
+    /// Post an orchestrator event into the journal (the engine notes scans,
+    /// reconnects …). `agent = None` for relay/connection events.
+    pub async fn note(&self, agent: Option<String>, line: String) {
+        push_event(&self.events, agent, line).await;
     }
 
     /// Send a raw (proto-encoded) frame.
@@ -280,7 +293,7 @@ async fn handle_frame(
     cipher: &remote_agents_shared::Cipher,
     pending: &Pending,
     roster: &Arc<RwLock<Vec<AgentInfo>>>,
-    events: &Arc<RwLock<VecDeque<String>>>,
+    events: &Arc<RwLock<VecDeque<crate::board::JournalLine>>>,
 ) {
     match msg {
         ServerMessage::CommandResult {
@@ -299,16 +312,39 @@ async fn handle_frame(
             *roster.write().await = agents;
         }
         ServerMessage::AgentJoined { agent } => {
+            // Orchestrator fleets tell the operator "who is here": a host you
+            // can drive, or another peer (send-only) that just watches.
+            let what = if agent.accepts_commands {
+                "host joined"
+            } else {
+                "peer joined"
+            };
+            push_event(events, Some(agent.name.clone()), what.into()).await;
             let mut r = roster.write().await;
             r.retain(|a| a.id != agent.id);
             r.push(*agent);
         }
         ServerMessage::AgentLeft { agent_id } => {
+            push_event(events, Some(agent_id.clone()), "left".into()).await;
             roster.write().await.retain(|a| a.id != agent_id);
         }
         ServerMessage::Event { agent_id, event } => {
             let AgentEvent::TaskCompleted { task_id, status } = event;
-            push_event(events, format!("{agent_id}: task {task_id} → {status:?}")).await;
+            // Journal rows read by humans: resolve the id to the host NAME
+            // the operator sees in the roster, not a uuid.
+            let name = roster
+                .read()
+                .await
+                .iter()
+                .find(|a| a.id == agent_id)
+                .map(|a| a.name.clone())
+                .unwrap_or(agent_id);
+            push_event(
+                events,
+                Some(name),
+                format!("task {} → {status:?}", short(&task_id)),
+            )
+            .await;
         }
         ServerMessage::Pong => {}
         other => {
@@ -332,9 +368,17 @@ async fn fail_all(pending: &Pending, why: &str) {
     }
 }
 
-async fn push_event(events: &Arc<RwLock<VecDeque<String>>>, line: String) {
+async fn push_event(
+    events: &Arc<RwLock<VecDeque<crate::board::JournalLine>>>,
+    agent: Option<String>,
+    line: String,
+) {
     let mut ev = events.write().await;
-    ev.push_front(line);
+    ev.push_front(crate::board::JournalLine {
+        t: crate::now_ms(),
+        agent,
+        line,
+    });
     ev.truncate(200);
 }
 

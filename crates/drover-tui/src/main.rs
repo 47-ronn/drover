@@ -7,6 +7,7 @@
 
 mod agent_state;
 mod copy_mode;
+mod journal;
 mod keys;
 mod modal_tests;
 mod notify;
