@@ -111,6 +111,7 @@ drover — the console
               j/k move · ←/→ (or space) fold/unfold · click opens a branch
               ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
               ⏎ on a pane = jump to it · / search history · K key · d re-scan
+              a CLI with many panes caps them (8) + … N more · ⏎ show all row
 
 ctrl+k        command palette (workflows & hosts — the management views):
               type to filter · ↑↓/j/k pick · ⏎ run · esc close. The agent's
@@ -1151,6 +1152,11 @@ fn handle_mouse(ui: &mut Ui, board: &Board, m: crossterm::event::MouseEvent) {
                                     ui.select_pane(pi);
                                 }
                             }
+                            TreeKind::More => {
+                                if let Some(k) = &r.more_key {
+                                    ui.expanded.insert(k.clone());
+                                }
+                            }
                         }
                     }
                 } else {
@@ -1551,6 +1557,10 @@ fn pane_key(agent: &str, target: &str) -> String {
     format!("{agent}\u{0}{target}")
 }
 
+/// Cap of pane children shown under one open CLI before a synthetic "… N more"
+/// row; ⏎ on it reveals the rest (P2 #8).
+const TREE_PANE_CAP: usize = 8;
+
 /// One row of the hosts tree.
 #[derive(Debug, Clone)]
 pub(crate) struct TreeRow {
@@ -1567,6 +1577,9 @@ pub(crate) struct TreeRow {
     pub(crate) prefix: String,
     /// Counts shown dim on the right of the label (panes · dialogs).
     pub(crate) detail: String,
+    /// Set on the synthetic "… N more" row: the expanded-key that, when added
+    /// to `Ui::expanded`, reveals all of the CLI's panes at once (P2 #8).
+    more_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1574,6 +1587,8 @@ pub(crate) enum TreeKind {
     Host,
     Cli,
     Pane,
+    /// Row that marks hidden pane children of an open CLI ("… N more").
+    More,
 }
 
 /// Expand/collapse key for a row (hosts by id, CLIs by host+label).
@@ -1587,7 +1602,14 @@ fn tree_key(row: &TreeRow, board: &Board) -> String {
         TreeKind::Host => format!("host:{id}"),
         TreeKind::Cli => format!("cli:{id}:{}", row.label),
         TreeKind::Pane => format!("pane:{id}:{}", row.label),
+        TreeKind::More => row.more_key.clone().unwrap_or_default(),
     }
+}
+
+/// The `expanded` key that reveals the full pane list of an open CLI
+/// (P2 #8). Distinct from the CLI's own open/close key.
+fn show_all_key(agent_id: &str, cli_label: &str) -> String {
+    format!("more:{agent_id}:{cli_label}")
 }
 
 /// The hosts tree for the console (thin wrapper: the UI's selection state).
@@ -1678,6 +1700,7 @@ pub(crate) fn build_tree(
             } else {
                 format!("{} cli · {dialogs} dialogs", kinds.len())
             },
+            more_key: None,
         });
         if !host_open {
             continue;
@@ -1703,12 +1726,22 @@ pub(crate) fn build_tree(
                 caret,
                 prefix: (if node_last { "  └─ " } else { "  ├─ " }).to_string(),
                 detail,
+                more_key: None,
             });
             if cli_open {
                 let n_panes = node.panes.len();
-                for (pi, idx) in node.panes.iter().enumerate() {
+                // P2 #8: cap the panes under one CLI; the overhang becomes a
+                // synthetic "… N more" row that ⏎ expands into the rest.
+                let show_all = expanded.contains(&show_all_key(&a.id, &node.label));
+                let cap = if show_all || n_panes <= TREE_PANE_CAP {
+                    n_panes
+                } else {
+                    TREE_PANE_CAP
+                };
+                let trunc = cap < n_panes;
+                for (pi, idx) in node.panes.iter().take(cap).enumerate() {
                     let pane = &panes_all[*idx];
-                    let pane_last = pi + 1 == n_panes;
+                    let pane_last = !trunc && pi + 1 == cap;
                     let rail = if node_last { "     " } else { "  │  " };
                     out.push(TreeRow {
                         kind: TreeKind::Pane,
@@ -1723,6 +1756,21 @@ pub(crate) fn build_tree(
                         caret: " ",
                         prefix: format!("{rail}{} ", if pane_last { "└─ " } else { "├─ " }),
                         detail: String::new(),
+                        more_key: None,
+                    });
+                }
+                if trunc {
+                    let rail = if node_last { "     " } else { "  │  " };
+                    out.push(TreeRow {
+                        kind: TreeKind::More,
+                        agent_idx: ai,
+                        label: format!("… {} more", n_panes - cap),
+                        cli: node.kind,
+                        pane_idx: None,
+                        caret: " ",
+                        prefix: format!("{rail}└─ "),
+                        detail: "⏎ show all".into(),
+                        more_key: Some(show_all_key(&a.id, &node.label)),
                     });
                 }
             }
@@ -1941,6 +1989,12 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             });
         }
         KeyCode::Enter => match row.kind {
+            TreeKind::More => {
+                // Reveal the hidden panes of this CLI.
+                if let Some(k) = row.more_key {
+                    ui.expanded.insert(k);
+                }
+            }
             TreeKind::Pane => {
                 // A pane row is a door into the screen view on that pane.
                 ui.agent_idx = row.agent_idx;
@@ -4764,6 +4818,70 @@ mod key_close_tests {
         assert!(ui.modal.is_none(), "Esc closes the transcript");
         drop(ui.req);
         let _ = engine.join();
+    }
+
+    #[test]
+    fn enter_on_a_show_more_row_reveals_every_pane() {
+        // P2 #8: the "… N more" row is a door, not a leaf — Enter on it must
+        // drop the whole pane list into the tree (via the more_key), or a host
+        // with 30 panes is unusable.
+        use drover_core::models::Detected;
+        use drover_core::remote_agents_shared::PaneInfo;
+        use drover_core::AgentKind;
+        let mut b = drover_core::Board {
+            agents: vec![drover_core::AgentInfo {
+                id: "a1".into(),
+                name: "kkk".into(),
+                mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                hostname: "h".into(),
+                tags: Vec::new(),
+                platform: Default::default(),
+                version: "0.1.52".into(),
+                autonomous: true,
+                accepts_commands: true,
+                connected_at: 0,
+                connections: None,
+                session_id: None,
+                update_available: None,
+            }],
+            ..Default::default()
+        };
+        b.detected.insert(
+            "a1".into(),
+            vec![Detected {
+                kind: AgentKind::Opencode,
+                home: "/home/kkk".into(),
+            }],
+        );
+        let panes: Vec<PaneInfo> = (0..12)
+            .map(|i| PaneInfo {
+                target: format!("ra:op{i}.0"),
+                pane_id: format!("%{i}"),
+                session: "ra".into(),
+                window: format!("op{i}"),
+                command: "opencode".into(),
+                dead: false,
+            })
+            .collect();
+        let mut ui = bare_ui();
+        ui.view = View::Hosts;
+        ui.agent_idx = 0;
+        ui.panes = panes;
+        ui.expanded.insert("host:a1".into());
+        ui.expanded.insert("cli:a1:opencode".into());
+        let idx = hosts_tree(&b, &ui)
+            .iter()
+            .position(|r| r.kind == TreeKind::More)
+            .expect("over-cap shows a More row");
+        ui.tree_idx = idx;
+        host_keys(&mut ui, &b, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.expanded.contains("more:a1:opencode"),
+            "Enter on the More row must reveal all: {:?}",
+            ui.expanded
+        );
     }
 }
 

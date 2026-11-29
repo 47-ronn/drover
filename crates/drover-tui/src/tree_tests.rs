@@ -174,3 +174,62 @@ fn detail_counts_group_headers_are_not_rows() {
     }
     assert!(seen.contains_key("▾ "), "open branches keep their caret");
 }
+
+fn opencode_panes(n: usize) -> Vec<PaneInfo> {
+    (0..n)
+        .map(|i| pane(&format!("op{i}"), "opencode"))
+        .collect()
+}
+
+fn open_opencode_cli() -> HashSet<String> {
+    let mut open = HashSet::new();
+    open.insert("host:a1".to_string());
+    open.insert("cli:a1:opencode".to_string());
+    open
+}
+
+#[test]
+fn over_cap_panes_collapse_behind_a_show_all_row() {
+    // P2 #8: a CLI with more than TREE_PANE_CAP panes shows the cap, then a
+    // synthetic "… N more · ⏎ show all" row — the tree stays usable at 30 panes.
+    let b = board_fixture();
+    let rows = build_tree(&b, 0, &opencode_panes(12), &open_opencode_cli());
+    let shown = rows.iter().filter(|r| r.kind == TreeKind::Pane).count();
+    assert_eq!(shown, 8, "only the cap is shown: {rows:#?}");
+    let more = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::More)
+        .expect("over-cap shows a More row");
+    assert_eq!(more.label, "… 4 more");
+    assert!(more.detail.contains("show all"), "got {:?}", more.detail);
+    // The More row is railed like the last child of the branch.
+    assert!(more.prefix.contains("└─"), "got {:?}", more.prefix);
+}
+
+#[test]
+fn show_all_key_reveals_every_pane_and_drops_the_more_row() {
+    // P2 #8: adding "more:<cli>" to the expanded set is what ⏎/click on the
+    // More row does — it must show all panes and remove the synthetic row.
+    let b = board_fixture();
+    let mut open = open_opencode_cli();
+    open.insert("more:a1:opencode".to_string());
+    let rows = build_tree(&b, 0, &opencode_panes(12), &open);
+    assert_eq!(
+        rows.iter().filter(|r| r.kind == TreeKind::Pane).count(),
+        12,
+        "show-all reveals every pane: {rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|r| r.kind == TreeKind::More),
+        "no More row once everything is shown"
+    );
+}
+
+#[test]
+fn at_the_cap_no_show_all_row_appears() {
+    // P2 #8: the cap is not a tax on exactly-cap-sized CLIs.
+    let b = board_fixture();
+    let rows = build_tree(&b, 0, &opencode_panes(8), &open_opencode_cli());
+    assert_eq!(rows.iter().filter(|r| r.kind == TreeKind::Pane).count(), 8);
+    assert!(!rows.iter().any(|r| r.kind == TreeKind::More));
+}
