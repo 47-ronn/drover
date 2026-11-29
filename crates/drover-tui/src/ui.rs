@@ -1878,7 +1878,9 @@ pub(crate) fn build_tree(
                 "  "
             },
             prefix: String::new(),
-            detail: if kinds.is_empty() {
+            detail: if !a.accepts_commands {
+                "send-only".to_string()
+            } else if kinds.is_empty() {
                 String::new()
             } else {
                 format!("{} cli · {dialogs} dialogs", kinds.len())
@@ -3944,6 +3946,21 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'st
             drover_core::engine::fmt_age(board.updated_at.saturating_sub(a.connected_at)),
         )),
     ];
+    // A send-only peer is never scanned (there is nothing to ask it): say so
+    // once instead of showing "scanning…" forever. That empty card is what
+    // made the hosts view look broken when the cursor sat on drover itself.
+    if !a.accepts_commands {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "send-only peer — it dispatches work but runs nothing,",
+            Style::new().fg(PAL.peach),
+        )));
+        lines.push(Line::from(Span::styled(
+            "so there are no CLIs or dialogs to show. Pick another host ↑↓.",
+            Style::new().fg(PAL.subtext),
+        )));
+        return lines;
+    }
     // CLIs — auto-detected at startup (the engine's scan), never by hand.
     lines.push(Line::from(Span::styled("CLIs", Style::new().bold())));
     match board.detected.get(&a.id) {
@@ -3972,6 +3989,16 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'st
     // Dialogs — the host's existing AI conversations, indexed by its own
     // agent at drover's startup. ⏎ opens the picker (resume), / searches.
     lines.push(Line::from(Span::styled("dialogs", Style::new().bold())));
+    if let Some(err) = board.scan_err.get(&a.id) {
+        lines.push(Line::from(Span::styled(
+            format!("  scan failed: {err}"),
+            Style::new().fg(PAL.red),
+        )));
+        lines.push(Line::from(Span::styled(
+            "  d re-scans — a cold index on a big history can pass the 60s wire timeout",
+            Style::new().fg(PAL.subtext),
+        )));
+    }
     match board.sessions.get(&a.id) {
         Some(hs) if !hs.list.is_empty() => {
             for s in hs.list.iter().take(8) {
@@ -6785,5 +6812,79 @@ mod src_picker_tests {
             "the workflow still arms"
         );
         assert!(ui.modal.is_none(), "Enter submits, form closes");
+    }
+}
+
+#[cfg(test)]
+mod hosts_card_tests {
+    //! Wave-7 find: the host card said "scanning… / indexing…" forever for a
+    //! send-only peer (nothing ever scans it), so the hosts view looked broken
+    //! whenever the cursor sat on drover itself. And a failed scan was
+    //! indistinguishable from one still in flight.
+
+    use super::*;
+
+    fn agent(id: &str, name: &str, accepts: bool) -> drover_core::AgentInfo {
+        drover_core::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: false,
+            accepts_commands: accepts,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
+    fn text(lines: &[Line<'static>]) -> String {
+        lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn send_only_host_says_so_instead_of_scanning_forever() {
+        let b = Board::default();
+        let a = agent("d1", "drover", false);
+        let t = text(&agent_detail_lines(&a, &b));
+        assert!(t.contains("send-only"), "must explain itself: {t}");
+        assert!(
+            !t.contains("scanning…") && !t.contains("indexing…"),
+            "must not pretend a scan is coming: {t}"
+        );
+    }
+
+    #[test]
+    fn an_unscanned_host_still_says_scanning() {
+        let b = Board::default();
+        let a = agent("h1", "kkk", true);
+        let t = text(&agent_detail_lines(&a, &b));
+        assert!(t.contains("scanning…"), "a real host does scan: {t}");
+    }
+
+    #[test]
+    fn a_failed_scan_is_an_error_not_an_endless_loader() {
+        let mut b = Board::default();
+        b.scan_err.insert("h1".into(), "no reply within 60s".into());
+        let a = agent("h1", "kkk", true);
+        let t = text(&agent_detail_lines(&a, &b));
+        assert!(t.contains("scan failed"), "the error is shown: {t}");
+        assert!(t.contains("no reply within 60s"), "and names it: {t}");
+        assert!(t.contains("d re-scans"), "and says what to do: {t}");
     }
 }
