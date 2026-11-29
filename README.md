@@ -37,7 +37,7 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 | View | What it is | Keys |
 |---|---|---|
 | `[1] screen` | the agent wrapper: live pane screen with **scrollback**, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `PgUp/PgDn` scroll · `ctrl+u/ctrl+d` half page · `ctrl+e` live · **`ctrl+t` direct (keys → agent)** · `ctrl+p` start pane · `ctrl+k` kill · **`ctrl+y`/`F2` copy mode**: `hjkl`/arrows move · `PgUp/PgDn` · `g/G` · `v` select · `shift+arrows` extend · `y` yank via **OSC52** · `esc` exit |
-| `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen · **`t` transcript** of the fired task (full output, `PgUp/PgDn`, `esc`) · **`/` live filter** (type to narrow by name/agent/note, `Enter` keeps, `esc` clears) |
+| `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `PgUp/PgDn` page · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen · **`t` transcript** of the fired task (full output, `PgUp/PgDn`, `esc`) · **`/` live filter** (type to narrow by name/agent/note, `Enter` keeps, `esc` clears; `PgUp/PgDn` page the matches) |
 | `[3] hosts` | the fleet as a **tree**: host → its CLIs → the panes running each CLI, plus its **existing dialogs** (auto-indexed at startup by the host's own agent) | `j/k` move · `←/→` or `space` fold/unfold · click opens a branch · `⏎` on a host = dialogs (pick → resume), on a CLI = its model, on a pane = jump to it · `/` search the whole history (BM25) · `m` model · `K` api key · `d` re-scan |
 
 **Command palette (`ctrl+k`)** in the management views (`[2] workflows`, `[3] hosts`): a type-to-filter menu of that view's commands — type to narrow, `↑↓`/`j/k` to pick, `⏎` to run, `esc` to close. The agent's own terminal (`[1] screen`) keeps its keys: there `ctrl+k` is still **kill pane**, not a menu.
@@ -121,7 +121,7 @@ EOF
 # The DSL is self-documented in ~/.config/drover/AGENTS.md (written on start).
 ```
 
-Inside the console: `Tab` cycles the focus (workflows / fleet / journal), `j/k` moves within it, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `q` quits.
+Inside the console: `Tab` cycles the focus (workflows / fleet / journal), `j/k` moves within it, `PgUp/PgDn` pages a long board, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `q` quits.
 
 ## How a workflow runs
 

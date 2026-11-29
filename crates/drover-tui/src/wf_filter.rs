@@ -10,6 +10,10 @@
 
 use drover_core::workflow::Workflow;
 
+/// Rows a single `PgUp`/`PgDn` jumps on the board — a page, not one row, so a
+/// long (filtered) list can be swept without holding `j`/`k` (P2 #6-добор).
+pub const WF_PAGE: usize = 10;
+
 /// The active filter state on the workflows board.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WfFilter {
@@ -63,6 +67,20 @@ pub fn clamp_cursor(cursor: usize, n: usize) -> usize {
         0
     } else {
         cursor.min(n - 1)
+    }
+}
+
+/// Move a board cursor a whole page (`page` rows) toward `down` — `PgUp` is
+/// `down=false`, `PgDn` `down=true` — clamped to the list. A page-0 caller
+/// (a degenerate height) and an empty list both land on 0.
+pub fn page_cursor(cursor: usize, n: usize, page: usize, down: bool) -> usize {
+    if n == 0 || page == 0 {
+        return 0;
+    }
+    if down {
+        clamp_cursor(cursor.saturating_add(page), n)
+    } else {
+        cursor.saturating_sub(page)
     }
 }
 
@@ -150,6 +168,30 @@ mod tests {
         assert_eq!(clamp_cursor(99, 3), 2);
         assert_eq!(clamp_cursor(1, 0), 0);
         assert_eq!(clamp_cursor(0, 0), 0);
+    }
+
+    #[test]
+    fn page_down_advances_a_page_and_clamps_to_the_end() {
+        assert_eq!(page_cursor(0, 100, WF_PAGE, true), 10);
+        assert_eq!(page_cursor(5, 100, WF_PAGE, true), 15);
+        // past the end → last row
+        assert_eq!(page_cursor(95, 100, WF_PAGE, true), 99);
+        assert_eq!(page_cursor(99, 100, WF_PAGE, true), 99);
+    }
+
+    #[test]
+    fn page_up_retreats_a_page_and_never_goes_below_zero() {
+        assert_eq!(page_cursor(10, 100, WF_PAGE, false), 0);
+        assert_eq!(page_cursor(25, 100, WF_PAGE, false), 15);
+        assert_eq!(page_cursor(3, 100, WF_PAGE, false), 0);
+        assert_eq!(page_cursor(0, 100, WF_PAGE, false), 0);
+    }
+
+    #[test]
+    fn page_on_empty_or_zero_height_lands_on_zero() {
+        assert_eq!(page_cursor(5, 0, WF_PAGE, true), 0);
+        assert_eq!(page_cursor(5, 0, WF_PAGE, false), 0);
+        assert_eq!(page_cursor(5, 10, 0, true), 0); // degenerate page
     }
 
     #[test]
