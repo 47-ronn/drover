@@ -862,6 +862,8 @@ pub async fn run(
             }
             if !peer.alive() {
                 tracing::warn!("drover: relay link lost — reconnecting");
+                peer.note(None, "relay link lost — reconnecting".into())
+                    .await;
                 break;
             }
             tick(&store, &peer, &cfg.id).await;
@@ -923,20 +925,40 @@ async fn scan_agent(board: crate::board::SharedBoard, peer: crate::peer::Peer, a
         // otherwise every tick would re-probe a dead host.
         _ => Vec::new(),
     };
+    let n_clis = detected.len();
     board.write().await.detected.insert(agent.clone(), detected);
 
     // 2) The host's indexed dialogs (the remote agent's own history index).
-    if let Ok(CommandResult::SessionList { sessions, active }) =
+    let (n_dialogs, n_active) = if let Ok(CommandResult::SessionList { sessions, active }) =
         peer.command(&agent, Command::SessionList).await
     {
+        let (n_d, n_a) = (sessions.len(), active.len());
         board.write().await.sessions.insert(
-            agent,
+            agent.clone(),
             crate::board::HostSessions {
                 list: sessions,
                 active,
             },
         );
-    }
+        (n_d, n_a)
+    } else {
+        (0, 0)
+    };
+    // What the scan found lands in the journal — a host that failed to scan
+    // shows up as "0 clis · 0 dialogs" instead of silently vanishing. The
+    // row names the host the operator sees, not the raw agent uuid.
+    let name = peer
+        .roster()
+        .await
+        .iter()
+        .find(|a| a.id == agent)
+        .map(|a| a.name.clone())
+        .unwrap_or(agent);
+    peer.note(
+        Some(name),
+        format!("scanned · {n_clis} clis · {n_dialogs} dialogs · {n_active} live"),
+    )
+    .await;
 }
 
 /// Answer one UI request through the live peer.
