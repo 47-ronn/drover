@@ -65,6 +65,8 @@ Everywhere: `Tab` cycles views; `1`/`2`/`3` jump in the list views (in the scree
 
 **`?` belongs to the agent.** Help is `F1` only — in the screen view `?` is typed into the pane (`Continue?`, `ls ?`); it still opens help in the list views, where there is no keyboard to hand over.
 
+**Theme: gruvbox.** The console is designed against [gruvbox](https://github.com/morhetz/gruvbox) (dark, medium contrast): accent is its blue `#83a598`, NEEDS YOU its red `#fb4934`, warnings its orange `#fe8019`, frames bg3 `#665c54`, ink on colour blocks bg0 `#282828`. Body text stays the terminal's own foreground, so on a gruvbox terminal it is fg1 `#ebdbb2` and on a light terminal the UI stays readable.
+
 **The header is a status bar** and the only loud thing on it is red: `!! N needs you`, visible from every view. Workflow transitions arrive as toasts (`needs you`, `fired → verifying`, `ended: done/failed`) wherever you are — the compozy rule that a run waiting on a human must never be quiet.
 
 **Terminal notifications** (P1.3): on a transition into `NEEDS YOU` drover also emits an **OSC 9** desktop notification to your terminal (ghostty / iTerm2 / WezTerm / kitty; wrapped in tmux passthrough inside tmux), with **BEL** as the fallback on terminals that can't do OSC 9 — once per transition, never repeated while parked. `[ui] notify = "osc9" | "bell" | "off"` in `<config-dir>/config.toml` (default `osc9`).
