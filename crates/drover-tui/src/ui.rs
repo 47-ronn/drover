@@ -122,7 +122,9 @@ ctrl+k        command palette (workflows & hosts — the management views):
               kill-pane there.
 
 F3 event journal (from any view): what the engine/peer observed — the
-              connection, hosts joining/leaving, task transitions, auto-scans.
+              connection, hosts joining/leaving, task transitions, auto-scans,
+              and each workflow's lifecycle (fired → task on the host, ended
+              <ending>, stalled).
               Type to filter by host or text · j/k move · PgUp/PgDn page ·
               g/G top/end · esc close.
 

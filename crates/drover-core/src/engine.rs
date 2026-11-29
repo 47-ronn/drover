@@ -132,7 +132,11 @@ pub const STALL_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
 /// One engine pass over the active workflows. Each workflow moves at most one
 /// step (verify included — it runs inline, same tick). Errors are notes, not
 /// aborts: one unreachable host must not stall the other workflows.
-pub async fn tick<F: Fleet>(store: &Store, fleet: &F, initiator: &str) {
+///
+/// Returns the workflow *lifecycle* events raised this tick (fires, ends,
+/// stalls) for the console journal; the caller publishes them via the peer's
+/// `note`, so the F3 journal records what the board shows transiently.
+pub async fn tick<F: Fleet>(store: &Store, fleet: &F, initiator: &str) -> Vec<WfNote> {
     tick_at(store, fleet, initiator, crate::now_ms(), STALL_AFTER_MS).await
 }
 
@@ -144,14 +148,15 @@ pub(crate) async fn tick_at<F: Fleet>(
     initiator: &str,
     now: u64,
     stall_after: u64,
-) {
+) -> Vec<WfNote> {
     let active = match store.list_active() {
         Ok(a) => a,
         Err(e) => {
             tracing::warn!("drover tick: load workflows: {e}");
-            return;
+            return Vec::new();
         }
     };
+    let mut events: Vec<WfNote> = Vec::new();
     for wf in active {
         // Corrupt state row: not actionable — park it with a note (one write).
         let Some(state) = wf.state_of() else {
@@ -169,15 +174,21 @@ pub(crate) async fn tick_at<F: Fleet>(
             let age = fmt_age(now.saturating_sub(wf.state_changed_at));
             let note = format!("no progress in '{}' for {age} — stalled", wf.state);
             let _ = store.set_ended(&wf.id, Ending::Stalled, Some(&note));
+            events.push(WfNote {
+                agent: None,
+                line: stall_line(&wf.name),
+            });
             tracing::warn!("drover: workflow {} stalled: {}", wf.id, note);
             continue;
         }
 
         let res = match state {
-            WfState::Armed => step_armed(store, fleet, &wf, initiator, now).await,
-            WfState::Approved => step_approved(store, fleet, &wf, initiator).await,
-            WfState::Fired => step_fired(store, fleet, &wf, initiator).await,
-            WfState::Verifying => step_verify(store, fleet, &wf, initiator, None).await,
+            WfState::Armed => step_armed(store, fleet, &wf, initiator, now, &mut events).await,
+            WfState::Approved => step_approved(store, fleet, &wf, initiator, &mut events).await,
+            WfState::Fired => step_fired(store, fleet, &wf, initiator, &mut events).await,
+            WfState::Verifying => {
+                step_verify(store, fleet, &wf, initiator, None, &mut events).await
+            }
             WfState::NeedsHuman { .. } => Ok(()), // a human holds the next step
             WfState::Ended { .. } => Ok(()),      // filtered out, kept exhaustive
         };
@@ -193,6 +204,7 @@ pub(crate) async fn tick_at<F: Fleet>(
     // and its answer comes back as the task result.
     deliver_envelopes(store, fleet, initiator).await;
     collect_replies(store, fleet).await;
+    events
 }
 
 /// Deliver every queued envelope: message-wrapped prompt → TaskDispatch on the
@@ -290,13 +302,14 @@ async fn step_armed<F: Fleet>(
     wf: &Workflow,
     initiator: &str,
     now: u64,
+    events: &mut Vec<WfNote>,
 ) -> Result<()> {
     if wf.sources.is_empty() {
         // Nothing to wait for — an empty join is vacuously met; a gated
         // workflow still parks (a human may want to check first), the rest
         // dispatch immediately. (A pure timer = empty sources + wake_at; the
         // wake check below covers the armed case where a gate held it.)
-        return join_met(store, fleet, wf, &[], initiator).await;
+        return join_met(store, fleet, wf, &[], initiator, events).await;
     }
 
     let mut joined: Vec<(SourceRef, String, String)> = Vec::new();
@@ -346,7 +359,7 @@ async fn step_armed<F: Fleet>(
                     tracing::info!("drover: workflow {} blocked: {note}", wf.id);
                     return Ok(());
                 }
-                return join_met(store, fleet, wf, &joined, initiator).await;
+                return join_met(store, fleet, wf, &joined, initiator, events).await;
             }
             // Woken: fire with whatever finished; failed/pending rows ride along.
             let _ = store.record(
@@ -365,7 +378,7 @@ async fn step_armed<F: Fleet>(
             for src in pending {
                 ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
             }
-            join_met(store, fleet, wf, &ctx, initiator).await
+            join_met(store, fleet, wf, &ctx, initiator, events).await
         }
         (crate::workflow::Join::Any, true) => {
             // First terminal source wins. A failed source counts as terminal
@@ -379,7 +392,7 @@ async fn step_armed<F: Fleet>(
                     Some((src, err)) => vec![(src, "failed".into(), err)],
                     None => vec![],
                 });
-            join_met(store, fleet, wf, &ctx, initiator).await
+            join_met(store, fleet, wf, &ctx, initiator, events).await
         }
         // Deadline passed with the join NOT met: fire anyway — every pending
         // source is an explicit `timeout` row in the context (Compozy wake).
@@ -400,7 +413,7 @@ async fn step_armed<F: Fleet>(
             for src in pending {
                 ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
             }
-            join_met(store, fleet, wf, &ctx, initiator).await
+            join_met(store, fleet, wf, &ctx, initiator, events).await
         }
         (_, false) => {
             // progress note: how far the barrier is, and when the wake fires
@@ -429,6 +442,7 @@ async fn join_met<F: Fleet>(
     wf: &Workflow,
     sources: &[(SourceRef, String, String)],
     initiator: &str,
+    events: &mut Vec<WfNote>,
 ) -> Result<()> {
     if wf.require_gate {
         let reason = format!(
@@ -441,7 +455,7 @@ async fn join_met<F: Fleet>(
         }
         return Ok(());
     }
-    step_dispatch(store, fleet, wf, sources, initiator).await
+    step_dispatch(store, fleet, wf, sources, initiator, events).await
 }
 
 /// `approved`: the gate is released — re-resolve the sources (they were
@@ -455,6 +469,7 @@ async fn step_approved<F: Fleet>(
     fleet: &F,
     wf: &Workflow,
     initiator: &str,
+    events: &mut Vec<WfNote>,
 ) -> Result<()> {
     let now = crate::now_ms();
     let mut sources: Vec<(SourceRef, String, String)> = Vec::new();
@@ -487,7 +502,7 @@ async fn step_approved<F: Fleet>(
             sources.push((src, "timeout".into(), "(not terminal at wake)".into()));
         }
     }
-    step_dispatch(store, fleet, wf, &sources, initiator).await
+    step_dispatch(store, fleet, wf, &sources, initiator, events).await
 }
 
 /// First dispatch (`armed`/`approved` via the join or the gate): sends the
@@ -499,6 +514,7 @@ async fn step_dispatch<F: Fleet>(
     wf: &Workflow,
     sources: &[(SourceRef, String, String)],
     initiator: &str,
+    events: &mut Vec<WfNote>,
 ) -> Result<()> {
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, sources, iteration, None);
@@ -506,6 +522,16 @@ async fn step_dispatch<F: Fleet>(
         .dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()))
         .await?;
     if store.set_fired(&wf.id, &task_id, iteration)? {
+        events.push(WfNote {
+            agent: Some(wf.dst_agent.clone()),
+            line: fire_line(
+                &wf.name,
+                iteration,
+                wf.max_iterations,
+                &short_id(&task_id),
+                &wf.dst_agent,
+            ),
+        });
         tracing::info!(
             "drover: workflow {} fired: iteration {iteration}/{} → task {task_id} on {}",
             wf.id,
@@ -537,6 +563,7 @@ async fn step_fired<F: Fleet>(
     fleet: &F,
     wf: &Workflow,
     initiator: &str,
+    events: &mut Vec<WfNote>,
 ) -> Result<()> {
     let Some(task_id) = wf.fired_task.clone() else {
         // Corrupt row (fired without task id): recover by re-dispatching.
@@ -544,7 +571,7 @@ async fn step_fired<F: Fleet>(
             "drover: workflow {}: fired without task id — re-dispatching",
             wf.id
         );
-        return step_redispatch(store, fleet, wf, initiator, None).await;
+        return step_redispatch(store, fleet, wf, initiator, None, events).await;
     };
     let task = probe(fleet, &wf.dst_agent, &task_id);
     let task = match task.await {
@@ -552,6 +579,10 @@ async fn step_fired<F: Fleet>(
         Probe::Missing => {
             let note = format!("follow-up task {task_id} vanished on {}", wf.dst_agent);
             store.set_ended(&wf.id, Ending::Failed, Some(&note))?;
+            events.push(WfNote {
+                agent: Some(wf.dst_agent.clone()),
+                line: end_line(&wf.name, Ending::Failed.as_str()),
+            });
             return Ok(());
         }
         Probe::Unreachable(e) => {
@@ -596,12 +627,16 @@ async fn step_fired<F: Fleet>(
                     )
                 };
                 store.set_ended(&wf.id, ending, Some(&note))?;
+                events.push(WfNote {
+                    agent: Some(wf.dst_agent.clone()),
+                    line: end_line(&wf.name, ending.as_str()),
+                });
                 tracing::info!("drover: workflow {} ended {ending:?}: {note}", wf.id);
                 return Ok(());
             }
             // Guard the transition to verifying, then verify inline.
             if store.transition(&wf.id, "fired", "verifying")? {
-                step_verify(store, fleet, wf, initiator, Some(&output)).await
+                step_verify(store, fleet, wf, initiator, Some(&output), events).await
             } else {
                 Ok(())
             }
@@ -619,10 +654,15 @@ async fn step_verify<F: Fleet>(
     wf: &Workflow,
     initiator: &str,
     prev_output: Option<&str>,
+    events: &mut Vec<WfNote>,
 ) -> Result<()> {
     let Some(verify) = &wf.verify else {
         // No verify step recorded but we are verifying: treat as done.
         store.set_ended(&wf.id, Ending::Done, Some("verified (no verify step)"))?;
+        events.push(WfNote {
+            agent: Some(wf.dst_agent.clone()),
+            line: end_line(&wf.name, Ending::Done.as_str()),
+        });
         return Ok(());
     };
     let out = fleet
@@ -639,6 +679,10 @@ async fn step_verify<F: Fleet>(
             }
         );
         store.set_ended(&wf.id, Ending::Done, Some(&note))?;
+        events.push(WfNote {
+            agent: Some(wf.dst_agent.clone()),
+            line: end_line(&wf.name, Ending::Done.as_str()),
+        });
         tracing::info!("drover: workflow {} verified — done", wf.id);
         return Ok(());
     }
@@ -663,6 +707,10 @@ async fn step_verify<F: Fleet>(
     if wf.iterations >= wf.max_iterations {
         let note = format!("verify failed after {} iteration(s): {tail}", wf.iterations);
         store.set_ended(&wf.id, Ending::Exhausted, Some(&note))?;
+        events.push(WfNote {
+            agent: Some(wf.dst_agent.clone()),
+            line: end_line(&wf.name, Ending::Exhausted.as_str()),
+        });
         tracing::warn!("drover: workflow {} exhausted: {tail}", wf.id);
         return Ok(());
     }
@@ -675,7 +723,7 @@ async fn step_verify<F: Fleet>(
     // Re-dispatch with the previous failure as context. Sources are already
     // terminal (the join happened) — their output rode along in iteration 1;
     // the verify tail explains this retry.
-    step_redispatch(store, fleet, wf, initiator, Some(&tail)).await
+    step_redispatch(store, fleet, wf, initiator, Some(&tail), events).await
 }
 
 /// Re-dispatch a follow-up iteration: `fired|verifying → fired` with a fresh
@@ -689,6 +737,7 @@ async fn step_redispatch<F: Fleet>(
     wf: &Workflow,
     initiator: &str,
     previous: Option<&str>,
+    events: &mut Vec<WfNote>,
 ) -> Result<()> {
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, &[], iteration, previous);
@@ -696,6 +745,16 @@ async fn step_redispatch<F: Fleet>(
         .dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()))
         .await?;
     if store.redispatch(&wf.id, &task_id, iteration)? {
+        events.push(WfNote {
+            agent: Some(wf.dst_agent.clone()),
+            line: re_fire_line(
+                &wf.name,
+                iteration,
+                wf.max_iterations,
+                &short_id(&task_id),
+                &wf.dst_agent,
+            ),
+        });
         tracing::info!(
             "drover: workflow {} re-fired: iteration {iteration}/{} → task {task_id} on {}",
             wf.id,
@@ -738,6 +797,62 @@ pub fn fmt_age_until(deadline: u64) -> String {
     } else {
         format!("in {}", fmt_age(deadline - now))
     }
+}
+
+// ============================================================================
+// Workflow events in the console journal (P2 #9 dobór)
+// ============================================================================
+
+/// One engine-originated journal row: a workflow *lifecycle* event (fire, end,
+/// stall). The peer layer only sees connection/roster/task frames — the F3
+/// journal would miss exactly what an orchestrator cares about ("did it fire,
+/// on which host, how did it end"). Returned from [`tick`] so the peer loop
+/// can publish it into the journal via the normal [`crate::peer::Peer::note`]
+/// path (no own wire calls).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WfNote {
+    /// The host the workflow runs on (destination), or `None` for a decision
+    /// made by the orchestrator itself (a stall).
+    pub agent: Option<String>,
+    /// The human-readable journal row.
+    pub line: String,
+}
+
+/// Short id for journal rows ("a4f2b8c1") — ids are read by humans here.
+pub fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+/// Journal row for a first fire. Pure (unit-tested).
+pub fn fire_line(
+    name: &str,
+    iteration: u32,
+    max_iterations: u32,
+    task_short: &str,
+    dst: &str,
+) -> String {
+    format!("workflow {name} fired · iter {iteration}/{max_iterations} → {task_short} on {dst}")
+}
+
+/// Journal row for a verify-loop re-fire (same as a fire, with the retry marked).
+pub fn re_fire_line(
+    name: &str,
+    iteration: u32,
+    max_iterations: u32,
+    task_short: &str,
+    dst: &str,
+) -> String {
+    format!("workflow {name} re-fired · iter {iteration}/{max_iterations} → {task_short} on {dst}")
+}
+
+/// Journal row for a terminal ending. Pure (unit-tested).
+pub fn end_line(name: &str, ending: &str) -> String {
+    format!("workflow {name} ended {ending}")
+}
+
+/// Journal row for a stall (the orchestrator's own decision — no host).
+pub fn stall_line(name: &str) -> String {
+    format!("workflow {name} stalled")
 }
 
 /// Probe one task with a short deadline (one dead host must not stall a tick).
@@ -866,7 +981,12 @@ pub async fn run(
                     .await;
                 break;
             }
-            tick(&store, &peer, &cfg.id).await;
+            for ev in tick(&store, &peer, &cfg.id).await {
+                // Workflow lifecycle (fires, ends, stalls) → the console
+                // journal, through the same `note` path as scans so the F3
+                // view shows the whole story of the fleet.
+                peer.note(ev.agent, ev.line).await;
+            }
             publish(&board, &peer, &store).await;
             auto_scan(&board, &peer, &mut scanned, RESCAN_EVERY).await;
         }
@@ -1551,5 +1671,94 @@ mod tests {
             .map(|e| e.state.clone())
             .collect();
         assert_eq!(states, vec!["delivered".to_string(), "failed".to_string()]);
+    }
+
+    // === P2 #9 dobór: workflow lifecycle events in the console journal =====
+
+    #[test]
+    fn lifecycle_line_formatters_are_human_readable() {
+        assert_eq!(
+            fire_line("ship", 1, 3, "abcd1234", "prod"),
+            "workflow ship fired · iter 1/3 → abcd1234 on prod"
+        );
+        assert_eq!(
+            re_fire_line("ship", 2, 3, "ef567890", "prod"),
+            "workflow ship re-fired · iter 2/3 → ef567890 on prod"
+        );
+        assert_eq!(end_line("ship", "done"), "workflow ship ended done");
+        assert_eq!(stall_line("ship"), "workflow ship stalled");
+        assert_eq!(short_id("0123456789abcdef"), "01234567");
+        assert_eq!(short_id("short"), "short");
+    }
+
+    #[tokio::test]
+    async fn tick_reports_fire_and_end_for_a_gated_workflow() {
+        let s = tmp_store("wf-journal");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.name = "jr-test".into();
+        wf.require_gate = true;
+        s.insert(&wf).unwrap();
+        let mut fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+
+        // Join met → parked at gate; parked ticks are silent (no lifecycle event).
+        let ev = tick(&s, &fleet, "drover").await;
+        assert!(
+            ev.is_empty(),
+            "parking at the gate is not a lifecycle event"
+        );
+        assert!(matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }));
+
+        // Human approves → the fire event carries the task id + destination host.
+        assert!(s.approve("w1").unwrap());
+        let ev = tick(&s, &fleet, "drover").await;
+        assert_eq!(ev.len(), 1, "approve → exactly one fire event");
+        let fire = &ev[0];
+        assert_eq!(fire.agent.as_deref(), Some("dst"));
+        assert!(fire
+            .line
+            .starts_with("workflow jr-test fired · iter 1/1 → "));
+        assert!(
+            fire.line.ends_with(" on dst"),
+            "task id names the host: {}",
+            fire.line
+        );
+
+        // The follow-up finishes → the end event closes the journal row.
+        let task_id = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+        fleet.finish("dst", &task_id, TaskStatus::Done);
+        let ev = tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            ev,
+            vec![WfNote {
+                agent: Some("dst".into()),
+                line: "workflow jr-test ended done".into(),
+            }]
+        );
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Done
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn tick_reports_a_stalled_workflow_without_a_host() {
+        let s = tmp_store("wf-journal-stall");
+        let mut wf = wf_all(&[("a", "t1")]); // waits on a source that never settles
+        wf.name = "staller".into();
+        wf.state_changed_at = 1; // injected clock, not wall time
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default(); // no task → stays armed
+
+        // A tick that is well past the stall budget ends it stalled.
+        let ev = tick_at(&s, &fleet, "drover", 100_000_000, 100).await;
+        assert!(ev.iter().any(|n| n.line == "workflow staller stalled"));
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Stalled
+            }
+        );
     }
 }
