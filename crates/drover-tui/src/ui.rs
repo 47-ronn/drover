@@ -102,6 +102,8 @@ drover — the console
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · y approve · x cancel · a arm · s message · ⏎ details
               t transcript of the fired task (full output, scroll, esc)
+              / live filter (type to narrow by name/agent/note, Enter keeps,
+              esc clears) · N of M in the header
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
@@ -398,6 +400,8 @@ struct Ui {
     ticks: u32,
 
     wf_idx: usize,
+    /// P2 #6 live filter on the workflows board (`/` to type, Esc to clear).
+    wf_filter: crate::wf_filter::WfFilter,
     model_idx: usize,
     /// Last seen workflow states — the console turns transitions into
     /// toasts (a workflow that needs you or ends must not go unnoticed).
@@ -902,6 +906,7 @@ fn app(
         direct_buf: String::new(),
         ticks: 0,
         wf_idx: 0,
+        wf_filter: crate::wf_filter::WfFilter::default(),
         model_idx: 0,
         seen_wf: std::collections::HashMap::new(),
         hit: Hit::default(),
@@ -1353,9 +1358,30 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
 
 fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
-    let rows = board_rows(board);
+
+    // P2 #6: while a filter is being typed, printable + Backspace edit the
+    // query and j/k still move within the SHOWN rows; every other board
+    // action is frozen until the user exits with Esc (clear) or Enter (keep).
+    if ui.wf_filter.typing {
+        return workflow_filter_keys(ui, board, key);
+    }
+    // Esc also clears an APPLIED (not typing) filter before it does anything
+    // else — BACKLOG #6 "esc сброс". Only when the board is narrowed.
+    if code == KeyCode::Esc && !ui.wf_filter.is_off() {
+        ui.wf_filter.query.clear();
+        ui.wf_idx = 0;
+        return Ok(());
+    }
+
+    let rows = wf_rows(board, ui);
     let n = rows.len();
     match code {
+        // P2 #6: `/` starts a board filter.
+        KeyCode::Char('/') => {
+            ui.wf_filter.typing = true;
+            ui.wf_filter.query.clear();
+            ui.wf_idx = 0;
+        }
         KeyCode::Down | KeyCode::Char('j') => {
             if n > 0 {
                 ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
@@ -1424,6 +1450,54 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             ui.view = View::Screen;
             ui.refresh_panes();
             ui.refresh_screen();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// P2 #6: the board rows the user sees — the full board when the filter is
+/// off, else only the matches. Keeps selection/actions/tooltips on the same
+/// list the renderer paints (never the mismatch bug).
+fn wf_rows(board: &Board, ui: &Ui) -> Vec<(Workflow, &'static str)> {
+    crate::wf_filter::filter_rows(&board_rows(board), &ui.wf_filter.query)
+}
+
+/// Keys while a board filter is being typed (P2 #6): printable + Backspace
+/// edit the query, j/k/↑/↓ move within the live matches, Enter keeps the
+/// filter (closes typing), Esc clears and exits. Clamps the selection to the
+/// shrinking result set on every edit.
+fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Esc => {
+            ui.wf_filter.query.clear();
+            ui.wf_filter.typing = false;
+            ui.wf_idx = 0;
+        }
+        KeyCode::Enter => {
+            // Keep the filter applied; just stop typing.
+            ui.wf_filter.typing = false;
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            let n = wf_rows(board, ui).len();
+            if n > 0 {
+                ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            ui.wf_idx = ui.wf_idx.saturating_sub(1);
+        }
+        KeyCode::Backspace => {
+            ui.wf_filter.query.pop();
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+        }
+        KeyCode::Char(c) => {
+            ui.wf_filter.query.push(c);
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
         }
         _ => {}
     }
@@ -2828,7 +2902,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ],
             View::Workflows => vec![
                 Span::styled(
-                    "j/k move · y approve · x cancel",
+                    "j/k move · y approve · x cancel · / filter",
                     Style::new().fg(PAL.subtext),
                 ),
                 Span::raw("   "),
@@ -3148,10 +3222,21 @@ fn render_workflows(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Re
     } else {
         (area, None)
     };
-    let rows = board_rows(board);
+    let rows = wf_rows(board, ui);
     let (items, item_of) = wf_items(&rows, ui.wf_idx);
+    let title = if ui.wf_filter.is_off() {
+        " workflows — the board ".to_string()
+    } else {
+        let total = board_rows(board).len();
+        let shown = rows.len();
+        let cursor = if ui.wf_filter.typing { "▕" } else { "" };
+        format!(
+            " filter · {} {cursor}· {shown} of {total} ",
+            ui.wf_filter.query
+        )
+    };
     let list = List::new(items)
-        .block(simple_block(" workflows — the board "))
+        .block(simple_block(&title))
         .highlight_style(Style::new().bg(PAL.subtext));
     let mut st = ListState::default();
     // Group headers are items too: select the ITEM that holds the workflow
@@ -4152,6 +4237,7 @@ mod key_close_tests {
             direct_buf: String::new(),
             ticks: 0,
             wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -4621,6 +4707,7 @@ mod key_close_tests {
             direct_buf: String::new(),
             ticks: 0,
             wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -4785,6 +4872,7 @@ mod direct_mode_tests {
             direct_buf: String::new(),
             ticks: 0,
             wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -4903,5 +4991,120 @@ mod direct_mode_tests {
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, esc_key()).unwrap();
         assert!(ui.modal.is_none());
+    }
+}
+
+#[cfg(test)]
+mod workflow_filter_tests {
+    //! P2 #6: `/` starts a live filter on the workflows board, printable +
+    //! Backspace type it, Enter keeps it applied, Esc clears + exits. Pins the
+    //! routing on the REAL handler so a new layer can't regrow the "dead key"
+    //! class: the filter owns letters while typing, and board actions (`y`,
+    //! `x`, `t`, `a`) are frozen until it closes.
+    use super::*;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn bare_ui() -> Ui {
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, _rr) = mpsc::channel::<UiRequest>(1);
+        Ui {
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-wffilter.db"))),
+            wake,
+            req,
+            view: View::Workflows,
+            agent_idx: 0,
+            panes: Vec::new(),
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+        }
+    }
+
+    #[test]
+    fn slash_starts_typing_and_scans_a_real_query() {
+        let mut ui = bare_ui();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        assert!(ui.wf_filter.typing, "`/` enters filter-typing");
+        // Board actions are frozen while typing: `y` must go INTO the query.
+        handle_key(&mut ui, &board, press(KeyCode::Char('y'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('a'))).unwrap();
+        assert_eq!(ui.wf_filter.query, "ya");
+        assert!(ui.detail.is_none(), "no action fired while typing");
+    }
+
+    #[test]
+    fn backspace_edits_and_esc_clears_for_real() {
+        let mut ui = bare_ui();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('f'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('a'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+        assert_eq!(ui.wf_filter.query, "f");
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert_eq!(ui.wf_filter.query, "", "Esc empties the query");
+        assert!(!ui.wf_filter.typing, "Esc exits typing");
+    }
+
+    #[test]
+    fn enter_keeps_the_filter_applied() {
+        let mut ui = bare_ui();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('l'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(!ui.wf_filter.typing, "Enter closes typing");
+        assert_eq!(ui.wf_filter.query, "l", "but the filter stays applied");
+    }
+
+    #[test]
+    fn esc_while_typing_returns_query_to_board_hands() {
+        // After Esc, letters belong to the board again (`a` arms a workflow).
+        let mut ui = bare_ui();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        handle_key(&mut ui, &board, esc()).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('a'))).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm { .. })),
+            "`a` arms again"
+        );
+        assert!(!ui.wf_filter.typing && ui.wf_filter.query.is_empty());
+    }
+
+    fn esc() -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
     }
 }
