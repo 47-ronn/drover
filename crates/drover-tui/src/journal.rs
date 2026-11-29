@@ -52,6 +52,30 @@ pub fn move_cursor(cursor: usize, n: usize, delta: i64) -> usize {
     clamp_cursor((cursor as i64 + delta).max(0) as usize, n)
 }
 
+/// Refresh an open journal against the board's live entry list (P2 #9
+/// dobór): the F3 modal stays open and keeps up with events the engine/peer
+/// add while you watch, instead of freezing at the open-time snapshot. `live`
+/// is newest-first (as the peer reports); the stored `entries` are replaced
+/// in place.
+///
+/// Cursor policy: if the user is pinned at the newest end (`cursor == 0`)
+/// they stay there, so fresh events stream in at the top and are always
+/// visible; if they scrolled into history, the highlighted row follows a
+/// fixed entry down as new arrivals push the list (anchor by content).
+pub fn refresh(entries: &mut Vec<JournalLine>, live: &[JournalLine], cursor: &mut usize) {
+    let was = std::mem::replace(entries, live.to_vec());
+    if was.is_empty() {
+        *cursor = 0;
+        return;
+    }
+    if *cursor == 0 {
+        return; // following the newest: the top stays the newest
+    }
+    let live_len = live.len();
+    let delta = live_len as isize - was.len() as isize;
+    *cursor = ((*cursor as isize) + delta).clamp(0, live_len.saturating_sub(1) as isize) as usize;
+}
+
 /// The first row of a `h`-row window that keeps the cursor visible (with one
 /// row of context between it and the bottom of the window).
 pub fn window_start(cursor: usize, h: usize) -> usize {
@@ -158,5 +182,67 @@ mod tests {
         assert_eq!(age(65_000), "1m 5s");
         assert_eq!(age(3_600_000 + 120_000), "1h 2m");
         assert_eq!(age(86_400_000 + 7_200_000), "1d 2h");
+    }
+
+    #[test]
+    fn refresh_replaces_with_live_newest_first() {
+        let mut entries = vec![ev(Some("kkk"), "host joined")];
+        let live = vec![
+            ev(Some("beta"), "workflow w fired"),
+            ev(Some("kkk"), "host joined"),
+        ];
+        let mut cursor = 0;
+        refresh(&mut entries, &live, &mut cursor);
+        assert_eq!(entries, live, "live list replaces the snapshot");
+        assert_eq!(cursor, 0, "pinned at the newest end follows new arrivals");
+    }
+
+    #[test]
+    fn refresh_pinned_top_stays_on_the_newest() {
+        // New events stream in above the top row; a cursor at the top keeps
+        // showing the newest (auto-follow), not the row that used to be top.
+        let mut entries = vec![ev(Some("a"), "old"), ev(None, "connect")];
+        let live = vec![
+            ev(Some("b"), "new"),
+            ev(Some("a"), "old"),
+            ev(None, "connect"),
+        ];
+        let mut cursor = 0;
+        refresh(&mut entries, &live, &mut cursor);
+        assert_eq!(cursor, 0);
+        assert_eq!(entries[0].line, "new");
+    }
+
+    #[test]
+    fn refresh_scrolled_history_anchors_content_down() {
+        // newest-first: entries = [E3,E2,E1,E0], cursor 2 sits on E1.
+        let mut entries = vec![
+            ev(None, "e3"),
+            ev(None, "e2"),
+            ev(None, "e1"),
+            ev(None, "e0"),
+        ];
+        // Two rows arrive at the top → [E5,E4,E3,E2,E1,E0]; E1 slides to idx 4.
+        let live = vec![
+            ev(None, "e5"),
+            ev(None, "e4"),
+            ev(None, "e3"),
+            ev(None, "e2"),
+            ev(None, "e1"),
+            ev(None, "e0"),
+        ];
+        let mut cursor = 2;
+        refresh(&mut entries, &live, &mut cursor);
+        assert_eq!(entries, live);
+        assert_eq!(cursor, 4, "highlight follows the same entry, not the index");
+    }
+
+    #[test]
+    fn refresh_empty_live_resets_cursor() {
+        let mut entries = vec![ev(Some("a"), "old")];
+        let mut cursor = 3;
+        refresh(&mut entries, &[], &mut cursor);
+        assert!(entries.is_empty());
+        assert_eq!(cursor, 0);
     }
 }
