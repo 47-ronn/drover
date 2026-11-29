@@ -347,8 +347,11 @@ pub(crate) struct ArmFormData {
     pub prompt: TextEditor,
     pub verify: TextEditor,
     pub gate: bool,
-    /// P3 #10: sources picked from the dst host's live tasks (`task_list`).
-    pub sources: Vec<drover_core::SourceRef>,
+    /// The src row (P3 #10-dobor): a free-typed `agent:task` buffer — the
+    /// same `--src a:t` text the CLI accepts. `p` opens the dst host's live
+    /// task picker, which appends into this buffer on `g`. `parse_sources_text`
+    /// turns it into `Workflow.sources` on submit.
+    pub src: TextEditor,
 }
 
 /// The src-picker modal state (P3 #10): the dst host's live tasks, the
@@ -1543,7 +1546,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 prompt: TextEditor::new("", true),
                 verify: TextEditor::new("", true),
                 gate: false,
-                sources: Vec::new(),
+                src: TextEditor::new("", true),
             }));
         }
         KeyCode::Char('s') => {
@@ -2740,10 +2743,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         Modal::ArmForm(f) => {
-            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut g, sources) = (
-                f.field, f.name, f.dst, f.prompt, f.verify, f.gate, f.sources,
-            );
-            let mut fields: [&mut TextEditor; 4] = [&mut nm, &mut ds, &mut pr, &mut vf];
+            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut g, mut sr) =
+                (f.field, f.name, f.dst, f.prompt, f.verify, f.gate, f.src);
+            // name · dst · prompt · verify · src are TextEditors; gate (5) toggles.
+            let mut fields: [&mut TextEditor; 5] = [&mut nm, &mut ds, &mut pr, &mut vf, &mut sr];
             let n_fields = 6usize; // name · dst · prompt · verify · src · gate
             match key.code {
                 KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
@@ -2770,7 +2773,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 prompt: pr,
                                 verify: vf,
                                 gate: g,
-                                sources,
+                                src: sr,
                             },
                             &dst,
                         );
@@ -2782,8 +2785,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     return Ok(());
                 }
                 KeyCode::Enter => {
-                    // submit
+                    // submit — the src buffer becomes Workflow.sources.
                     ui.modal = None;
+                    let sources = crate::src_picker::parse_sources_text(&sr.to_string());
                     let wf = Workflow {
                         id: uuid::Uuid::new_v4().to_string(),
                         name: nm.trim().to_string(),
@@ -2837,7 +2841,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 prompt: pr,
                 verify: vf,
                 gate: g,
-                sources,
+                src: sr,
             }));
             Ok(())
         }
@@ -2864,7 +2868,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
                 KeyCode::Char('g') => {
                     let mut f = p.form.clone();
-                    f.sources = crate::src_picker::merge_sources(&f.sources, &p.picked);
+                    let merged =
+                        crate::src_picker::append_sources_to_text(&f.src.to_string(), &p.picked);
+                    f.src = TextEditor::from(merged.as_str());
                     back = Some(f);
                 }
                 _ => {}
@@ -4304,18 +4310,33 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 dst,
                 prompt,
                 verify,
+                src,
                 gate,
-                sources,
             } = f;
-            let src_style = if *field == 4 {
+            let src_focused = *field == 4;
+            let src_style = if src_focused {
                 Style::new().fg(PAL.accent).bold()
             } else {
                 Style::new().fg(PAL.subtext)
             };
-            let src_line = format!(
-                "src     {}   (p pick from dst's tasks)",
-                crate::src_picker::format_sources(sources)
-            );
+            let (src_vis, _) = src.viewport(26);
+            let src_line = Line::from(vec![
+                Span::styled("src     ", src_style),
+                Span::styled(
+                    if src_vis.is_empty() {
+                        "none".to_string()
+                    } else {
+                        src_vis
+                    },
+                    Style::new().fg(PAL.text),
+                ),
+                if src_focused {
+                    Span::styled("▏", Style::new().fg(PAL.accent))
+                } else {
+                    Span::raw("")
+                },
+                Span::styled("  (p pick · type agent:task)", Style::new().fg(PAL.subtext)),
+            ]);
             (
                 " arm a workflow ",
                 vec![
@@ -4323,7 +4344,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                     form_line("dst", dst, *field == 1),
                     form_line("prompt", prompt, *field == 2),
                     form_line("verify", verify, *field == 3),
-                    Line::from(Span::styled(src_line, src_style)),
+                    src_line,
                     Line::from(format!(
                         "gate    {}   (tab here, space toggles)",
                         if *gate {
@@ -4942,7 +4963,7 @@ mod key_close_tests {
                     prompt: TextEditor::new("", true),
                     verify: TextEditor::new("", true),
                     gate: false,
-                    sources: Vec::new(),
+                    src: TextEditor::new("", true),
                 }),
             ),
             (
@@ -6273,7 +6294,7 @@ mod src_picker_tests {
             prompt: TextEditor::new("", true),
             verify: TextEditor::new("", true),
             gate: false,
-            sources: Vec::new(),
+            src: TextEditor::new("", true),
         })
     }
 
@@ -6346,13 +6367,18 @@ mod src_picker_tests {
         handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert_eq!(picker(&mut ui).picked.len(), 2, "two tasks toggled on");
-        // `g` merges them into the form's sources, back on the form.
+        // `g` merges them into the form's src buffer, back on the form.
         handle_key(&mut ui, &board, key(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
         let Modal::ArmForm(f) = ui.modal.clone().unwrap() else {
             panic!("`g` must return to the form, got {:?}", ui.modal)
         };
         assert_eq!(
-            f.sources,
+            f.src.to_string(),
+            "local:t-1 local:t-2",
+            "`g` merges the picks into the form's src buffer"
+        );
+        assert_eq!(
+            crate::src_picker::parse_sources_text(&f.src.to_string()),
             vec![
                 drover_core::SourceRef {
                     agent: "local".into(),
@@ -6363,7 +6389,7 @@ mod src_picker_tests {
                     task: "t-2".into()
                 },
             ],
-            "`g` merges the picks into Workflow.sources"
+            "the src buffer parses into the submitted Workflow.sources"
         );
     }
 
@@ -6416,7 +6442,10 @@ mod src_picker_tests {
         };
         assert_eq!(back.name.trim(), "hello", "typed name survives the picker");
         assert_eq!(back.dst.trim(), "local", "typed dst survives the picker");
-        assert!(back.sources.is_empty(), "Esc cancels, does not merge");
+        assert!(
+            back.src.to_string().is_empty(),
+            "Esc cancels, does not merge into the src buffer"
+        );
         // And the keyboard belongs to the form again — typing goes to name.
         assert_eq!(back.field, 4, "returns to the src row you left");
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
@@ -6428,5 +6457,46 @@ mod src_picker_tests {
             matches!(ui.modal, Some(Modal::ArmForm(_))),
             "no invisible picker survives Esc"
         );
+    }
+
+    #[test]
+    fn typed_src_text_feeds_the_submitted_workflow_sources() {
+        // P3 #10-dobor: the src row is free text now — type `agent:task`
+        // pairs (the CLI's `--src a:t` form) and Enter arms with them.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut f = match arm_form("local") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 4; // the src row
+        ui.modal = Some(Modal::ArmForm(f));
+        for ch in "web-1:a1 web-2:a2".chars() {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "typing stays in the form; src is typeable, not a dead row"
+        );
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let wfs = ui.store.list().unwrap();
+        let wf = wfs
+            .first()
+            .unwrap_or_else(|| panic!("Enter must insert a workflow"));
+        assert_eq!(
+            wf.sources,
+            vec![
+                drover_core::SourceRef {
+                    agent: "web-1".into(),
+                    task: "a1".into()
+                },
+                drover_core::SourceRef {
+                    agent: "web-2".into(),
+                    task: "a2".into()
+                },
+            ],
+            "typed --src text becomes the submitted Workflow.sources"
+        );
+        assert!(ui.modal.is_none(), "Enter submits the arm form");
     }
 }
