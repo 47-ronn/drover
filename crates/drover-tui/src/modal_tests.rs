@@ -225,6 +225,7 @@ fn sample_modal(name: &str) -> Modal {
                 exit_code: None,
             },
             scroll: 0,
+            hx: 0,
         },
         "SrcPicker" => Modal::SrcPicker(crate::ui::SrcPickerState {
             form: crate::ui::ArmFormData {

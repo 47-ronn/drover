@@ -102,7 +102,8 @@ drover — the console
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
               s message · ⏎ details
-              t transcript of the fired task (full output, scroll, esc)
+              t transcript of the fired task (full output, scroll,
+                ←/→ hscroll long lines, esc)
               / live filter (type to narrow by name/agent/note, Enter keeps,
               esc clears) · N of M in the header
               a → arm form: src row (p) = pick from the dst host's LIVE
@@ -127,8 +128,8 @@ F3 event journal (from any view): what the engine/peer observed — the
               connection, hosts joining/leaving, task transitions, auto-scans,
               and each workflow's lifecycle (fired → task on the host, ended
               <ending>, stalled). Live: follows events while the modal is open.
-              Type to filter by host or text · j/k move · PgUp/PgDn page ·
-              g/G top/end · esc close.
+              Type to filter by host or text · j/k move · ←/→ hscroll ·
+              PgUp/PgDn page · g/G top/end · esc close.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard)
@@ -300,6 +301,9 @@ pub(crate) enum Modal {
         task: drover_core::remote_agents_shared::AutonomousTask,
         /// First visible body line (clamped at render).
         scroll: usize,
+        /// Horizontal offset (P1.4 dobór): long output lines scroll ←/→;
+        /// clamped at render so a short transcript can't drift sidewise.
+        hx: usize,
     },
     /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
     /// context-aware, type-to-filter menu of the view's commands. Each item
@@ -328,6 +332,8 @@ pub(crate) enum Modal {
         query: String,
         /// Index into the FILTERED (visible) list.
         cursor: usize,
+        /// Horizontal offset (P2 #9 dobór): long event lines scroll ←/→.
+        hx: usize,
     },
     /// P3 #11 UI settings (`F4`): the resolved `[ui]` values — config.toml
     /// path, effective notify / scrollback / poll rate, and the flags that
@@ -1118,6 +1124,7 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 entries: board.journal.clone(),
                 query: String::new(),
                 cursor: 0,
+                hx: 0,
             });
             return Ok(());
         }
@@ -1652,6 +1659,7 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
                 agent,
                 task,
                 scroll: 0,
+                hx: 0,
             });
         }
         Ok(CommandResult::Ok) => toast(
@@ -2279,6 +2287,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             entries,
             mut query,
             mut cursor,
+            hx,
         } => {
             let n = crate::journal::visible(&entries, &query).len();
             cursor = crate::journal::clamp_cursor(cursor, n);
@@ -2286,24 +2295,36 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             // arms close outright and never re-create the modal. Navigation
             // (j/k, PgUp/PgDn, g/G) is dispatched BEFORE the printable arm —
             // same order as the workflows-board filter, so j/k stay moves
-            // while a query is being typed.
+            // while a query is being typed. ←/→ scroll long lines
+            // horizontally (P2 #9 dobór).
             let reopen = |ui: &mut Ui,
                           entries: Vec<drover_core::board::JournalLine>,
                           query: String,
-                          cursor: usize| {
+                          cursor: usize,
+                          hx: usize| {
                 ui.modal = Some(Modal::Journal {
                     entries,
                     query,
                     cursor,
+                    hx,
                 });
             };
             match key.code {
+                KeyCode::Left => {
+                    reopen(ui, entries, query, cursor, hx.saturating_sub(1));
+                    Ok(())
+                }
+                KeyCode::Right => {
+                    reopen(ui, entries, query, cursor, hx.saturating_add(1));
+                    Ok(())
+                }
                 KeyCode::Down | KeyCode::Char('j') => {
                     reopen(
                         ui,
                         entries,
                         query,
                         crate::journal::move_cursor(cursor, n, 1),
+                        hx,
                     );
                     Ok(())
                 }
@@ -2313,6 +2334,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         entries,
                         query,
                         crate::journal::move_cursor(cursor, n, -1),
+                        hx,
                     );
                     Ok(())
                 }
@@ -2322,6 +2344,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         entries,
                         query,
                         crate::journal::move_cursor(cursor, n, crate::journal::JOURNAL_PAGE as i64),
+                        hx,
                     );
                     Ok(())
                 }
@@ -2335,27 +2358,40 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                             n,
                             -(crate::journal::JOURNAL_PAGE as i64),
                         ),
+                        hx,
                     );
                     Ok(())
                 }
                 KeyCode::Home | KeyCode::Char('g') => {
-                    reopen(ui, entries, query, 0);
+                    reopen(ui, entries, query, 0, hx);
                     Ok(())
                 }
                 KeyCode::End | KeyCode::Char('G') => {
-                    reopen(ui, entries, query, n.saturating_sub(1));
+                    reopen(ui, entries, query, n.saturating_sub(1), hx);
                     Ok(())
                 }
                 KeyCode::Backspace => {
                     query.pop();
                     let n = crate::journal::visible(&entries, &query).len();
-                    reopen(ui, entries, query, crate::journal::clamp_cursor(cursor, n));
+                    reopen(
+                        ui,
+                        entries,
+                        query,
+                        crate::journal::clamp_cursor(cursor, n),
+                        hx,
+                    );
                     Ok(())
                 }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     query.push(c);
                     let n = crate::journal::visible(&entries, &query).len();
-                    reopen(ui, entries, query, crate::journal::clamp_cursor(cursor, n));
+                    reopen(
+                        ui,
+                        entries,
+                        query,
+                        crate::journal::clamp_cursor(cursor, n),
+                        hx,
+                    );
                     Ok(())
                 }
                 KeyCode::Enter => {
@@ -2369,7 +2405,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
                 _ => {
                     // Unknown key: modal stays open (unchanged).
-                    reopen(ui, entries, query, cursor);
+                    reopen(ui, entries, query, cursor, hx);
                     Ok(())
                 }
             }
@@ -2611,14 +2647,17 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         // P1.4 transcript: scroll inside; esc always closes; never re-created
-        // after close (the invisible-modal bug class).
+        // after close (the invisible-modal bug class). Left/Right scroll long
+        // lines horizontally (P1.4 dobór).
         Modal::TaskTranscript {
             wf_name,
             agent,
             task,
             scroll,
+            hx,
         } => {
             let mut sc = scroll;
+            let mut hh = hx;
             let mut left = false;
             match key.code {
                 KeyCode::Esc => {
@@ -2634,6 +2673,8 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 KeyCode::Home | KeyCode::Char('g') => sc = 0,
                 // Render clamps against the real total; usize::MAX lands on the last page.
                 KeyCode::End | KeyCode::Char('G') => sc = usize::MAX,
+                KeyCode::Left => hh = hh.saturating_sub(1),
+                KeyCode::Right => hh = hh.saturating_add(1),
                 _ => {}
             }
             if !left {
@@ -2642,6 +2683,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     agent,
                     task,
                     scroll: sc,
+                    hx: hh,
                 });
             }
             Ok(())
@@ -3963,7 +4005,9 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'st
 
 /// P1.4 transcript renderer: manual windowing (no re-wrap), scroll clamped
 /// to the last full page and written back, title carries name, a hint line
-/// tells you the keys. Pure line source: `crate::transcript`.
+/// tells you the keys. Pure line source: `crate::transcript`. Long lines
+/// scroll horizontally with ←/→ (hx clamped to the widest line, so a short
+/// transcript can never drift sidewise into empty space).
 fn render_task_transcript(
     f: &mut ratatui::Frame,
     area: Rect,
@@ -3971,25 +4015,38 @@ fn render_task_transcript(
     agent: &str,
     task: &drover_core::remote_agents_shared::AutonomousTask,
     scroll: &mut usize,
+    hx: &mut usize,
 ) {
     let lines = crate::transcript::transcript_lines(task, drover_core::now_ms());
     let total = lines.len();
     // Inside the border: a head line + a hint line + the windowed body.
     let inner_h = area.height.saturating_sub(2) as usize;
     let body_h = inner_h.saturating_sub(2).max(1);
+    let inner_w = area.width.saturating_sub(2) as usize;
     *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
+    let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 2);
     let head = format!("agent {agent} · task {}", task.id);
     rows.push(Line::from(Span::styled(head, Style::new().fg(PAL.subtext))));
     for l in lines.iter().skip(*scroll).take(body_h) {
-        rows.push(Line::from(l.clone()));
+        rows.push(Line::from(crate::hscroll::window(l, *hx, inner_w)));
     }
     rows.push(Line::from(Span::styled(
-        format!(
-            "esc close · ↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · {}/{}",
-            *scroll + 1,
-            total.max(1)
-        ),
+        if *hx > 0 {
+            format!(
+                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · x{}+ · {}/{}",
+                *hx,
+                *scroll + 1,
+                total.max(1)
+            )
+        } else {
+            format!(
+                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · {}/{}",
+                *scroll + 1,
+                total.max(1)
+            )
+        },
         Style::new().fg(PAL.subtext),
     )));
     let p = Paragraph::new(rows).block(
@@ -4063,6 +4120,7 @@ fn render_journal(
     entries: &[drover_core::board::JournalLine],
     query: &str,
     cursor: &mut usize,
+    hx: &mut usize,
 ) {
     let filtered = crate::journal::visible(entries, query);
     let n = filtered.len();
@@ -4072,6 +4130,18 @@ fn render_journal(
     let body_h = inner_h.saturating_sub(3).max(1);
     let start = crate::journal::window_start(*cursor, body_h);
     let now = drover_core::now_ms();
+    // P2 #9 dobór: ←/→ scroll long lines horizontally. The row prefix is
+    // 27 cols (▸ / age / host); the line gets the rest. hx clamps against
+    // the widest VISIBLE line (a narrowed filter re-clamps — no drift).
+    let inner_w = area.width.saturating_sub(2) as usize;
+    const PREFIX: usize = 2 + 9 + 16;
+    let line_w = inner_w.saturating_sub(PREFIX);
+    let widest = filtered
+        .iter()
+        .map(|e| e.line.chars().count())
+        .max()
+        .unwrap_or(0);
+    *hx = crate::hscroll::clamp_h(*hx, widest, line_w);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
     rows.push(Line::from(Span::styled(
         format!(" {query}▕  {n} of {}", entries.len()),
@@ -4093,7 +4163,7 @@ fn render_journal(
                 },
             ),
             Span::styled(
-                shorten(&e.line, 56),
+                crate::hscroll::window(&e.line, *hx, line_w),
                 if sel {
                     Style::new().fg(PAL.accent).bold()
                 } else {
@@ -4109,7 +4179,14 @@ fn render_journal(
         )));
     }
     rows.push(Line::from(Span::styled(
-        "type to filter · j/k move · PgUp/PgDn page · g/G top/end · esc close",
+        if *hx > 0 {
+            format!(
+                "type to filter · j/k move · ←/→ hscroll · x{}+ · PgUp/PgDn page · g/G top/end · esc close",
+                *hx
+            )
+        } else {
+            "type to filter · j/k move · ←/→ hscroll · PgUp/PgDn page · g/G top/end · esc close".to_string()
+        },
         Style::new().fg(PAL.subtext),
     )));
     let title = if query.is_empty() {
@@ -4230,9 +4307,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         agent,
         task,
         scroll,
+        hx,
     } = modal
     {
-        render_task_transcript(f, popup, wf_name, agent, task, scroll);
+        render_task_transcript(f, popup, wf_name, agent, task, scroll, hx);
         return;
     }
     // P2 #5 palette: its own renderer (query line + highlighted rows).
@@ -4250,9 +4328,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         entries,
         query,
         cursor,
+        hx,
     } = modal
     {
-        render_journal(f, popup, entries, query, cursor);
+        render_journal(f, popup, entries, query, cursor, hx);
         return;
     }
     // P3 #11 settings: its own renderer (a key → value → origin table).
@@ -5079,6 +5158,7 @@ mod key_close_tests {
                     agent: "local".into(),
                     task: sample_task(),
                     scroll: 0,
+                    hx: 0,
                 },
             ),
             (
@@ -5106,6 +5186,7 @@ mod key_close_tests {
                     ],
                     query: String::new(),
                     cursor: 0,
+                    hx: 0,
                 },
             ),
             (
@@ -5454,6 +5535,102 @@ mod key_close_tests {
         let m = ui.modal.clone().unwrap();
         modal_key(&mut ui, &b, m, &esc()).unwrap();
         assert!(ui.modal.is_none(), "Esc closes the transcript");
+        drop(ui.req);
+        let _ = engine.join();
+    }
+
+    #[test]
+    fn transcript_arrows_scroll_horizontally_and_esc_still_closes() {
+        // P1.4 dobór on the real handler: ←/→ scroll the hx offset (so a
+        // long output line's tail is readable), saturate at 0, and Esc still
+        // closes — no regression to the esc guard.
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, mut rx) = mpsc::channel::<UiRequest>(8);
+        let mut ui = Ui {
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-thx.db"))),
+            wake,
+            req,
+            view: View::Workflows,
+            agent_idx: 0,
+            panes: Vec::new(),
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
+        };
+        let engine = std::thread::spawn(move || {
+            while let Some(msg) = rx.blocking_recv() {
+                if let UiRequest::Cmd { reply, .. } = msg {
+                    let task = sample_task();
+                    let _ =
+                        reply.send(Ok(drover_core::remote_agents_shared::CommandResult::Task {
+                            task,
+                        }));
+                }
+            }
+        });
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(Some("t-1".into()))];
+        }
+        let b = board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::Char('t'), KeyModifiers::NONE)).unwrap();
+        // Left at 0 saturates; Right advances hx (the offset is what renders a
+        // long line's tail).
+        handle_key(&mut ui, &b, key(KeyCode::Left, KeyModifiers::NONE)).unwrap();
+        assert!(matches!(
+            &ui.modal,
+            Some(Modal::TaskTranscript { hx: 0, .. })
+        ));
+        handle_key(&mut ui, &b, key(KeyCode::Right, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &b, key(KeyCode::Right, KeyModifiers::NONE)).unwrap();
+        assert!(matches!(
+            &ui.modal,
+            Some(Modal::TaskTranscript { hx: 2, .. })
+        ));
+        // vertical scroll still works while hx is set…
+        handle_key(&mut ui, &b, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        assert!(matches!(
+            &ui.modal,
+            Some(Modal::TaskTranscript {
+                hx: 2,
+                scroll: 1,
+                ..
+            })
+        ));
+        // …and Esc closes for real.
+        handle_key(&mut ui, &b, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "Esc closes the transcript after hscroll"
+        );
         drop(ui.req);
         let _ = engine.join();
     }
@@ -6134,10 +6311,12 @@ mod journal_tests {
                 entries,
                 query,
                 cursor,
+                hx,
             }) => {
                 assert_eq!(entries.len(), 4, "the board tail is snapshotted");
                 assert_eq!(*query, "", "fresh filter");
                 assert_eq!(*cursor, 0);
+                assert_eq!(*hx, 0, "fresh journal starts un-scrolled");
             }
             other => panic!("F3 must open the journal, got {other:?}"),
         }
@@ -6283,6 +6462,36 @@ mod journal_tests {
             assert_eq!(entries[0].line, "host beta left", "newest on top");
             assert_eq!(*cursor, 0, "pinned at the newest end auto-follows");
         }
+    }
+
+    #[test]
+    fn journal_arrows_scroll_long_lines_and_esc_still_closes() {
+        // P2 #9 dobór on the real handler: ←/→ must scroll the hx offset
+        // (so a long event line's tail is readable), saturate at 0, survive a
+        // filter, and Esc must still close — no regression to the esc guard.
+        let (mut ui, board) = board_with_journal();
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        // Left at 0 saturates; Right advances.
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 0, .. })));
+        handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
+        // hx survives a filter narrowing, and j/k still move rows.
+        handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
+        handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+        assert!(matches!(
+            &ui.modal,
+            Some(Modal::Journal {
+                hx: 2,
+                cursor: 1,
+                ..
+            })
+        ));
+        // Esc still closes for real (the invisible-modal guard).
+        handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+        assert!(ui.modal.is_none(), "Esc closes the journal after hscroll");
     }
 }
 
