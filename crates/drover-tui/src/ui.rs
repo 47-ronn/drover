@@ -100,7 +100,8 @@ drover — the console
                 extend · PgUp/PgDn · g/G · y yank (OSC52) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
-              j/k move · y approve · x cancel · a arm · s message · ⏎ details
+              j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
+              s message · ⏎ details
               t transcript of the fired task (full output, scroll, esc)
               / live filter (type to narrow by name/agent/note, Enter keeps,
               esc clears) · N of M in the header
@@ -1423,6 +1424,17 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Up | KeyCode::Char('k') => {
             ui.wf_idx = ui.wf_idx.saturating_sub(1);
         }
+        // P2 #6-добор: page a long (filtered) board instead of row-by-row.
+        // `screen_h` is the full console, the board list is shorter, so a
+        // fixed page keeps the jump predictable with the List's auto-scroll.
+        KeyCode::PageUp | KeyCode::PageDown => {
+            ui.wf_idx = crate::wf_filter::page_cursor(
+                ui.wf_idx,
+                n,
+                crate::wf_filter::WF_PAGE,
+                code == KeyCode::PageDown,
+            );
+        }
         KeyCode::Enter => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 ui.detail = Some(Detail::Workflow(wf.id.clone()));
@@ -1521,6 +1533,16 @@ fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         }
         KeyCode::Up | KeyCode::Char('k') => {
             ui.wf_idx = ui.wf_idx.saturating_sub(1);
+        }
+        // P2 #6-добор: page the matches under an active filter too.
+        KeyCode::PageUp | KeyCode::PageDown => {
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::page_cursor(
+                ui.wf_idx,
+                n,
+                crate::wf_filter::WF_PAGE,
+                key.code == KeyCode::PageDown,
+            );
         }
         KeyCode::Backspace => {
             ui.wf_filter.query.pop();
@@ -3082,7 +3104,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ],
             View::Workflows => vec![
                 Span::styled(
-                    "j/k move · y approve · x cancel · / filter",
+                    "j/k move · PgUp/PgDn page · y approve · x cancel · / filter",
                     Style::new().fg(PAL.subtext),
                 ),
                 Span::raw("   "),
@@ -5451,6 +5473,88 @@ mod workflow_filter_tests {
             "`a` arms again"
         );
         assert!(!ui.wf_filter.typing && ui.wf_filter.query.is_empty());
+    }
+
+    fn board_with_wfs(names: &[String]) -> Board {
+        let workflows = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| drover_core::workflow::Workflow {
+                id: format!("{i}"),
+                name: n.clone(),
+                sources: Vec::new(),
+                join: drover_core::workflow::Join::All,
+                dst_agent: "local".into(),
+                prompt: String::new(),
+                verify: None,
+                max_iterations: 1,
+                require_gate: false,
+                state: "ended:ok".into(),
+                iterations: 0,
+                fired_task: None,
+                note: None,
+                created_at: 0,
+                state_changed_at: 0,
+                wake_at: None,
+            })
+            .collect();
+        Board {
+            workflows,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn page_down_jumps_a_page_on_the_real_handler() {
+        let mut ui = bare_ui();
+        let names: Vec<String> = (0..25).map(|i| format!("w{i}")).collect();
+        let board = board_with_wfs(&names);
+        handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        assert_eq!(ui.wf_idx, crate::wf_filter::WF_PAGE, "PgDn moves a page");
+        handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        assert_eq!(ui.wf_idx, 2 * crate::wf_filter::WF_PAGE, "again");
+        // clamping at the end: keep paging stays on the last row
+        for _ in 0..3 {
+            handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        }
+        assert_eq!(ui.wf_idx, 24, "clamps to the last row");
+    }
+
+    #[test]
+    fn page_up_retreats_a_page_and_stops_at_zero() {
+        let mut ui = bare_ui();
+        let names: Vec<String> = (0..25).map(|i| format!("w{i}")).collect();
+        let board = board_with_wfs(&names);
+        ui.wf_idx = 24;
+        handle_key(&mut ui, &board, press(KeyCode::PageUp)).unwrap();
+        assert_eq!(ui.wf_idx, 24 - crate::wf_filter::WF_PAGE);
+        handle_key(&mut ui, &board, press(KeyCode::PageUp)).unwrap();
+        assert_eq!(ui.wf_idx, 24 - 2 * crate::wf_filter::WF_PAGE);
+        handle_key(&mut ui, &board, press(KeyCode::PageUp)).unwrap();
+        assert_eq!(ui.wf_idx, 0, "stops at the top");
+    }
+
+    #[test]
+    fn page_pages_the_filtered_list_on_the_real_handler() {
+        // The Добор exists for a LONG *filtered* board: PgDn must page within
+        // the shown matches, not the whole board.
+        let mut ui = bare_ui();
+        let mut names: Vec<String> = (0..30).map(|i| format!("alpha-{:02}", i)).collect();
+        for i in 0..2 {
+            names.push(format!("beta-{:02}", i));
+        }
+        let board = board_with_wfs(&names);
+        ui.wf_filter.query = "alpha".into();
+        handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        assert_eq!(ui.wf_idx, crate::wf_filter::WF_PAGE, "pages within matches");
+        handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        assert_eq!(ui.wf_idx, 2 * crate::wf_filter::WF_PAGE);
+        // 30 alpha matches: from row 20, PgDn clamps to 29 (the last match),
+        // never into the beta rows beyond the filtered set.
+        handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+        assert_eq!(ui.wf_idx, 29, "clamps inside the filtered matches");
+        handle_key(&mut ui, &board, press(KeyCode::PageUp)).unwrap();
+        assert_eq!(ui.wf_idx, 19);
     }
 
     fn esc() -> KeyEvent {
