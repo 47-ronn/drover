@@ -42,7 +42,7 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 
 **Command palette (`ctrl+k`)** in the management views (`[2] workflows`, `[3] hosts`): a type-to-filter menu of that view's commands — type to narrow, `↑↓`/`j/k` to pick, `⏎` to run, `esc` to close. The agent's own terminal (`[1] screen`) keeps its keys: there `ctrl+k` is still **kill pane**, not a menu.
 
-**Event journal (`F3`)** from any view: the tail of what the engine and peer observed — the connection, hosts joining/leaving, task transitions, auto-scans. Type to filter by host or text, `j/k`/`↑↓` move, `PgUp/PgDn` page, `g/G` top/end, `esc` close. The orchestrator's own log, at your fingertips — no separate `drover log` round trip.
+**Event journal (`F3`)** from any view: the tail of what the engine and peer observed — the connection, hosts joining/leaving, task transitions, auto-scans, and each workflow's lifecycle (`fired → task on the host`, `ended <ending>`, `stalled`). Type to filter by host or text, `j/k`/`↑↓` move, `PgUp/PgDn` page, `g/G` top/end, `esc` close. The orchestrator's own log, at your fingertips — no separate `drover log` round trip.
 
 **Agent state per pane** (P1.2): read off the pane's own screen at ~1 Hz, nothing on the hosts. `●` working · `◐` waiting (the agent asks you: question / confirmation / permission) · `✓` idle · `✝` dead. Shown on the pane strip, on tree pane rows, and in the screen title. Works for opencode / claude / codex and plain shells (busy-spinner, `esc to interrupt`, unanswered question, output streaming, not-at-prompt). Unknown = no marker.
 
