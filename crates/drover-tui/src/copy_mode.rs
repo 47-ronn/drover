@@ -4,9 +4,10 @@
 //! rendering live in `ui.rs`, tests pin every motion and boundary here.
 //!
 //! Keys (screen view): ctrl+y / F2 enter · h/j/k/l or arrows move ·
-//! PgUp/PgDn page · g/G top/bottom · v toggle selection · shift+arrows extend ·
-//! y yank (OSC52) · esc exit. Selection is character-wise, INCLUSIVE of the
-//! cursor cell; `selection_range` returns `(start, end_inclusive)`, ordered.
+//! w/b/e/0/$ word & line motions · PgUp/PgDn page · g/G top/bottom ·
+//! v toggle selection · shift+arrows extend · y yank (OSC52) · esc exit.
+//! Selection is character-wise, INCLUSIVE of the cursor cell; `selection_range`
+//! returns `(start, end_inclusive)`, ordered.
 //!
 //! Columns are in CHARS (not bytes, not display cells): pane text is rendered
 //! verbatim, wide glyphs are the terminal's problem; slicing stays UTF-8 safe.
@@ -41,6 +42,16 @@ pub enum Motion {
     Top,
     /// `G` — last line, first column (vim `G` keeps col; drover pins col 0).
     Bottom,
+    /// `w` — start of the next word (a word = a run of non-whitespace).
+    WordNext,
+    /// `b` — start of the current/previous word.
+    WordPrev,
+    /// `e` — end of the current/next word.
+    WordEnd,
+    /// `0` — first column of the line.
+    LineStart,
+    /// `$` — last column of the line.
+    LineEnd,
 }
 
 /// What a key means inside copy mode (pure classification; `page` isn't
@@ -100,6 +111,11 @@ pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
         }
         KeyCode::Char('g') => CopyKey::Move(Motion::Top),
         KeyCode::Char('G') => CopyKey::Move(Motion::Bottom),
+        KeyCode::Char('w') => CopyKey::Move(Motion::WordNext),
+        KeyCode::Char('b') => CopyKey::Move(Motion::WordPrev),
+        KeyCode::Char('e') => CopyKey::Move(Motion::WordEnd),
+        KeyCode::Char('0') => CopyKey::Move(Motion::LineStart),
+        KeyCode::Char('$') => CopyKey::Move(Motion::LineEnd),
         _ => CopyKey::Ignore,
     }
 }
@@ -112,6 +128,84 @@ fn line_len(lines: &[String], row: usize) -> usize {
 /// Last valid col on a row (`len - 1`, `0` on empty/missing).
 fn max_col(lines: &[String], row: usize) -> usize {
     line_len(lines, row).saturating_sub(1)
+}
+
+/// A word = a maximal run of non-whitespace chars (vim "WORD" semantics —
+/// predictable for terminal output like paths/error codes, not the
+/// blank/non-blank word distinction).
+fn is_word(ch: char) -> bool {
+    !ch.is_whitespace()
+}
+
+/// `w`: char index of the first char of the next word on `row`, scanning from
+/// `col` (exclusive). Within-line only (no line crossing — rows are clamped by
+/// `clamp_to`). Returns `max_col` (line end) when there is no further word.
+fn next_word_start(lines: &[String], row: usize, col: usize) -> usize {
+    let Some(line) = lines.get(row) else {
+        return 0;
+    };
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return 0;
+    }
+    let len = chars.len();
+    for p in (col + 1)..len {
+        if is_word(chars[p]) && !is_word(chars[p - 1]) {
+            return p;
+        }
+    }
+    len - 1
+}
+
+/// `b`: char index of the start of the current word, or of the word before the
+/// cursor when the cursor already sits on a word start. Within-line only.
+fn prev_word_start(lines: &[String], row: usize, col: usize) -> usize {
+    let Some(line) = lines.get(row) else {
+        return 0;
+    };
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return 0;
+    }
+    let len = chars.len();
+    let col = col.min(len - 1);
+    // Highest word-start at or before the cursor.
+    let mut start = 0;
+    for p in (0..=col).rev() {
+        if is_word(chars[p]) && (p == 0 || !is_word(chars[p - 1])) {
+            start = p;
+            break;
+        }
+    }
+    if start < col {
+        return start;
+    }
+    // We are ON a word start — go to the previous one, else column 0.
+    for p in (0..col).rev() {
+        if is_word(chars[p]) && (p == 0 || !is_word(chars[p - 1])) {
+            return p;
+        }
+    }
+    0
+}
+
+/// `e`: char index of the last char of the current/next word at or after `col`.
+fn next_word_end(lines: &[String], row: usize, col: usize) -> usize {
+    let Some(line) = lines.get(row) else {
+        return 0;
+    };
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return 0;
+    }
+    let len = chars.len();
+    let col = col.min(len - 1);
+    for p in col..len {
+        if is_word(chars[p]) && (p + 1 >= len || !is_word(chars[p + 1])) {
+            return p;
+        }
+    }
+    col
 }
 
 /// Clamp a position into the text (empty text → `(0,0)`).
@@ -146,6 +240,11 @@ pub fn apply_motion(state: &CopyState, lines: &[String], motion: Motion, page: u
                 col: 0,
             }
         }
+        Motion::WordNext => p.col = next_word_start(lines, p.row, p.col),
+        Motion::WordPrev => p.col = prev_word_start(lines, p.row, p.col),
+        Motion::WordEnd => p.col = next_word_end(lines, p.row, p.col),
+        Motion::LineStart => p.col = 0,
+        Motion::LineEnd => p.col = max_col(lines, p.row),
     }
     CopyState {
         cursor: clamp_to(lines, p),
@@ -508,6 +607,158 @@ mod tests {
             anchor: Some(Pos { row: 0, col: 1 }),
         };
         assert_eq!(apply_motion(&s, &l, Motion::Down, 4).anchor, s.anchor);
+    }
+
+    // --- word & line motions (P1.1 dobor) ---
+
+    #[test]
+    fn word_motions_w_be_and_line_ends() {
+        // "alpha beta gamma" → 0-4 alpha, 6-9 beta, 11-15 gamma; max_col 15.
+        let l = lines(&["alpha beta gamma", "delta"]);
+        // w: from a word start → start of the next word; mid-word → next word start.
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 6 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 2), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 6 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 6), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 11 }
+        );
+        // w on the last word: nothing after → line end.
+        assert_eq!(
+            apply_motion(&st(0, 11), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 15 }
+        );
+        // b: mid-word → current word start; on a word start → previous; first → 0.
+        assert_eq!(
+            apply_motion(&st(0, 2), &l, Motion::WordPrev, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 7), &l, Motion::WordPrev, 4).cursor,
+            Pos { row: 0, col: 6 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::WordPrev, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        // e: end of current word; from whitespace → end of next word; last → end.
+        assert_eq!(
+            apply_motion(&st(0, 2), &l, Motion::WordEnd, 4).cursor,
+            Pos { row: 0, col: 4 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 5), &l, Motion::WordEnd, 4).cursor,
+            Pos { row: 0, col: 9 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 15), &l, Motion::WordEnd, 4).cursor,
+            Pos { row: 0, col: 15 }
+        );
+        // 0 / $: line start / line end.
+        assert_eq!(
+            apply_motion(&st(0, 9), &l, Motion::LineStart, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::LineEnd, 4).cursor,
+            Pos { row: 0, col: 15 }
+        );
+        // "delta" line: max_col 4.
+        assert_eq!(
+            apply_motion(&st(1, 0), &l, Motion::LineEnd, 4).cursor,
+            Pos { row: 1, col: 4 }
+        );
+        assert_eq!(
+            apply_motion(&st(1, 0), &l, Motion::LineStart, 4).cursor,
+            Pos { row: 1, col: 0 }
+        );
+    }
+
+    #[test]
+    fn word_motions_handle_punctuation_and_repeated_whitespace() {
+        // "foo/bar  baz.toml  x--y" → one word each side of double space;
+        // punctuation (`/`, `.`, `-`) is non-whitespace = part of the word.
+        let l = lines(&["foo/bar  baz.toml  x--y"]);
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 9 }
+        );
+        // from the second of the two spaces → the next word start.
+        assert_eq!(
+            apply_motion(&st(0, 8), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 9 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 10), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 19 }
+        );
+        // e: end of "baz.toml" (col 16), end of last word "x--y" (col 22).
+        assert_eq!(
+            apply_motion(&st(0, 10), &l, Motion::WordEnd, 4).cursor,
+            Pos { row: 0, col: 16 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 19), &l, Motion::WordEnd, 4).cursor,
+            Pos { row: 0, col: 22 }
+        );
+        // 0 / $ and b over the trailing word.
+        assert_eq!(
+            apply_motion(&st(0, 19), &l, Motion::LineEnd, 4).cursor,
+            Pos { row: 0, col: 22 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 22), &l, Motion::WordPrev, 4).cursor,
+            Pos { row: 0, col: 19 }
+        );
+    }
+
+    #[test]
+    fn word_motions_stay_on_empty_lines() {
+        let l = lines(&["", "", "abc"]);
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::WordNext, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::WordEnd, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::LineEnd, 4).cursor,
+            Pos { row: 0, col: 0 }
+        );
+    }
+
+    #[test]
+    fn classify_word_and_line_keys() {
+        let n = KeyModifiers::NONE;
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('w'), n),
+            CopyKey::Move(Motion::WordNext)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('b'), n),
+            CopyKey::Move(Motion::WordPrev)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('e'), n),
+            CopyKey::Move(Motion::WordEnd)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('0'), n),
+            CopyKey::Move(Motion::LineStart)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('$'), n),
+            CopyKey::Move(Motion::LineEnd)
+        );
+        // non-word keys stay Ignore.
+        assert_eq!(classify_copy_key(KeyCode::Char('p'), n), CopyKey::Ignore);
     }
 
     // --- selection ---

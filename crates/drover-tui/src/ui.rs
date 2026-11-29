@@ -96,8 +96,9 @@ drover — the console
               ctrl+e (or End) snap to live · typing while scrolled returns
               ctrl+t DIRECT: every key goes to the agent — Tab completion,
                 arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
-              ctrl+y / F2 copy mode: hjkl move · v select · shift+arrows
-                extend · PgUp/PgDn · g/G · y yank (OSC52) · esc exit
+              ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
+                ends · v select · shift+arrows extend · PgUp/PgDn · g/G ·
+                y yank (OSC52) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
