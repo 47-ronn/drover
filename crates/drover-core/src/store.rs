@@ -345,6 +345,74 @@ impl Store {
         Ok(out)
     }
 
+    // === Cached host dialogs ==============================================
+
+    /// Replace one host's cached dialog list with what its agent just reported.
+    /// Replace-not-append on purpose: a session the host no longer lists was
+    /// archived/deleted there, and a stale row would offer a resume that fails.
+    /// The cache still ACCUMULATES across drover runs — that is the point: the
+    /// console shows the last known dialogs before (or instead of) a scan.
+    pub fn replace_sessions(
+        &self,
+        agent: &str,
+        list: &[remote_agents_shared::SessionMeta],
+    ) -> Result<()> {
+        let mut conn = self.db.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM host_sessions WHERE agent = ?1", [agent])?;
+        {
+            let mut ins = tx.prepare(
+                "INSERT OR REPLACE INTO host_sessions
+                   (agent, provider, session_id, title, updated, cwd, resumable)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for s in list {
+                ins.execute(rusqlite::params![
+                    agent,
+                    s.provider,
+                    s.id,
+                    s.title,
+                    s.updated as i64,
+                    s.cwd,
+                    if s.resumable { 1i64 } else { 0i64 },
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every host's cached dialogs, newest first within a host.
+    pub fn cached_sessions(
+        &self,
+    ) -> Result<std::collections::HashMap<String, Vec<remote_agents_shared::SessionMeta>>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT agent, provider, session_id, title, updated, cwd, resumable
+               FROM host_sessions ORDER BY agent, updated DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                remote_agents_shared::SessionMeta {
+                    provider: r.get(1)?,
+                    id: r.get(2)?,
+                    title: r.get(3)?,
+                    updated: r.get::<_, i64>(4)?.max(0) as u64,
+                    cwd: r.get(5)?,
+                    resumable: r.get::<_, i64>(6)? != 0,
+                },
+            ))
+        })?;
+        let mut out: std::collections::HashMap<String, Vec<remote_agents_shared::SessionMeta>> =
+            std::collections::HashMap::new();
+        for row in rows {
+            let (agent, meta) = row?;
+            out.entry(agent).or_default().push(meta);
+        }
+        Ok(out)
+    }
+
     // === Fleet messages (envelopes) =======================================
 
     /// Queue a message for delivery on the next engine tick.
@@ -542,6 +610,29 @@ fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .context("create workflows index")?;
+
+    // Cached dialogs per host: the console paints the LAST scan instantly at
+    // startup (and while the host is slow/offline) instead of an empty card,
+    // and the cache survives restarts. One row per provider session.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS host_sessions (
+            agent      TEXT NOT NULL,
+            provider   TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            title      TEXT NOT NULL,
+            updated    INTEGER NOT NULL,
+            cwd        TEXT,
+            resumable  INTEGER NOT NULL,
+            PRIMARY KEY (agent, provider, session_id)
+        )",
+        [],
+    )
+    .context("create host_sessions schema")?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_host_sessions_agent ON host_sessions(agent, updated DESC)",
+        [],
+    )
+    .context("create host_sessions index")?;
 
     // === v0.2 migrations ================================================
     // wake_at: nullable deadline column. Plain ALTER (the table above only

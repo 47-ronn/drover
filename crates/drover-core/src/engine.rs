@@ -956,11 +956,29 @@ pub async fn run(
             b.detected.clear();
             b.sessions.clear();
         }
+        // Paint the LAST scan's dialogs immediately: the live one lands a
+        // moment later (or not at all, if the host is offline/slow), and an
+        // empty hosts view is the thing that looks broken.
+        match store.cached_sessions() {
+            Ok(cached) => {
+                let mut b = board.write().await;
+                for (agent, list) in cached {
+                    b.sessions.insert(
+                        agent,
+                        crate::board::HostSessions {
+                            list,
+                            active: Vec::new(),
+                        },
+                    );
+                }
+            }
+            Err(e) => tracing::warn!("drover: load cached sessions: {e}"),
+        }
         // First snapshot + auto-scan kick off immediately, not after one tick.
         publish(&board, &peer, &store).await;
         let mut scanned: std::collections::HashMap<String, std::time::Instant> =
             std::collections::HashMap::new();
-        auto_scan(&board, &peer, &mut scanned, RESCAN_EVERY).await;
+        auto_scan(&board, &peer, &store, &mut scanned, RESCAN_EVERY).await;
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {},
@@ -970,7 +988,7 @@ pub async fn run(
                         req.fail_offline();
                         break;
                     }
-                    serve(&peer, &board, req).await;
+                    serve(&peer, &board, &store, req).await;
                 }
                 // A dead link fails its requests and reconnects.
                 else => break,
@@ -988,7 +1006,7 @@ pub async fn run(
                 peer.note(ev.agent, ev.line).await;
             }
             publish(&board, &peer, &store).await;
-            auto_scan(&board, &peer, &mut scanned, RESCAN_EVERY).await;
+            auto_scan(&board, &peer, &store, &mut scanned, RESCAN_EVERY).await;
         }
         board.write().await.connected = false;
         // Give the socket tasks a moment to wind down before re-dialing.
@@ -1005,6 +1023,7 @@ pub async fn run(
 async fn auto_scan(
     board: &crate::board::SharedBoard,
     peer: &crate::peer::Peer,
+    store: &Arc<Store>,
     scanned: &mut std::collections::HashMap<String, std::time::Instant>,
     every: Duration,
 ) {
@@ -1016,14 +1035,24 @@ async fn auto_scan(
         let fresh = scanned.get(&a.id).is_some_and(|t| t.elapsed() < every);
         if !fresh {
             scanned.insert(a.id.clone(), std::time::Instant::now());
-            tokio::spawn(scan_agent(board.clone(), peer.clone(), a.id.clone()));
+            tokio::spawn(scan_agent(
+                board.clone(),
+                peer.clone(),
+                store.clone(),
+                a.id.clone(),
+            ));
         }
     }
 }
 
 /// Scan one host: detect its CLIs (one exec round trip), then index its
 /// dialogs (SessionList). Both land in the board for the console to read.
-async fn scan_agent(board: crate::board::SharedBoard, peer: crate::peer::Peer, agent: String) {
+async fn scan_agent(
+    board: crate::board::SharedBoard,
+    peer: crate::peer::Peer,
+    store: std::sync::Arc<Store>,
+    agent: String,
+) {
     // 1) CLIs on the host — the same probe the console used to run by hand.
     let detected = match peer
         .command(
@@ -1054,6 +1083,7 @@ async fn scan_agent(board: crate::board::SharedBoard, peer: crate::peer::Peer, a
     let (n_dialogs, n_active) = match peer.command(&agent, Command::SessionList).await {
         Ok(CommandResult::SessionList { sessions, active }) => {
             let (n_d, n_a) = (sessions.len(), active.len());
+            let sessions_for_cache = sessions.clone();
             let mut b = board.write().await;
             b.sessions.insert(
                 agent.clone(),
@@ -1063,6 +1093,12 @@ async fn scan_agent(board: crate::board::SharedBoard, peer: crate::peer::Peer, a
                 },
             );
             b.scan_err.remove(&agent);
+            drop(b);
+            // Keep the cache warm: the next drover start paints these dialogs
+            // before the first live scan (and even if the host is offline).
+            if let Err(e) = store.replace_sessions(&agent, &sessions_for_cache) {
+                tracing::warn!("drover: cache sessions of {agent}: {e}");
+            }
             (n_d, n_a)
         }
         Ok(other) => {
@@ -1097,7 +1133,12 @@ async fn scan_agent(board: crate::board::SharedBoard, peer: crate::peer::Peer, a
 }
 
 /// Answer one UI request through the live peer.
-async fn serve(peer: &crate::peer::Peer, board: &crate::board::SharedBoard, req: UiRequest) {
+async fn serve(
+    peer: &crate::peer::Peer,
+    board: &crate::board::SharedBoard,
+    store: &Arc<Store>,
+    req: UiRequest,
+) {
     match req {
         UiRequest::Cmd { agent, cmd, reply } => {
             let res = peer.command(&agent, cmd).await.map_err(|e| e.to_string());
@@ -1105,7 +1146,7 @@ async fn serve(peer: &crate::peer::Peer, board: &crate::board::SharedBoard, req:
         }
         UiRequest::Rescan { agent, reply } => {
             // Skip the dedup map deliberately: a manual scan is a manual scan.
-            scan_agent(board.clone(), peer.clone(), agent).await;
+            scan_agent(board.clone(), peer.clone(), store.clone(), agent).await;
             let _ = reply.send(Ok(()));
         }
     }
