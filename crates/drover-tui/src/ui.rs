@@ -124,7 +124,7 @@ ctrl+k        command palette (workflows & hosts — the management views):
 F3 event journal (from any view): what the engine/peer observed — the
               connection, hosts joining/leaving, task transitions, auto-scans,
               and each workflow's lifecycle (fired → task on the host, ended
-              <ending>, stalled).
+              <ending>, stalled). Live: follows events while the modal is open.
               Type to filter by host or text · j/k move · PgUp/PgDn page ·
               g/G top/end · esc close.
 
@@ -315,8 +315,12 @@ pub(crate) enum Modal {
     /// P2 #9 orchestrator event journal (F3): the tail of what the engine and
     /// peer observed — connection lifecycle, hosts joining/leaving, task
     /// transitions, auto-scans. Read-only; type to filter, esc closes.
+    /// P2 #9 dobór: `entries` is the *last frame's* view — `render` refreshes
+    /// it against the live board every frame (`journal::refresh`), so the
+    /// modal follows the engine as events arrive instead of a frozen snapshot.
     Journal {
-        /// Full snapshot (newest first) as the board reported it.
+        /// The most recent snapshot (newest first) as rendered last frame;
+        /// replaced live from `board.journal` each redraw.
         entries: Vec<drover_core::board::JournalLine>,
         /// The filter the user types (against host + line).
         query: String,
@@ -3295,6 +3299,15 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     if ui.modal.is_some() {
         // render needs &mut to write back a clamped scroll offset.
         let mut modal = ui.modal.take().expect("checked");
+        // P2 #9 dobór: the journal modal rereads the live board every frame —
+        // it follows the engine/peer as events arrive instead of a frozen
+        // open-time snapshot (a cursor pinned at the newest end auto-follows).
+        if let Modal::Journal {
+            entries, cursor, ..
+        } = &mut modal
+        {
+            crate::journal::refresh(entries, &board.journal, cursor);
+        }
         render_modal(f, body, &mut modal);
         ui.modal = Some(modal);
     }
@@ -4079,7 +4092,7 @@ fn render_journal(
         Style::new().fg(PAL.subtext),
     )));
     let title = if query.is_empty() {
-        " event journal · orchestrator ".to_string()
+        " event journal · live ".to_string()
     } else {
         format!(" event journal · {query} ")
     };
@@ -6215,6 +6228,25 @@ mod journal_tests {
         // Esc closes for real — the guard class (see key_close_tests).
         handle_key(&mut ui, &board, esc()).unwrap();
         assert!(ui.modal.is_none(), "Esc must close the journal");
+    }
+
+    #[test]
+    fn f3_journal_refreshes_live_against_a_growing_board() {
+        let (mut ui, board) = board_with_journal();
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
+        // A peer event lands after the snapshot was taken.
+        let mut live = board.journal.clone();
+        live.insert(0, ev(None, "host beta left"));
+        if let Some(Modal::Journal {
+            entries, cursor, ..
+        }) = &mut ui.modal
+        {
+            crate::journal::refresh(entries, &live, cursor); // render() each frame
+            assert_eq!(entries.len(), 5, "new events are picked up live");
+            assert_eq!(entries[0].line, "host beta left", "newest on top");
+            assert_eq!(*cursor, 0, "pinned at the newest end auto-follows");
+        }
     }
 }
 
