@@ -12,6 +12,7 @@ mod keys;
 mod modal_tests;
 mod notify;
 mod palette;
+mod src_picker;
 mod text_editor;
 mod transcript;
 mod tree_tests;

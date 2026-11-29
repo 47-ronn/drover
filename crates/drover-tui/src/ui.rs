@@ -105,6 +105,8 @@ drover — the console
               t transcript of the fired task (full output, scroll, esc)
               / live filter (type to narrow by name/agent/note, Enter keeps,
               esc clears) · N of M in the header
+              a → arm form: src row (p) = pick from the dst host's LIVE
+              tasks — ⏎ toggle · g merge into the workflow · esc cancel
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
@@ -199,16 +201,17 @@ pub(crate) enum Modal {
         /// Index into CLI_TEMPLATES (detected for this host).
         cli_idx: usize,
     },
-    /// Arm a workflow (name, dst, prompt, verify, gate). The dst field has a
-    /// hint from the roster (Fleet agents — press ↑↓ in it to pick).
-    ArmForm {
-        field: usize,
-        name: TextEditor,
-        dst: TextEditor,
-        prompt: TextEditor,
-        verify: TextEditor,
-        gate: bool,
-    },
+    /// Arm a workflow (name, dst, prompt, verify, gate, src). The dst field
+    /// has a hint from the roster (Fleet agents — press ↑↓ in it to pick);
+    /// the src row's `p` opens the dst host's live-task picker (P3 #10).
+    ArmForm(ArmFormData),
+    /// P3 #10: pick the workflow's sources from the dst host's LIVE tasks
+    /// (`task_list` over the wire, same shape as DialogPicker). ⏎ toggles a
+    /// task, `g` returns with the picks merged into the form, Esc returns
+    /// unchanged — the form is carried, never dropped (a closed picker can
+    /// not eat keys; guard test esc_on_src_picker_returns_to_the_arm_form).
+    SrcPicker(SrcPickerState),
+
     /// Send a message into a WORKING agent's context.
     SendForm {
         field: usize,
@@ -314,6 +317,34 @@ pub(crate) enum Modal {
         /// Index into the FILTERED (visible) list.
         cursor: usize,
     },
+}
+
+/// The arm form's editable state — a struct so the source picker (P3 #10)
+/// can carry the form out and back instead of dropping your typed fields.
+#[derive(Debug, Clone)]
+pub(crate) struct ArmFormData {
+    pub field: usize,
+    pub name: TextEditor,
+    pub dst: TextEditor,
+    pub prompt: TextEditor,
+    pub verify: TextEditor,
+    pub gate: bool,
+    /// P3 #10: sources picked from the dst host's live tasks (`task_list`).
+    pub sources: Vec<drover_core::SourceRef>,
+}
+
+/// The src-picker modal state (P3 #10): the dst host's live tasks, the
+/// toggled picks, and the form they are returned to.
+#[derive(Debug, Clone)]
+pub(crate) struct SrcPickerState {
+    /// The form this picker was opened from — returned to on g/Esc.
+    pub form: ArmFormData,
+    /// Host whose live tasks we list (the form's dst).
+    pub agent: String,
+    pub tasks: Vec<drover_core::remote_agents_shared::AutonomousTask>,
+    /// Tasks toggled on with ⏎ (SourceRef{agent, task} pairs).
+    pub picked: Vec<drover_core::SourceRef>,
+    pub cursor: usize,
 }
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
@@ -1467,14 +1498,15 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             }
         }
         KeyCode::Char('a') => {
-            ui.modal = Some(Modal::ArmForm {
+            ui.modal = Some(Modal::ArmForm(ArmFormData {
                 field: 0,
                 name: TextEditor::new("", true),
                 dst: TextEditor::new("", true),
                 prompt: TextEditor::new("", true),
                 verify: TextEditor::new("", true),
                 gate: false,
-            });
+                sources: Vec::new(),
+            }));
         }
         KeyCode::Char('s') => {
             let to = TextEditor::from(ui.agent_name().as_str());
@@ -1586,6 +1618,41 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         ),
         Ok(other) => toast(ui, format!("transcript: unexpected answer {other:?}"), true),
         Err(e) => toast(ui, format!("transcript: {e}"), true),
+    }
+}
+
+/// P3 #10: the arm form's src row → open the dst host's LIVE autonomous tasks
+/// (`task_list` over the wire — through `Ui::cmd`, the UiRequest channel, with
+/// the send-only guard; never a private connection). The form is carried in
+/// the picker, so g/Esc return to it. An empty task list falls back to the
+/// CLI's `--src a:t` text form.
+fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
+    use drover_core::remote_agents_shared::{Command, CommandResult};
+    match ui.cmd(dst, Command::TaskList) {
+        Ok(CommandResult::TaskList { tasks }) => {
+            if tasks.is_empty() {
+                toast(
+                    ui,
+                    format!("no tasks on {dst} yet — arm via --src a:t"),
+                    true,
+                );
+            } else {
+                ui.modal = Some(Modal::SrcPicker(SrcPickerState {
+                    form,
+                    agent: dst.to_string(),
+                    tasks,
+                    picked: Vec::new(),
+                    cursor: 0,
+                }));
+            }
+        }
+        Ok(CommandResult::Ok) => toast(
+            ui,
+            format!("{dst}: no task list (old host?) — arm via --src a:t"),
+            true,
+        ),
+        Ok(other) => toast(ui, format!("sources: unexpected answer {other:?}"), true),
+        Err(e) => toast(ui, format!("sources: {e}"), true),
     }
 }
 
@@ -2628,23 +2695,43 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             }
             Ok(())
         }
-        Modal::ArmForm {
-            field,
-            name,
-            dst,
-            prompt,
-            verify,
-            gate,
-        } => {
-            let (mut f, mut nm, mut ds, mut pr, mut vf, mut g) =
-                (field, name, dst, prompt, verify, gate);
+        Modal::ArmForm(f) => {
+            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut g, sources) = (
+                f.field, f.name, f.dst, f.prompt, f.verify, f.gate, f.sources,
+            );
             let mut fields: [&mut TextEditor; 4] = [&mut nm, &mut ds, &mut pr, &mut vf];
-            let n_fields = 4usize + 1; // + gate row
+            let n_fields = 6usize; // name · dst · prompt · verify · src · gate
             match key.code {
-                KeyCode::Down | KeyCode::Tab => f = (f + 1) % n_fields,
-                KeyCode::Up | KeyCode::BackTab => f = f.saturating_sub(1),
-                KeyCode::Char(' ') if f == 4 => {
+                KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
+                KeyCode::Up | KeyCode::BackTab => fld = fld.saturating_sub(1),
+                KeyCode::Char(' ') if fld == 5 => {
                     g = !g;
+                }
+                // P3 #10: the src row opens the dst host's LIVE tasks.
+                KeyCode::Char('p') if fld == 4 => {
+                    let dst = ds.trim().to_string();
+                    if dst.is_empty() {
+                        toast(
+                            ui,
+                            "set dst first — pick sources from its tasks".into(),
+                            true,
+                        );
+                    } else {
+                        open_src_picker(
+                            ui,
+                            ArmFormData {
+                                field: fld,
+                                name: nm,
+                                dst: ds,
+                                prompt: pr,
+                                verify: vf,
+                                gate: g,
+                                sources,
+                            },
+                            &dst,
+                        );
+                    }
+                    return Ok(());
                 }
                 KeyCode::Esc => {
                     ui.modal = None;
@@ -2656,7 +2743,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     let wf = Workflow {
                         id: uuid::Uuid::new_v4().to_string(),
                         name: nm.trim().to_string(),
-                        sources: vec![],
+                        sources,
                         join: drover_core::Join::All,
                         dst_agent: ds.trim().to_string(),
                         prompt: pr.trim().to_string(),
@@ -2689,24 +2776,59 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     return Ok(());
                 }
                 KeyCode::Char(' ') => {
-                    if let Some(b) = fields.get_mut(f) {
+                    if let Some(b) = fields.get_mut(fld) {
                         b.insert(" ");
                     }
                 }
                 _ => {
-                    if let Some(b) = fields.get_mut(f) {
+                    if let Some(b) = fields.get_mut(fld) {
                         b.handle_key(key);
                     }
                 }
             }
-            ui.modal = Some(Modal::ArmForm {
-                field: f,
+            ui.modal = Some(Modal::ArmForm(ArmFormData {
+                field: fld,
                 name: nm,
                 dst: ds,
                 prompt: pr,
                 verify: vf,
                 gate: g,
-            });
+                sources,
+            }));
+            Ok(())
+        }
+        Modal::SrcPicker(mut p) => {
+            let n = p.tasks.len();
+            // Return path: Some(form) = back to the arm form (which is VISIBLE
+            // again — the picker is gone, so it can never eat keys); None =
+            // stay in the picker. `g` merges the picks, Esc returns unchanged.
+            let mut back: Option<ArmFormData> = None;
+            match key.code {
+                KeyCode::Esc => back = Some(p.form.clone()),
+                KeyCode::Down | KeyCode::Char('j') => {
+                    p.cursor = (p.cursor + 1).min(n.saturating_sub(1));
+                }
+                KeyCode::Up | KeyCode::Char('k') => p.cursor = p.cursor.saturating_sub(1),
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    if let Some(t) = p.tasks.get(p.cursor) {
+                        let src = drover_core::SourceRef {
+                            agent: p.agent.clone(),
+                            task: t.id.clone(),
+                        };
+                        p.picked = crate::src_picker::toggle_source(&p.picked, &src);
+                    }
+                }
+                KeyCode::Char('g') => {
+                    let mut f = p.form.clone();
+                    f.sources = crate::src_picker::merge_sources(&f.sources, &p.picked);
+                    back = Some(f);
+                }
+                _ => {}
+            }
+            match back {
+                Some(f) => ui.modal = Some(Modal::ArmForm(f)),
+                None => ui.modal = Some(Modal::SrcPicker(p)),
+            }
             Ok(())
         }
         Modal::SendForm {
@@ -4029,35 +4151,99 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 ],
             )
         }
-        Modal::ArmForm {
-            field,
-            name,
-            dst,
-            prompt,
-            verify,
-            gate,
-        } => (
-            " arm a workflow ",
-            vec![
-                form_line("name", name, *field == 0),
-                form_line("dst", dst, *field == 1),
-                form_line("prompt", prompt, *field == 2),
-                form_line("verify", verify, *field == 3),
-                Line::from(format!(
-                    "gate    {}   (tab here, space toggles)",
-                    if *gate {
-                        "YES — parked for a human"
-                    } else {
-                        "no"
-                    }
-                )),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "tab next · ⏎ arm · esc cancel",
+        Modal::ArmForm(f) => {
+            let ArmFormData {
+                field,
+                name,
+                dst,
+                prompt,
+                verify,
+                gate,
+                sources,
+            } = f;
+            let src_style = if *field == 4 {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            };
+            let src_line = format!(
+                "src     {}   (p pick from dst's tasks)",
+                crate::src_picker::format_sources(sources)
+            );
+            (
+                " arm a workflow ",
+                vec![
+                    form_line("name", name, *field == 0),
+                    form_line("dst", dst, *field == 1),
+                    form_line("prompt", prompt, *field == 2),
+                    form_line("verify", verify, *field == 3),
+                    Line::from(Span::styled(src_line, src_style)),
+                    Line::from(format!(
+                        "gate    {}   (tab here, space toggles)",
+                        if *gate {
+                            "YES — parked for a human"
+                        } else {
+                            "no"
+                        }
+                    )),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "tab next · ⏎ arm · esc cancel",
+                        Style::new().fg(PAL.subtext),
+                    )),
+                ],
+            )
+        }
+        Modal::SrcPicker(p) => {
+            // The dst host's live tasks: ⏎ toggles a source, `g` returns with
+            // the picks merged into the form, Esc returns unchanged.
+            let n = p.tasks.len();
+            let start = p.cursor.saturating_sub(8);
+            let mut rows: Vec<Line> = vec![Line::from(format!(
+                " pick sources from {} — j/k move · ⏎ toggle · g done · esc cancel",
+                p.agent
+            ))];
+            rows.push(Line::from(Span::styled(
+                format!("picked: {}", crate::src_picker::format_sources(&p.picked)),
+                Style::new().fg(PAL.subtext),
+            )));
+            rows.push(Line::from(""));
+            for (i, t) in p.tasks.iter().enumerate().skip(start).take(18) {
+                let sel = i == p.cursor;
+                let on = p.picked.iter().any(|s| s.task == t.id);
+                let mark = crate::src_picker::task_mark(t.status);
+                let style = if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.text)
+                };
+                let tick = if on { " ✓" } else { "" };
+                let label = if t.prompt.len() > 40 {
+                    format!("{} {}", &t.prompt[..40], "…")
+                } else {
+                    t.prompt.clone()
+                };
+                rows.push(Line::from(vec![
+                    Span::styled(
+                        format!("{:>2} {mark} ", i + 1),
+                        Style::new().fg(PAL.subtext),
+                    ),
+                    Span::styled(format!("{}{tick}", label), style),
+                ]));
+            }
+            if n > start + 18 {
+                rows.push(Line::from(Span::styled(
+                    format!("… {} of {}", start + 18, n),
                     Style::new().fg(PAL.subtext),
-                )),
-            ],
-        ),
+                )));
+            }
+            rows.push(Line::from(""));
+            rows.push(Line::from(Span::styled(
+                "⏎ toggle a task · g merge into src · esc cancel",
+                Style::new().fg(PAL.subtext),
+            )));
+            (" pick sources ", rows)
+        }
         Modal::SendForm {
             field,
             to,
@@ -4600,14 +4786,15 @@ mod key_close_tests {
             ),
             (
                 "ArmForm",
-                Modal::ArmForm {
+                Modal::ArmForm(ArmFormData {
                     field: 0,
                     name: TextEditor::new("", true),
                     dst: TextEditor::new("", true),
                     prompt: TextEditor::new("", true),
                     verify: TextEditor::new("", true),
                     gate: false,
-                },
+                    sources: Vec::new(),
+                }),
             ),
             (
                 "SendForm",
@@ -4764,8 +4951,10 @@ mod key_close_tests {
             let m = ui.modal.clone().unwrap();
             modal_key(&mut ui, &board, m, &esc()).unwrap();
             let still_open = ui.modal.is_some();
-            // Esc on a transcript goes BACK to the hits (still a modal) —
-            // that is the one deliberate exception, and it is not in this list.
+            // Esc on a transcript goes BACK to the hits (still a modal), and
+            // Esc on the src picker (P3 #10) goes BACK to the arm form (the
+            // typed fields are carried — never dropped) — the two deliberate
+            // exceptions, and neither is in this list.
             assert!(
                 !still_open,
                 "{name}: Esc must close the modal, it stayed open"
@@ -4934,7 +5123,7 @@ mod key_close_tests {
         // ⏎ on the filtered item runs the underlying `a` shortcut → ArmForm.
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
-            matches!(ui.modal, Some(Modal::ArmForm { .. })),
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
             "palette ⏎ on 'arm' must dispatch the a-shortcut → ArmForm, got {:?}",
             ui.modal
         );
@@ -5185,8 +5374,29 @@ mod direct_mode_tests {
         }
     }
 
+    fn task(
+        id: &str,
+        prompt: &str,
+        status: drover_core::remote_agents_shared::TaskStatus,
+    ) -> drover_core::remote_agents_shared::AutonomousTask {
+        drover_core::remote_agents_shared::AutonomousTask {
+            id: id.into(),
+            initiator: None,
+            prompt: prompt.into(),
+            status,
+            result: None,
+            error: None,
+            created_at: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+        }
+    }
+
     /// A Ui wired to a fake engine that records every PaneSend and answers.
-    fn ui_with_engine() -> (
+    /// `pub(super)` so the src-picker tests (same crate::ui) can drive the
+    /// arm form's `p` → task_list round trip on the real handler.
+    pub(super) fn ui_with_engine() -> (
         Ui,
         std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
     ) {
@@ -5197,6 +5407,11 @@ mod direct_mode_tests {
             while let Some(msg) = rx.blocking_recv() {
                 match msg {
                     UiRequest::Cmd { cmd, reply, .. } => {
+                        // P3 #10: the arm form's src picker lists the dst
+                        // host's live tasks — answer with two fake ones.
+                        // (matches! binds nothing, so `cmd` stays usable below.)
+                        let is_task_list =
+                            matches!(cmd, drover_core::remote_agents_shared::Command::TaskList);
                         if let drover_core::remote_agents_shared::Command::PaneSend {
                             text,
                             enter,
@@ -5206,8 +5421,25 @@ mod direct_mode_tests {
                         {
                             let _ = cap_tx.send((text, enter, keys));
                         }
-                        let _ =
-                            reply.send(Ok(drover_core::remote_agents_shared::CommandResult::Ok));
+                        let answer = if is_task_list {
+                            Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
+                                tasks: vec![
+                                    task(
+                                        "t-1",
+                                        "build backend",
+                                        drover_core::remote_agents_shared::TaskStatus::Running,
+                                    ),
+                                    task(
+                                        "t-2",
+                                        "audit deps",
+                                        drover_core::remote_agents_shared::TaskStatus::Done,
+                                    ),
+                                ],
+                            })
+                        } else {
+                            Ok(drover_core::remote_agents_shared::CommandResult::Ok)
+                        };
+                        let _ = reply.send(answer);
                     }
                     UiRequest::Rescan { reply, .. } => {
                         let _ = reply.send(Ok(()));
@@ -5469,7 +5701,7 @@ mod workflow_filter_tests {
         handle_key(&mut ui, &board, esc()).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Char('a'))).unwrap();
         assert!(
-            matches!(ui.modal, Some(Modal::ArmForm { .. })),
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
             "`a` arms again"
         );
         assert!(!ui.wf_filter.typing && ui.wf_filter.query.is_empty());
@@ -5777,5 +6009,186 @@ mod journal_tests {
         // Esc closes for real — the guard class (see key_close_tests).
         handle_key(&mut ui, &board, esc()).unwrap();
         assert!(ui.modal.is_none(), "Esc must close the journal");
+    }
+}
+
+#[cfg(test)]
+mod src_picker_tests {
+    //! P3 #10: the arm form's src row → the dst host's LIVE tasks. `p` opens
+    //! the picker (task_list over the wire), ⏎ toggles, `g` merges into the
+    //! form, Esc returns unchanged. The form is CARRIED — a closed picker can
+    //! never eat keys (the invisible-modal bug class).
+
+    use super::*;
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        let mut k = KeyEvent::new(code, mods);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn arm_form(dst: &str) -> Modal {
+        Modal::ArmForm(ArmFormData {
+            field: 4,
+            name: TextEditor::new("", true),
+            dst: TextEditor::from(dst),
+            prompt: TextEditor::new("", true),
+            verify: TextEditor::new("", true),
+            gate: false,
+            sources: Vec::new(),
+        })
+    }
+
+    fn picker(ui: &mut Ui) -> &SrcPickerState {
+        match &ui.modal {
+            Some(Modal::SrcPicker(p)) => p,
+            other => panic!("expected SrcPicker, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn p_on_src_field_opens_the_picker_for_the_dst_host() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(arm_form("local"));
+        handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        let p = picker(&mut ui);
+        assert_eq!(p.agent, "local", "picker lists the dst host");
+        assert_eq!(p.tasks.len(), 2, "task_list answers with the host's tasks");
+        assert_eq!(p.tasks[0].id, "t-1");
+        assert!(p.picked.is_empty());
+        assert_eq!(p.cursor, 0);
+        // The form is carried, typed fields survive the round trip.
+        assert_eq!(p.form.dst.trim(), "local");
+    }
+
+    #[test]
+    fn p_without_dst_toasts_and_keeps_the_form() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(arm_form(""));
+        handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "empty dst must keep the form open"
+        );
+        assert!(!ui.toasts.is_empty(), "missing dst must toast");
+    }
+
+    #[test]
+    fn p_in_other_fields_types_normally() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut f = match arm_form("local") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 0; // name — `p` is a normal letter here
+        ui.modal = Some(Modal::ArmForm(f));
+        handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        assert!(matches!(ui.modal, Some(Modal::ArmForm(_))));
+        let Modal::ArmForm(f) = ui.modal.clone().unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(
+            f.name.trim(),
+            "p",
+            "`p` in the name field must type, not pick"
+        );
+    }
+
+    #[test]
+    fn enter_toggles_and_g_merges_for_real() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(arm_form("local"));
+        // Open the picker, toggle two tasks (⏎ / ⏎ with j between).
+        handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(picker(&mut ui).picked.len(), 2, "two tasks toggled on");
+        // `g` merges them into the form's sources, back on the form.
+        handle_key(&mut ui, &board, key(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
+        let Modal::ArmForm(f) = ui.modal.clone().unwrap() else {
+            panic!("`g` must return to the form, got {:?}", ui.modal)
+        };
+        assert_eq!(
+            f.sources,
+            vec![
+                drover_core::SourceRef {
+                    agent: "local".into(),
+                    task: "t-1".into()
+                },
+                drover_core::SourceRef {
+                    agent: "local".into(),
+                    task: "t-2".into()
+                },
+            ],
+            "`g` merges the picks into Workflow.sources"
+        );
+    }
+
+    #[test]
+    fn toggling_the_same_task_twice_removes_it() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(arm_form("local"));
+        handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            picker(&mut ui).picked.is_empty(),
+            "⏎ twice on the same task must un-toggle it"
+        );
+    }
+
+    #[test]
+    fn esc_on_src_picker_returns_to_the_arm_form() {
+        // The guard for the invisible-modal class: Esc on the picker must put
+        // the VISIBLE form back (typed fields intact), not drop to the board
+        // and not leave a picker eating keys.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut f = match arm_form("") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 0;
+        ui.modal = Some(Modal::ArmForm(f));
+        for ch in ['h', 'e', 'l', 'l', 'o'] {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        // name → dst, type the host, then prompt → verify → src (3 more Tabs).
+        handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        for ch in ['l', 'o', 'c', 'a', 'l'] {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        for _ in 0..3 {
+            handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::SrcPicker(_))),
+            "picker must be open before Esc"
+        );
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        let Modal::ArmForm(back) = ui.modal.clone().unwrap() else {
+            panic!("Esc must return to the form, got {:?}", ui.modal)
+        };
+        assert_eq!(back.name.trim(), "hello", "typed name survives the picker");
+        assert_eq!(back.dst.trim(), "local", "typed dst survives the picker");
+        assert!(back.sources.is_empty(), "Esc cancels, does not merge");
+        // And the keyboard belongs to the form again — typing goes to name.
+        assert_eq!(back.field, 4, "returns to the src row you left");
+        handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        let Modal::ArmForm(after) = ui.modal.clone().unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(after.name.trim(), "hello", "keys are not eaten after Esc");
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "no invisible picker survives Esc"
+        );
     }
 }
