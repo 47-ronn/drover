@@ -44,36 +44,29 @@ impl NotifyMode {
 
     /// `[ui] notify` from `<config_dir>/config.toml`; missing file, missing
     /// key, invalid TOML or unknown value → `Osc9` (with a warning).
+    /// Delegates to the full `UiConfig` loader (P3 #11) so there is exactly
+    /// one place that reads config.toml. (The console itself resolves the
+    /// file once in `UiConfig::load`; this stays for the tests.)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn load(config_dir: &Path) -> NotifyMode {
-        let path = config_dir.join("config.toml");
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return NotifyMode::default();
-        };
-        match notify_from_config(&text) {
-            Some(mode) => mode,
-            None => {
-                // Distinguish "no key" (fine) from "key present but junk".
-                if let Ok(value) = toml::from_str::<toml::Value>(&text) {
-                    if let Some(raw) = value
-                        .get("ui")
-                        .and_then(|u| u.get("notify"))
-                        .and_then(|n| n.as_str())
-                    {
-                        tracing::warn!(
-                            "drover: unknown [ui] notify {raw:?} in {}; using osc9",
-                            path.display()
-                        );
-                    }
-                } else if text.contains("notify") {
-                    tracing::warn!("drover: cannot parse {}; using osc9", path.display());
-                }
-                NotifyMode::default()
-            }
+        let cfg = drover_core::config::UiConfig::load(config_dir, None, None);
+        let mode = NotifyMode::parse(&cfg.notify).unwrap_or_default();
+        if cfg.notify != "osc9" && mode == NotifyMode::Osc9 {
+            tracing::warn!(
+                "drover: unknown [ui] notify {:?} in {}; using osc9",
+                cfg.notify,
+                cfg.path
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            );
         }
+        mode
     }
 }
 
 /// Pure: `[ui] notify` out of a config.toml body. `None` = absent/invalid.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn notify_from_config(text: &str) -> Option<NotifyMode> {
     let value: toml::Value = toml::from_str(text).ok()?;
     let raw = value.get("ui")?.get("notify")?.as_str()?;

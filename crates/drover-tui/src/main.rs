@@ -71,9 +71,19 @@ struct Cli {
     #[arg(long)]
     db: Option<PathBuf>,
 
-    /// Config dir (default: ~/.config/drover — AGENTS.md + workflows.d/)
+    /// Config dir (default: ~/.config/drover — AGENTS.md + workflows.d/ + config.toml)
     #[arg(long)]
     config_dir: Option<PathBuf>,
+
+    /// Scrollback lines requested on a scrolled screen read (overrides
+    /// [ui] scrollback in config.toml)
+    #[arg(long)]
+    scrollback_lines: Option<u32>,
+
+    /// Agent-screen refresh cadence in ms, min 250 (overrides [ui] poll_ms
+    /// in config.toml)
+    #[arg(long)]
+    poll_ms: Option<u64>,
 
     /// Disable the local agent companion (drover alone, send-only)
     #[arg(long)]
@@ -230,6 +240,12 @@ async fn main() -> Result<()> {
     );
     let store = Arc::new(Store::load(cfg.db_path.clone()));
 
+    // P3 #11: the CLI can override the [ui] config file per flag.
+    let ui_overrides = UiO {
+        scrollback_lines: cli.scrollback_lines,
+        poll_ms: cli.poll_ms,
+    };
+
     match &cli.cmd {
         Some(cmd) => {
             manage(&cfg, &store, cmd, cli.config_dir.as_deref()).await?;
@@ -241,6 +257,7 @@ async fn main() -> Result<()> {
                 store,
                 cli.headless,
                 cli.config_dir.as_deref(),
+                ui_overrides,
                 cli.no_local_agent,
                 cli.local_runner.as_deref(),
             )
@@ -506,6 +523,14 @@ fn age_stamp(at: u64) -> String {
     format!("[d{date:05} {h:02}:{m:02}:{s:02}]")
 }
 
+/// P3 #11: per-flag overrides for the `[ui]` settings file. Grouped so
+/// `run_console` stays one argument under the clippy too-many-arguments bar;
+/// each `None` means "let config.toml (or the default) decide".
+struct UiO {
+    scrollback_lines: Option<u32>,
+    poll_ms: Option<u64>,
+}
+
 /// Default mode: local agent companion + engine + console (or headless
 /// engine). Loads the declared workflows (`workflows.d/*.toml`) and writes
 /// `AGENTS.md` first. Console `q` / Ctrl-C tears the companion down (its
@@ -515,6 +540,7 @@ async fn run_console(
     store: Arc<Store>,
     headless: bool,
     config_dir: Option<&std::path::Path>,
+    ui_overrides: UiO,
     no_local_agent: bool,
     local_runner: Option<&str>,
 ) -> Result<()> {
@@ -559,9 +585,14 @@ async fn run_console(
         Ok(())
     } else {
         // Console owns the terminal; errors propagate out.
-        // P1.3: terminal notifications on NEEDS YOU ([ui] notify in config.toml).
-        let notify_mode = notify::NotifyMode::load(&cdir);
-        let res = ui::run(shared_board, store, wake_tx, req_tx, notify_mode);
+        // P3 #11: [ui] settings — notify / scrollback / poll rate — are
+        // resolved from config.toml once, flags overriding the file.
+        let ui_cfg = drover_core::config::UiConfig::load(
+            &cdir,
+            ui_overrides.scrollback_lines,
+            ui_overrides.poll_ms,
+        );
+        let res = ui::run(shared_board, store, wake_tx, req_tx, ui_cfg);
         engine.abort();
         res
     };
