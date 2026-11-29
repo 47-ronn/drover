@@ -1049,20 +1049,35 @@ async fn scan_agent(board: crate::board::SharedBoard, peer: crate::peer::Peer, a
     board.write().await.detected.insert(agent.clone(), detected);
 
     // 2) The host's indexed dialogs (the remote agent's own history index).
-    let (n_dialogs, n_active) = if let Ok(CommandResult::SessionList { sessions, active }) =
-        peer.command(&agent, Command::SessionList).await
-    {
-        let (n_d, n_a) = (sessions.len(), active.len());
-        board.write().await.sessions.insert(
-            agent.clone(),
-            crate::board::HostSessions {
-                list: sessions,
-                active,
-            },
-        );
-        (n_d, n_a)
-    } else {
-        (0, 0)
+    // A failure is RECORDED, not swallowed: a host whose scan keeps failing
+    // used to look identical to one that was still indexing.
+    let (n_dialogs, n_active) = match peer.command(&agent, Command::SessionList).await {
+        Ok(CommandResult::SessionList { sessions, active }) => {
+            let (n_d, n_a) = (sessions.len(), active.len());
+            let mut b = board.write().await;
+            b.sessions.insert(
+                agent.clone(),
+                crate::board::HostSessions {
+                    list: sessions,
+                    active,
+                },
+            );
+            b.scan_err.remove(&agent);
+            (n_d, n_a)
+        }
+        Ok(other) => {
+            let msg = format!("unexpected answer: {other:?}");
+            board.write().await.scan_err.insert(agent.clone(), msg);
+            (0, 0)
+        }
+        Err(e) => {
+            board
+                .write()
+                .await
+                .scan_err
+                .insert(agent.clone(), e.to_string());
+            (0, 0)
+        }
     };
     // What the scan found lands in the journal — a host that failed to scan
     // shows up as "0 clis · 0 dialogs" instead of silently vanishing. The

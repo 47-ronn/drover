@@ -37,6 +37,9 @@ pub struct Board {
     /// Per-agent dialog index (the host's AI-chat history, via the remote
     /// agent's own SessionList) + which of those dialogs are live right now.
     pub sessions: HashMap<String, HostSessions>,
+    /// Why the last dialog scan failed, per agent. Without it a broken host
+    /// looked like one that was "still indexing", forever.
+    pub scan_err: HashMap<String, String>,
 }
 
 /// One host's indexed dialogs, as reported by its remote agent.
