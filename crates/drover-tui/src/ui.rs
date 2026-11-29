@@ -56,7 +56,7 @@ pub fn run(
     store: Arc<Store>,
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
-    notify_mode: crate::notify::NotifyMode,
+    cfg: drover_core::config::UiConfig,
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("drover-console".into())
@@ -65,7 +65,7 @@ pub fn run(
             // Mouse: click a host / a workflow row, wheel to scroll. Capture
             // is best-effort — a dumb terminal must not break the console.
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
-            let result = app(&mut terminal, board, store, wake, req, notify_mode);
+            let result = app(&mut terminal, board, store, wake, req, cfg);
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
             match result {
@@ -134,6 +134,10 @@ mouse:       click a host / a workflow / needs-you · wheel scrolls
 notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
              fallback, once per transition); [ui] notify = osc9|bell|off
              in <config-dir>/config.toml
+F4 ui settings (from any view): the resolved [ui] values — config file,
+             notify / scrollback / poll rate, and the flags that override.
+             [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
+             and --poll-ms win over the file.
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 // === palette: one meaning per color (herdr/compozy lesson) ==============
@@ -319,6 +323,14 @@ pub(crate) enum Modal {
         /// Index into the FILTERED (visible) list.
         cursor: usize,
     },
+    /// P3 #11 UI settings (`F4`): the resolved `[ui]` values — config.toml
+    /// path, effective notify / scrollback / poll rate, and the flags that
+    /// override them. Read-only; any key (including esc) closes.
+    Settings {
+        /// The effective value + how it was decided (for the modal's right
+        /// column) + the file path.
+        cfg: drover_core::config::UiConfig,
+    },
 }
 
 /// The arm form's editable state — a struct so the source picker (P3 #10)
@@ -409,10 +421,6 @@ impl Toast {
 
 // === UI state =============================================================
 
-/// Scrollback lines requested when the screen view is scrolled (tmux's
-/// `capture-pane -S -N`); enough to read a whole task's output.
-const SCROLLBACK: u32 = 400;
-
 enum Detail {
     Workflow(String),
 }
@@ -480,6 +488,15 @@ struct Ui {
 
     /// P1.3 terminal notifications on NEEDS YOU transitions.
     notify_mode: crate::notify::NotifyMode,
+    /// P3 #11: resolved `[ui]` settings (config.toml + CLI overrides) — the
+    /// F4 settings modal shows the effective values and their source.
+    cfg: drover_core::config::UiConfig,
+    /// Effective scrollback lines (from `cfg`): how far back a scrolled read
+    /// may reach. Copied in so the hot loop never re-reads the config.
+    scrollback: u32,
+    /// Screen refresh cadence in TICKS (derived from `cfg.poll_ms`): how
+    /// often the no-key loop re-reads the agent screen.
+    poll_ticks: u32,
     /// Detected terminal capabilities (OSC 9 / tmux passthrough).
     term_caps: crate::notify::TermCaps,
     /// Last seen states for notification edge detection (id → state),
@@ -755,7 +772,7 @@ impl Ui {
         // Copy mode reads history too: you copy from scrollback, not just
         // the visible screen. (Nothing re-reads while copying; pinned.)
         let want = if self.scroll > 0 || self.copy.is_some() {
-            SCROLLBACK
+            self.scrollback
         } else {
             0
         };
@@ -798,7 +815,7 @@ impl Ui {
             return;
         }
         self.copy = Some(CopyState::default()); // refresh_screen sees copy.is_some()
-        self.refresh_screen(); // loads SCROLLBACK
+        self.refresh_screen(); // loads self.scrollback
         let lines: Vec<&str> = self.screen.lines().collect();
         let total = lines.len();
         if total == 0 {
@@ -937,8 +954,11 @@ fn app(
     store: Arc<Store>,
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
-    notify_mode: crate::notify::NotifyMode,
+    cfg: drover_core::config::UiConfig,
 ) -> Result<()> {
+    let notify_mode = crate::notify::NotifyMode::parse(&cfg.notify).unwrap_or_default();
+    let scrollback = cfg.scrollback;
+    let poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
     let mut ui = Ui {
         board,
         store,
@@ -973,6 +993,9 @@ fn app(
         notify_mode,
         term_caps: crate::notify::detect_caps_env(),
         notif_prev: None,
+        cfg,
+        scrollback,
+        poll_ticks,
     };
     // First paint: prime the pane list for the top agent.
     ui.refresh_panes();
@@ -1002,7 +1025,7 @@ fn app(
                 ui.flush_direct();
                 ui.refresh_screen();
                 ui.peek_panes();
-            } else if ui.ticks % 4 == 0 {
+            } else if ui.ticks % ui.poll_ticks.max(1) == 0 {
                 match ui.view {
                     // No key: poll the agent screen at ~1 Hz in the screen view…
                     View::Screen
@@ -1086,6 +1109,15 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 entries: board.journal.clone(),
                 query: String::new(),
                 cursor: 0,
+            });
+            return Ok(());
+        }
+        // P3 #11: F4 — the UI settings modal: the resolved `[ui]` values
+        // (config.toml + CLI overrides). Read-only; esc closes, and the
+        // Esc handler never recreates it (guard: key_close_tests).
+        KeyCode::F(4) => {
+            ui.modal = Some(Modal::Settings {
+                cfg: ui.cfg.clone(),
             });
             return Ok(());
         }
@@ -2609,6 +2641,12 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             ui.modal = None;
             Ok(())
         }
+        Modal::Settings { .. } => {
+            // Read-only: any key (esc, enter, an arrow — anything) closes,
+            // and never re-creates the modal (guard: key_close_tests).
+            ui.modal = None;
+            Ok(())
+        }
         Modal::PaneForm {
             field,
             agent,
@@ -4056,11 +4094,98 @@ fn render_journal(
     f.render_widget(p, area);
 }
 
+/// P3 #11 settings modal (`F4`): the resolved `[ui]` values — the config
+/// file they came from (or that there is none) and the effective notify /
+/// scrollback / poll rate. Read-only: shows what you are actually running,
+/// not a catalog of possible keys.
+fn render_settings(f: &mut ratatui::Frame, area: Rect, cfg: &drover_core::config::UiConfig) {
+    let rows = [
+        Line::from(Span::styled(
+            "effective [ui] settings · esc close",
+            Style::new().fg(PAL.subtext),
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                format!("{:<14}", "config file"),
+                Style::new().fg(PAL.subtext),
+            ),
+            Span::styled(
+                cfg.path
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "(none — defaults)".to_string()),
+                Style::new().fg(PAL.accent),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(format!("{:<14}", "notify"), Style::new().fg(PAL.subtext)),
+            Span::styled(cfg.notify.clone(), Style::new().fg(PAL.text)),
+            Span::styled(
+                "   terminal notification on NEEDS YOU",
+                Style::new().fg(PAL.subtext),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                format!("{:<14}", "scrollback"),
+                Style::new().fg(PAL.subtext),
+            ),
+            Span::styled(
+                format!("{} lines", cfg.scrollback),
+                Style::new().fg(PAL.text),
+            ),
+            Span::styled(
+                "   how far a scrolled screen read reaches",
+                Style::new().fg(PAL.subtext),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(format!("{:<14}", "poll"), Style::new().fg(PAL.subtext)),
+            Span::styled(format!("{} ms", cfg.poll_ms), Style::new().fg(PAL.text)),
+            Span::styled(
+                "   agent-screen refresh cadence (min 250 ms)",
+                Style::new().fg(PAL.subtext),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "[ui] notify / scrollback / poll_ms in <config-dir>/config.toml;",
+            Style::new().fg(PAL.subtext),
+        )),
+        Line::from(Span::styled(
+            "flags --scrollback-lines / --poll-ms override the file.",
+            Style::new().fg(PAL.subtext),
+        )),
+    ];
+    // Rendering inside a block with Wrap would re-flow the layout; draw the
+    // block shell and the rows separately (all rows fit the fixed height).
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().fg(PAL.accent))
+        .title(" ui settings ");
+    let inner = block.inner(area);
+    f.render_widget(Clear, area);
+    f.render_widget(block, area);
+    for (i, row) in rows.iter().enumerate() {
+        f.render_widget(
+            row.clone(),
+            ratatui::layout::Rect {
+                x: inner.x,
+                y: inner.y + i as u16,
+                width: inner.width,
+                height: 1,
+            },
+        );
+    }
+}
+
 fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     let popup = match modal {
         Modal::TaskTranscript { .. } => centered(area, 92, 88),
         Modal::Palette { .. } => centered(area, 44, 50),
         Modal::Journal { .. } => centered(area, 92, 70),
+        Modal::Settings { .. } => centered(area, 62, 16),
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
@@ -4096,7 +4221,13 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         render_journal(f, popup, entries, query, cursor);
         return;
     }
+    // P3 #11 settings: its own renderer (a key → value → origin table).
+    if let Modal::Settings { cfg } = modal {
+        render_settings(f, popup, cfg);
+        return;
+    }
     let (title, lines): (&str, Vec<Line>) = match modal {
+        Modal::Settings { .. } => unreachable!("broken out above — settings has its own renderer"),
         Modal::Confirm { question, .. } => (
             " confirm ",
             vec![
@@ -4731,6 +4862,9 @@ mod key_close_tests {
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
             notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
         }
     }
 
@@ -4923,6 +5057,12 @@ mod key_close_tests {
                     ],
                     query: String::new(),
                     cursor: 0,
+                },
+            ),
+            (
+                "Settings",
+                Modal::Settings {
+                    cfg: drover_core::config::UiConfig::default(),
                 },
             ),
         ]
@@ -5223,6 +5363,9 @@ mod key_close_tests {
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
             notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
         };
         let engine = std::thread::spawn(move || {
             while let Some(msg) = rx.blocking_recv() {
@@ -5264,6 +5407,55 @@ mod key_close_tests {
         assert!(ui.modal.is_none(), "Esc closes the transcript");
         drop(ui.req);
         let _ = engine.join();
+    }
+
+    #[test]
+    fn f4_opens_the_settings_modal_on_the_real_handler() {
+        // P3 #11: F4 must open (and Esc re-close) the settings modal from any
+        // view — the "settings != nothing" guarantee. F1 stays help.
+        let mut ui = bare_ui();
+        let board = drover_core::board::shared();
+        let b = board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Settings { cfg }) => {
+                assert_eq!(cfg.scrollback, drover_core::config::DEFAULT_SCROLLBACK);
+                assert_eq!(cfg.poll_ms, drover_core::config::DEFAULT_POLL_MS);
+                assert_eq!(cfg.notify, "osc9");
+            }
+            other => panic!("F4 must open Settings, got {other:?}"),
+        }
+        // Esc closes for real (guard: no invisible modal eating keys). The
+        // Esc goes through handle_key — the real routing, not modal_key.
+        let _m = ui.modal.clone().unwrap();
+        handle_key(&mut ui, &b, esc()).unwrap();
+        assert!(ui.modal.is_none(), "Esc closes the settings modal");
+        // F1 still shows help, not settings — the two readonly modals do not
+        // overlap.
+        handle_key(&mut ui, &b, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+        assert!(matches!(ui.modal, Some(Modal::Info { .. })));
+    }
+
+    #[test]
+    fn f4_carries_the_resolved_config_into_the_modal() {
+        // The modal must report the EFFECTIVE values: a configured scrollback
+        // survives the trip through the real handler.
+        let mut ui = bare_ui();
+        ui.cfg = drover_core::config::UiConfig {
+            scrollback: 1500,
+            poll_ms: 500,
+            ..drover_core::config::UiConfig::default()
+        };
+        let board = drover_core::board::shared();
+        let b = board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Settings { cfg }) => {
+                assert_eq!(cfg.scrollback, 1500);
+                assert_eq!(cfg.poll_ms, 500);
+            }
+            other => panic!("F4 must open Settings, got {other:?}"),
+        }
     }
 
     #[test]
@@ -5495,6 +5687,9 @@ mod direct_mode_tests {
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
             notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
         };
         (ui, cap_rx)
     }
@@ -5653,6 +5848,9 @@ mod workflow_filter_tests {
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
             notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
         }
     }
 
@@ -5861,6 +6059,9 @@ mod journal_tests {
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
             notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -5985,6 +6186,9 @@ mod journal_tests {
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
             notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
         };
         {
             let mut b = ui.board.blocking_write();
