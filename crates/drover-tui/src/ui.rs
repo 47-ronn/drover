@@ -47,6 +47,7 @@ use tokio::sync::mpsc;
 use crate::agent_state::{self, AgentState};
 use crate::copy_mode::{self, CopyKey, CopyState, Pos};
 use crate::keys;
+use crate::palette::{self, Cmd};
 use crate::text_editor::TextEditor;
 
 /// Entry (async main): spawn the console thread.
@@ -108,6 +109,11 @@ drover — the console
               j/k move · ←/→ (or space) fold/unfold · click opens a branch
               ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
               ⏎ on a pane = jump to it · / search history · K key · d re-scan
+
+ctrl+k        command palette (workflows & hosts — the management views):
+              type to filter · ↑↓/j/k pick · ⏎ run · esc close. The agent's
+              own terminal ([1] screen) keeps its keys — ctrl+k is still
+              kill-pane there.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard)
@@ -274,6 +280,19 @@ pub(crate) enum Modal {
         task: drover_core::remote_agents_shared::AutonomousTask,
         /// First visible body line (clamped at render).
         scroll: usize,
+    },
+    /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
+    /// context-aware, type-to-filter menu of the view's commands. Each item
+    /// maps to the SAME key the view handler implements, so ⏎ on an item just
+    /// clears the modal and re-routes that key (`handle_key`) — discovery
+    /// without reimplementing any action.
+    Palette {
+        /// The full command list for the view the palette was opened in.
+        items: Vec<Cmd>,
+        /// The filter the user types ("N of M" shown).
+        query: String,
+        /// Index into the FILTERED list (clamped on filter change).
+        cursor: usize,
     },
 }
 
@@ -972,7 +991,7 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     }
     // A modal swallows the rest.
     if let Some(modal) = ui.modal.clone() {
-        return modal_key(ui, modal, &key);
+        return modal_key(ui, board, modal, &key);
     }
     // A detail screen: Esc/⏎ back.
     if ui.detail.is_some() {
@@ -1013,6 +1032,18 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Char('r') if ui.view != View::Screen => {
             let _ = ui.wake.try_send(());
+            return Ok(());
+        }
+        // P2 #5 command palette (ctrl+k) — management views only. In the
+        // Screen view ctrl+k stays "kill pane", and the palette is for the
+        // list views. Type to filter, ⏎ runs the highlighted command.
+        KeyCode::Char('k') if ctrl && ui.view != View::Screen && !ui.direct => {
+            let is_workflows = ui.view == View::Workflows;
+            ui.modal = Some(Modal::Palette {
+                items: palette::cmds_for(is_workflows),
+                query: String::new(),
+                cursor: 0,
+            });
             return Ok(());
         }
         // Digit jumps work in the LIST views; the screen view is a typing
@@ -1899,8 +1930,64 @@ fn form3(field: &mut usize, fields: &mut [&mut TextEditor], key: &KeyEvent) -> O
     Some(()) // continue
 }
 
-fn modal_key(ui: &mut Ui, modal: Modal, key: &KeyEvent) -> Result<()> {
+fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
     match modal {
+        Modal::Palette {
+            items,
+            mut query,
+            mut cursor,
+        } => {
+            let filtered = palette::cmd_filter(&items, &query);
+            let n = filtered.len();
+            cursor = palette::clamp_cursor(cursor, n);
+            // Re-open (write the mutated state back) after filter/nav edits.
+            let reopen = |ui: &mut Ui, items: Vec<Cmd>, query: String, cursor: usize| {
+                ui.modal = Some(Modal::Palette {
+                    items,
+                    query,
+                    cursor,
+                });
+            };
+            match key.code {
+                // Type-to-filter (the palette's point — the typed char filters
+                // a list, it is NOT dispatched as a shortcut).
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                    reopen(ui, items, query, 0);
+                    Ok(())
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                    reopen(ui, items, query, cursor);
+                    Ok(())
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    reopen(ui, items, query, (cursor + 1).min(n.saturating_sub(1)));
+                    Ok(())
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    reopen(ui, items, query, cursor.saturating_sub(1));
+                    Ok(())
+                }
+                KeyCode::Enter => {
+                    // Run the highlighted command: clear the palette and
+                    // re-route its key through the view handler. That (not a
+                    // private reimplementation) is what makes the palette
+                    // discoverability-only.
+                    ui.modal = None;
+                    if let Some(cmd) = filtered.get(cursor).cloned() {
+                        handle_key(ui, board, cmd.key)
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => {
+                    // Esc and anything else: close (the esc guard covers it).
+                    ui.modal = None;
+                    Ok(())
+                }
+            }
+        }
         Modal::Confirm { question, then_do } => {
             if matches!(key.code, KeyCode::Char('y') | KeyCode::Enter) {
                 ui.modal = None;
@@ -2670,6 +2757,12 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ));
             spans.push(Span::raw(" "));
         }
+        if ui.view != View::Screen {
+            spans.push(Span::styled(
+                "ctrl+k palette · ",
+                Style::new().fg(PAL.subtext),
+            ));
+        }
         spans.push(Span::styled(
             "tab views · F1 help",
             Style::new().fg(PAL.subtext),
@@ -3425,9 +3518,62 @@ fn render_task_transcript(
     f.render_widget(p, area);
 }
 
+/// Render the command palette (P2 #5): a query line, then the filtered
+/// commands with the selected one highlighted and its key hint right-aligned.
+fn render_palette(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    items: &[Cmd],
+    query: &str,
+    cursor: &mut usize,
+) {
+    let filtered = palette::cmd_filter(items, query);
+    let n = filtered.len();
+    *cursor = palette::clamp_cursor(*cursor, n);
+
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.saturating_sub(3).max(1);
+    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
+    rows.push(Line::from(Span::styled(
+        format!(" {query}▕  {n} of {}", palette::cmd_filter(items, "").len()),
+        Style::new().fg(PAL.accent).bold(),
+    )));
+    for (i, cmd) in filtered.iter().enumerate().take(body_h) {
+        if i == *cursor {
+            let mut spans = vec![
+                Span::styled(" ▸ ", Style::new().fg(PAL.accent)),
+                Span::styled(cmd.label, Style::new().fg(PAL.accent).bold()),
+            ];
+            spans.push(Span::raw(" ".repeat(2)));
+            spans.push(Span::styled(
+                shorten(cmd.hint, 8),
+                Style::new().fg(PAL.subtext),
+            ));
+            rows.push(Line::from(spans));
+        } else {
+            rows.push(Line::from(Span::styled(
+                format!("   {}", cmd.label),
+                Style::new().fg(PAL.text),
+            )));
+        }
+    }
+    rows.push(Line::from(Span::styled(
+        "type to filter · ↑↓/j/k pick · ⏎ run · esc close",
+        Style::new().fg(PAL.subtext),
+    )));
+    let p = Paragraph::new(rows).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.accent))
+            .title(" command palette "),
+    );
+    f.render_widget(p, area);
+}
+
 fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     let popup = match modal {
         Modal::TaskTranscript { .. } => centered(area, 92, 88),
+        Modal::Palette { .. } => centered(area, 44, 50),
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
@@ -3441,6 +3587,16 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     } = modal
     {
         render_task_transcript(f, popup, wf_name, agent, task, scroll);
+        return;
+    }
+    // P2 #5 palette: its own renderer (query line + highlighted rows).
+    if let Modal::Palette {
+        items,
+        query,
+        cursor,
+    } = modal
+    {
+        render_palette(f, popup, items, query, cursor);
         return;
     }
     let (title, lines): (&str, Vec<Line>) = match modal {
@@ -3793,6 +3949,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         }
         // handled above (own renderer, early return)
         Modal::TaskTranscript { .. } => unreachable!(),
+        // handled above (own renderer, early return)
+        Modal::Palette { .. } => unreachable!(),
     };
     let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::new()
@@ -4175,6 +4333,14 @@ mod key_close_tests {
                     scroll: 0,
                 },
             ),
+            (
+                "Palette",
+                Modal::Palette {
+                    items: palette::workflow_cmds(),
+                    query: String::new(),
+                    cursor: 0,
+                },
+            ),
         ]
     }
 
@@ -4195,11 +4361,13 @@ mod key_close_tests {
 
     #[test]
     fn esc_closes_every_modal_for_real() {
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
         for (name, modal) in modals() {
             let mut ui = bare_ui();
             ui.modal = Some(modal);
             let m = ui.modal.clone().unwrap();
-            modal_key(&mut ui, m, &esc()).unwrap();
+            modal_key(&mut ui, &board, m, &esc()).unwrap();
             let still_open = ui.modal.is_some();
             // Esc on a transcript goes BACK to the hits (still a modal) —
             // that is the one deliberate exception, and it is not in this list.
@@ -4290,8 +4458,108 @@ mod key_close_tests {
         };
         ui.modal = Some(modal);
         let m = ui.modal.clone().unwrap();
-        modal_key(&mut ui, m, &esc()).unwrap();
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        modal_key(&mut ui, &board, m, &esc()).unwrap();
         assert!(ui.modal.is_none(), "picker came back after Esc");
+    }
+
+    #[test]
+    fn ctrl_k_opens_the_palette_on_the_workflows_view() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::Palette {
+                items,
+                query,
+                cursor,
+            }) => {
+                assert_eq!(items, &palette::workflow_cmds());
+                assert!(query.is_empty());
+                assert_eq!(*cursor, 0);
+            }
+            other => panic!("ctrl+k must open the palette, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ctrl_k_still_means_kill_pane_on_the_screen_view() {
+        // The palette is management-views-only: on the agent's terminal
+        // ctrl+k must keep its live meaning (kill the pane), not open a menu.
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Confirm { .. })),
+            "screen ctrl+k must keep killing the pane, got {:?}",
+            ui.modal
+        );
+    }
+
+    #[test]
+    fn palette_typing_filters_and_enter_runs_the_action() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        // Typing narrows the list ("arm" → arm workflow); it is NOT dispatched.
+        for ch in ['a', 'r', 'm'] {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+            assert!(matches!(ui.modal, Some(Modal::Palette { .. })));
+        }
+        // ⏎ on the filtered item runs the underlying `a` shortcut → ArmForm.
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm { .. })),
+            "palette ⏎ on 'arm' must dispatch the a-shortcut → ArmForm, got {:?}",
+            ui.modal
+        );
+    }
+
+    #[test]
+    fn palette_esc_closes_for_real() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert!(ui.modal.is_some());
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(ui.modal.is_none(), "Esc must close the palette for real");
     }
 
     fn wf(fired: Option<String>) -> drover_core::Workflow {
@@ -4396,7 +4664,7 @@ mod key_close_tests {
         }
         // scrolling works on the real handler…
         let m = ui.modal.clone().unwrap();
-        modal_key(&mut ui, m, &key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        modal_key(&mut ui, &b, m, &key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
         match &ui.modal {
             Some(Modal::TaskTranscript { scroll, .. }) => {
                 assert_eq!(*scroll, crate::transcript::TRANSCRIPT_PAGE)
@@ -4405,7 +4673,7 @@ mod key_close_tests {
         }
         // …and Esc closes for real.
         let m = ui.modal.clone().unwrap();
-        modal_key(&mut ui, m, &esc()).unwrap();
+        modal_key(&mut ui, &b, m, &esc()).unwrap();
         assert!(ui.modal.is_none(), "Esc closes the transcript");
         drop(ui.req);
         let _ = engine.join();
