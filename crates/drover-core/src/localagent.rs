@@ -86,6 +86,33 @@ pub fn detect_runner() -> Option<Vec<String>> {
     Some(pick.split_whitespace().map(str::to_string).collect())
 }
 
+/// Build the companion's `remote-agent run` command with drover's secrets.
+///
+/// The room token travels as the `REMOTE_AGENTS_TOKEN` env var (which
+/// `remote-agent run` layers over the config: CLI flag > env > config.toml),
+/// NEVER on argv — argv is world-readable in `ps -eo args` on a multi-user
+/// box, and the token is the room's only gate (relay-enforced minimum
+/// length, `--min-token-len 32`). `--relay`/`--room` stay as explicit flags:
+/// they are not secrets, and flag-wins-over-env keeps a stray
+/// `REMOTE_AGENTS_RELAY` in the environment from rerouting the companion
+/// away from drover's room.
+fn build_companion_cmd(bin: &std::path::Path, cfg: &Config) -> StdCommand {
+    let mut cmd = StdCommand::new(bin);
+    cmd.args([
+        "run",
+        "--relay",
+        &cfg.relay_url,
+        "--room",
+        &cfg.room,
+        "--name",
+        "local",
+        "--tags",
+        "drover,local",
+    ])
+    .env("REMOTE_AGENTS_TOKEN", &cfg.token);
+    cmd
+}
+
 /// Find the `remote-agent` binary: `DROVER_REMOTE_AGENT_BIN` (explicit
 /// override), then PATH, then the cargo bin dir. Every candidate is
 /// verified: `--version` must print `remote-agent <semver>` with a recent
@@ -217,42 +244,29 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
         .open(&log_path)
         .context("open local-agent log")?;
 
-    let mut cmd = StdCommand::new(&bin);
-    cmd.args([
-        "run",
-        "--relay",
-        &cfg.relay_url,
-        "--room",
-        &cfg.room,
-        "--token",
-        &cfg.token,
-        "--name",
-        "local",
-        "--tags",
-        "drover,local",
-    ])
-    .env("XDG_CONFIG_HOME", &config_root)
-    // NOTE: XDG_DATA_HOME deliberately NOT overridden — the runner (opencode)
-    // keeps its login (~/.local/share/opencode/auth.json) so autonomous
-    // tasks authenticate. The agent's own identity lives in the config dir
-    // (stable agent-id); task state in ~/.local/share/remote-agents (shared
-    // machine-wide, same as any other agent on this box).
-    //
-    // TMUX isolation: panes (`ra` session) must NOT land on the user's
-    // tmux server — under a tmux-launched drover, `tmux new-session -d`
-    // would attach to THAT server (drover itself shows up as a pane!).
-    // Point the companion at its own socket dir so `tmux` (and the `ra`
-    // session) lives on a private server.
-    .env_remove("TMUX")
-    .env_remove("TMUX_PANE")
-    .env("TMUX_TMPDIR", dir.join("tmux").to_str().unwrap_or("/tmp"))
-    .env(
-        "RUST_LOG",
-        std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()),
-    )
-    .stdout(log.try_clone().context("dup local-agent log")?)
-    .stderr(log)
-    .stdin(Stdio::null());
+    let mut cmd = build_companion_cmd(&bin, cfg);
+    cmd.env("XDG_CONFIG_HOME", &config_root)
+        // NOTE: XDG_DATA_HOME deliberately NOT overridden — the runner (opencode)
+        // keeps its login (~/.local/share/opencode/auth.json) so autonomous
+        // tasks authenticate. The agent's own identity lives in the config dir
+        // (stable agent-id); task state in ~/.local/share/remote-agents (shared
+        // machine-wide, same as any other agent on this box).
+        //
+        // TMUX isolation: panes (`ra` session) must NOT land on the user's
+        // tmux server — under a tmux-launched drover, `tmux new-session -d`
+        // would attach to THAT server (drover itself shows up as a pane!).
+        // Point the companion at its own socket dir so `tmux` (and the `ra`
+        // session) lives on a private server.
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env("TMUX_TMPDIR", dir.join("tmux").to_str().unwrap_or("/tmp"))
+        .env(
+            "RUST_LOG",
+            std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()),
+        )
+        .stdout(log.try_clone().context("dup local-agent log")?)
+        .stderr(log)
+        .stdin(Stdio::null());
     // Own process group: terminal ^C / our group-kill reach the child AND
     // everything it spawned (runners), never drover itself.
     #[cfg(unix)]
@@ -365,5 +379,62 @@ mod tests {
     fn spawn_disabled_is_none() {
         let cfg = Config::resolve(None, None, Some("tok".into()), None, None, None, None, None);
         assert!(spawn(&cfg, None, true).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_token_rides_env_not_argv() {
+        // Mind that Common Unix Password System does not exist; the only true
+        // guarantee is that the room token NEVER lands on argv (world-readable
+        // in `ps -eo args`). `remote-agent run` accepts the token as
+        // REMOTE_AGENTS_TOKEN (flag > env > config.toml), which is exactly
+        // what the command we build relies on.
+        let secret = "s3cret-R00M-t0ken-0123456789abcd";
+        let cfg = Config::resolve(
+            Some("wss://relay.example:9000".into()),
+            Some("e2e-room".into()),
+            Some(secret.into()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        let cmd = build_companion_cmd(std::path::Path::new("remote-agent"), &cfg);
+
+        for a in cmd.get_args() {
+            assert!(
+                !a.to_string_lossy().contains(secret),
+                "token leaked into argv: {a:?}"
+            );
+        }
+        let env: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsString::from)))
+            .collect();
+        let token_present = env.iter().any(|(k, v)| match v {
+            Some(val) => {
+                k.to_string_lossy() == "REMOTE_AGENTS_TOKEN" && val.to_string_lossy() == secret
+            }
+            None => false,
+        });
+        assert!(
+            token_present,
+            "token must ride the child env, not argv: {env:?}"
+        );
+        // Drover still names the room/relay via real flags: secrecy must not
+        // cost explicitness (a stray REMOTE_AGENTS_ROOM/RELAY must never
+        // hijack the companion away from drover's room).
+        let argv: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(argv[0], "run");
+        let flag_good =
+            |flag: &str, want: &str| argv.windows(2).any(|w| w[0] == flag && w[1] == want);
+        assert!(flag_good("--room", "e2e-room"), "argv: {argv:?}");
+        assert!(
+            flag_good("--relay", "wss://relay.example:9000"),
+            "argv: {argv:?}"
+        );
     }
 }
