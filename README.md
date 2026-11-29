@@ -121,7 +121,9 @@ drover dump          # everything as JSON (for scripts)
 # Or arm from the console: `a` on the [2] workflows board → the arm form.
 # The `src` row's `p` opens the dst host's LIVE tasks (`task_list`) — pick
 # one or more with ⏎, `g` merges them into the workflow (the same
-# `--src host:task` list you'd type on the CLI, minus the guessing).
+# `--src host:task` list you'd type on the CLI, minus the guessing). You can
+# also just TYPE `agent:task` pairs in the src row; tokens without a `:` are
+# dropped on submit but reported in a warning toast — never silently.
 
 # Message a WORKING agent mid-flight (its reply is collected back):
 drover send --to web-2 --topic review --payload 'take another look at the diff'

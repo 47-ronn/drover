@@ -34,6 +34,19 @@ pub fn parse_sources_text(text: &str) -> Vec<SourceRef> {
     out
 }
 
+/// The whitespace tokens in a free-typed `--src` string that
+/// `parse_sources_text` will silently skip — those without a `:`. The arm form
+/// calls this on submit so a malformed source is REPORTED instead of vanishing
+/// without a trace: otherwise typing `web-1:a1 foo g3` would arm with just
+/// `web-1:a1` and the user would never learn `foo`/`g3` weren't honored
+/// (P3 #10-dobor: no more silent drops).
+pub fn skipped_tokens(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter(|tok| tok.split_once(':').is_none())
+        .map(|tok| tok.to_string())
+        .collect()
+}
+
 /// Append picked sources to a free-typed `--src` text, each as `agent:task`
 /// on a space, skipping any already present (dedupe by agent:task). Used by
 /// the picker's `g` so picked tasks coexist with typed ones and re-picking
@@ -124,6 +137,23 @@ mod tests {
             parse_sources_text("kkk:t1  not-a-source  web:t9"),
             vec![src("kkk", "t1"), src("web", "t9")],
             "tokens without a ':' are skipped"
+        );
+    }
+
+    #[test]
+    fn skipped_tokens_reports_only_the_malformed_ones() {
+        assert!(
+            skipped_tokens("web-1:a1  web:t9").is_empty(),
+            "well-formed agent:task tokens are never flagged"
+        );
+        assert_eq!(
+            skipped_tokens("web-1:a1  stale-ref  g3  web:t9"),
+            vec!["stale-ref".to_string(), "g3".to_string()],
+            "tokens without a ':' are reported (order preserved), valid ones ignored"
+        );
+        assert!(
+            skipped_tokens("").is_empty(),
+            "empty src has nothing to skip"
         );
     }
 
