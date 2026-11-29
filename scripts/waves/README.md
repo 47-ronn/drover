@@ -42,6 +42,22 @@ live there) plus the personal journal (`plan.md`, `BACKLOG.md`). What belongs in
 git is the machinery — these scripts — and `prompt.template.md`, the sanitized
 skeleton you copy to `docs/prompt.md` and fill in.
 
+## Why the prompt is READ, not pasted into argv
+
+`wave.sh` starts `opencode run --standalone --model M -- "Read <prompt> and
+execute it…"`. Two problems disappear with that:
+
+- **The room token stays out of `ps`.** A full prompt on the command line put it
+  in every process listing on the machine.
+- **No more self-kill by pattern.** The prompt text mentions drover/opencode/
+  wave; with it in argv, any `pkill -f <word>` matched the agent's own process.
+  Waves 6 and 11 died exactly that way ("received SIGTERM again during
+  shutdown").
+
+`--standalone` gives each wave a private server. Without it, `opencode run`
+attaches to the background service of whatever TUI is open — closing that TUI
+SIGTERMs the running wave.
+
 ## Hard rules the wave agent must follow (encoded in the prompt)
 
 - **Never kill by pattern.** `pkill -f opencode`, `killall`, `pkill -f drover`
