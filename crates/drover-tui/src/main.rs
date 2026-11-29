@@ -15,6 +15,7 @@ mod text_editor;
 mod transcript;
 mod tree_tests;
 mod ui;
+mod wf_filter;
 
 pub use text_editor::TextEditor;
 
