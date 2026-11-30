@@ -18,7 +18,7 @@ MAX_SECONDS="${DROVER_WAVE_MAX_SECONDS:-840}"   # 14 min with a 15-min cadence
 # Pin the model: a default that burns its free quota makes every wave fail in
 # 3 seconds (seen live). Override with DROVER_WAVE_MODEL. The current pick is
 # the owner's opencode session model (glm-5.3-flash).
-MODEL="${DROVER_WAVE_MODEL:-zai-coding-plan/glm-5.3}"
+MODEL="${DROVER_WAVE_MODEL:-zai-coding-plan/glm-5.3-flash}"
 export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 
 cd "$REPO" || exit 1
