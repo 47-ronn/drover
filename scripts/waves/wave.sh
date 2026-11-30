@@ -63,10 +63,25 @@ fi
 # `pkill -f <word>` match the agent itself (waves died that way twice).
 # --standalone gives the wave a private server, so closing the interactive TUI
 # no longer SIGTERMs the running wave.
-INSTRUCTION="Read $PROMPT and execute it as your task. That file is your full
-instructions: follow it exactly, starting from the plan and backlog it names."
+# Persistent wave session: one opencode conversation reused by every wave, so
+# the model KEEPS its context (plan, backlog, source structure) instead of
+# re-reading it from scratch — that was ~half the token spend of each wave.
+# Reset with DROVER_WAVE_FRESH=1 or by removing the session file.
+SESSION_FILE="${DROVER_WAVE_SESSION_FILE:-/tmp/drover-wave-session.id}"
+if [ ! -f "$SESSION_FILE" ] || [ -n "${DROVER_WAVE_FRESH:-}" ]; then
+  echo "ses_$(uuidgen | tr -d '-' | head -c 26)" >"$SESSION_FILE"
+fi
+SESSION_ID="$(cat "$SESSION_FILE")"
+
+# First wave (fresh session): the full instruction. Continuations: a nudge.
+if [ -n "${DROVER_WAVE_FRESH:-}" ]; then
+  INSTRUCTION="Read $PROMPT and execute it as your task. That file is your full instructions: follow it exactly, starting from the plan and backlog it names."
+else
+  INSTRUCTION="Next wave. Re-read the tail of docs/plan.md and docs/BACKLOG.md for anything that changed, then do the next open item. Same rules as always."
+fi
 timeout --foreground "$MAX_SECONDS" \
-  opencode run --standalone --model "$MODEL" -- "$INSTRUCTION" >>"$LOG" 2>&1
+  opencode run --standalone --archived --session "$SESSION_ID" \
+    --model "$MODEL" -- "$INSTRUCTION" >>"$LOG" 2>&1
 rc=$?
 
 # Rate-limit fallback: if the primary model fails FAST (under 30s — start-up
@@ -77,7 +92,8 @@ if [ "$rc" != "0" ] && [ "$rc" != "124" ]; then
   if tail -n 60 "$LOG" | grep -q "Usage limit reached\|more credits"; then
     echo "[$(date '+%F %T')] primary model $MODEL hit a rate limit — one retry on $FALLBACK_MODEL" >>"$LOG"
     timeout --foreground "$MAX_SECONDS" \
-      opencode run --standalone --model "$FALLBACK_MODEL" -- "$INSTRUCTION" >>"$LOG" 2>&1
+      opencode run --standalone --archived --session "$SESSION_ID" \
+        --model "$FALLBACK_MODEL" -- "$INSTRUCTION" >>"$LOG" 2>&1
     rc=$?
   fi
 fi
