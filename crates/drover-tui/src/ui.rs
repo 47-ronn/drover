@@ -259,12 +259,16 @@ pub(crate) enum Modal {
     },
     /// Set the model of (agent, kind): pick from the CLI's LIVE model list
     /// (`opencode models`), not type blind. Empty list = free-text fallback.
+    /// BACKLOG #15: `job: Some(_)` = the list is still loading on a detached
+    /// worker (the two wire reads used to park the console up to 60 s on a
+    /// silent host); `drain_jobs` fills it when the reply lands.
     ModelPicker {
         agent: String,
         kind: AgentKind,
         models: Vec<String>,
         current: Option<String>,
         cursor: usize,
+        job: Option<u64>,
     },
     /// Set the API key of (agent, kind), for a picked provider.
     KeyForm {
@@ -321,18 +325,24 @@ pub(crate) enum Modal {
     /// P1.4 transcript of a workflow's FIRED task (`t` on the board): the
     /// full `TaskGet` answer — status/exit/error + complete output, not the
     /// 500-char board note. Scrollable; esc closes.
+    /// BACKLOG #15: `task: None` + `job: Some(_)` = still loading on a
+    /// detached worker (the wire read used to park the console up to 30 s on
+    /// a silent host); `drain_jobs` fills it when the reply lands.
     TaskTranscript {
         /// Workflow name (title only).
         wf_name: String,
         /// Destination host the task runs on.
         agent: String,
-        /// The full task as the host reports it (nothing truncated).
-        task: drover_core::remote_agents_shared::AutonomousTask,
+        /// The full task as the host reports it (nothing truncated);
+        /// `None` while the loading job is in flight.
+        task: Option<drover_core::remote_agents_shared::AutonomousTask>,
         /// First visible body line (clamped at render).
         scroll: usize,
         /// Horizontal offset (P1.4 dobór): long output lines scroll ←/→;
         /// clamped at render so a short transcript can't drift sidewise.
         hx: usize,
+        /// The loading job this modal waits on, if any.
+        job: Option<u64>,
     },
     /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
     /// context-aware, type-to-filter menu of the view's commands. Each item
@@ -372,6 +382,38 @@ pub(crate) enum Modal {
         /// column) + the file path.
         cfg: drover_core::config::UiConfig,
     },
+}
+
+/// A finished async user-verb wire job (BACKLOG #15). A detached worker
+/// parks on the reply bound OFF the console thread and sends the result
+/// here; the app loop drains the channel each frame and fills the modal
+/// whose job id matches. A modal closed (esc) before the reply lands drops
+/// its result — a closed modal is never resurrected.
+enum JobDone {
+    /// The `m` model picker's payload: the current model + the live list.
+    /// `err` = the `inspect` probe never answered (silent host) — toast and
+    /// close; the free-text fallback is for a host that IS there.
+    Models {
+        job: u64,
+        current: Option<String>,
+        list: Vec<String>,
+        err: Option<String>,
+    },
+    /// The `t` transcript payload. `Ok(None)` = the task vanished on the
+    /// host (restarted?); `Err` = the wire call failed.
+    Task {
+        job: u64,
+        task:
+            std::result::Result<Option<drover_core::remote_agents_shared::AutonomousTask>, String>,
+    },
+}
+
+/// Job ids are globally unique: a stale drain result can never match a newer
+/// modal opened for the same verb (m → esc → m must not fill the new picker
+/// with the old host's list).
+fn next_job_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// The arm form's editable state — a struct so the source picker (P3 #10)
@@ -475,6 +517,12 @@ struct Ui {
     wake: mpsc::Sender<()>,
     /// Wire-command channel into the engine's live peer.
     req: mpsc::Sender<UiRequest>,
+    /// Async user-verb jobs (BACKLOG #15): workers spawned for modal-opening
+    /// verbs (`m`, `t`) send their results here; the app loop drains
+    /// `jobs` every frame and fills the modal that started the job.
+    job_tx: std::sync::mpsc::Sender<JobDone>,
+    /// The receiving half of the job channel — owned by the console thread.
+    jobs: std::sync::mpsc::Receiver<JobDone>,
 
     view: View,
     /// Sidebar agent selection (index into board.agents).
@@ -704,6 +752,9 @@ impl Ui {
     /// console responsive (stale screen/state until it answers), instead of
     /// parking the UI thread for the full 30 s per pane (the wave-21
     /// intermittent console freeze: `drover-console` in `futex_do_wait`).
+    /// BACKLOG #15: pane SENDS (direct-mode typing, compose ⏎) take the same
+    /// short bound — a send is fire-and-ack, and its failure toast is the
+    /// honest "host not answering".
     fn cmd_bg(
         &self,
         agent: &str,
@@ -711,6 +762,128 @@ impl Ui {
     ) -> Result<drover_core::remote_agents_shared::CommandResult> {
         self.send_only_check(agent)?;
         models::run_bounded(&self.req, agent, cmd, BG_CMD_TIMEOUT)
+    }
+
+    /// Deliver finished async user-verb jobs (BACKLOG #15) to the modal that
+    /// started them. Job ids must match: a result for a closed or replaced
+    /// modal is dropped — a closed modal is never resurrected (the
+    /// invisible-modal bug class, by construction).
+    fn drain_jobs(&mut self) {
+        while let Ok(done) = self.jobs.try_recv() {
+            match done {
+                JobDone::Models {
+                    job,
+                    current,
+                    list,
+                    err,
+                } => self.fill_models(job, current, list, err),
+                JobDone::Task { job, task } => self.fill_task(job, task),
+            }
+        }
+    }
+
+    /// Fill the open model picker from its job. The picker that started the
+    /// job upgrades; anything else (esc'd, swapped, a NEWER picker) drops the
+    /// result.
+    fn fill_models(
+        &mut self,
+        job: u64,
+        current: Option<String>,
+        list: Vec<String>,
+        err: Option<String>,
+    ) {
+        let Some(Modal::ModelPicker {
+            job: j,
+            agent,
+            kind,
+            ..
+        }) = self.modal.clone()
+        else {
+            return;
+        };
+        if j != Some(job) {
+            return;
+        }
+        if let Some(e) = err {
+            // The probe never answered: a silent host. Say it and close —
+            // don't fall back to the free-text form for a host that isn't
+            // there (it would look like the key "worked").
+            self.modal = None;
+            toast(self, format!("models: {e}"), true);
+            return;
+        }
+        if list.is_empty() {
+            // A host that answered but has no model list (CLI without one):
+            // the free-text form, prefilled with the current model.
+            self.modal = Some(Modal::ModelForm {
+                agent,
+                kind,
+                value: TextEditor::from(current.as_deref().unwrap_or("")),
+            });
+        } else {
+            let cursor = current
+                .as_ref()
+                .and_then(|c| list.iter().position(|m| m == c))
+                .unwrap_or(0);
+            self.modal = Some(Modal::ModelPicker {
+                agent,
+                kind,
+                job: None,
+                models: list,
+                current,
+                cursor,
+            });
+        }
+    }
+
+    /// Fill the open task transcript from its job: the task, a "task not
+    /// found" toast, or the wire error — only for the modal that started it.
+    fn fill_task(
+        &mut self,
+        job: u64,
+        task: std::result::Result<
+            Option<drover_core::remote_agents_shared::AutonomousTask>,
+            String,
+        >,
+    ) {
+        let Some(Modal::TaskTranscript {
+            job: j,
+            wf_name,
+            agent,
+            scroll,
+            hx,
+            ..
+        }) = self.modal.clone()
+        else {
+            return;
+        };
+        if j != Some(job) {
+            return;
+        }
+        match task {
+            Ok(Some(t)) => {
+                self.modal = Some(Modal::TaskTranscript {
+                    wf_name,
+                    agent,
+                    task: Some(t),
+                    scroll,
+                    hx,
+                    job: None,
+                });
+            }
+            Ok(None) => {
+                self.modal = None;
+                toast(
+                    self,
+                    format!("task not found on {agent} (host restarted?)"),
+                    true,
+                );
+            }
+            Err(e) => {
+                self.modal = None;
+                toast(self, format!("transcript: {e}"), true);
+            }
+        }
     }
     /// Select an agent by index: rebinds panes/screen, always back to live.
     fn select_agent(&mut self, idx: usize) {
@@ -950,6 +1123,9 @@ impl Ui {
     }
 
     /// Send coalesced printable text from direct mode (one wire call).
+    /// BOUNDED (BACKLOG #15): a send is fire-and-ack — a silent host costs
+    /// the 2 s bg budget, then the toast says so, instead of parking the
+    /// console for the 30 s user-path bound per burst.
     fn flush_direct(&mut self) {
         if self.direct_buf.is_empty() {
             return;
@@ -959,7 +1135,7 @@ impl Ui {
             return;
         };
         let name = self.agent_name();
-        match self.cmd(
+        match self.cmd_bg(
             &name,
             drover_core::remote_agents_shared::Command::PaneSend {
                 target: p.target.clone(),
@@ -976,11 +1152,13 @@ impl Ui {
         }
     }
 
-    /// Send one tmux key name to the pane.
+    /// Send one tmux key name to the pane. Bounded like `flush_direct`
+    /// (BACKLOG #15): direct-mode keys must not serially eat 30 s each on a
+    /// silent host.
     fn send_pane_keys(&mut self, keys: String) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
-        match self.cmd(
+        match self.cmd_bg(
             &name,
             drover_core::remote_agents_shared::Command::PaneSend {
                 target: p.target.clone(),
@@ -1017,7 +1195,8 @@ impl Ui {
         }
     }
 
-    /// Send the input line into the selected pane.
+    /// Send the input line into the selected pane. Bounded send (BACKLOG
+    /// #15): compose ⏎ must not park the console on a silent host.
     fn send_input(&mut self) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
@@ -1025,7 +1204,7 @@ impl Ui {
         if name.is_empty() || text.is_empty() {
             return;
         }
-        match self.cmd(
+        match self.cmd_bg(
             &name,
             drover_core::remote_agents_shared::Command::PaneSend {
                 target: p.target.clone(),
@@ -1052,11 +1231,14 @@ fn app(
     let notify_mode = crate::notify::NotifyMode::parse(&cfg.notify).unwrap_or_default();
     let scrollback = cfg.scrollback;
     let poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
+    let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
     let mut ui = Ui {
         board,
         store,
         wake,
         req,
+        job_tx,
+        jobs,
         view: View::Screen,
         agent_idx: 0,
         panes: Vec::new(),
@@ -1098,6 +1280,10 @@ fn app(
     ui.refresh_screen();
     loop {
         let snapshot: Board = ui.board.blocking_read().clone();
+        // Deliver finished async user-verb jobs (model lists, transcripts)
+        // into the modal that started them — BEFORE the draw, so a reply
+        // that landed during the last poll paints immediately.
+        ui.drain_jobs();
         // Transitions (needs you / ended) become toasts, whatever view you
         // are in — the compozy lesson: NEEDS YOU is the one loud thing.
         ui.note_changes(&snapshot);
@@ -1787,10 +1973,13 @@ fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
     Ok(())
 }
 
-/// P1.4: `t` on a board row → pull the FIRED task in full (`TaskGet` on the
-/// destination host — through `Ui::cmd`, the UiRequest channel, with the
-/// send-only guard; never a private wire connection) and open a scrollable
-/// transcript. A workflow that hasn't fired has nothing to show.
+/// P1.4: `t` on a board row → the FIRED task in full (`TaskGet` on the
+/// destination host — through the UiRequest channel, with the send-only
+/// guard; never a private wire connection) in a scrollable transcript.
+/// BACKLOG #15: the modal opens IMMEDIATELY in a loading state and a
+/// detached worker parks on the reply bound — a silent host costs the
+/// console nothing (it used to eat the full 30 s `CMD_REPLY_TIMEOUT` before
+/// the toast). A workflow that hasn't fired has nothing to show.
 fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
     use drover_core::remote_agents_shared::{Command, CommandResult};
     let Some(task_id) = wf.fired_task.clone() else {
@@ -1798,24 +1987,39 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         return;
     };
     let agent = wf.dst_agent.clone();
-    match ui.cmd(&agent, Command::TaskGet { id: task_id }) {
-        Ok(CommandResult::Task { task }) => {
-            ui.modal = Some(Modal::TaskTranscript {
-                wf_name: wf.name.clone(),
-                agent,
-                task,
-                scroll: 0,
-                hx: 0,
-            });
-        }
-        Ok(CommandResult::Ok) => toast(
-            ui,
-            format!("task not found on {agent} (host restarted?)"),
-            true,
-        ),
-        Ok(other) => toast(ui, format!("transcript: unexpected answer {other:?}"), true),
-        Err(e) => toast(ui, format!("transcript: {e}"), true),
+    // Send-only guard first (local roster check, no wire): never spawn a job
+    // for a peer that runs nothing.
+    if let Err(e) = ui.send_only_check(&agent) {
+        toast(ui, format!("transcript: {e}"), true);
+        return;
     }
+    let job = next_job_id();
+    let tx = ui.job_tx.clone();
+    let req = ui.req.clone();
+    let wire_agent = agent.clone();
+    std::thread::spawn(move || {
+        let res = models::run_bounded(
+            &req,
+            &wire_agent,
+            Command::TaskGet { id: task_id },
+            drover_core::models::CMD_REPLY_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())
+        .and_then(|out| match out {
+            CommandResult::Task { task } => Ok(Some(task)),
+            CommandResult::Ok => Ok(None),
+            other => Err(format!("transcript: unexpected answer {other:?}")),
+        });
+        let _ = tx.send(JobDone::Task { job, task: res });
+    });
+    ui.modal = Some(Modal::TaskTranscript {
+        wf_name: wf.name.clone(),
+        agent,
+        task: None,
+        scroll: 0,
+        hx: 0,
+        job: Some(job),
+    });
 }
 
 /// P3 #10: the arm form's src row → open the dst host's LIVE autonomous tasks
@@ -2135,34 +2339,51 @@ fn board_detected<'b>(board: &'b Board, agent: &str) -> Option<&'b Vec<models::D
 
 /// The model picker for (agent, kind) — the `m` verb, shared by the host row
 /// and the CLI row (on a CLI row it edits THAT CLI, not "the first editable").
+/// BACKLOG #15: the picker opens IMMEDIATELY, empty, with a loading row —
+/// the two wire reads (current model + live list, up to 60 s on a silent
+/// host) park a detached worker, not the console thread. `drain_jobs` fills
+/// the list, swaps to the free-text form when the host has none, or toasts
+/// and closes when the host never answered.
 fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, kind: AgentKind, home: &str) {
+    // Send-only guard first (local roster check, no wire): never spawn a job
+    // for a peer that runs nothing.
+    if let Err(e) = ui.send_only_check(&agent.id) {
+        toast(ui, format!("models: {e}"), true);
+        return;
+    }
     let det = models::Detected {
         kind,
         home: home.to_string(),
     };
-    let current = models::inspect(&models::ReqCmd(&ui.req), &agent.id, &det)
-        .ok()
-        .and_then(|s| s.model);
-    let list = models::list_models(&models::ReqCmd(&ui.req), &agent.id, &det).unwrap_or_default();
-    if list.is_empty() {
-        ui.modal = Some(Modal::ModelForm {
-            agent: agent.id.clone(),
-            kind,
-            value: TextEditor::from(current.as_deref().unwrap_or("")),
-        });
-    } else {
-        let cursor = current
-            .as_ref()
-            .and_then(|c| list.iter().position(|m| m == c))
-            .unwrap_or(0);
-        ui.modal = Some(Modal::ModelPicker {
-            agent: agent.id.clone(),
-            kind,
-            models: list,
+    let job = next_job_id();
+    let tx = ui.job_tx.clone();
+    let req = ui.req.clone();
+    let aid = agent.id.clone();
+    std::thread::spawn(move || {
+        let cmd = models::ReqCmd(&req);
+        // The probe: a host that can't answer this has no business offering
+        // a model list — `fill_models` treats its failure as "host silent".
+        let cur = models::inspect(&cmd, &aid, &det);
+        let list = models::list_models(&cmd, &aid, &det).unwrap_or_default();
+        let (current, err) = match cur {
+            Ok(st) => (st.model, None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let _ = tx.send(JobDone::Models {
+            job,
             current,
-            cursor,
+            list,
+            err,
         });
-    }
+    });
+    ui.modal = Some(Modal::ModelPicker {
+        agent: agent.id.clone(),
+        kind,
+        models: Vec::new(),
+        current: None,
+        cursor: 0,
+        job: Some(job),
+    });
 }
 
 fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
@@ -2291,8 +2512,20 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             };
             // Providers from the host's auth slots; default = openrouter,
             // or the first existing slot if openrouter is absent.
-            let mut providers =
-                models::list_providers(&models::ReqCmd(&ui.req), &a.id, &d).unwrap_or_default();
+            // BOUNDED (BACKLOG #15): this sync verb opens the form NOW — a
+            // silent host costs the 2 s bg budget + a toast, not 30 s of
+            // parked console before the form appears.
+            let mut providers = match models::list_providers(
+                &models::BoundedCmd(&ui.req, BG_CMD_TIMEOUT),
+                &a.id,
+                &d,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    toast(ui, format!("providers: {e}"), true);
+                    Vec::new()
+                }
+            };
             if !providers.contains(&models::DEFAULT_KEY_PROVIDER.to_string()) {
                 providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
             }
@@ -2810,13 +3043,17 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
         }
         // P1.4 transcript: scroll inside; esc always closes; never re-created
         // after close (the invisible-modal bug class). Left/Right scroll long
-        // lines horizontally (P1.4 dobór).
+        // lines horizontally (P1.4 dobór). BACKLOG #15: `task: None` = still
+        // loading — the scroll keys are harmless (render clamps to the
+        // loading body), and the fill only happens via `drain_jobs` while
+        // THIS modal (same job id) is open.
         Modal::TaskTranscript {
             wf_name,
             agent,
             task,
             scroll,
             hx,
+            job,
         } => {
             let mut sc = scroll;
             let mut hh = hx;
@@ -2846,6 +3083,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     task,
                     scroll: sc,
                     hx: hh,
+                    job,
                 });
             }
             Ok(())
@@ -3148,8 +3386,13 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             models: list,
             current,
             cursor,
+            job,
         } => {
             let n = list.len();
+            // BACKLOG #15: while the list loads (or is somehow empty) there
+            // is nothing to move over or pick — j/k must not underflow on
+            // n == 0, and Enter must not write an empty model.
+            let loading = job.is_some();
             let mut c = cursor;
             // Esc/⏎ close the picker — the re-create at the bottom of this arm
             // must not resurrect it (that made the picker unclosable: it kept
@@ -3160,12 +3403,15 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     ui.modal = None;
                     closed = true;
                 }
-                KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
-                KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') if !loading && n > 0 => c = (c + 1).min(n - 1),
+                KeyCode::Up | KeyCode::Char('k') if !loading && n > 0 => c = c.saturating_sub(1),
                 KeyCode::Enter => {
                     ui.modal = None;
                     closed = true;
-                    let pick = list.get(c).cloned().unwrap_or_default();
+                    let pick = list.get(c).cloned();
+                    let Some(pick) = pick else {
+                        return Ok(());
+                    };
                     let det = models::detect(&models::ReqCmd(&ui.req), &agent)
                         .ok()
                         .and_then(|l| l.into_iter().find(|d| d.kind == kind))
@@ -3200,6 +3446,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         models: list,
                         current,
                         cursor: c,
+                        job,
                     });
                     return Ok(());
                 }
@@ -3211,6 +3458,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     models: list,
                     current,
                     cursor: c,
+                    job,
                 });
             }
             Ok(())
@@ -4217,10 +4465,30 @@ fn render_task_transcript(
     area: Rect,
     wf_name: &str,
     agent: &str,
-    task: &drover_core::remote_agents_shared::AutonomousTask,
+    task: Option<&drover_core::remote_agents_shared::AutonomousTask>,
     scroll: &mut usize,
     hx: &mut usize,
 ) {
+    let Some(task) = task else {
+        // BACKLOG #15: the wire read runs on a detached worker — this frame
+        // is the honest "on its way", not a lie about the task.
+        let rows = vec![
+            Line::from(Span::styled(
+                format!("loading transcript from {agent}…"),
+                Style::new().fg(PAL.subtext),
+            )),
+            Line::from(""),
+            Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
+        ];
+        let p = Paragraph::new(rows).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_style(Style::new().fg(PAL.accent))
+                .title(format!(" task transcript — {wf_name} ")),
+        );
+        f.render_widget(p, area);
+        return;
+    };
     let lines = crate::transcript::transcript_lines(task, drover_core::now_ms());
     let total = lines.len();
     // Inside the border: a head line + a hint line + the windowed body.
@@ -4505,16 +4773,19 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     };
     f.render_widget(Clear, popup);
     // P1.4 transcript: its own scrollable renderer (manual windowing,
-    // no re-wrap — scroll math needs exact line counts).
+    // no re-wrap — scroll math needs exact line counts). BACKLOG #15:
+    // `task: None` = the loading job is still in flight — a loading row,
+    // not a frozen empty frame.
     if let Modal::TaskTranscript {
         wf_name,
         agent,
         task,
         scroll,
         hx,
+        ..
     } = modal
     {
-        render_task_transcript(f, popup, wf_name, agent, task, scroll, hx);
+        render_task_transcript(f, popup, wf_name, agent, task.as_ref(), scroll, hx);
         return;
     }
     // P2 #5 palette: its own renderer (query line + highlighted rows).
@@ -4742,52 +5013,70 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             models: list,
             current,
             cursor,
+            job,
             ..
         } => {
-            // A scrollable list of the host's LIVE models (opencode models),
-            // the cursor row highlighted; the current model marked.
-            let height = 12usize.min(list.len());
-            let start = cursor.saturating_sub(height / 2);
-            let mut rows: Vec<Line> = vec![Line::from(format!(
-                " {} models — j/k move · ⏎ set · esc cancel",
-                kind.as_str()
-            ))];
-            if let Some(cur) = current {
+            // BACKLOG #15: while the job is in flight the picker shows ONE
+            // honest loading row — not an empty list pretending to be the
+            // host's answer.
+            if job.is_some() {
+                (
+                    " pick a model ",
+                    vec![
+                        Line::from(format!(
+                            " {} models — loading from the host…",
+                            kind.as_str()
+                        )),
+                        Line::from(""),
+                        Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
+                    ],
+                )
+            } else {
+                // A scrollable list of the host's LIVE models (opencode models),
+                // the cursor row highlighted; the current model marked.
+                let height = 12usize.min(list.len());
+                let start = cursor.saturating_sub(height / 2);
+                let mut rows: Vec<Line> = vec![Line::from(format!(
+                    " {} models — j/k move · ⏎ set · esc cancel",
+                    kind.as_str()
+                ))];
+                if let Some(cur) = current {
+                    rows.push(Line::from(Span::styled(
+                        format!("current: {cur}"),
+                        Style::new().fg(PAL.subtext),
+                    )));
+                }
+                rows.push(Line::from(""));
+                for (i, m) in list.iter().enumerate().skip(start).take(height) {
+                    let sel = i == *cursor;
+                    let style = if sel {
+                        Style::new().fg(PAL.accent).bold()
+                    } else {
+                        Style::new().fg(PAL.text)
+                    };
+                    let mark = if Some(m) == current.as_ref() {
+                        " ●"
+                    } else {
+                        ""
+                    };
+                    rows.push(Line::from(vec![
+                        Span::styled(format!("{:>4} ", i + 1), Style::new().fg(PAL.subtext)),
+                        Span::styled(format!("{m}{mark}"), style),
+                    ]));
+                }
+                if list.len() > height {
+                    rows.push(Line::from(Span::styled(
+                        format!("… {} of {}", start + height, list.len()),
+                        Style::new().fg(PAL.subtext),
+                    )));
+                }
+                rows.push(Line::from(""));
                 rows.push(Line::from(Span::styled(
-                    format!("current: {cur}"),
+                    "type a letter to jump to its first match",
                     Style::new().fg(PAL.subtext),
                 )));
+                (" pick a model ", rows)
             }
-            rows.push(Line::from(""));
-            for (i, m) in list.iter().enumerate().skip(start).take(height) {
-                let sel = i == *cursor;
-                let style = if sel {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.text)
-                };
-                let mark = if Some(m) == current.as_ref() {
-                    " ●"
-                } else {
-                    ""
-                };
-                rows.push(Line::from(vec![
-                    Span::styled(format!("{:>4} ", i + 1), Style::new().fg(PAL.subtext)),
-                    Span::styled(format!("{m}{mark}"), style),
-                ]));
-            }
-            if list.len() > height {
-                rows.push(Line::from(Span::styled(
-                    format!("… {} of {}", start + height, list.len()),
-                    Style::new().fg(PAL.subtext),
-                )));
-            }
-            rows.push(Line::from(""));
-            rows.push(Line::from(Span::styled(
-                "type a letter to jump to its first match",
-                Style::new().fg(PAL.subtext),
-            )));
-            (" pick a model ", rows)
         }
         Modal::KeyForm {
             kind,
@@ -5241,11 +5530,14 @@ mod freeze_tests {
         // A UNIQUE store per test — a fixed temp path leaked state between
         // runs before (the "typed src lost a source" lesson).
         let store = std::env::temp_dir().join(format!("drover-freeze-{}.db", uuid::Uuid::new_v4()));
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let ui = Ui {
             board,
             store: Arc::new(Store::load(store)),
             wake,
             req,
+            job_tx,
+            jobs,
             view: View::Screen,
             agent_idx: 0,
             panes,
@@ -5342,6 +5634,447 @@ mod freeze_tests {
             ui.toasts
         );
     }
+
+    /// BACKLOG #15: `m` is two wire reads (current model + live list); on a
+    /// silent host they used to park the console for up to 60 s BEFORE the
+    /// picker appeared. Now the picker opens immediately and the reads park
+    /// a detached worker.
+    #[test]
+    fn model_picker_opens_instantly_on_a_silent_host() {
+        let (mut ui, _, _) = ui_on_engine(Vec::new(), true);
+        let agent = ui.agents()[0].clone();
+        let t0 = std::time::Instant::now();
+        model_picker_for(&mut ui, &agent, AgentKind::Opencode, "");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "the picker must open before any wire reply, took {:?}",
+            t0.elapsed()
+        );
+        match &ui.modal {
+            Some(Modal::ModelPicker {
+                job: Some(_),
+                models,
+                ..
+            }) => assert!(models.is_empty(), "loading, not a fake list"),
+            other => panic!("m must open the picker immediately, got {other:?}"),
+        }
+    }
+
+    /// BACKLOG #15: `t` pulls the whole TaskGet over the wire; on a silent
+    /// host it used to park the console for the full 30 s reply bound before
+    /// the toast. Now the transcript modal opens immediately, loading.
+    #[test]
+    fn transcript_verb_opens_instantly_on_a_silent_host() {
+        let (mut ui, _, _) = ui_on_engine(Vec::new(), true);
+        let wf = drover_core::Workflow {
+            id: "w1".into(),
+            name: "w".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "a1".into(), // the roster's silent host
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "fired".into(),
+            iterations: 1,
+            fired_task: Some("t-1".into()),
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        };
+        let t0 = std::time::Instant::now();
+        open_task_transcript(&mut ui, &wf);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "the transcript must open before any wire reply, took {:?}",
+            t0.elapsed()
+        );
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                task: None,
+                job: Some(_),
+                ..
+            }) => {}
+            other => panic!("t must open the loading transcript, got {other:?}"),
+        }
+    }
+
+    /// BACKLOG #15: direct-mode typing is fire-and-ack — a silent host costs
+    /// the 2 s bg budget + a toast, not the 30 s user-path bound per burst.
+    #[test]
+    fn direct_typing_on_a_silent_host_costs_the_bg_budget() {
+        let (mut ui, _, _) = ui_on_engine(vec![pane_of("ra:0.0")], true);
+        ui.direct = true;
+        ui.direct_buf = "echo hi".into();
+        let t0 = std::time::Instant::now();
+        ui.flush_direct();
+        let took = t0.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "direct send parked {took:?} on a silent host"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("direct:") && t.text.contains("no reply")),
+            "says the host is not answering: {:?}",
+            ui.toasts
+        );
+        assert!(!ui.direct, "a dead direct target leaves direct mode");
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    //! BACKLOG #15: modal-opening user verbs (`m` model picker, `t`
+    //! transcript) open IMMEDIATELY and fill from detached workers — a
+    //! silent host delays the DATA, never the console. Guards here:
+    //! only the modal that started a job gets filled (a closed modal is
+    //! never resurrected — the invisible-modal bug class); loading keys
+    //! are inert (no underflow on an empty list, no empty-model write);
+    //! a silent host toasts and closes instead of leaving a dead modal.
+
+    use super::*;
+
+    fn bare() -> Ui {
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, _rr) = mpsc::channel::<UiRequest>(1);
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        Ui {
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(
+                std::env::temp_dir().join(format!("drover-jobs-{}.db", uuid::Uuid::new_v4())),
+            )),
+            wake,
+            req,
+            job_tx,
+            jobs,
+            view: View::Hosts,
+            agent_idx: 0,
+            panes: Vec::new(),
+            pane_idx: 0,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
+        }
+    }
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        let mut k = KeyEvent::new(code, mods);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn loading_picker(job: u64) -> Modal {
+        Modal::ModelPicker {
+            agent: "a1".into(),
+            kind: AgentKind::Opencode,
+            models: Vec::new(),
+            current: None,
+            cursor: 0,
+            job: Some(job),
+        }
+    }
+
+    fn loading_transcript(job: u64) -> Modal {
+        Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "a1".into(),
+            task: None,
+            scroll: 0,
+            hx: 0,
+            job: Some(job),
+        }
+    }
+
+    fn sample_task() -> drover_core::remote_agents_shared::AutonomousTask {
+        drover_core::remote_agents_shared::AutonomousTask {
+            id: "t-1".into(),
+            initiator: None,
+            prompt: "p".into(),
+            status: drover_core::remote_agents_shared::TaskStatus::Done,
+            result: None,
+            error: None,
+            created_at: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+        }
+    }
+
+    #[test]
+    fn model_picker_fills_from_its_job_and_points_at_the_current_model() {
+        let mut ui = bare();
+        ui.modal = Some(loading_picker(7));
+        ui.job_tx
+            .send(JobDone::Models {
+                job: 7,
+                current: Some("o/y".into()),
+                list: vec!["o/x".into(), "o/y".into()],
+                err: None,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        match &ui.modal {
+            Some(Modal::ModelPicker {
+                models,
+                current,
+                cursor,
+                job,
+                ..
+            }) => {
+                assert_eq!(models, &vec!["o/x".to_string(), "o/y".to_string()]);
+                assert_eq!(current.as_deref(), Some("o/y"));
+                assert_eq!(*cursor, 1, "the cursor lands on the current model");
+                assert!(job.is_none(), "job done — the loading state must clear");
+            }
+            other => panic!("the picker must stay a picker, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_list_swaps_the_loading_picker_into_the_free_text_form() {
+        // A host that answered but has no model list (CLI without one):
+        // the free-text form, prefilled with the current model.
+        let mut ui = bare();
+        ui.modal = Some(loading_picker(7));
+        ui.job_tx
+            .send(JobDone::Models {
+                job: 7,
+                current: Some("keep".into()),
+                list: Vec::new(),
+                err: None,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            matches!(&ui.modal, Some(Modal::ModelForm { .. })),
+            "empty live list → free-text form, got {:?}",
+            ui.modal
+        );
+    }
+
+    #[test]
+    fn a_silent_host_toasts_and_closes_the_loading_picker() {
+        // The inspect probe never answered: the picker must not linger as a
+        // dead modal, and the free-text fallback must NOT appear (that
+        // would look like the verb worked).
+        let mut ui = bare();
+        ui.modal = Some(loading_picker(7));
+        ui.job_tx
+            .send(JobDone::Models {
+                job: 7,
+                current: None,
+                list: Vec::new(),
+                err: Some("no reply within 30000ms — peer silent, call abandoned".into()),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "a silent host closes the picker");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("models: no reply")),
+            "the toast names the silent host: {:?}",
+            ui.toasts
+        );
+    }
+
+    #[test]
+    fn a_result_for_a_closed_or_newer_modal_is_dropped() {
+        // The picker was esc'd before the reply landed: the result must not
+        // resurrect anything (the invisible-modal bug class).
+        let mut ui = bare();
+        ui.job_tx
+            .send(JobDone::Models {
+                job: 7,
+                current: None,
+                list: vec!["o/x".into()],
+                err: None,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "closed modal stays closed");
+
+        // A NEWER picker (fresh job id) must not be filled by the stale job.
+        ui.modal = Some(loading_picker(8));
+        ui.job_tx
+            .send(JobDone::Models {
+                job: 7,
+                current: None,
+                list: vec!["o/x".into()],
+                err: None,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        match &ui.modal {
+            Some(Modal::ModelPicker { models, job, .. }) => {
+                assert!(models.is_empty(), "stale result dropped");
+                assert_eq!(*job, Some(8), "still loading its OWN job");
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn loading_picker_keys_are_inert_no_panic_no_write() {
+        // j/k over an EMPTY list used to underflow usize in the j arm
+        // (`(c + 1).min(n - 1)` with n == 0); a typed char must not move a
+        // cursor over nothing. None of it may reach set_model — its wire
+        // call on this dead channel would park 30 s, and this test
+        // timing out IS the regression.
+        let mut ui = bare();
+        ui.modal = Some(loading_picker(9));
+        let board = drover_core::board::shared();
+        let b = board.blocking_read().clone();
+        let t0 = std::time::Instant::now();
+        for c in ['j', 'k', 'a', 'x'] {
+            let m = ui.modal.clone().unwrap();
+            modal_key(&mut ui, &b, m, &key(KeyCode::Char(c), KeyModifiers::NONE)).unwrap();
+        }
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "loading keys answer instantly, took {:?}",
+            t0.elapsed()
+        );
+        match &ui.modal {
+            Some(Modal::ModelPicker { models, job, .. }) => {
+                assert!(
+                    models.is_empty() && job.is_some(),
+                    "still loading, untouched"
+                );
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enter_while_loading_closes_without_writing() {
+        // Enter on a loading picker closes it — there is nothing to pick,
+        // so nothing may be written to the host's config.
+        let mut ui = bare();
+        ui.modal = Some(loading_picker(9));
+        let board = drover_core::board::shared();
+        let b = board.blocking_read().clone();
+        let t0 = std::time::Instant::now();
+        let m = ui.modal.clone().unwrap();
+        modal_key(&mut ui, &b, m, &key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "Enter while loading must not reach the wire, took {:?}",
+            t0.elapsed()
+        );
+        assert!(ui.modal.is_none(), "Enter closes the loading picker");
+    }
+
+    #[test]
+    fn fill_task_delivers_the_task_and_keeps_the_scroll_position() {
+        let mut ui = bare();
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "a1".into(),
+            task: None,
+            scroll: 5,
+            hx: 1,
+            job: Some(3),
+        });
+        ui.job_tx
+            .send(JobDone::Task {
+                job: 3,
+                task: Ok(Some(sample_task())),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                task,
+                job,
+                scroll,
+                hx,
+                ..
+            }) => {
+                assert_eq!(task.as_ref().map(|t| t.id.as_str()), Some("t-1"));
+                assert!(job.is_none(), "loading done");
+                assert_eq!(
+                    (*scroll, *hx),
+                    (5, 1),
+                    "the user's scroll survives the fill"
+                );
+            }
+            other => panic!("got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fill_task_closes_with_a_not_found_or_wire_error_toast() {
+        // Task gone (host restarted): toast + close.
+        let mut ui = bare();
+        ui.modal = Some(loading_transcript(3));
+        ui.job_tx
+            .send(JobDone::Task {
+                job: 3,
+                task: Ok(None),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "not-found closes the transcript");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("task not found on a1")),
+            "the toast says which host: {:?}",
+            ui.toasts
+        );
+
+        // Wire failure (silent host): toast + close.
+        let mut ui = bare();
+        ui.modal = Some(loading_transcript(4));
+        ui.job_tx
+            .send(JobDone::Task {
+                job: 4,
+                task: Err("no reply within 30000ms — peer silent, call abandoned".into()),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "a wire error closes the transcript");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("transcript: no reply")),
+            "the toast names the silent host: {:?}",
+            ui.toasts
+        );
+    }
 }
 
 #[cfg(test)]
@@ -5356,11 +6089,14 @@ mod key_close_tests {
     fn bare_ui() -> Ui {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         Ui {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-keys.db"))),
             wake,
             req,
+            job_tx,
+            jobs,
             view: View::Hosts,
             agent_idx: 0,
             panes: Vec::new(),
@@ -5480,6 +6216,18 @@ mod key_close_tests {
                     models: vec!["openrouter/x".into(), "openrouter/y".into()],
                     current: None,
                     cursor: 0,
+                    job: None,
+                },
+            ),
+            (
+                "ModelPicker (loading)",
+                Modal::ModelPicker {
+                    agent: "local".into(),
+                    kind: AgentKind::Opencode,
+                    models: Vec::new(),
+                    current: None,
+                    cursor: 0,
+                    job: Some(9),
                 },
             ),
             (
@@ -5559,9 +6307,21 @@ mod key_close_tests {
                 Modal::TaskTranscript {
                     wf_name: "w".into(),
                     agent: "local".into(),
-                    task: sample_task(),
+                    task: Some(sample_task()),
                     scroll: 0,
                     hx: 0,
+                    job: None,
+                },
+            ),
+            (
+                "TaskTranscript (loading)",
+                Modal::TaskTranscript {
+                    wf_name: "w".into(),
+                    agent: "local".into(),
+                    task: None,
+                    scroll: 0,
+                    hx: 0,
+                    job: Some(9),
                 },
             ),
             (
@@ -5826,6 +6586,7 @@ mod key_close_tests {
             models: vec!["a/b".into()],
             current: None,
             cursor: 0,
+            job: None,
         };
         ui.modal = Some(modal);
         let m = ui.modal.clone().unwrap();
@@ -5974,11 +6735,14 @@ mod key_close_tests {
         // A fake engine answering TaskGet on the UiRequest channel.
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let mut ui = Ui {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-tkey.db"))),
             wake,
             req,
+            job_tx,
+            jobs,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -6033,12 +6797,37 @@ mod key_close_tests {
         }
         let b = board.blocking_read().clone();
         handle_key(&mut ui, &b, key(KeyCode::Char('t'), KeyModifiers::NONE)).unwrap();
+        // BACKLOG #15: `t` opens the transcript IMMEDIATELY in the loading
+        // state (the wire read parks a detached worker, not the console)…
+        assert!(matches!(
+            &ui.modal,
+            Some(Modal::TaskTranscript {
+                task: None,
+                job: Some(_),
+                ..
+            })
+        ));
+        // …the worker lands the task, and the loop's drain (each frame, like
+        // `app`) delivers it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            ui.drain_jobs();
+            if matches!(&ui.modal, Some(Modal::TaskTranscript { task: Some(_), .. })) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the detached worker must report back"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        ui.drain_jobs();
         match &ui.modal {
             Some(Modal::TaskTranscript { task, scroll, .. }) => {
-                assert_eq!(task.id, "t-1");
+                assert_eq!(task.as_ref().map(|t| t.id.as_str()), Some("t-1"));
                 assert_eq!(*scroll, 0);
             }
-            other => panic!("t must open TaskTranscript, got {other:?}"),
+            other => panic!("drain must fill the transcript, got {other:?}"),
         }
         // scrolling works on the real handler…
         let m = ui.modal.clone().unwrap();
@@ -6064,11 +6853,14 @@ mod key_close_tests {
         // closes — no regression to the esc guard.
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let mut ui = Ui {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-thx.db"))),
             wake,
             req,
+            job_tx,
+            jobs,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -6398,11 +7190,14 @@ mod direct_mode_tests {
         // return another run's row — the "typed src lost a source" failure
         // was exactly that, not a parser bug.
         let store = std::env::temp_dir().join(format!("drover-direct-{}.db", uuid::Uuid::new_v4()));
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let ui = Ui {
             board,
             store: Arc::new(Store::load(store)),
             wake,
             req,
+            job_tx,
+            jobs,
             view: View::Screen,
             agent_idx: 0,
             panes: vec![drover_core::remote_agents_shared::PaneInfo {
@@ -6569,11 +7364,14 @@ mod workflow_filter_tests {
     fn bare_ui() -> Ui {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         Ui {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-wffilter.db"))),
             wake,
             req,
+            job_tx,
+            jobs,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -6788,6 +7586,8 @@ mod journal_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal.db"))),
             wake: mpsc::channel::<()>(1).0,
             req: mpsc::channel::<UiRequest>(1).0,
+            job_tx: std::sync::mpsc::channel::<JobDone>().0,
+            jobs: std::sync::mpsc::channel::<JobDone>().1,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -6920,6 +7720,8 @@ mod journal_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal2.db"))),
             wake: mpsc::channel::<()>(1).0,
             req: mpsc::channel::<UiRequest>(1).0,
+            job_tx: std::sync::mpsc::channel::<JobDone>().0,
+            jobs: std::sync::mpsc::channel::<JobDone>().1,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
