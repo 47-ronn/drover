@@ -46,12 +46,25 @@ pub const CMD_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 
 impl Cmd for ReqCmd<'_> {
     fn run(&self, agent: &str, cmd: Command) -> Result<CommandResult> {
-        let (msg, rx) = crate::engine::UiRequest::cmd(agent, cmd);
-        self.0
-            .blocking_send(msg)
-            .map_err(|_| anyhow::anyhow!("drover engine is gone"))?;
-        recv_reply(rx, CMD_REPLY_TIMEOUT)
+        run_bounded(self.0, agent, cmd, CMD_REPLY_TIMEOUT)
     }
+}
+
+/// Run one wire command through the engine's request channel with a custom
+/// reply bound. Background reads (the console's 1 Hz pane/screen peeks) use a
+/// SHORT budget: a roster host that went silent (link alive, host gone) must
+/// cost the caller one small bounded wait per call, not the full
+/// [`CMD_REPLY_TIMEOUT`] serially per pane — the wave-21 console freeze.
+pub fn run_bounded(
+    req: &tokio::sync::mpsc::Sender<crate::engine::UiRequest>,
+    agent: &str,
+    cmd: Command,
+    timeout: std::time::Duration,
+) -> Result<CommandResult> {
+    let (msg, rx) = crate::engine::UiRequest::cmd(agent, cmd);
+    req.blocking_send(msg)
+        .map_err(|_| anyhow::anyhow!("drover engine is gone"))?;
+    recv_reply(rx, timeout)
 }
 
 /// `Result<Reply, RecvError>` — `Reply` itself is `Result<CommandResult,
@@ -63,16 +76,28 @@ fn recv_reply(
     rx: tokio::sync::oneshot::Receiver<std::result::Result<CommandResult, String>>,
     timeout: std::time::Duration,
 ) -> Result<CommandResult> {
+    recv_bounded(rx, timeout)?.map_err(anyhow::Error::msg)
+}
+
+/// Bounded wait for a oneshot reply from the engine (any payload — commands
+/// and rescans alike). tokio's oneshot has no `blocking_recv_timeout`, so a
+/// detached helper thread forwards the reply to a `std::sync::mpsc` channel
+/// with `recv_timeout`. On timeout the helper is abandoned; it ends when the
+/// engine replies or drops the sender.
+pub fn recv_bounded<T: Send + 'static>(
+    rx: tokio::sync::oneshot::Receiver<T>,
+    timeout: std::time::Duration,
+) -> Result<T> {
     let (tx, rx2) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(rx.blocking_recv());
     });
     match rx2.recv_timeout(timeout) {
-        Ok(Ok(reply)) => reply.map_err(anyhow::Error::msg),
+        Ok(Ok(reply)) => Ok(reply),
         Ok(Err(_)) => Err(anyhow::anyhow!("drover engine is gone (no reply)")),
         Err(_) => Err(anyhow::anyhow!(
-            "no reply within {}s — peer silent, call abandoned",
-            timeout.as_secs()
+            "no reply within {}ms — peer silent, call abandoned",
+            timeout.as_millis()
         )),
     }
 }
@@ -586,6 +611,59 @@ mod tests {
         drop(tx);
         let r = super::recv_reply(rx, std::time::Duration::from_secs(5));
         assert!(r.is_err(), "dropped sender = engine gone");
+    }
+
+    #[test]
+    fn run_bounded_fails_fast_when_the_engine_stalls() {
+        // A silent host: the engine TAKES the request but never replies (it
+        // holds the oneshot alive). The call must come back within the bound,
+        // not park for the full engine-side timeout — the wave-21 freeze class.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::engine::UiRequest>(1);
+        let t0 = std::time::Instant::now();
+        let res = super::run_bounded(
+            &tx,
+            "host",
+            remote_agents_shared::Command::PaneList,
+            std::time::Duration::from_millis(150),
+        );
+        let took = t0.elapsed();
+        assert!(res.is_err(), "silent peer must not wedge the caller");
+        assert!(
+            format!("{res:?}").contains("no reply"),
+            "names the timeout, got {res:?}"
+        );
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "returned in {took:?}, not the engine's 60 s wire timeout"
+        );
+        // The request itself WAS handed to the engine.
+        assert!(rx.try_recv().is_ok(), "request reached the engine");
+    }
+
+    #[test]
+    fn run_bounded_returns_the_reply_when_it_comes_in_time() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::engine::UiRequest>(1);
+        let engine = std::thread::spawn(move || {
+            while let Some(msg) = rx.blocking_recv() {
+                if let crate::engine::UiRequest::Cmd { reply, .. } = msg {
+                    let _ = reply.send(Ok(remote_agents_shared::CommandResult::PaneList {
+                        panes: Vec::new(),
+                    }));
+                }
+            }
+        });
+        let res = super::run_bounded(
+            &tx,
+            "host",
+            remote_agents_shared::Command::PaneList,
+            std::time::Duration::from_secs(2),
+        );
+        assert!(matches!(
+            res,
+            Ok(remote_agents_shared::CommandResult::PaneList { .. })
+        ));
+        drop(tx);
+        engine.join().unwrap();
     }
 
     #[test]
