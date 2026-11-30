@@ -47,6 +47,20 @@ while true; do
   "$SCRIPT_DIR/wave.sh"
   rc=$?
   secs=$(( $(date +%s) - t0 ))
+  # A rate-limited model is not a failure: parse the reset time from the
+  # provider's answer and sleep it off instead of burning the circuit breaker.
+  # (The breaker is for REAL failures — broken code, dead auth.)
+  reset=$(tail -n 20 "$LOG" 2>/dev/null | grep -oE "will reset at [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+" | tail -1 | grep -oE "[0-9]{4}-.*")
+  if [ -n "$reset" ]; then
+    target=$(date -d "$reset + 1 minute" +%s 2>/dev/null || echo 0)
+    now=$(date +%s)
+    if [ "$target" -gt "$now" ]; then
+      gap=$((target - now))
+      echo "[$(date '+%F %T')] rate limit — sleeping ${gap}s until $reset (+1m), not a failure" >>"$LOG"
+      sleep "$gap"
+      continue
+    fi
+  fi
   case "$rc" in
     0|124) ;;
     *) fails=$((fails + 1)) ;;
