@@ -98,8 +98,34 @@ if [ "$rc" != "0" ] && [ "$rc" != "124" ]; then
   fi
 fi
 
+# Session compression: when the persistent session grows past the threshold,
+# tell the agent to write its state to plan.md (it should already be there),
+# then start a fresh session next wave. The "thread" lives in the FILES
+# (plan.md, BACKLOG.md, git), not in the conversation — the session is only a
+# cache to avoid re-reading them. Losing the conversation costs one re-read,
+# not the work.
+SESSION_TOKENS=$(sqlite3 -readonly "$HOME/.local/share/opencode/opencode.db" \
+  "SELECT tokens_input + tokens_cache_read FROM session_v2 WHERE id = '$SESSION_ID'" 2>/dev/null | head -1)
+SESSION_TOKENS=${SESSION_TOKENS:-0}
+CONTEXT_LIMIT="${DROVER_WAVE_CONTEXT_LIMIT:-80000}"   # ~80% of 100K window
+if [ "$SESSION_TOKENS" -gt "$CONTEXT_LIMIT" ] && [ "$rc" = "0" ]; then
+  {
+    echo "[$(date '+%F %T')] session at ${SESSION_TOKENS} tokens (limit $CONTEXT_LIMIT) — compressing"
+  } >>"$LOG"
+  # Ask the agent to make sure plan.md is current (it should be — the protocol
+  # requires writing a wave entry — but this is the safety net).
+  timeout --foreground 180 \
+    opencode run --standalone --archived --session "$SESSION_ID" \
+      --model "$MODEL" -- \
+      "Before we start a fresh session: make sure docs/plan.md is fully up to date with your current state (the last wave entry, open topics, anything in-flight). Add a line 'SESSION HANDOFF — <date>: fresh session starts next, read plan.md tail first' if it is not already there. Reply with just: HANDOFF-WRITTEN." \
+      >>"$LOG" 2>&1
+  # Fresh session next wave
+  echo "ses_$(uuidgen | tr -d '-' | head -c 26)" >"$SESSION_FILE"
+  echo "[$(date '+%F %T')] fresh session queued (new ID: $(cat "$SESSION_FILE"))" >>"$LOG"
+fi
+
 {
-  echo "-------------------- [$(date '+%F %T')] wave done (rc=$rc, model=$MODEL) --------------------"
+  echo "-------------------- [$(date '+%F %T')] wave done (rc=$rc, model=$MODEL, session=${SESSION_TOKENS}tok) --------------------"
   case "$rc" in
     0) ;;
     124) echo "  !! WAVE KILLED BY TIMEOUT (${MAX_SECONDS}s)" ;;
