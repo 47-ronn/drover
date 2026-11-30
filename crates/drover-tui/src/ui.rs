@@ -84,6 +84,18 @@ fn is_quit(e: &anyhow::Error) -> bool {
     e.to_string().contains(QUIT)
 }
 
+/// Reply bound for BACKGROUND wire reads (the 1 Hz pane/screen peeks, pane
+/// lists). A live host answers a PaneRead in well under a second, even over
+/// the relay; a host that went silent (roster entry alive, host gone) costs
+/// the console thread THIS much per call — never the full 30 s reply bound
+/// serially per pane (the wave-21 console freeze).
+const BG_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long the manual re-scan (`d`) waits before toasting "still running".
+/// The engine runs the scan at its own pace (two wire commands, up to a
+/// minute each on a dead host) and writes the board directly — the console
+/// parks at most this long, an unbounded wait is the same freeze class.
+const RESCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The F1 help text (an Info modal).
 const HELP: &str = "\
 drover — the console
@@ -607,7 +619,14 @@ impl Ui {
     /// 1 Hz peek at every pane of the selected agent (not just the visible
     /// one), so `● working / ◐ waiting / ✓ idle` is honest across the strip
     /// and the tree. Same wired `PaneRead` as the screen view, through
-    /// `Ui::cmd` (send-only peers fail fast; every call is time-bounded).
+    /// `Ui::cmd_bg` (send-only peers fail fast; every call is time-bounded).
+    /// PACED: one pass touches at most [`Self::PEEK_PER_TICK`] panes,
+    /// round-robin from `ticks` — a silent host costs the console at most
+    /// `PEEK_PER_TICK × BG_CMD_TIMEOUT` per pass (it used to sweep every
+    /// pane serially at the full 30 s bound each: minutes of frozen UI,
+    /// wave 21).
+    const PEEK_PER_TICK: usize = 2;
+
     fn peek_panes(&mut self) {
         let name = self.agent_name();
         if name.is_empty() {
@@ -619,13 +638,26 @@ impl Ui {
         } else {
             None
         };
-        let panes = self.panes.clone();
-        for p in panes.iter().filter(|p| !p.dead) {
+        let panes: Vec<_> = self.panes.iter().filter(|p| !p.dead).cloned().collect();
+        let n = panes.len();
+        if n == 0 {
+            return;
+        }
+        // Round-robin base: every pass peeks the next slice of the strip, so
+        // all panes stay fresh (within ceil(n/PEEK_PER_TICK) ticks) without
+        // a per-pass sweep — and without extra Ui state to reset.
+        let start = (self.ticks as usize) % n;
+        let mut peeked = 0;
+        for i in 0..n {
+            if peeked >= Self::PEEK_PER_TICK {
+                break;
+            }
+            let p = &panes[(start + i) % n];
             if skip.as_deref() == Some(p.target.as_str()) {
                 continue;
             }
             if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self
-                .cmd(
+                .cmd_bg(
                     &name,
                     drover_core::remote_agents_shared::Command::PaneRead {
                         target: p.target.clone(),
@@ -635,20 +667,14 @@ impl Ui {
             {
                 self.note_pane_text(&name, &p.target, &p.command, &text, p.dead);
             }
+            peeked += 1;
         }
     }
-    /// Issue one wire command (blocking reply).
-    ///
-    /// A peer that does not accept commands (ourselves — drover is
-    /// `accepts_commands: false`) never answers, so waiting would freeze the
-    /// console for the wire timeout. Fail fast instead: selecting such a host
-    /// is a no-op, not a hang. Found live: clicking drover in the sidebar
-    /// deadlocked the UI for a minute.
-    fn cmd(
-        &self,
-        agent: &str,
-        cmd: drover_core::remote_agents_shared::Command,
-    ) -> Result<drover_core::remote_agents_shared::CommandResult> {
+    /// A host that accepts no commands never answers a wire call, so waiting
+    /// would freeze the console for the reply bound. Fail fast instead:
+    /// selecting such a host is a no-op, not a hang. Found live: clicking
+    /// drover in the sidebar deadlocked the UI for a minute.
+    fn send_only_check(&self, agent: &str) -> Result<()> {
         if let Some(a) = self
             .agents()
             .into_iter()
@@ -658,8 +684,33 @@ impl Ui {
                 return Err(anyhow!("{} is send-only (it runs nothing)", a.name));
             }
         }
+        Ok(())
+    }
+    /// Issue one wire command and await its reply (bounded, user-initiated:
+    /// a modal opening, a transcript, a pane start — the 30 s
+    /// [`drover_core::models::CMD_REPLY_TIMEOUT`]).
+    fn cmd(
+        &self,
+        agent: &str,
+        cmd: drover_core::remote_agents_shared::Command,
+    ) -> Result<drover_core::remote_agents_shared::CommandResult> {
+        self.send_only_check(agent)?;
         use drover_core::models::Cmd;
         models::ReqCmd(&self.req).run(agent, cmd)
+    }
+    /// Background wire read (1 Hz pane/screen peeks, pane lists): same
+    /// send-only guard, but a SHORT reply bound. Background data is worth
+    /// one small bounded wait per call — a host that went silent keeps the
+    /// console responsive (stale screen/state until it answers), instead of
+    /// parking the UI thread for the full 30 s per pane (the wave-21
+    /// intermittent console freeze: `drover-console` in `futex_do_wait`).
+    fn cmd_bg(
+        &self,
+        agent: &str,
+        cmd: drover_core::remote_agents_shared::Command,
+    ) -> Result<drover_core::remote_agents_shared::CommandResult> {
+        self.send_only_check(agent)?;
+        models::run_bounded(&self.req, agent, cmd, BG_CMD_TIMEOUT)
     }
     /// Select an agent by index: rebinds panes/screen, always back to live.
     fn select_agent(&mut self, idx: usize) {
@@ -767,7 +818,7 @@ impl Ui {
             self.screen.clear();
             return;
         }
-        match self.cmd(&name, drover_core::remote_agents_shared::Command::PaneList) {
+        match self.cmd_bg(&name, drover_core::remote_agents_shared::Command::PaneList) {
             Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) => {
                 self.pane_idx = self.pane_idx.min(panes.len().saturating_sub(1));
                 self.panes = panes;
@@ -816,13 +867,15 @@ impl Ui {
         } else {
             0
         };
-        if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self.cmd(
-            &name,
-            drover_core::remote_agents_shared::Command::PaneRead {
-                target: p.target.clone(),
-                history: want,
-            },
-        ) {
+        if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self
+            .cmd_bg(
+                &name,
+                drover_core::remote_agents_shared::Command::PaneRead {
+                    target: p.target.clone(),
+                    history: want,
+                },
+            )
+        {
             self.note_pane_text(&name, &p.target, &p.command, &text, p.dead);
             self.screen = text;
             self.history = want;
@@ -2052,9 +2105,23 @@ fn rescan_selected(ui: &mut Ui) {
     });
     match sent {
         Ok(()) => {
-            // Wait for the scan so the board updates in one step.
-            let _ = rx.blocking_recv();
-            toast(ui, format!("re-scanned {}", a.name), false);
+            // BOUNDED wait: the engine serves the scan at its own pace (two
+            // wire commands, each up to a minute on a dead host) and writes
+            // the board directly — the console parks at most RESCAN_WAIT and
+            // toasts honestly. The unbounded `blocking_recv` here was the
+            // same freeze class as the background peeks (wave 21).
+            match drover_core::models::recv_bounded(rx, RESCAN_WAIT) {
+                Ok(Ok(())) => toast(ui, format!("re-scanned {}", a.name), false),
+                Ok(Err(e)) => toast(ui, e, true),
+                Err(_) => toast(
+                    ui,
+                    format!(
+                        "scan of {} still running — board updates when it lands",
+                        a.name
+                    ),
+                    false,
+                ),
+            }
         }
         Err(_) => toast(ui, "drover engine is gone".into(), true),
     }
@@ -5079,6 +5146,202 @@ fn simple_block(title: &str) -> Block<'_> {
         .borders(Borders::ALL)
         .border_style(Style::new().fg(PAL.border))
         .title(title)
+}
+
+#[cfg(test)]
+mod freeze_tests {
+    //! The console thread must never park on wire replies for BACKGROUND
+    //! data. Wave 21 caught it live: a host that went silent (roster entry
+    //! alive, host gone) made every 1 Hz peek eat its full reply timeout
+    //! serially, per pane — `drover-console` sat in `futex_do_wait` for
+    //! minutes while keys queued behind it. Guards: background reads are
+    //! bounded (`cmd_bg`), peek passes are paced round-robin, the manual
+    //! re-scan waits with a deadline and toasts instead of wedging.
+
+    use super::*;
+
+    fn silent_host() -> drover_core::AgentInfo {
+        drover_core::AgentInfo {
+            id: "a1".into(),
+            name: "silent".into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: true,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
+    fn pane_of(target: &str) -> drover_core::remote_agents_shared::PaneInfo {
+        drover_core::remote_agents_shared::PaneInfo {
+            target: target.into(),
+            pane_id: target.into(),
+            session: "ra".into(),
+            window: "w".into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    /// Ui wired to a fake engine. `stall = true`: it takes every request and
+    /// never replies, holding the oneshots alive — a silent host behind a
+    /// live link, exactly the wave-21 situation. `stall = false`: it answers
+    /// PaneRead instantly (a healthy host), recording the targets it saw.
+    #[allow(clippy::type_complexity)]
+    fn ui_on_engine(
+        panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
+        stall: bool,
+    ) -> (
+        Ui,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, mut rx) = mpsc::channel::<UiRequest>(64);
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let targets: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_t = seen.clone();
+        let targets_t = targets.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while let Some(msg) = rx.blocking_recv() {
+                seen_t.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if stall {
+                    held.push(msg); // held, never replied
+                    continue;
+                }
+                if let UiRequest::Cmd { cmd, reply, .. } = msg {
+                    if let drover_core::remote_agents_shared::Command::PaneRead { target, .. } =
+                        &cmd
+                    {
+                        targets_t.lock().unwrap().push(target.clone());
+                    }
+                    let _ = reply.send(Ok(
+                        drover_core::remote_agents_shared::CommandResult::PaneText {
+                            text: "fresh".into(),
+                        },
+                    ));
+                }
+            }
+        });
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.agents = vec![silent_host()];
+        }
+        // A UNIQUE store per test — a fixed temp path leaked state between
+        // runs before (the "typed src lost a source" lesson).
+        let store = std::env::temp_dir().join(format!("drover-freeze-{}.db", uuid::Uuid::new_v4()));
+        let ui = Ui {
+            board,
+            store: Arc::new(Store::load(store)),
+            wake,
+            req,
+            view: View::Screen,
+            agent_idx: 0,
+            panes,
+            pane_idx: 0,
+            screen: "the last screen we had".into(),
+            scroll: 0,
+            screen_h: 10,
+            history: 0,
+            input: String::new(),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            wf_filter: crate::wf_filter::WfFilter::default(),
+            model_idx: 0,
+            seen_wf: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
+        };
+        (ui, seen, targets)
+    }
+
+    #[test]
+    fn refresh_screen_survives_a_silent_host_within_the_bg_budget() {
+        let (mut ui, seen, _) = ui_on_engine(vec![pane_of("ra:0.0")], true);
+        let t0 = std::time::Instant::now();
+        ui.refresh_screen();
+        let took = t0.elapsed();
+        // Back within the bg budget (2 s) — not the 30 s user-path bound, and
+        // definitely not the 60 s engine-side wire timeout.
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "refresh_screen parked {took:?} on a silent host"
+        );
+        // Honest, too: no data arrived, the screen keeps its last snapshot.
+        assert_eq!(ui.screen, "the last screen we had");
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn peek_panes_paces_two_panes_per_pass_round_robin() {
+        let panes: Vec<_> = (0..5).map(|i| pane_of(&format!("ra:{i}.0"))).collect();
+        let (mut ui, _, targets) = ui_on_engine(panes, false);
+        ui.view = View::Hosts; // in Screen the visible pane is read separately
+        ui.peek_panes();
+        assert_eq!(
+            targets.lock().unwrap().as_slice(),
+            ["ra:0.0".to_string(), "ra:1.0".to_string()],
+            "one pass touches at most PEEK_PER_TICK panes"
+        );
+        ui.ticks = 3; // the round-robin base advances with the poll tick
+        ui.peek_panes();
+        assert_eq!(
+            targets.lock().unwrap().as_slice(),
+            ["ra:0.0", "ra:1.0", "ra:3.0", "ra:4.0"].map(|t| t.to_string()),
+            "the next pass peeks the NEXT slice, not the same two"
+        );
+    }
+
+    #[test]
+    fn rescan_selected_toasts_instead_of_waiting_forever_on_a_gone_engine() {
+        let (mut ui, _, _) = ui_on_engine(Vec::new(), false);
+        // Swap in a dead request channel: the engine is gone.
+        let (req, rr) = mpsc::channel::<UiRequest>(1);
+        drop(rr);
+        ui.req = req;
+        ui.view = View::Hosts;
+        let t0 = std::time::Instant::now();
+        rescan_selected(&mut ui);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "a gone engine must fail instantly, not park the console"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("engine is gone")),
+            "says the engine is gone: {:?}",
+            ui.toasts
+        );
+    }
 }
 
 #[cfg(test)]
