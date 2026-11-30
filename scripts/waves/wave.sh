@@ -58,8 +58,29 @@ fi
   echo "==================== [$(date '+%F %T')] wave start ($(git log --oneline -1)) ===================="
 } >>"$LOG"
 
-timeout --foreground "$MAX_SECONDS" opencode run --model "$MODEL" -- "$(cat "$PROMPT")" >>"$LOG" 2>&1
+# The prompt is READ by the agent, not pasted into argv: a full prompt on the
+# command line puts the room token into `ps` output and makes every
+# `pkill -f <word>` match the agent itself (waves died that way twice).
+# --standalone gives the wave a private server, so closing the interactive TUI
+# no longer SIGTERMs the running wave.
+INSTRUCTION="Read $PROMPT and execute it as your task. That file is your full
+instructions: follow it exactly, starting from the plan and backlog it names."
+timeout --foreground "$MAX_SECONDS" \
+  opencode run --standalone --model "$MODEL" -- "$INSTRUCTION" >>"$LOG" 2>&1
 rc=$?
+
+# Rate-limit fallback: if the primary model fails FAST (under 30s — start-up
+# refusals, not a real run) with a quota error, retry once on the flash
+# variant. A wave that actually ran (timeout rc=124) is never re-run.
+FALLBACK_MODEL="${DROVER_WAVE_FALLBACK:-zai-coding-plan/glm-5.3-flash}"
+if [ "$rc" != "0" ] && [ "$rc" != "124" ]; then
+  if tail -n 60 "$LOG" | grep -q "Usage limit reached\|more credits"; then
+    echo "[$(date '+%F %T')] primary model $MODEL hit a rate limit — one retry on $FALLBACK_MODEL" >>"$LOG"
+    timeout --foreground "$MAX_SECONDS" \
+      opencode run --standalone --model "$FALLBACK_MODEL" -- "$INSTRUCTION" >>"$LOG" 2>&1
+    rc=$?
+  fi
+fi
 
 {
   echo "-------------------- [$(date '+%F %T')] wave done (rc=$rc, model=$MODEL) --------------------"
