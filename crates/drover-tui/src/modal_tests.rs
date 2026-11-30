@@ -151,6 +151,7 @@ fn sample_modal(name: &str) -> Modal {
             models: vec!["openrouter/x".into()],
             current: None,
             cursor: 0,
+            job: None,
         },
         "KeyForm" => Modal::KeyForm {
             agent: "local".into(),
@@ -212,7 +213,7 @@ fn sample_modal(name: &str) -> Modal {
         "TaskTranscript" => Modal::TaskTranscript {
             wf_name: "w".into(),
             agent: "local".into(),
-            task: drover_core::remote_agents_shared::AutonomousTask {
+            task: Some(drover_core::remote_agents_shared::AutonomousTask {
                 id: "t-1".into(),
                 initiator: None,
                 prompt: "p".into(),
@@ -223,9 +224,10 @@ fn sample_modal(name: &str) -> Modal {
                 started_at: None,
                 finished_at: None,
                 exit_code: None,
-            },
+            }),
             scroll: 0,
             hx: 0,
+            job: None,
         },
         "SrcPicker" => Modal::SrcPicker(crate::ui::SrcPickerState {
             form: crate::ui::ArmFormData {

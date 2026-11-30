@@ -50,6 +50,22 @@ impl Cmd for ReqCmd<'_> {
     }
 }
 
+/// A [`Cmd`] with a custom reply bound — for the console's SYNC user verbs
+/// (BACKLOG #15): a verb that opens a modal NOW (`K`'s provider list) takes
+/// the short background budget instead of the full 30 s user-path bound, so
+/// a silent host delays it by seconds, not half a minute. The long waits
+/// belong to OFF-thread jobs ([`Ui`]'s drain channel), not the console.
+pub struct BoundedCmd<'a>(
+    pub &'a tokio::sync::mpsc::Sender<crate::engine::UiRequest>,
+    pub std::time::Duration,
+);
+
+impl Cmd for BoundedCmd<'_> {
+    fn run(&self, agent: &str, cmd: Command) -> Result<CommandResult> {
+        run_bounded(self.0, agent, cmd, self.1)
+    }
+}
+
 /// Run one wire command through the engine's request channel with a custom
 /// reply bound. Background reads (the console's 1 Hz pane/screen peeks) use a
 /// SHORT budget: a roster host that went silent (link alive, host gone) must
@@ -664,6 +680,26 @@ mod tests {
         ));
         drop(tx);
         engine.join().unwrap();
+    }
+
+    #[test]
+    fn bounded_cmd_honors_its_own_short_bound() {
+        // BACKLOG #15: a sync console verb (`K`'s provider list) runs through
+        // BoundedCmd with the SHORT budget — a silent host (engine takes the
+        // request, never replies) must cost it its own bound, not ReqCmd's
+        // 30 s user path.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::engine::UiRequest>(1);
+        let t0 = std::time::Instant::now();
+        let res = super::BoundedCmd(&tx, std::time::Duration::from_millis(150))
+            .run("host", remote_agents_shared::Command::PaneList);
+        let took = t0.elapsed();
+        assert!(res.is_err(), "silent peer must not wedge the caller");
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "returned in {took:?}, not the 30 s user-path bound"
+        );
+        // The request itself WAS handed to the engine.
+        assert!(rx.try_recv().is_ok(), "request reached the engine");
     }
 
     #[test]
