@@ -465,6 +465,9 @@ pub(crate) struct ArmFormData {
     /// Seconds to wait before firing even with the join unmet (CLI
     /// `--wake-in`; empty = no timer).
     pub wake_in: TextEditor,
+    /// Join semantics over the sources (CLI `--join`): false = `all`,
+    /// true = `any`.
+    pub join_any: bool,
     pub gate: bool,
     /// The src row (P3 #10-dobor): a free-typed `agent:task` buffer — the
     /// same `--src a:t` text the CLI accepts. `p` opens the live tasks —
@@ -2060,6 +2063,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 verify_on: TextEditor::new("", true),
                 max_iter: TextEditor::new("", true),
                 wake_in: TextEditor::new("", true),
+                join_any: false,
                 gate: false,
                 src: TextEditor::new("", true),
             }));
@@ -2230,6 +2234,7 @@ fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
         verify: TextEditor::from(wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or("")),
         verify_on: TextEditor::from(wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or("")),
         max_iter: TextEditor::from(wf.max_iterations.to_string().as_str()),
+        join_any: matches!(wf.join, drover_core::Join::Any),
         // The wake carries the REMAINING seconds — a stale absolute
         // deadline would fire instantly.
         wake_in: TextEditor::from(
@@ -3505,7 +3510,19 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         Modal::ArmForm(f) => {
-            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut vo, mut mi, mut wk, mut g, mut sr) = (
+            let (
+                mut fld,
+                mut nm,
+                mut ds,
+                mut pr,
+                mut vf,
+                mut vo,
+                mut mi,
+                mut wk,
+                mut ja,
+                mut g,
+                mut sr,
+            ) = (
                 f.field,
                 f.name,
                 f.dst,
@@ -3514,29 +3531,33 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 f.verify_on,
                 f.max_iter,
                 f.wake_in,
+                f.join_any,
                 f.gate,
                 f.src,
             );
             // name · dst · prompt · verify · verify-on · max-iter · wake-in ·
-            // src are TextEditors; gate (8) toggles.
+            // src are TextEditors; join (7) and gate (9) toggle.
             let mut fields: [&mut TextEditor; 8] = [
                 &mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut mi, &mut wk, &mut sr,
             ];
-            let n_fields = 9usize; // name · dst · prompt · verify · verify-on · max-iter · wake-in · src · gate
-                                   // ctrl+n: jump to the GATE row from anywhere — the submit-
-                                   // adjacent, always-actionable row. Wave 52's friction: counting
-                                   // Tabs across 9 fields.
+            let n_fields = 10usize; // name · dst · prompt · verify · verify-on · max-iter · wake-in · join · src · gate
+                                    // ctrl+n: jump to the GATE row from anywhere — the submit-
+                                    // adjacent, always-actionable row. Wave 52's friction: counting
+                                    // Tabs across 9 fields.
             if ctrl && code == KeyCode::Char('n') {
-                fld = 8;
+                fld = 9;
             }
             match key.code {
                 KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
                 KeyCode::Up | KeyCode::BackTab => fld = fld.saturating_sub(1),
-                KeyCode::Char(' ') if fld == 8 => {
+                KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if fld == 7 => {
+                    ja = !ja;
+                }
+                KeyCode::Char(' ') if fld == 9 => {
                     g = !g;
                 }
                 // P3 #10/37: the src row opens live tasks; Tab cycles hosts.
-                KeyCode::Char('p') if fld == 7 => {
+                KeyCode::Char('p') if fld == 8 => {
                     let dst = ds.trim().to_string();
                     if dst.is_empty() {
                         toast(
@@ -3556,6 +3577,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 verify_on: vo,
                                 max_iter: mi,
                                 wake_in: wk,
+                                join_any: ja,
                                 gate: g,
                                 src: sr,
                             },
@@ -3611,7 +3633,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         id: uuid::Uuid::new_v4().to_string(),
                         name: nm.trim().to_string(),
                         sources,
-                        join: drover_core::Join::All,
+                        join: if ja {
+                            drover_core::Join::Any
+                        } else {
+                            drover_core::Join::All
+                        },
                         dst_agent: ds.trim().to_string(),
                         prompt: pr.trim().to_string(),
                         verify: if vf.trim().is_empty() {
@@ -3663,13 +3689,32 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     return Ok(());
                 }
                 KeyCode::Char(' ') => {
-                    if let Some(b) = fields.get_mut(fld) {
-                        b.insert(" ");
+                    // The join (7) and gate (9) rows have no editor: map
+                    // the field index onto the 8-slot editor array. The
+                    // unmapped rows (ctrl+n's gate jump) skip the editor
+                    // but still reconstruct below — the field change (the
+                    // jump itself) must survive the key.
+                    let ai = match fld {
+                        0..=6 => Some(fld),
+                        8 => Some(7),
+                        _ => None,
+                    };
+                    if let Some(ai) = ai {
+                        if let Some(b) = fields.get_mut(ai) {
+                            b.insert(" ");
+                        }
                     }
                 }
                 _ => {
-                    if let Some(b) = fields.get_mut(fld) {
-                        b.handle_key(key);
+                    let ai = match fld {
+                        0..=6 => Some(fld),
+                        8 => Some(7),
+                        _ => None,
+                    };
+                    if let Some(ai) = ai {
+                        if let Some(b) = fields.get_mut(ai) {
+                            b.handle_key(key);
+                        }
                     }
                 }
             }
@@ -3682,6 +3727,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 verify_on: vo,
                 max_iter: mi,
                 wake_in: wk,
+                join_any: ja,
                 gate: g,
                 src: sr,
             }));
@@ -5384,10 +5430,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 verify_on,
                 max_iter,
                 wake_in,
+                join_any,
                 src,
                 gate,
             } = f;
-            let src_focused = *field == 7;
+            let src_focused = *field == 8;
             let src_style = if src_focused {
                 Style::new().fg(PAL.accent).bold()
             } else {
@@ -5481,6 +5528,32 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                         ),
                         Span::styled(
                             "  fire at the deadline even unmet (CLI --wake-in)",
+                            Style::new().fg(PAL.subtext),
+                        ),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<10}", "join"),
+                            if *field == 7 {
+                                Style::new().fg(PAL.accent).bold()
+                            } else {
+                                Style::new().fg(PAL.subtext)
+                            },
+                        ),
+                        Span::styled(
+                            if *join_any {
+                                "any — fire when the FIRST source completes"
+                            } else {
+                                "all — fire when EVERY source completes"
+                            },
+                            if *join_any {
+                                Style::new().fg(PAL.accent)
+                            } else {
+                                Style::new().fg(PAL.text)
+                            },
+                        ),
+                        Span::styled(
+                            "  over the sources (space/←→ toggle)",
                             Style::new().fg(PAL.subtext),
                         ),
                     ]),
@@ -6978,6 +7051,7 @@ mod key_close_tests {
             (
                 "ArmForm",
                 Modal::ArmForm(ArmFormData {
+                    join_any: false,
                     field: 0,
                     name: TextEditor::new("", true),
                     dst: TextEditor::new("", true),
@@ -8720,7 +8794,8 @@ mod src_picker_tests {
 
     fn arm_form(dst: &str) -> Modal {
         Modal::ArmForm(ArmFormData {
-            field: 7,
+            join_any: false,
+            field: 8,
             name: TextEditor::new("", true),
             dst: TextEditor::from(dst),
             prompt: TextEditor::new("", true),
@@ -8820,7 +8895,7 @@ mod src_picker_tests {
         )
         .unwrap();
         match &ui.modal {
-            Some(Modal::ArmForm(f)) => assert_eq!(f.field, 8, "ctrl+n lands on the gate"),
+            Some(Modal::ArmForm(f)) => assert_eq!(f.field, 9, "ctrl+n lands on the gate"),
             other => panic!("expected the form, got {other:?}"),
         }
         ui.modal = None; // the first phase left the form open — close it
@@ -9042,13 +9117,13 @@ mod src_picker_tests {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
         // name → dst, type the host, then prompt → verify → verify-on →
-        // wake-in → src (6 more Tabs — verify-on, max-iter and wake-in
-        // joined the form).
+        // max-iter → wake-in → join → src (7 more Tabs — verify-on,
+        // max-iter, wake-in and join joined the form).
         handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         for ch in ['l', 'o', 'c', 'a', 'l'] {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
-        for _ in 0..6 {
+        for _ in 0..7 {
             handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         }
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
@@ -9067,7 +9142,7 @@ mod src_picker_tests {
             "Esc cancels, does not merge into the src buffer"
         );
         // And the keyboard belongs to the form again — typing goes to name.
-        assert_eq!(back.field, 7, "returns to the src row you left");
+        assert_eq!(back.field, 8, "returns to the src row you left");
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
         let Modal::ArmForm(after) = ui.modal.clone().unwrap() else {
             unreachable!()
@@ -9089,7 +9164,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 7; // the src row
+        f.field = 8; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 web-2:a2".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
@@ -9403,7 +9478,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 7; // the src row
+        f.field = 8; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 stale-ref g3".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
@@ -9413,6 +9488,7 @@ mod src_picker_tests {
         let wf = wfs
             .first()
             .unwrap_or_else(|| panic!("Enter must insert a workflow"));
+        eprintln!("SUBDBG modal={:?} src={:?}", ui.modal.is_some(), wf.sources);
         assert_eq!(
             wf.sources,
             vec![drover_core::SourceRef {
