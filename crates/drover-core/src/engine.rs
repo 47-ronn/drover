@@ -919,14 +919,15 @@ impl UiRequest {
 }
 
 /// The long-running engine: connect → tick loop → reconnect, forever.
-/// Publishes a [`crate::board::Board`] snapshot after every tick, and serves
-/// [`UiRequest`]s from the console between ticks.
+/// Publishes a [`crate::board::Board`] snapshot after every tick; console
+/// [`UiRequest`]s are served by a serial task that owns the channel (see
+/// [`serve_forever`]) — this loop never stands on a request's wire call.
 pub async fn run(
     cfg: crate::config::Config,
     store: Arc<Store>,
     board: crate::board::SharedBoard,
     mut wake: mpsc::Receiver<()>,
-    mut req_rx: mpsc::Receiver<UiRequest>,
+    req_rx: mpsc::Receiver<UiRequest>,
 ) {
     const TICK: Duration = Duration::from_secs(5);
     let mut backoff = Duration::from_secs(1);
@@ -934,6 +935,14 @@ pub async fn run(
     // How often a host's dialog index is refreshed (the first scan happens
     // right after connect — "at startup, the existing dialogs get indexed").
     const RESCAN_EVERY: Duration = Duration::from_secs(60);
+    // BACKLOG #16: requests ride their own SERIAL server, off this loop.
+    // Served inline, one dead peer's 60 s wire call stalled tick/publish
+    // (the board heartbeat stopped) and backed the queue up until the
+    // console parked in the send (`blocking_send`). The watch carries the
+    // CURRENT peer; between connections requests fail offline instantly —
+    // the old `!peer.alive()` behavior, unchanged.
+    let (peer_tx, peer_rx) = tokio::sync::watch::channel::<Option<crate::peer::Peer>>(None);
+    tokio::spawn(serve_forever(board.clone(), store.clone(), req_rx, peer_rx));
     loop {
         let peer = match crate::peer::Peer::connect(&cfg).await {
             Ok(p) => p,
@@ -946,6 +955,7 @@ pub async fn run(
             }
         };
         backoff = Duration::from_secs(1);
+        peer_tx.send_replace(Some(peer.clone()));
         {
             let mut b = board.write().await;
             b.connected = true;
@@ -983,13 +993,6 @@ pub async fn run(
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {},
                 Some(()) = wake.recv() => {},
-                Some(req) = req_rx.recv() => {
-                    if !peer.alive() {
-                        req.fail_offline();
-                        break;
-                    }
-                    serve(&peer, &board, &store, req).await;
-                }
                 // A dead link fails its requests and reconnects.
                 else => break,
             }
@@ -1008,9 +1011,33 @@ pub async fn run(
             publish(&board, &peer, &store).await;
             auto_scan(&board, &peer, &store, &mut scanned, RESCAN_EVERY).await;
         }
+        // Stop serving console requests on the dead peer: they fail
+        // offline at the serial server until the next link is up.
+        peer_tx.send_replace(None);
         board.write().await.connected = false;
         // Give the socket tasks a moment to wind down before re-dialing.
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Serial UI-request server: one request at a time, in arrival order
+/// (direct-mode keys must not overtake each other on the wire). It owns the
+/// request channel so the tick/publish loop above NEVER stands on a
+/// request's wire call — the board heartbeat keeps beating while a slow
+/// request rides here (BACKLOG #16). The console bounds its own waits, and
+/// a full queue is dropped at the console's door (`models::send_bounded`).
+async fn serve_forever(
+    board: crate::board::SharedBoard,
+    store: std::sync::Arc<Store>,
+    mut req_rx: mpsc::Receiver<UiRequest>,
+    mut peer_rx: tokio::sync::watch::Receiver<Option<crate::peer::Peer>>,
+) {
+    while let Some(req) = req_rx.recv().await {
+        let peer = peer_rx.borrow_and_update().clone();
+        match peer {
+            Some(peer) if peer.alive() => serve(&peer, &board, &store, req).await,
+            _ => req.fail_offline(),
+        }
     }
 }
 
@@ -1281,6 +1308,39 @@ mod tests {
                 .unwrap_or(0)
         ));
         Store::load(dir.join("w.db"))
+    }
+
+    /// BACKLOG #16: console requests are served by a serial task OFF the
+    /// engine loop (so tick/publish never stand on a request's wire call).
+    /// Without a live peer — before the first connect, or after a link
+    /// drops — a request must fail OFFLINE instantly (the old
+    /// `!peer.alive()` behavior, unchanged), never park waiting for a peer.
+    #[tokio::test]
+    async fn serve_forever_fails_requests_offline_without_a_live_peer() {
+        let board = crate::board::shared();
+        let store = std::sync::Arc::new(tmp_store("serve"));
+        let (req_tx, req_rx) = mpsc::channel::<UiRequest>(4);
+        let (peer_tx, peer_rx) = tokio::sync::watch::channel::<Option<crate::peer::Peer>>(None);
+        tokio::spawn(serve_forever(board, store, req_rx, peer_rx));
+        // No peer yet…
+        let (msg, reply) = UiRequest::cmd("a1", Command::PaneList);
+        req_tx.send(msg).await.unwrap();
+        let r = tokio::time::timeout(Duration::from_secs(2), reply)
+            .await
+            .expect("no peer: answered, not parked")
+            .expect("oneshot reply arrived");
+        let e = r.expect_err("no peer must fail the request");
+        assert!(e.contains("offline"), "names offline, got {e}");
+        // …and after a link drops (watch → None): same honesty.
+        peer_tx.send_replace(None);
+        let (msg2, reply2) = UiRequest::cmd("a1", Command::PaneList);
+        req_tx.send(msg2).await.unwrap();
+        let r2 = tokio::time::timeout(Duration::from_secs(2), reply2)
+            .await
+            .expect("after the drop: answered, not parked")
+            .expect("oneshot reply arrived");
+        let e2 = r2.expect_err("a dropped link must fail the request");
+        assert!(e2.contains("offline"), "names offline, got {e2}");
     }
 
     fn wf_all(srcs: &[(&str, &str)]) -> Workflow {

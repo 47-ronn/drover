@@ -78,9 +78,32 @@ pub fn run_bounded(
     timeout: std::time::Duration,
 ) -> Result<CommandResult> {
     let (msg, rx) = crate::engine::UiRequest::cmd(agent, cmd);
-    req.blocking_send(msg)
-        .map_err(|_| anyhow::anyhow!("drover engine is gone"))?;
+    send_bounded(req, msg)?;
     recv_reply(rx, timeout)
+}
+
+/// Put a [`crate::engine::UiRequest`] into the engine's channel WITHOUT ever
+/// parking the caller (BACKLOG #16). The send side was the last unbounded
+/// park: an engine stalled on a dead-but-rostered peer stops draining its
+/// request queue, and once the queue fills, `blocking_send` parked the
+/// console thread forever — dead screen, keys queueing behind it. A FULL
+/// queue is itself the stalled-engine signal, so the honest answer is to
+/// drop the call at the door and say so: the console stays live, the engine
+/// does not inherit a backlog when it recovers, and background callers
+/// (peeks) retry on their next tick anyway.
+pub fn send_bounded(
+    req: &tokio::sync::mpsc::Sender<crate::engine::UiRequest>,
+    msg: crate::engine::UiRequest,
+) -> Result<()> {
+    match req.try_send(msg) {
+        Ok(()) => Ok(()),
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => Err(anyhow::anyhow!(
+            "engine busy (queue full — stalled on a wire call), command dropped"
+        )),
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            Err(anyhow::anyhow!("drover engine is gone"))
+        }
+    }
 }
 
 /// `Result<Reply, RecvError>` — `Reply` itself is `Result<CommandResult,
@@ -547,14 +570,30 @@ fn read_text<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<String> {
     if path.is_empty() {
         bail!("no config path for this agent");
     }
-    let res = cmd
-        .run(agent, Command::ReadFile { path: path.into() })
-        .with_context(|| format!("read {path} on {agent}"))?;
-    match res {
+    let res = cmd.run(agent, Command::ReadFile { path: path.into() });
+    // A transport-level failure (queue full, engine gone, no reply) is
+    // already precise about WHO failed — gluing "read {path} on {agent}"
+    // on top blames the host for a stalled engine (found live in wave 24:
+    // the busy-drop toasted as "read /... on a1").
+    let res = match res {
+        Err(e) if is_transport_err(&e) => Err(e),
+        res => res.with_context(|| format!("read {path} on {agent}")),
+    };
+    match res? {
         CommandResult::File { content, .. } => Ok(content),
         CommandResult::Ok => bail!("{path}: not found on {agent}"),
         other => bail!("read {path}: unexpected answer {other:?}"),
     }
+}
+
+/// Is this error about the CONSOLE→ENGINE leg (queue full / engine gone /
+/// no reply within the bound)? Such errors are already honest about who
+/// failed; host-path contexts must not be glued on top of them.
+fn is_transport_err(e: &anyhow::Error) -> bool {
+    let s = e.to_string();
+    s.starts_with("engine busy")
+        || s.starts_with("drover engine is gone")
+        || s.starts_with("no reply within")
 }
 
 fn read_json<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<serde_json::Value> {
@@ -654,6 +693,85 @@ mod tests {
         );
         // The request itself WAS handed to the engine.
         assert!(rx.try_recv().is_ok(), "request reached the engine");
+    }
+
+    #[test]
+    fn run_bounded_drops_the_call_when_the_queue_is_full() {
+        // BACKLOG #16: an engine stalled on a dead peer stops draining its
+        // request queue; once the queue is full, the old `blocking_send`
+        // parked the caller FOREVER (with it, the console thread). The
+        // bounded send drops the call at the door instead — instantly, and
+        // saying so.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::engine::UiRequest>(1);
+        // Occupy the only slot with a request the "engine" took but never
+        // answered.
+        let (msg, _held) =
+            crate::engine::UiRequest::cmd("host", remote_agents_shared::Command::PaneList);
+        tx.try_send(msg).unwrap();
+        let t0 = std::time::Instant::now();
+        let res = super::run_bounded(
+            &tx,
+            "host",
+            remote_agents_shared::Command::PaneList,
+            std::time::Duration::from_secs(5),
+        );
+        let took = t0.elapsed();
+        assert!(res.is_err(), "a full queue must not wedge the caller");
+        assert!(
+            format!("{res:?}").contains("busy"),
+            "names the stalled engine, got {res:?}"
+        );
+        assert!(
+            took < std::time::Duration::from_millis(200),
+            "dropped at the door in {took:?}, not parked in the send"
+        );
+        // And the call was NOT queued behind the stall: the engine must not
+        // inherit a backlog to grind through when it recovers.
+        assert!(
+            rx.try_recv().is_ok(),
+            "the pre-filled request is still first"
+        );
+        assert!(rx.try_recv().is_err(), "the dropped call was never queued");
+    }
+
+    #[test]
+    fn send_bounded_says_engine_gone_when_the_channel_is_closed() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<crate::engine::UiRequest>(1);
+        drop(rx);
+        let (msg, _r) =
+            crate::engine::UiRequest::cmd("host", remote_agents_shared::Command::PaneList);
+        let e = super::send_bounded(&tx, msg).unwrap_err();
+        assert!(
+            format!("{e}").contains("gone"),
+            "names the dead engine, got {e}"
+        );
+    }
+
+    #[test]
+    fn read_text_does_not_disguise_transport_errors() {
+        // Wave 24: a busy-drop used to resurface as "read /... on a1" —
+        // blaming the host for a stalled engine. Transport-level errors
+        // keep their own text; the host-path context is only for
+        // host-side failures.
+        struct TransportErr;
+        impl super::Cmd for TransportErr {
+            fn run(
+                &self,
+                _agent: &str,
+                _cmd: remote_agents_shared::Command,
+            ) -> Result<remote_agents_shared::CommandResult> {
+                bail!("engine busy (queue full — stalled on a wire call), command dropped")
+            }
+        }
+        let d = super::Detected {
+            kind: super::AgentKind::Opencode,
+            home: "/h".into(),
+        };
+        let e = super::inspect(&TransportErr, "a1", &d).unwrap_err();
+        assert!(
+            format!("{e}").starts_with("engine busy"),
+            "the transport text survives unwrapped, got {e}"
+        );
     }
 
     #[test]
