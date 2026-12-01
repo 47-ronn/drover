@@ -2398,62 +2398,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             cli_idx,
         } => crate::forms::pane_form_key(ui, field, agent, name, cli_idx, key),
         Modal::ArmForm(mut f) => crate::forms::arm_form_key(ui, &mut f, key),
-        Modal::SrcPicker(mut p) => {
-            let n = p.tasks.len();
-            // Return path: Some(form) = back to the arm form (which is VISIBLE
-            // again — the picker is gone, so it can never eat keys); None =
-            // stay in the picker. `g` merges the picks, Esc returns unchanged.
-            let mut back: Option<ArmFormData> = None;
-            match key.code {
-                KeyCode::Esc => back = Some(p.form.clone()),
-                KeyCode::Down | KeyCode::Char('j') => {
-                    p.cursor = (p.cursor + 1).min(n.saturating_sub(1));
-                }
-                KeyCode::Up | KeyCode::Char('k') => p.cursor = p.cursor.saturating_sub(1),
-                KeyCode::Enter | KeyCode::Char(' ') => {
-                    if let Some(t) = p.tasks.get(p.cursor) {
-                        let src = drover_core::SourceRef {
-                            agent: p.agent.clone(),
-                            task: t.id.clone(),
-                        };
-                        p.picked = crate::src_picker::toggle_source(&p.picked, &src);
-                    }
-                }
-                KeyCode::Char('g') => {
-                    let mut f = p.form.clone();
-                    let merged =
-                        crate::src_picker::append_sources_to_text(&f.src.to_string(), &p.picked);
-                    f.src = TextEditor::from(merged.as_str());
-                    back = Some(f);
-                }
-                // P3 #10-добор: cycle to the next command-capable host and
-                // list ITS live tasks. Same sync wire call as the open path.
-                KeyCode::Tab => {
-                    if let Some(next) = crate::src_picker::next_host(&p.hosts, &p.agent) {
-                        match ui.cmd(&next, drover_core::remote_agents_shared::Command::TaskList) {
-                            Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
-                                tasks,
-                            }) => {
-                                if let Some(i) = p.hosts.iter().position(|h| *h == next) {
-                                    p.host_idx = i;
-                                }
-                                p.agent = next;
-                                p.tasks = tasks;
-                                p.cursor = 0;
-                            }
-                            Ok(_) => toast(ui, format!("{next}: no task list (old host?)"), true),
-                            Err(e) => toast(ui, format!("{next}: {e}"), true),
-                        }
-                    }
-                }
-                _ => {}
-            }
-            match back {
-                Some(f) => ui.modal = Some(Modal::ArmForm(f)),
-                None => ui.modal = Some(Modal::SrcPicker(p)),
-            }
-            Ok(())
-        }
+        Modal::SrcPicker(p) => crate::src_picker::picker_key(ui, p, key),
         Modal::SendForm {
             field,
             to,
