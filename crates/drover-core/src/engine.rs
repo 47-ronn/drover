@@ -430,10 +430,16 @@ async fn step_armed<F: Fleet>(
     events: &mut Vec<WfNote>,
 ) -> Result<()> {
     if wf.sources.is_empty() {
-        // Nothing to wait for — an empty join is vacuously met; a gated
-        // workflow still parks (a human may want to check first), the rest
-        // dispatch immediately. (A pure timer = empty sources + wake_at; the
-        // wake check below covers the armed case where a gate held it.)
+        // Nothing to wait for — an empty join is vacuously met. A gated
+        // workflow still parks (a human may want to check first). An
+        // UNGATED pure timer (empty sources + wake_at) WAITS for its
+        // deadline: the wake IS the contract — the AGENTS.md promise is
+        // "a pure timer when no sources are set" (arm now, dispatch AT
+        // the deadline), not a dispatch-now that silently ignores the
+        // timer it was armed with.
+        if wf.wake_at.is_some_and(|t| now < t) && !wf.require_gate {
+            return Ok(());
+        }
         return join_met(store, fleet, wf, &[], initiator, events).await;
     }
 
@@ -2262,6 +2268,78 @@ mod tests {
             .map(|e| e.kind.clone())
             .collect();
         assert!(kinds.iter().any(|k| k == "wake"));
+    }
+
+    #[tokio::test]
+    async fn pure_timer_holds_until_the_deadline() {
+        // The AGENTS.md promise: empty sources + wake_in = a PURE TIMER —
+        // arm now, dispatch AT the deadline. The pre-fix code dispatched
+        // instantly (the empty join is vacuously met, the wake check never
+        // ran for the empty-sources early return).
+        let s = tmp_store("pure-timer");
+        let mut wf = wf_all(&[]);
+        wf.require_gate = false;
+        wf.wake_at = Some(crate::now_ms() + 60_000);
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default();
+        let mut cd = DeliveryCooldown::default();
+
+        // Before the deadline: the timer HOLDS — armed, nothing dispatched.
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            crate::now_ms(),
+            6 * 60 * 60 * 1000,
+            &mut cd,
+        )
+        .await;
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+        assert!(
+            fleet.dispatched.lock().unwrap().is_empty(),
+            "the timer must not dispatch early"
+        );
+
+        // After the deadline: the pure timer fires.
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            crate::now_ms() + 61_000,
+            6 * 60 * 60 * 1000,
+            &mut cd,
+        )
+        .await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn gated_pure_timer_parks_and_the_wake_never_bypasses_the_gate() {
+        // The human gate holds even against the wake deadline: a gated
+        // pure timer parks and waits for the person (the stall exemption's
+        // sibling — the deadline is the operator's escape hatch for the
+        // JOIN, not for the HUMAN).
+        let s = tmp_store("gated-timer");
+        let mut wf = wf_all(&[]);
+        wf.require_gate = true;
+        wf.wake_at = Some(crate::now_ms() - 1000); // already past
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default();
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            crate::now_ms() + 5_000,
+            6 * 60 * 60 * 1000,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
+        assert!(
+            matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }),
+            "the gate holds: needs_human, never fired by the timer"
+        );
+        assert!(fleet.dispatched.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
