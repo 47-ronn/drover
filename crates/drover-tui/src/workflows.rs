@@ -3,7 +3,8 @@
 //! contract and who holds the next step on the right.
 
 use crate::board::Board;
-use crate::ui::{shorten, simple_block, wf_detail, wf_rows, Ui, PAL};
+use crate::detail::wf_detail;
+use crate::ui::{shorten, simple_block, wf_rows, Ui, PAL};
 use drover_core::workflow::WfState;
 use drover_core::workflow::Workflow;
 use ratatui::layout::{Constraint, Layout, Rect};

@@ -1,0 +1,198 @@
+//! The detail overlay: the selected workflow's full contract (`wf_
+//! detail`) and the selected host's card (`agent_detail_lines`) — the
+//! `⏎` answers on the board.
+
+use crate::board::Board;
+use crate::ui::{shorten, simple_block, Detail, PAL};
+use drover_core::workflow::Workflow;
+use ratatui::layout::Rect;
+use ratatui::style::{Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::Frame;
+
+pub(crate) fn render_detail(f: &mut Frame, board: &Board, area: Rect, detail: &Detail) {
+    let text: ratatui::text::Text = match detail {
+        Detail::Workflow(id) => match board.workflows.iter().find(|w| w.id == *id) {
+            Some(w) => wf_detail(w, board),
+            None => ratatui::text::Text::raw(format!("workflow {id} is gone")),
+        },
+    };
+    f.render_widget(Clear, area);
+    let title = match detail {
+        Detail::Workflow(_) => {
+            " workflow · y approve · x cancel · t transcript · R re-arm · esc back "
+        }
+    };
+    f.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: false })
+            .block(simple_block(title)),
+        area,
+    );
+}
+
+pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'static> {
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(w.name.clone(), Style::new().bold().fg(PAL.accent)),
+            Span::raw(format!("  —  {}", w.id)),
+        ]),
+        Line::from(format!("state   {}", w.state)),
+        Line::from(format!(
+            "join    {} over {} source(s) → dst {}",
+            w.join.as_str(),
+            w.sources.len(),
+            w.dst_agent
+        )),
+    ];
+    for (i, s) in w.sources.iter().enumerate() {
+        lines.push(Line::from(format!("  {}. {}#{}", i + 1, s.agent, s.task)));
+    }
+    lines.push(Line::from(format!("prompt  {}", w.prompt)));
+    if let Some(v) = &w.verify {
+        lines.push(Line::from(format!("verify  {} $ {}", v.agent, v.command)));
+    }
+    lines.push(Line::from(format!(
+        "iter    {}/{}",
+        w.iterations, w.max_iterations
+    )));
+    // P2 parity: a timed workflow shows WHEN it will fire (the deadline is
+    // the contract — the operator armed it, the operator sees it).
+    if let Some(t) = w.wake_at {
+        lines.push(Line::from(format!(
+            "wake    fires {}",
+            drover_core::engine::fmt_age_until(t)
+        )));
+    }
+    if w.require_gate {
+        lines.push(Line::from(Span::styled(
+            "gate    human approval required",
+            Style::new().fg(PAL.red),
+        )));
+    }
+    if let Some(note) = &w.note {
+        lines.push(Line::from(format!("note    {note}")));
+    }
+    lines.push(Line::from(format!(
+        "age     created {} ago · last transition {} ago",
+        drover_core::engine::fmt_age(board.updated_at.saturating_sub(w.created_at)),
+        drover_core::engine::fmt_age(board.updated_at.saturating_sub(w.state_changed_at)),
+    )));
+    lines.into()
+}
+
+pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled(a.name.clone(), Style::new().bold().fg(PAL.accent)),
+            Span::raw(format!("  ({})", a.id)),
+        ]),
+        Line::from(format!("mode    {:?}  v{}", a.mode, a.version)),
+        Line::from(format!("host    {} · {} / {}", a.hostname, a.os, a.arch)),
+        Line::from(format!(
+            "caps    autonomous {} · exec {}",
+            a.autonomous, a.accepts_commands
+        )),
+        Line::from(format!(
+            "up      {}",
+            drover_core::engine::fmt_age(board.updated_at.saturating_sub(a.connected_at)),
+        )),
+    ];
+    // A send-only peer is never scanned (there is nothing to ask it): say so
+    // once instead of showing "scanning…" forever. That empty card is what
+    // made the hosts view look broken when the cursor sat on drover itself.
+    if !a.accepts_commands {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "send-only peer — it dispatches work but runs nothing,",
+            Style::new().fg(PAL.peach),
+        )));
+        lines.push(Line::from(Span::styled(
+            "so there are no CLIs or dialogs to show. Pick another host ↑↓.",
+            Style::new().fg(PAL.subtext),
+        )));
+        return lines;
+    }
+    // CLIs — auto-detected at startup (the engine's scan), never by hand.
+    lines.push(Line::from(Span::styled("CLIs", Style::new().bold())));
+    match board.detected.get(&a.id) {
+        Some(dets) if !dets.is_empty() => {
+            for d in dets {
+                lines.push(Line::from(format!(
+                    "  {:<10} {}",
+                    d.kind.as_str(),
+                    if d.kind.editable() {
+                        "model/key editable"
+                    } else {
+                        "detected"
+                    }
+                )));
+            }
+        }
+        Some(_) => lines.push(Line::from(Span::styled(
+            "  none found",
+            Style::new().fg(PAL.subtext),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            "  scanning… (auto at startup)",
+            Style::new().fg(PAL.subtext),
+        ))),
+    }
+    // Dialogs — the host's existing AI conversations, indexed by its own
+    // agent at drover's startup. ⏎ opens the picker (resume), / searches.
+    lines.push(Line::from(Span::styled("dialogs", Style::new().bold())));
+    if let Some(err) = board.scan_err.get(&a.id) {
+        lines.push(Line::from(Span::styled(
+            format!("  scan failed: {err}"),
+            Style::new().fg(PAL.red),
+        )));
+        lines.push(Line::from(Span::styled(
+            "  d re-scans — a cold index on a big history can pass the 60s wire timeout",
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    match board.sessions.get(&a.id) {
+        Some(hs) if !hs.list.is_empty() => {
+            for s in hs.list.iter().take(8) {
+                let live = hs.active.contains(&s.id);
+                let mark = if live {
+                    Span::styled(" ●", Style::new().fg(PAL.green))
+                } else if !s.resumable {
+                    Span::styled(" ◌", Style::new().fg(PAL.subtext))
+                } else {
+                    Span::raw("  ")
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {:<9}", s.provider), Style::new().fg(PAL.subtext)),
+                    Span::styled(
+                        format!(
+                            "{:>7} ",
+                            drover_core::engine::fmt_age(
+                                board.updated_at.saturating_sub(s.updated)
+                            )
+                        ),
+                        Style::new().fg(PAL.subtext),
+                    ),
+                    mark,
+                    Span::raw(format!(" {}", shorten(&s.title, 44))),
+                ]));
+            }
+            if hs.list.len() > 8 {
+                lines.push(Line::from(Span::styled(
+                    format!("  … +{} more — ⏎ to pick one", hs.list.len() - 8),
+                    Style::new().fg(PAL.subtext),
+                )));
+            }
+        }
+        Some(_) => lines.push(Line::from(Span::styled(
+            "  none on this host",
+            Style::new().fg(PAL.subtext),
+        ))),
+        None => lines.push(Line::from(Span::styled(
+            "  indexing… (auto at startup)",
+            Style::new().fg(PAL.subtext),
+        ))),
+    }
+    lines
+}
