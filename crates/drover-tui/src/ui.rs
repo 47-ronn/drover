@@ -168,6 +168,8 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
              y yanks the reply (or payload) via OSC52.
              / filters (host/topic/reply text), Enter keeps, esc closes.
+             `s` refuses an empty payload/to (an empty prompt would waste
+             an agent run).
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
 ctrl+q quits from anywhere; esc backs out of anything.";
@@ -3870,6 +3872,17 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     ui.modal = None;
                 }
                 Some(()) if key.code == KeyCode::Enter => {
+                    // An empty payload would hand the agent an empty prompt
+                    // (a wasted run); an empty `to` would queue an
+                    // undeliverable envelope. Honest toasts, the form stays.
+                    if t.trim().is_empty() {
+                        toast(ui, "to is empty — who receives this?".into(), true);
+                        return Ok(());
+                    }
+                    if pl.trim().is_empty() {
+                        toast(ui, "payload is empty — nothing to send".into(), true);
+                        return Ok(());
+                    }
                     ui.modal = None;
                     let from = ui.board.blocking_read().me.clone();
                     let topic_s = if tp.trim().is_empty() {
@@ -9487,6 +9500,67 @@ mod src_picker_tests {
     /// Wave 47's live trap closed: the workflow detail answers its verbs —
     /// `y` approves the gate WITHOUT leaving the detail, `x` hands over to
     /// the cancel confirm (the detail closes). Esc/⏎ still go back.
+    /// An accidental Enter in the message form must not queue garbage:
+    /// an empty payload would hand the agent an empty prompt (a wasted
+    /// run); an empty `to` would queue an undeliverable envelope. Both
+    /// toast honestly and the form STAYS (nothing queued).
+    #[test]
+    fn send_form_refuses_empty_payload_and_empty_to() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        // Empty everything: the `to` fires first.
+        ui.modal = Some(Modal::SendForm {
+            field: 0,
+            to: TextEditor::new("", true),
+            topic: TextEditor::new("", true),
+            payload: TextEditor::new("", true),
+        });
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("to is empty")),
+            "the empty `to` is called out: {:?}",
+            ui.toasts
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::SendForm { .. })),
+            "the form stays"
+        );
+        assert!(ui.store.envelopes().unwrap().is_empty(), "nothing queued");
+        // A `to` but an empty payload: the payload fires, still nothing.
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: TextEditor::from("local"),
+            topic: TextEditor::new("", true),
+            payload: TextEditor::new("", true),
+        });
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("payload is empty")),
+            "the empty payload is called out: {:?}",
+            ui.toasts
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::SendForm { .. })),
+            "the form stays"
+        );
+        assert!(ui.store.envelopes().unwrap().is_empty(), "nothing queued");
+        // A real payload queues (the happy path is intact).
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: TextEditor::from("local"),
+            topic: TextEditor::from("proof"),
+            payload: TextEditor::from("reply INBOXPROOF"),
+        });
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.store.envelopes().unwrap().len() == 1,
+            "the real message queued"
+        );
+    }
+
     #[test]
     fn the_workflow_detail_answers_y_and_x() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
