@@ -1401,71 +1401,9 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     if let Some(modal) = ui.modal.clone() {
         return modal_key(ui, board, modal, &key);
     }
-    // A detail screen: Esc/⏎ back.
+    // A detail screen: Esc/⏎ back (its verbs live in detail.rs).
     if ui.detail.is_some() {
-        // The workflow detail answers its verbs (wave 47's live trap: `y`
-        // with the detail open died silently — the operator reads the full
-        // contract, then approves/cancels right there).
-        if let Some(Detail::Workflow(id)) = ui.detail.clone() {
-            match code {
-                KeyCode::Char('y') => match ui.store.approve(&id) {
-                    Ok(true) => {
-                        toast(ui, "approved".into(), false);
-                        let _ = ui.wake.try_send(());
-                    }
-                    _ => toast(ui, "not parked at a gate".into(), true),
-                },
-                // `t`: the fired task's transcript, right from the detail.
-                KeyCode::Char('t') => {
-                    let wf = ui
-                        .board
-                        .blocking_read()
-                        .workflows
-                        .iter()
-                        .find(|w| w.id == *id)
-                        .cloned();
-                    if let Some(wf) = wf {
-                        open_task_transcript(ui, &wf);
-                    }
-                    return Ok(());
-                }
-                // `R`: re-arm (ended only) — the form replaces the detail.
-                KeyCode::Char('R') => {
-                    let wf = ui
-                        .board
-                        .blocking_read()
-                        .workflows
-                        .iter()
-                        .find(|w| w.id == *id)
-                        .cloned();
-                    if let Some(wf) = wf {
-                        open_rearm_form(ui, &wf);
-                    }
-                    return Ok(());
-                }
-                KeyCode::Char('x') => {
-                    let name = ui
-                        .board
-                        .blocking_read()
-                        .workflows
-                        .iter()
-                        .find(|w| w.id == *id)
-                        .map(|w| w.name.clone())
-                        .unwrap_or_else(|| id.to_string());
-                    ui.detail = None;
-                    ui.modal = Some(Modal::Confirm {
-                        question: format!("cancel workflow '{name}'?"),
-                        then_do: Box::new(Action::CancelWorkflow { id }),
-                    });
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-        if matches!(code, KeyCode::Esc | KeyCode::Enter) {
-            ui.detail = None;
-        }
-        return Ok(());
+        return crate::detail::detail_key(ui, code);
     }
 
     // Direct mode: the agent owns the keyboard. Only ctrl+t (out) and ctrl+q
@@ -1884,7 +1822,7 @@ fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
 /// detached worker parks on the reply bound — a silent host costs the
 /// console nothing (it used to eat the full 30 s `CMD_REPLY_TIMEOUT` before
 /// the toast). A workflow that hasn't fired has nothing to show.
-fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
+pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
     use drover_core::remote_agents_shared::{Command, CommandResult};
     let Some(task_id) = wf.fired_task.clone() else {
         toast(ui, "no fired task yet — nothing to show".into(), true);
@@ -1936,7 +1874,7 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
 /// `R` (re-arm): open the arm form pre-filled from an ENDED workflow's
 /// contract. Shared by the board row and the workflow detail. An active
 /// workflow refuses (it would fight its own loop).
-fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
+pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
     if !drover_core::workflow::rearmable(&wf.state) {
         toast(ui, "re-arm (R) works on ended workflows only".into(), true);
         return;
