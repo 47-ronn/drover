@@ -8,10 +8,14 @@
 //! case-insensitive across the host and the line, so `kkk` narrows to one
 //! host and `fail` to failed transitions. Empty query = everything.
 
-use crate::ui::{Modal, Ui};
+use crate::ui::{Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use drover_core::board::JournalLine;
+use ratatui::layout::Rect;
+use ratatui::style::{Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 /// Default page size for `PgUp/PgDn` inside the journal.
 pub const JOURNAL_PAGE: usize = 10;
@@ -237,6 +241,103 @@ pub(crate) fn journal_key(
             Ok(())
         }
     }
+}
+
+// === the modal's own renderer (the wave-147 mirror) =======================
+
+/// Render the event journal (P2 #9): a query line, then the windowed event
+/// rows with the selected one highlighted. Newest on top (the board reports
+/// newest first); age is relative — seconds matter, the journal is read right
+/// after the fact.
+pub(crate) fn render_journal(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    entries: &[drover_core::board::JournalLine],
+    query: &str,
+    cursor: &mut usize,
+    hx: &mut usize,
+) {
+    let filtered = crate::journal::visible(entries, query);
+    let n = filtered.len();
+    *cursor = crate::journal::clamp_cursor(*cursor, n);
+
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.saturating_sub(3).max(1);
+    let start = crate::journal::window_start(*cursor, body_h);
+    let now = drover_core::now_ms();
+    // P2 #9 dobór: ←/→ scroll long lines horizontally. The row prefix is
+    // 27 cols (▸ / age / host); the line gets the rest. hx clamps against
+    // the widest VISIBLE line (a narrowed filter re-clamps — no drift).
+    let inner_w = area.width.saturating_sub(2) as usize;
+    const PREFIX: usize = 2 + 9 + 16;
+    let line_w = inner_w.saturating_sub(PREFIX);
+    let widest = filtered
+        .iter()
+        .map(|e| e.line.chars().count())
+        .max()
+        .unwrap_or(0);
+    *hx = crate::hscroll::clamp_h(*hx, widest, line_w);
+    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
+    rows.push(Line::from(Span::styled(
+        format!(" {query}▕  {n} of {}", entries.len()),
+        Style::new().fg(PAL.accent).bold(),
+    )));
+    for (i, e) in filtered.iter().enumerate().skip(start).take(body_h) {
+        let host = e.agent.as_deref().unwrap_or("relay");
+        let age = crate::journal::age(now.saturating_sub(e.t));
+        let sel = i == *cursor;
+        rows.push(Line::from(vec![
+            Span::styled(if sel { "▸ " } else { "  " }, Style::new().fg(PAL.accent)),
+            Span::styled(format!("{age:>8} "), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                format!("{:<16}", host),
+                if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.accent)
+                },
+            ),
+            Span::styled(
+                crate::hscroll::window(&e.line, *hx, line_w),
+                if sel {
+                    Style::new().fg(PAL.accent).bold()
+                } else {
+                    Style::new().fg(PAL.text)
+                },
+            ),
+        ]));
+    }
+    if n == 0 {
+        rows.push(Line::from(Span::styled(
+            "no events match",
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    rows.push(Line::from(Span::styled(
+        if *hx > 0 {
+            format!(
+                "type to filter · j/k move · ←/→ hscroll · x{}+ · PgUp/PgDn page · g/G top/end · esc close",
+                *hx
+            )
+        } else {
+            "type to filter · j/k move · ←/→ hscroll · PgUp/PgDn page · g/G top/end · esc close".to_string()
+        },
+        Style::new().fg(PAL.subtext),
+    )));
+    let title = if query.is_empty() {
+        " event journal · live ".to_string()
+    } else {
+        format!(" event journal · {query} ")
+    };
+    let p = Paragraph::new(rows)
+        .block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_style(Style::new().fg(PAL.accent))
+                .title(title),
+        )
+        .wrap(Wrap { trim: false });
+    f.render_widget(p, area);
 }
 
 #[cfg(test)]
