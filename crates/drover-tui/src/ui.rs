@@ -45,7 +45,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::agent_state::{self, AgentState};
-use crate::copy_mode::{self, CopyKey, CopyState, Pos};
+use crate::copy_mode::{self, CopyState, Pos};
 use crate::keys;
 use crate::palette::{self, Cmd};
 use crate::text_editor::TextEditor;
@@ -1395,7 +1395,7 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
 
     // Copy mode swallows the rest (only its own keys; quit above stays).
     if ui.copy.is_some() {
-        return copy_key(ui, &key);
+        return crate::copy_mode::copy_key(ui, &key);
     }
     // A modal swallows the rest.
     if let Some(modal) = ui.modal.clone() {
@@ -1569,120 +1569,6 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         View::Workflows => workflow_keys(ui, board, key),
         View::Hosts => host_keys(ui, board, key),
     }
-}
-
-// === copy mode (P1.1) =====================================================
-
-/// Route a key inside copy mode. All movement/selection logic is the pure
-/// `copy_mode` layer; this applies it, keeps the cursor on screen (adjusting
-/// `scroll`, no re-read needed — scrollback is already captured), and yanks.
-fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
-    let Some(cp) = ui.copy else { return Ok(()) };
-    // The search prompt swallows keys FIRST (herdr's route_copy_search_prompt_key):
-    // Esc cancels the PROMPT (copy mode stays), Enter commits the jump.
-    if ui.copy_search.is_some() {
-        match key.code {
-            KeyCode::Esc => ui.copy_search = None,
-            KeyCode::Enter => {
-                let q = ui.copy_search.take().unwrap_or_default();
-                if !q.is_empty() {
-                    ui.copy_last = Some(q);
-                    copy_search_jump(ui, &cp, true);
-                }
-            }
-            KeyCode::Backspace => {
-                if let Some(q) = ui.copy_search.as_mut() {
-                    q.pop();
-                }
-            }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if let Some(q) = ui.copy_search.as_mut() {
-                    q.push(c);
-                }
-            }
-            _ => {}
-        }
-        return Ok(());
-    }
-    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
-    let page = ui.screen_h.max(1) as usize;
-    match copy_mode::classify_copy_key(key.code, key.modifiers) {
-        CopyKey::Ignore => {}
-        CopyKey::Exit => exit_copy(ui),
-        CopyKey::ToggleAnchor => ui.copy = Some(copy_mode::toggle_anchor(&cp)),
-        CopyKey::Linewise => ui.copy = Some(copy_mode::toggle_linewise(&cp)),
-        CopyKey::Move(m) => {
-            ui.copy = Some(copy_mode::apply_motion(&cp, &lines, m, page));
-            sync_copy_scroll(ui, lines.len());
-        }
-        CopyKey::Extend(m) => {
-            ui.copy = Some(copy_mode::extend(&cp, &lines, m, page));
-            sync_copy_scroll(ui, lines.len());
-        }
-        CopyKey::Yank => yank_copy(ui, &cp, &lines),
-        CopyKey::SearchStart => ui.copy_search = Some(String::new()),
-        CopyKey::SearchNext => copy_search_jump(ui, &cp, true),
-        CopyKey::SearchPrev => copy_search_jump(ui, &cp, false),
-    }
-    Ok(())
-}
-
-/// Leave copy mode for real: the prompt, the last query and the footer
-/// indicator must not survive it. A stale `copy_search` would keep eating
-/// keys on the screen view — the same class as a resurrected modal.
-fn exit_copy(ui: &mut Ui) {
-    ui.copy = None;
-    ui.copy_search = None;
-    ui.copy_last = None;
-    ui.copy_hit = None;
-}
-
-/// Jump to the last query's match (`n`/`N`, or the commit of a fresh one).
-/// The footer indicator `⌕ i/n` is recomputed AT the jump so it always
-/// describes the landed cursor; no query / no match → say so in a toast.
-fn copy_search_jump(ui: &mut Ui, cp: &CopyState, forward: bool) {
-    let Some(q) = ui.copy_last.clone() else {
-        toast(ui, "no search yet — / first".into(), true);
-        return;
-    };
-    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
-    let hit = if forward {
-        copy_mode::find_next(&lines, cp.cursor, &q)
-    } else {
-        copy_mode::find_prev(&lines, cp.cursor, &q)
-    };
-    let Some(pos) = hit else {
-        ui.copy_hit = None;
-        toast(ui, format!("no match: {q}"), true);
-        return;
-    };
-    let matches = copy_mode::all_matches(&lines, &q);
-    let idx = copy_mode::match_index(&matches, pos).unwrap_or(0);
-    ui.copy = Some(copy_mode::search_jump(cp, &lines, &q, forward));
-    ui.copy_hit = Some((idx, matches.len()));
-    sync_copy_scroll(ui, lines.len());
-}
-
-/// Keep the copy cursor inside the visible window by nudging `scroll`.
-fn sync_copy_scroll(ui: &mut Ui, total: usize) {
-    let inner_h = ui.screen_h.max(1) as usize;
-    if let Some(c) = ui.copy {
-        ui.scroll = copy_mode::scroll_to_show(ui.scroll, total, inner_h, c.cursor.row);
-    }
-}
-
-/// `y`: OSC52 the selection (or current line), exit copy mode, say so.
-fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
-    // Nothing selected and the cursor sits on a blank line: emitting an empty
-    // OSC52 would CLEAR the clipboard. Say so and stay in copy mode.
-    let Some(text) = copy_mode::yankable(cp, lines) else {
-        toast(ui, "nothing to copy on this line".into(), true);
-        return;
-    };
-    let n = text.chars().count();
-    emit_osc52(&text, ui.term_caps.tmux);
-    exit_copy(ui);
-    toast(ui, format!("copied {n} chars · OSC52"), false);
 }
 
 /// Write an OSC 52 set-clipboard sequence to the terminal (best-effort;
