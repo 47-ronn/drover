@@ -167,7 +167,7 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
         KeyCode::Char('g') => {
             let mut f = p.form.clone();
             let merged = crate::src_picker::append_sources_to_text(&f.src.to_string(), &p.picked);
-            f.src = TextEditor::from(merged.as_str());
+            f.src = TextEditor::new(merged.as_str(), true);
             back = Some(f);
         }
         // P3 #10-добор: cycle to the next command-capable host and

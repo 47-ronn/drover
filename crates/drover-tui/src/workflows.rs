@@ -258,7 +258,7 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
             }
         }
         KeyCode::Char('s') => {
-            let to = TextEditor::from(ui.agent_name().as_str());
+            let to = TextEditor::new(ui.agent_name().as_str(), true);
             ui.modal = Some(Modal::SendForm {
                 field: 0,
                 to,

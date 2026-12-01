@@ -152,6 +152,10 @@ impl TextEditor {
             self.killed = removed;
         }
         self.cursor = start.min(self.cursor);
+        // A deletion is an EDIT of what is there — the replace-on-type
+        // prefill (if any) is committed from now on: the next keystroke
+        // appends, it does not nuke the field.
+        self.replace_on_type = false;
         self.repair_cursor();
     }
 
@@ -324,6 +328,22 @@ mod tests {
         let mut e = TextEditor::new("placeholder", true);
         e.handle_key(&key(KeyCode::Char('x'))).unwrap();
         assert_eq!(e.as_str(), "x", "typing replaced the initial content");
+    }
+
+    #[test]
+    fn backspace_on_a_prefill_commits_it_to_editing() {
+        // The wave-135 dogfood trap: the form prefills "on agent" with the
+        // selected agent; BSpace is an EDIT — the prefill is kept and the
+        // next keystroke appends, it must not nuke the field.
+        let mut e = TextEditor::new("kkk", true);
+        e.handle_key(&key(KeyCode::Backspace)).unwrap();
+        assert_eq!(e.as_str(), "kk", "backspace edited the prefill");
+        e.handle_key(&key(KeyCode::Char('l'))).unwrap();
+        assert_eq!(e.as_str(), "kkl", "typing appends after an edit");
+        // And a FRESH prefill still replaces on the first keystroke.
+        let mut f = TextEditor::new("kkk", true);
+        f.handle_key(&key(KeyCode::Char('l'))).unwrap();
+        assert_eq!(f.as_str(), "l", "typing replaced the fresh prefill");
     }
 
     #[test]
