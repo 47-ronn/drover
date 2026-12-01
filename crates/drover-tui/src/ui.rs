@@ -2449,36 +2449,6 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         View::Hosts => crate::hosts::render_hosts(f, board, ui, body),
     }
 
-    // Toasts: bottom-right of the body, stacked. Height counts WRAPPED
-    // lines — an error toast used to be clipped after its first row (the
-    // actual error text lived on the invisible second line).
-    {
-        let w = 60u16.min(body.width.saturating_sub(4));
-        let shown: Vec<&Toast> = ui.toasts.iter().rev().take(3).collect();
-        let rows: Vec<Line> = shown
-            .iter()
-            .map(|t| {
-                let style = Style::new().fg(if t.err { PAL.peach } else { PAL.subtext });
-                Line::from(Span::styled(t.text.clone(), style))
-            })
-            .collect();
-        // Estimated wrapped height (chars over width, at least one line).
-        let est: usize = shown
-            .iter()
-            .map(|t| t.text.chars().count().div_ceil(w as usize))
-            .sum();
-        let h = (est as u16).min(body.height.saturating_sub(1));
-        if h > 0 {
-            let area = Rect {
-                x: body.x + body.width.saturating_sub(w + 1),
-                y: body.y + body.height.saturating_sub(h),
-                width: w,
-                height: h,
-            };
-            f.render_widget(Paragraph::new(rows).wrap(Wrap { trim: true }), area);
-        }
-    }
-
     // Footer: keys of the moment.
     {
         let spans = match ui.view {
@@ -2544,6 +2514,36 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     }
     if let Some(detail) = &ui.detail {
         crate::detail::render_detail(f, board, body, detail);
+    }
+
+    // Toasts: bottom-right of the body, stacked. Height counts WRAPPED
+    // lines — an error toast used to be clipped after its first row (the
+    // actual error text lived on the invisible second line).
+    {
+        let w = 60u16.min(body.width.saturating_sub(4));
+        let shown: Vec<&Toast> = ui.toasts.iter().rev().take(3).collect();
+        let rows: Vec<Line> = shown
+            .iter()
+            .map(|t| {
+                let style = Style::new().fg(if t.err { PAL.peach } else { PAL.subtext });
+                Line::from(Span::styled(t.text.clone(), style))
+            })
+            .collect();
+        // Estimated wrapped height (chars over width, at least one line).
+        let est: usize = shown
+            .iter()
+            .map(|t| t.text.chars().count().div_ceil(w as usize))
+            .sum();
+        let h = (est as u16).min(body.height.saturating_sub(1));
+        if h > 0 {
+            let area = Rect {
+                x: body.x + body.width.saturating_sub(w + 1),
+                y: body.y + body.height.saturating_sub(h),
+                width: w,
+                height: h,
+            };
+            f.render_widget(Paragraph::new(rows).wrap(Wrap { trim: true }), area);
+        }
     }
 }
 
