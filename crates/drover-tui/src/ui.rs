@@ -450,6 +450,8 @@ pub(crate) struct ArmFormData {
     pub verify: TextEditor,
     /// Host the verify command runs on (empty = dst — CLI `--verify-on`).
     pub verify_on: TextEditor,
+    /// Verify-loop budget (CLI `--max-iter`; empty = 1 = single pass).
+    pub max_iter: TextEditor,
     /// Seconds to wait before firing even with the join unmet (CLI
     /// `--wake-in`; empty = no timer).
     pub wake_in: TextEditor,
@@ -1975,6 +1977,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 prompt: TextEditor::new("", true),
                 verify: TextEditor::new("", true),
                 verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
                 wake_in: TextEditor::new("", true),
                 gate: false,
                 src: TextEditor::new("", true),
@@ -1999,6 +2002,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                         verify_on: TextEditor::from(
                             wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or(""),
                         ),
+                        max_iter: TextEditor::from(wf.max_iterations.to_string().as_str()),
                         // The wake carries the REMAINING seconds — a stale
                         // absolute deadline would fire instantly.
                         wake_in: TextEditor::from(
@@ -3380,31 +3384,32 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         Modal::ArmForm(f) => {
-            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut vo, mut wk, mut g, mut sr) = (
+            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut vo, mut mi, mut wk, mut g, mut sr) = (
                 f.field,
                 f.name,
                 f.dst,
                 f.prompt,
                 f.verify,
                 f.verify_on,
+                f.max_iter,
                 f.wake_in,
                 f.gate,
                 f.src,
             );
             // name · dst · prompt · verify · verify-on · wake-in · src are
             // TextEditors; gate (7) toggles.
-            let mut fields: [&mut TextEditor; 7] = [
-                &mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut wk, &mut sr,
+            let mut fields: [&mut TextEditor; 8] = [
+                &mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut mi, &mut wk, &mut sr,
             ];
-            let n_fields = 8usize; // name · dst · prompt · verify · verify-on · wake-in · src · gate
+            let n_fields = 9usize; // name · dst · prompt · verify · verify-on · max-iter · wake-in · src · gate
             match key.code {
                 KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
                 KeyCode::Up | KeyCode::BackTab => fld = fld.saturating_sub(1),
-                KeyCode::Char(' ') if fld == 7 => {
+                KeyCode::Char(' ') if fld == 8 => {
                     g = !g;
                 }
                 // P3 #10/37: the src row opens live tasks; Tab cycles hosts.
-                KeyCode::Char('p') if fld == 6 => {
+                KeyCode::Char('p') if fld == 7 => {
                     let dst = ds.trim().to_string();
                     if dst.is_empty() {
                         toast(
@@ -3422,6 +3427,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 prompt: pr,
                                 verify: vf,
                                 verify_on: vo,
+                                max_iter: mi,
                                 wake_in: wk,
                                 gate: g,
                                 src: sr,
@@ -3436,6 +3442,24 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     return Ok(());
                 }
                 KeyCode::Enter => {
+                    // CLI parity (`--max-iter`): the verify-loop budget;
+                    // empty = 1 (single pass). Garbage stays in the form.
+                    let mi_text = mi.to_string().trim().to_string();
+                    let max_iter = if mi_text.is_empty() {
+                        Some(1u32)
+                    } else {
+                        match mi_text.parse::<u32>() {
+                            Ok(n) if n >= 1 => Some(n),
+                            _ => {
+                                toast(
+                                    ui,
+                                    "max iter: a number ≥ 1 (empty = single pass)".into(),
+                                    true,
+                                );
+                                return Ok(());
+                            }
+                        }
+                    };
                     // CLI parity (`--wake-in`): seconds until the deadline;
                     // empty = no timer. Garbage stays in the form, honestly.
                     let wake_secs = wk.to_string().trim().to_string();
@@ -3477,7 +3501,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 command: vf.trim().to_string(),
                             })
                         },
-                        max_iterations: 1,
+                        max_iterations: max_iter.unwrap_or(1),
                         require_gate: g,
                         state: "armed".into(),
                         iterations: 0,
@@ -3527,6 +3551,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 prompt: pr,
                 verify: vf,
                 verify_on: vo,
+                max_iter: mi,
                 wake_in: wk,
                 gate: g,
                 src: sr,
@@ -5198,11 +5223,12 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 prompt,
                 verify,
                 verify_on,
+                max_iter,
                 wake_in,
                 src,
                 gate,
             } = f;
-            let src_focused = *field == 5;
+            let src_focused = *field == 7;
             let src_style = if src_focused {
                 Style::new().fg(PAL.accent).bold()
             } else {
@@ -5257,8 +5283,30 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                     ]),
                     Line::from(vec![
                         Span::styled(
-                            format!("{:<10}", "wake in"),
+                            format!("{:<10}", "max iter"),
                             if *field == 5 {
+                                Style::new().fg(PAL.accent).bold()
+                            } else {
+                                Style::new().fg(PAL.subtext)
+                            },
+                        ),
+                        Span::styled(
+                            if max_iter.to_string().trim().is_empty() {
+                                "1 (single pass)".to_string()
+                            } else {
+                                max_iter.to_string().trim().to_string()
+                            },
+                            Style::new().fg(PAL.text),
+                        ),
+                        Span::styled(
+                            "  verify-fail loop budget (CLI --max-iter)",
+                            Style::new().fg(PAL.subtext),
+                        ),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<10}", "wake in"),
+                            if *field == 6 {
                                 Style::new().fg(PAL.accent).bold()
                             } else {
                                 Style::new().fg(PAL.subtext)
@@ -6775,6 +6823,7 @@ mod key_close_tests {
                     prompt: TextEditor::new("", true),
                     verify: TextEditor::new("", true),
                     verify_on: TextEditor::new("", true),
+                    max_iter: TextEditor::new("", true),
                     wake_in: TextEditor::new("", true),
                     gate: false,
                     src: TextEditor::new("", true),
@@ -8508,12 +8557,13 @@ mod src_picker_tests {
 
     fn arm_form(dst: &str) -> Modal {
         Modal::ArmForm(ArmFormData {
-            field: 6,
+            field: 7,
             name: TextEditor::new("", true),
             dst: TextEditor::from(dst),
             prompt: TextEditor::new("", true),
             verify: TextEditor::new("", true),
             verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
             wake_in: TextEditor::new("", true),
             gate: false,
             src: TextEditor::new("", true),
@@ -8803,12 +8853,13 @@ mod src_picker_tests {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
         // name → dst, type the host, then prompt → verify → verify-on →
-        // wake-in → src (5 more Tabs — verify-on and wake-in joined).
+        // wake-in → src (6 more Tabs — verify-on, max-iter and wake-in
+        // joined the form).
         handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         for ch in ['l', 'o', 'c', 'a', 'l'] {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
-        for _ in 0..5 {
+        for _ in 0..6 {
             handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         }
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
@@ -8827,7 +8878,7 @@ mod src_picker_tests {
             "Esc cancels, does not merge into the src buffer"
         );
         // And the keyboard belongs to the form again — typing goes to name.
-        assert_eq!(back.field, 6, "returns to the src row you left");
+        assert_eq!(back.field, 7, "returns to the src row you left");
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
         let Modal::ArmForm(after) = ui.modal.clone().unwrap() else {
             unreachable!()
@@ -8849,7 +8900,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 6; // the src row
+        f.field = 7; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 web-2:a2".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
@@ -8891,7 +8942,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 5; // the wake-in row
+        f.field = 6; // the wake-in row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "120".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
@@ -8907,16 +8958,15 @@ mod src_picker_tests {
             wake_at >= before + 120_000 && wake_at <= before + 125_000,
             "wake_at = now + ~120s, got {wake_at} (before {before})"
         );
-        // Garbage: the form stays open, the store untouched.
+        // Garbage: the form stays open, the store untouched. (The row is
+        // pre-filled directly — no field navigation to drift.)
         let mut f = match arm_form("local") {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 5;
+        f.field = 6; // the wake-in row
+        f.wake_in = TextEditor::from("soon");
         ui.modal = Some(Modal::ArmForm(f));
-        for ch in "soon".chars() {
-            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
-        }
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
             matches!(ui.modal, Some(Modal::ArmForm(_))),
@@ -8977,7 +9027,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 6; // the src row
+        f.field = 7; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 stale-ref g3".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
