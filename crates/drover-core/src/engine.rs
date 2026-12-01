@@ -47,6 +47,9 @@ pub trait Fleet {
     ) -> Result<String>;
     /// Run a shell command; return its exit code and outputs.
     async fn exec(&self, agent: &str, command: &str, timeout_ms: u64) -> Result<ExecOut>;
+    /// Cancel a running/queued autonomous task (the host kills its
+    /// process group) — the STOP half of a workflow cancel.
+    async fn task_cancel(&self, agent: &str, task_id: &str) -> Result<()>;
 }
 
 impl Fleet for crate::peer::Peer {
@@ -85,6 +88,24 @@ impl Fleet for crate::peer::Peer {
         {
             Ok(CommandResult::TaskQueued { id }) => Ok(id),
             Ok(other) => bail!("unexpected TaskDispatch answer from {agent}: {other:?}"),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn task_cancel(&self, agent: &str, task_id: &str) -> Result<()> {
+        match self
+            .command(
+                agent,
+                Command::TaskCancel {
+                    id: task_id.to_string(),
+                },
+            )
+            .await
+        {
+            // The host echoes the cancelled task back (the cancel caught
+            // something) or says Ok (it was already gone) — both are stops.
+            Ok(CommandResult::Task { .. }) | Ok(CommandResult::Ok) => Ok(()),
+            Ok(other) => bail!("unexpected TaskCancel answer from {agent}: {other:?}"),
             Err(e) => Err(e),
         }
     }
@@ -207,6 +228,53 @@ pub(crate) async fn tick_at<F: Fleet>(
                 });
             }
             let _ = store.set_note(&wf.id, &note);
+        }
+    }
+
+    // Cancelled workflows hand their STOP to the dispatched task: an
+    // ended:cancelled row whose fired_task is in flight gets ONE TaskCancel
+    // (the journal records it — the pass's dedup); a dead dst retries next
+    // tick, bounded by the probe timeout so a frozen host cannot stall the
+    // serial tick (the wave-24 residual, kept honest here).
+    if let Ok(cancelled) = store.cancelled_with_fired_task() {
+        for wf in cancelled {
+            let Some(task) = wf.fired_task.clone() else {
+                continue;
+            };
+            let already = store
+                .events(&wf.id)
+                .map(|e| e.iter().any(|e| e.kind == "task-cancel"))
+                .unwrap_or(false);
+            if already {
+                continue;
+            }
+            let attempt = fleet.task_cancel(&wf.dst_agent, &task);
+            match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, attempt).await {
+                Ok(Ok(())) => {
+                    let _ = store.record(
+                        "task-cancel",
+                        &wf.id,
+                        &format!("cancelled task {task} on {}", wf.dst_agent),
+                    );
+                    events.push(WfNote {
+                        agent: Some(wf.dst_agent.clone()),
+                        line: format!(
+                            "workflow {} cancelled its task on {}",
+                            wf.name, wf.dst_agent
+                        ),
+                    });
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!("drover: workflow {}: task cancel: {e}", wf.id);
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "drover: workflow {}: task cancel on {} timed out",
+                        wf.id,
+                        wf.dst_agent
+                    );
+                }
+            }
         }
     }
 
@@ -1398,6 +1466,7 @@ mod tests {
         execs: Mutex<Vec<(String, String)>>,      // (agent, command)
         /// Each exec call pops its result; empty → exit 0.
         exec_results: Mutex<VecDeque<i32>>,
+        cancelled: Mutex<Vec<(String, String)>>, // (agent, task_id)
     }
 
     use std::collections::VecDeque;
@@ -1415,6 +1484,10 @@ mod tests {
         }
         async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
             Err(anyhow::anyhow!("nothing runs on a dead host"))
+        }
+
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("a dead host takes no cancels"))
         }
     }
 
@@ -1451,6 +1524,14 @@ mod tests {
                 stdout: format!("exit {code}"),
                 stderr: String::new(),
             })
+        }
+
+        async fn task_cancel(&self, agent: &str, task_id: &str) -> Result<()> {
+            self.cancelled
+                .lock()
+                .unwrap()
+                .push((agent.into(), task_id.into()));
+            Ok(())
         }
     }
 
@@ -2200,6 +2281,49 @@ mod tests {
         assert!(
             ev[1].detail.contains("delivery retry"),
             "the retry recorded"
+        );
+    }
+
+    /// Cancelling a workflow is a STOP the dispatched task must feel:
+    /// the engine hands TaskCancel to the dst host exactly once (the
+    /// journal records it — the pass's dedup), so an `x`/`drover cancel`
+    /// never leaves an orphaned task burning the host's time.
+    #[tokio::test]
+    async fn a_cancelled_workflow_cancels_its_running_task_once() {
+        let s = tmp_store("wf-task-cancel");
+        let mut wf = wf_all(&[]); // no sources, no gate → fires at once
+        wf.name = "stopme".into();
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default();
+
+        // Fire it: the follow-up is RUNNING on dst.
+        tick(&s, &fleet, "drover").await;
+        let stored = s.get("w1").unwrap().unwrap();
+        let task = stored.fired_task.clone().expect("the fired task");
+        assert!(matches!(state(&s, "w1").await, WfState::Fired));
+
+        // The human cancels the RUNNING workflow.
+        assert!(s.cancel(&stored.id).unwrap());
+
+        // The tick hands the STOP to the dispatched task.
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            fleet.cancelled.lock().unwrap().as_slice(),
+            &[(stored.dst_agent.clone(), task.clone())],
+            "the stop reaches the dispatched task"
+        );
+        let ev = s.events(&stored.id).unwrap();
+        assert!(
+            ev.iter().any(|e| e.kind == "task-cancel"),
+            "the journal records the stop"
+        );
+
+        // The next tick does NOT re-cancel (the journal is the dedup).
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            fleet.cancelled.lock().unwrap().len(),
+            1,
+            "one cancel, not a flood"
         );
     }
 
