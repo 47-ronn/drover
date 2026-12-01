@@ -97,7 +97,9 @@ impl Store {
                     wf.note,
                     wf.created_at as i64,
                     wf.state_changed_at as i64,
-                    wf.wake_at.map(|t| t as i64),
+                    // u64 → i64: saturate at i64::MAX (year 292M) — u64::MAX would wrap
+                    // negative and read back as 0.
+                    wf.wake_at.map(|t| t.min(i64::MAX as u64) as i64),
                 ],
             )
             .context("insert workflow")?;

@@ -11,6 +11,7 @@
 //! orchestrates.
 
 use crate::store::Store;
+use crate::workflow::wake_deadline;
 use crate::workflow::{Join, SourceRef, VerifyStep, Workflow};
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -174,7 +175,7 @@ impl Declared {
             note: None,
             created_at: now,
             state_changed_at: now,
-            wake_at: self.wake_in.map(|s| now + s * 1000),
+            wake_at: self.wake_in.map(|s| wake_deadline(now, s)),
         })
     }
 }

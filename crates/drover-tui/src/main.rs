@@ -342,7 +342,7 @@ async fn manage(
             let now = drover_core::now_ms();
             wf.created_at = now;
             wf.state_changed_at = now;
-            wf.wake_at = wake_in.map(|s| now + s * 1000);
+            wf.wake_at = wake_in.map(|s| drover_core::workflow::wake_deadline(now, s));
             wf.state = "armed".into();
 
             let id = wf.id.clone();

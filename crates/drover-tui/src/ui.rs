@@ -3623,7 +3623,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         state_changed_at: drover_core::now_ms(),
                         // The CLI's `--wake-in`: fire at now + seconds even
                         // with the join unmet (0 → the next tick).
-                        wake_at: wake_in.map(|s| drover_core::now_ms() + s * 1000),
+                        wake_at: wake_in.map(|s| {
+                            drover_core::workflow::wake_deadline(drover_core::now_ms(), s)
+                        }),
                     };
                     match ui.store.insert(&wf) {
                         Ok(true) => {
@@ -9104,6 +9106,33 @@ mod src_picker_tests {
     /// CLI parity (`--wake-in`): a numeric wake-in lands in the stored
     /// `wake_at` (now + seconds); garbage stays in the form with an honest
     /// toast — the arm must not silently drop the timer.
+    /// A HUGE wake-in saturates: the deadline is "effectively never" —
+    /// the arm succeeds and the workflow does NOT fire instantly (the old
+    /// arithmetic wrapped into a past time).
+    #[test]
+    fn huge_wake_in_saturates_instead_of_firing_instantly() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut f = match arm_form("local") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 6; // the wake-in row
+        f.wake_in = TextEditor::from(u64::MAX.to_string().as_str());
+        ui.modal = Some(Modal::ArmForm(f));
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let wfs = ui.store.list().unwrap();
+        let wf = wfs.first().unwrap_or_else(|| panic!("armed"));
+        let wake_at = wf.wake_at.expect("the deadline recorded");
+        // The store saturates u64 deadlines at i64::MAX (year 292M) —
+        // "effectively never", NOT a wrapped past time.
+        assert_eq!(wake_at, i64::MAX as u64, "saturated, not wrapped");
+        assert!(
+            wake_at > drover_core::now_ms(),
+            "a future deadline, not a past one"
+        );
+    }
+
     #[test]
     fn wake_in_becomes_wake_at_and_garbage_stays_in_the_form() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
