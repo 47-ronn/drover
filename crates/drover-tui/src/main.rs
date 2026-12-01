@@ -373,12 +373,17 @@ async fn run_console(
     let cdir = config_dir
         .map(Into::into)
         .unwrap_or_else(drover_core::config::config_dir);
+    let mut boot_notes: Vec<String> = Vec::new();
     match drover_core::declare::ensure_config_dir(&cdir) {
         Ok(wf_dir) => {
-            let (armed, skipped) = drover_core::declare::load_declared(&store, &wf_dir)?;
+            let (armed, skipped, broken) = drover_core::declare::load_declared(&store, &wf_dir)?;
             if armed > 0 || skipped > 0 {
                 println!("workflows.d: {armed} armed, {skipped} skipped (already known)");
             }
+            // A broken declared file is the OPERATOR's business — the
+            // console surfaces each reason as a boot toast (the stdout
+            // line is invisible under the TUI's alternate screen).
+            boot_notes.extend(broken);
         }
         Err(e) => tracing::warn!("drover: config dir: {e}"),
     }
@@ -417,7 +422,7 @@ async fn run_console(
             ui_overrides.scrollback_lines,
             ui_overrides.poll_ms,
         );
-        let res = ui::run(shared_board, store, wake_tx, req_tx, ui_cfg);
+        let res = ui::run(shared_board, store, wake_tx, req_tx, ui_cfg, boot_notes);
         engine.abort();
         res
     };

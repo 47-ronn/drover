@@ -57,6 +57,7 @@ pub fn run(
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
     cfg: drover_core::config::UiConfig,
+    boot_notes: Vec<String>,
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("drover-console".into())
@@ -65,7 +66,7 @@ pub fn run(
             // Mouse: click a host / a workflow row, wheel to scroll. Capture
             // is best-effort — a dumb terminal must not break the console.
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
-            let result = app(&mut terminal, board, store, wake, req, cfg);
+            let result = app(&mut terminal, board, store, wake, req, cfg, boot_notes);
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
             match result {
@@ -1270,6 +1271,7 @@ fn app(
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
     cfg: drover_core::config::UiConfig,
+    boot_notes: Vec<String>,
 ) -> Result<()> {
     let notify_mode = crate::notify::NotifyMode::parse(&cfg.notify).unwrap_or_default();
     let scrollback = cfg.scrollback;
@@ -1312,7 +1314,16 @@ fn app(
         copy_hit: None,
         modal: None,
         detail: None,
-        toasts: Vec::new(),
+        // Boot notes (workflows.d skips, wave 146) surface as the FIRST
+        // toasts — the operator sees why a declared file did not arm.
+        toasts: boot_notes
+            .into_iter()
+            .map(|text| Toast {
+                text,
+                added: std::time::Instant::now(),
+                err: true,
+            })
+            .collect(),
         notify_mode,
         term_caps: crate::notify::detect_caps_env(),
         notif_prev: None,

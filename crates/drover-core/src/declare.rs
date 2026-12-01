@@ -200,24 +200,33 @@ pub fn ensure_config_dir(config_dir: &std::path::Path) -> Result<std::path::Path
 }
 
 /// Load every `*.toml` in `dir` and insert those whose `name` is new.
-/// Returns (armed, skipped) names. A broken file is a warning, not a failure
-/// (one bad file must not take the orchestrator down).
-pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usize)> {
+/// Returns (armed, skipped-known count, BROKEN files with reasons) — the
+/// idempotent skips are normal operation (quiet), a broken file is a
+/// warning the OPERATOR should see (the console surfaces it as a boot
+/// toast), never a failure (one bad file must not take the orchestrator
+/// down).
+pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usize, Vec<String>)> {
     let mut armed = 0usize;
     let mut skipped = 0usize;
+    let mut broken: Vec<String> = Vec::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
-        Err(_) => return Ok((0, 0)), // no dir → nothing declared
+        Err(_) => return Ok((0, 0, Vec::new())), // no dir → nothing declared
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("toml") {
             continue;
         }
+        let fname = path
+            .file_name()
+            .map(|f| f.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!("drover: skip {}: {e}", path.display());
+                broken.push(format!("{fname}: {e}"));
                 continue;
             }
         };
@@ -225,6 +234,7 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
             Ok(w) => w,
             Err(e) => {
                 tracing::warn!("drover: skip {}: {e}", path.display());
+                broken.push(format!("{fname}: {e}"));
                 continue;
             }
         };
@@ -238,6 +248,7 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
         // must not take the whole fleet console down.
         if let Err(e) = crate::workflow::validate_spine(&wf) {
             tracing::warn!("drover: skip {}: {e}", path.display());
+            broken.push(format!("{fname}: {e}"));
             skipped += 1;
             continue;
         }
@@ -245,7 +256,7 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
         tracing::info!("drover: armed '{}' from {}", wf.name, path.display());
         armed += 1;
     }
-    Ok((armed, skipped))
+    Ok((armed, skipped, broken))
 }
 
 #[cfg(test)]
@@ -379,11 +390,16 @@ task = "t2"
         std::fs::write(dir.join("a.toml"), TOML_FULL).unwrap();
         let store = crate::Store::load(dir.join("s.db"));
 
-        let (armed, skipped) = load_declared(&store, &dir).unwrap();
+        let (armed, skipped, broken) = load_declared(&store, &dir).unwrap();
         assert_eq!((armed, skipped), (1, 0));
+        assert!(broken.is_empty(), "a good file breaks nothing");
         // Second load: same name → skipped, never re-armed.
-        let (armed, skipped) = load_declared(&store, &dir).unwrap();
+        let (armed, skipped, broken) = load_declared(&store, &dir).unwrap();
         assert_eq!((armed, skipped), (0, 1));
+        assert!(
+            broken.is_empty(),
+            "the idempotent skip is not a broken file"
+        );
         assert_eq!(store.list().unwrap().len(), 1);
     }
 }
@@ -420,9 +436,16 @@ mod loader_tests {
         .unwrap();
         let db = dir.join("w.db");
         let store = crate::store::Store::load(db);
-        let (armed, skipped) = load_declared(&store, &dir).expect("the boot survives");
+        let (armed, skipped, broken) = load_declared(&store, &dir).expect("the boot survives");
         assert_eq!(armed, 1, "the good file armed");
         assert_eq!(skipped, 1, "the empty-spine file skipped");
+        assert_eq!(
+            broken,
+            vec![format!(
+                "broken.toml: workflow dst is empty — the contract needs it"
+            )],
+            "the operator-facing reason is returned"
+        );
         assert!(
             store.get("loader-broken").unwrap().is_none(),
             "the zombie never reached the store"
