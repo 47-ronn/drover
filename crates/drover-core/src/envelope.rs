@@ -116,3 +116,38 @@ mod tests {
         assert!(!e.is_delivered() && !e.is_queued());
     }
 }
+
+/// The mail's SPINE: a recipient and something to say — an envelope
+/// without either is a zombie (queued forever, delivers nothing).
+/// Every send path (CLI flag, console form) funnels through
+/// `Store::queue_envelope`, which calls this — the form refuses
+/// earlier (UX, its own toasts), the boundary refuses ALWAYS.
+pub fn validate_spine(to_agent: &str, payload: &str) -> anyhow::Result<()> {
+    if to_agent.trim().is_empty() {
+        anyhow::bail!("envelope to is empty — who receives this?");
+    }
+    if payload.trim().is_empty() {
+        anyhow::bail!("envelope payload is empty — nothing to send");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod spine_tests {
+    use super::*;
+
+    #[test]
+    fn the_mail_spine_refuses_blanks() {
+        assert!(
+            validate_spine("local", "hi").is_ok(),
+            "a real letter passes"
+        );
+        assert!(
+            validate_spine("local", "  ").is_err(),
+            "an empty payload refuses"
+        );
+        assert!(validate_spine("  ", "hi").is_err(), "an empty to refuses");
+        let err = validate_spine("", "").unwrap_err().to_string();
+        assert!(err.contains("to is empty"), "the to fires first: {err}");
+    }
+}

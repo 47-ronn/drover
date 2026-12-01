@@ -498,6 +498,10 @@ impl Store {
         payload: &str,
         from: &str,
     ) -> Result<crate::envelope::Envelope> {
+        // The boundary guard: a recipient and something to say (every
+        // send path — CLI flag, console form — funnels here; the form
+        // refuses earlier, the boundary refuses always).
+        crate::envelope::validate_spine(to_agent, payload)?;
         let env = crate::envelope::Envelope {
             id: uuid::Uuid::new_v4().to_string(),
             to_agent: to_agent.to_string(),
