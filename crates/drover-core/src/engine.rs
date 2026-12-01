@@ -641,9 +641,18 @@ async fn step_approved<F: Fleet>(
             tracing::warn!("drover: workflow {}: {reason}", wf.id);
             return Ok(());
         }
+        // The deadline is the event — the journal carries it here too,
+        // mirroring step_armed's wake record (the evidence trail is
+        // symmetric: both wake paths are visible in `drover log`).
+        let pending_n = pending.len();
         for src in pending {
             sources.push((src, "timeout".into(), "(not terminal at wake)".into()));
         }
+        store.record(
+            "wake",
+            &wf.id,
+            &format!("deadline passed with {pending_n} source(s) pending at approve — firing"),
+        )?;
     }
     step_dispatch(store, fleet, wf, &sources, initiator, events).await
 }
@@ -2104,6 +2113,41 @@ mod tests {
                 .contains("sources changed while gated — re-check and re-approve"),
             "the gate holds with the honest reason: {}",
             row.state
+        );
+    }
+
+    #[tokio::test]
+    async fn approved_with_pending_sources_fires_at_the_wake_deadline() {
+        // The sanctioned escape (the sibling of the re-park): the human
+        // approved, the deadline passed, the sources never went terminal —
+        // the workflow fires with explicit `timeout` rows, and the journal
+        // records the wake (mirroring step_armed).
+        let s = tmp_store("approved-wake");
+        let mut wf = wf_all(&[("ghost", "t9")]);
+        wf.require_gate = true;
+        wf.state = "needs_human:join met (1 source): approve to dispatch".into();
+        wf.wake_at = Some(crate::now_ms() - 500); // the deadline ALREADY passed
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default(); // the source stays pending
+
+        assert!(s.approve("w1").unwrap()); // the human approves
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1, "fires once");
+        let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+        assert!(
+            prompt.contains("ghost#t9 finished: timeout"),
+            "the pending source rides explicitly: {prompt}"
+        );
+        let kinds: Vec<String> = s
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind.clone())
+            .collect();
+        assert!(
+            kinds.iter().any(|k| k == "wake") && kinds.iter().any(|k| k == "approved"),
+            "the journal carries the approve AND the wake: {kinds:?}"
         );
     }
 
