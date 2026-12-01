@@ -7,11 +7,13 @@
 //! closed picker can never eat keys (same exception class as TranscriptView).
 
 use crate::text_editor::TextEditor;
-use crate::ui::{toast, ArmFormData, Modal, SrcPickerState, Ui};
+use crate::ui::{toast, ArmFormData, Modal, SrcPickerState, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::remote_agents_shared::TaskStatus;
 use drover_core::SourceRef;
+use ratatui::style::{Style, Stylize};
+use ratatui::text::{Line, Span};
 
 /// Parse a free-typed `--src` string (the arm form's src row) into sources:
 /// whitespace-separated `agent:task` tokens, deduped by (agent, task) — the
@@ -193,6 +195,61 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
         None => ui.modal = Some(Modal::SrcPicker(p)),
     }
     Ok(())
+}
+
+/// The picker's rows: the browsed host's live tasks — the header (which
+/// host of how many), the picked-so-far line, the windowed task rows
+/// (the status mark, the ✓ on picked ones, the 40-char prompt clip) and
+/// the `… N of M` tail.
+pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static>>) {
+    let n = p.tasks.len();
+    let start = p.cursor.saturating_sub(8);
+    let mut rows: Vec<Line> = vec![Line::from(format!(
+        " pick sources from {} ({}/{}) — tab next host · ⏎ toggle · g done · esc cancel",
+        p.agent,
+        p.host_idx + 1,
+        p.hosts.len().max(1)
+    ))];
+    rows.push(Line::from(Span::styled(
+        format!("picked: {}", format_sources(&p.picked)),
+        Style::new().fg(PAL.subtext),
+    )));
+    rows.push(Line::from(""));
+    for (i, t) in p.tasks.iter().enumerate().skip(start).take(18) {
+        let sel = i == p.cursor;
+        let on = p.picked.iter().any(|s| s.task == t.id);
+        let mark = task_mark(t.status);
+        let style = if sel {
+            Style::new().fg(PAL.accent).bold()
+        } else {
+            Style::new().fg(PAL.text)
+        };
+        let tick = if on { " ✓" } else { "" };
+        let label = if t.prompt.len() > 40 {
+            format!("{} {}", &t.prompt[..40], "…")
+        } else {
+            t.prompt.clone()
+        };
+        rows.push(Line::from(vec![
+            Span::styled(
+                format!("{:>2} {mark} ", i + 1),
+                Style::new().fg(PAL.subtext),
+            ),
+            Span::styled(format!("{}{tick}", label), style),
+        ]));
+    }
+    if n > start + 18 {
+        rows.push(Line::from(Span::styled(
+            format!("… {} of {}", start + 18, n),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        "⏎ toggle a task · g merge into src · esc cancel",
+        Style::new().fg(PAL.subtext),
+    )));
+    (" pick sources ", rows)
 }
 
 #[cfg(test)]

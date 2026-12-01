@@ -2985,58 +2985,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             cli_idx,
         } => crate::forms::pane_form_rows(*field, agent, name, *cli_idx),
         Modal::ArmForm(f) => crate::forms::arm_form_rows(f),
-        Modal::SrcPicker(p) => {
-            // The browsed host's live tasks: ⏎ toggles a source, `g` returns with
-            // the picks merged into the form, Esc returns unchanged.
-            let n = p.tasks.len();
-            let start = p.cursor.saturating_sub(8);
-            let mut rows: Vec<Line> = vec![Line::from(format!(
-                " pick sources from {} ({}/{}) — tab next host · ⏎ toggle · g done · esc cancel",
-                p.agent,
-                p.host_idx + 1,
-                p.hosts.len().max(1)
-            ))];
-            rows.push(Line::from(Span::styled(
-                format!("picked: {}", crate::src_picker::format_sources(&p.picked)),
-                Style::new().fg(PAL.subtext),
-            )));
-            rows.push(Line::from(""));
-            for (i, t) in p.tasks.iter().enumerate().skip(start).take(18) {
-                let sel = i == p.cursor;
-                let on = p.picked.iter().any(|s| s.task == t.id);
-                let mark = crate::src_picker::task_mark(t.status);
-                let style = if sel {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.text)
-                };
-                let tick = if on { " ✓" } else { "" };
-                let label = if t.prompt.len() > 40 {
-                    format!("{} {}", &t.prompt[..40], "…")
-                } else {
-                    t.prompt.clone()
-                };
-                rows.push(Line::from(vec![
-                    Span::styled(
-                        format!("{:>2} {mark} ", i + 1),
-                        Style::new().fg(PAL.subtext),
-                    ),
-                    Span::styled(format!("{}{tick}", label), style),
-                ]));
-            }
-            if n > start + 18 {
-                rows.push(Line::from(Span::styled(
-                    format!("… {} of {}", start + 18, n),
-                    Style::new().fg(PAL.subtext),
-                )));
-            }
-            rows.push(Line::from(""));
-            rows.push(Line::from(Span::styled(
-                "⏎ toggle a task · g merge into src · esc cancel",
-                Style::new().fg(PAL.subtext),
-            )));
-            (" pick sources ", rows)
-        }
+        Modal::SrcPicker(p) => crate::src_picker::picker_rows(p),
         Modal::SendForm {
             field,
             to,
