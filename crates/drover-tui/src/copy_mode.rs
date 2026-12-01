@@ -27,6 +27,8 @@ pub struct Pos {
 pub struct CopyState {
     pub cursor: Pos,
     pub anchor: Option<Pos>,
+    /// `V` — the selection covers WHOLE lines (vim linewise visual).
+    pub linewise: bool,
 }
 
 /// One cursor motion.
@@ -63,6 +65,8 @@ pub enum CopyKey {
     Extend(Motion),
     /// `v` — toggle selection anchor.
     ToggleAnchor,
+    /// `V` — toggle whole-line (linewise) selection.
+    Linewise,
     /// `/` — open the search prompt (buffer lives in the Ui, not here).
     SearchStart,
     /// `n` — jump to the next match of the last query (wraps).
@@ -88,6 +92,7 @@ pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
     match code {
         KeyCode::Esc => CopyKey::Exit,
         KeyCode::Char('v') => CopyKey::ToggleAnchor,
+        KeyCode::Char('V') => CopyKey::Linewise,
         KeyCode::Char('/') => CopyKey::SearchStart,
         KeyCode::Char('n') => CopyKey::SearchNext,
         KeyCode::Char('N') => CopyKey::SearchPrev,
@@ -282,6 +287,7 @@ pub fn search_jump(state: &CopyState, lines: &[String], needle: &str, forward: b
         Some(p) => CopyState {
             cursor: clamp_to(lines, p),
             anchor: state.anchor,
+            linewise: state.linewise,
         },
         None => *state,
     }
@@ -333,6 +339,7 @@ pub fn apply_motion(state: &CopyState, lines: &[String], motion: Motion, page: u
     CopyState {
         cursor: clamp_to(lines, p),
         anchor: state.anchor,
+        linewise: state.linewise,
     }
 }
 
@@ -343,11 +350,19 @@ pub fn extend(state: &CopyState, lines: &[String], motion: Motion, page: usize) 
     CopyState {
         cursor: moved.cursor,
         anchor,
+        linewise: state.linewise,
     }
 }
 
-/// `v`: start selection at cursor, or drop it.
+/// `v`: start selection at cursor, or drop it. Inside a linewise selection
+/// it drops to char-wise and keeps the anchor (vim: `V` then `v`).
 pub fn toggle_anchor(state: &CopyState) -> CopyState {
+    if state.linewise {
+        return CopyState {
+            linewise: false,
+            ..*state
+        };
+    }
     CopyState {
         cursor: state.cursor,
         anchor: if state.anchor.is_some() {
@@ -355,7 +370,61 @@ pub fn toggle_anchor(state: &CopyState) -> CopyState {
         } else {
             Some(state.cursor)
         },
+        linewise: false,
     }
+}
+
+/// `V`: toggle whole-line selection. Entering anchors at the cursor row's
+/// FIRST column; leaving clears the anchor (back to plain copy mode).
+pub fn toggle_linewise(state: &CopyState) -> CopyState {
+    if state.linewise {
+        return CopyState {
+            linewise: false,
+            anchor: None,
+            ..*state
+        };
+    }
+    CopyState {
+        cursor: state.cursor,
+        anchor: Some(Pos {
+            row: state.cursor.row,
+            col: 0,
+        }),
+        linewise: true,
+    }
+}
+
+/// The selection as rendered and yanked: a linewise selection covers WHOLE
+/// lines — from the first column to the last char of the end row (an empty
+/// end row selects just its phantom cell).
+pub fn visual_range(state: &CopyState, lines: &[String]) -> Option<(Pos, Pos)> {
+    let (a, b) = selection_range(state)?;
+    if !state.linewise {
+        return Some((a, b));
+    }
+    let end_len = lines.get(b.row).map(|l| l.chars().count()).unwrap_or(0);
+    Some((
+        Pos { row: a.row, col: 0 },
+        Pos {
+            row: b.row,
+            col: end_len.saturating_sub(1),
+        },
+    ))
+}
+
+/// Char ranges of the search hits on ONE row (for the on-screen highlight):
+/// sorted, half-open, one per `all_matches` hit.
+pub fn match_ranges_for_row(
+    matches: &[Pos],
+    needle_chars: usize,
+    row: usize,
+) -> Vec<(usize, usize)> {
+    let n = needle_chars.max(1);
+    matches
+        .iter()
+        .filter(|p| p.row == row)
+        .map(|p| (p.col, p.col + n))
+        .collect()
 }
 
 /// Ordered selection `(start, end_inclusive)`, or `None` when no anchor.
@@ -392,7 +461,7 @@ pub fn yankable(state: &CopyState, lines: &[String]) -> Option<String> {
 }
 
 pub fn text_to_copy(state: &CopyState, lines: &[String]) -> String {
-    match selection_range(state) {
+    match visual_range(state, lines) {
         Some((start, end)) => {
             if lines.is_empty() {
                 return String::new();
@@ -411,7 +480,9 @@ pub fn text_to_copy(state: &CopyState, lines: &[String]) -> String {
                     usize::MAX
                 };
                 out.push_str(slice_chars(line, from, to));
-                if row != e_row {
+                // Linewise yank keeps the trailing newline on the LAST line
+                // too (vim `V` y): lines stay lines when pasted.
+                if row != e_row || state.linewise {
                     out.push('\n');
                 }
             }
@@ -489,6 +560,7 @@ mod tests {
         CopyState {
             cursor: Pos { row, col },
             anchor: None,
+            linewise: false,
         }
     }
 
@@ -514,6 +586,7 @@ mod tests {
         let sel = CopyState {
             cursor: Pos { row: 0, col: 7 },
             anchor: Some(Pos { row: 0, col: 0 }),
+            linewise: false,
         };
         assert_eq!(yankable(&sel, &ls).as_deref(), Some("COPYMARK"));
     }
@@ -689,6 +762,7 @@ mod tests {
         let s = CopyState {
             cursor: Pos { row: 0, col: 0 },
             anchor: Some(Pos { row: 0, col: 1 }),
+            linewise: false,
         };
         assert_eq!(apply_motion(&s, &l, Motion::Down, 4).anchor, s.anchor);
     }
@@ -913,6 +987,7 @@ mod tests {
         let s = CopyState {
             cursor: Pos { row: 0, col: 0 },
             anchor: Some(Pos { row: 0, col: 2 }),
+            linewise: false,
         };
         let j = search_jump(&s, &l, "err", true);
         assert_eq!(j.cursor, Pos { row: 0, col: 6 });
@@ -952,6 +1027,60 @@ mod tests {
             classify_copy_key(KeyCode::Char('N'), n),
             CopyKey::SearchPrev
         );
+    }
+
+    // --- linewise `V` + all-match highlight ranges (wave 30) ---
+
+    #[test]
+    fn classify_capital_v_is_linewise() {
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('V'), KeyModifiers::SHIFT),
+            CopyKey::Linewise
+        );
+    }
+
+    #[test]
+    fn linewise_selection_covers_whole_lines_and_yanks_lines() {
+        let l = lines(&["hello", "second line", "thi"]);
+        // V anchors at the row's first column…
+        let s0 = toggle_linewise(&st(0, 3));
+        assert!(s0.linewise);
+        assert_eq!(s0.anchor, Some(Pos { row: 0, col: 0 }));
+        // …two rows down, the range spans whole lines…
+        let s2 = apply_motion(&s0, &l, Motion::Down, 4);
+        let s3 = apply_motion(&s2, &l, Motion::Down, 4);
+        let (a, b) = visual_range(&s3, &l).expect("selection");
+        assert_eq!((a.row, a.col), (0, 0));
+        assert_eq!((b.row, b.col), (2, 2), "end row's last char");
+        // …and `y` keeps lines as lines: trailing newline on the last row too.
+        assert_eq!(text_to_copy(&s3, &l), "hello\nsecond line\nthi\n");
+        assert_eq!(
+            yankable(&s3, &l).as_deref(),
+            Some("hello\nsecond line\nthi\n")
+        );
+        // `v` inside linewise drops to char-wise, keeps the anchor…
+        let ch = toggle_anchor(&s3);
+        assert!(!ch.linewise);
+        assert_eq!(ch.anchor, s3.anchor);
+        // …and `V` again leaves selection entirely.
+        let off = toggle_linewise(&s3);
+        assert!(!off.linewise);
+        assert_eq!(off.anchor, None);
+    }
+
+    #[test]
+    fn match_ranges_for_row_clamps_and_scopes_to_its_row() {
+        let l = lines(&["err one", "ok", "err two"]);
+        let ms = all_matches(&l, "err");
+        assert_eq!(
+            match_ranges_for_row(&ms, 3, 0),
+            vec![(0, 3)],
+            "row 0 hit at cols 0..3"
+        );
+        assert!(match_ranges_for_row(&ms, 3, 1).is_empty(), "no hit row");
+        assert_eq!(match_ranges_for_row(&ms, 3, 2), vec![(0, 3)]);
+        // Empty needle → no ranges (never highlight the whole screen).
+        assert!(match_ranges_for_row(&all_matches(&l, ""), 0, 0).is_empty());
     }
 
     // --- selection ---
@@ -1005,18 +1134,21 @@ mod tests {
         let s = CopyState {
             cursor: Pos { row: 0, col: 4 },
             anchor: Some(Pos { row: 0, col: 0 }),
+            linewise: false,
         };
         assert_eq!(text_to_copy(&s, &l), "hello");
         // backwards selection ordered.
         let s = CopyState {
             cursor: Pos { row: 0, col: 0 },
             anchor: Some(Pos { row: 0, col: 4 }),
+            linewise: false,
         };
         assert_eq!(text_to_copy(&s, &l), "hello");
         // multi-line: partial first/last rows, inner rows whole.
         let s = CopyState {
             cursor: Pos { row: 2, col: 2 },
             anchor: Some(Pos { row: 0, col: 6 }),
+            linewise: false,
         };
         assert_eq!(text_to_copy(&s, &l), "world\nsecond line\nthi");
     }
