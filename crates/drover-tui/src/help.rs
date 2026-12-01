@@ -91,6 +91,9 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              returns to YOUR row (the filter and the place ride along).
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
+             a prefilled field (ctrl+p, s, R re-arm) is typed OVER — the
+             first keystroke replaces it; backspace commits to editing
+             what is there.
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 /// One key on an open Info modal: the scroll arms move (clamped to the
