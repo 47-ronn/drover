@@ -4889,13 +4889,15 @@ fn render_inbox(
     // The rows window: keep the cursor visible, cap at 12 rows so the
     // detail below always has room (the journal's window_start).
     let row_start = crate::journal::window_start(cursor, 12);
-    for (i, l) in crate::inbox::inbox_lines(&visible, now)
+    // Build ONLY the windowed rows: a long inbox (hundreds) must not
+    // render every line every frame.
+    let window: Vec<&drover_core::envelope::Envelope> =
+        visible.iter().skip(row_start).take(12).collect();
+    for (i, l) in crate::inbox::inbox_lines_ref(window, now)
         .iter()
         .enumerate()
-        .skip(row_start)
-        .take(12)
     {
-        let sel = i == cursor;
+        let sel = row_start + i == cursor;
         lines.push(Line::from(Span::styled(
             format!(" {} ", l),
             if sel {
