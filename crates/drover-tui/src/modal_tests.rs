@@ -149,14 +149,14 @@ fn sample_modal(name: &str) -> Modal {
             topic: TextEditor::new("", true),
             payload: TextEditor::new("", true),
         },
-        "ModelPicker" => Modal::ModelPicker {
+        "ModelPicker" => Modal::ModelPicker(crate::model_picker::ModelPickerState {
             agent: "local".into(),
             kind: drover_core::AgentKind::Opencode,
             models: vec!["openrouter/x".into()],
             current: None,
             cursor: 0,
             job: None,
-        },
+        }),
         "KeyForm" => Modal::KeyForm {
             agent: "local".into(),
             kind: drover_core::AgentKind::Opencode,

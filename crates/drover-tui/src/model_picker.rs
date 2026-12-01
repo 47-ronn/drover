@@ -12,23 +12,32 @@ use drover_core::models::{self, AgentKind};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 
+/// The picker's whole state — the modal variant carries it as one named
+/// struct (the `SrcPickerState` precedent), so the keys fn takes it whole
+/// instead of six loose parameters.
+#[derive(Debug, Clone)]
+pub(crate) struct ModelPickerState {
+    pub agent: String,
+    pub kind: AgentKind,
+    pub models: Vec<String>,
+    pub current: Option<String>,
+    pub cursor: usize,
+    /// The `opencode models` job id while the list is in flight.
+    pub job: Option<u64>,
+}
+
 /// The picker's keys: j/k move (never on an empty/loading list),
 /// ⏎ sets the cursor model on the host, a letter jumps to its first
 /// prefix match, esc cancels.
-// The signature mirrors the modal variant's six fields (same shape as the
-// dispatch arm it replaced); grouping them into a state struct would also
-// rewrite the job-drain arms — no behavior change to buy there.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn picker_key(
-    ui: &mut Ui,
-    agent: String,
-    kind: AgentKind,
-    list: Vec<String>,
-    current: Option<String>,
-    cursor: usize,
-    job: Option<u64>,
-    key: &KeyEvent,
-) -> Result<()> {
+pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Result<()> {
+    let ModelPickerState {
+        agent,
+        kind,
+        models: list,
+        current,
+        cursor,
+        job,
+    } = p;
     let n = list.len();
     // BACKLOG #15: while the list loads (or is somehow empty) there
     // is nothing to move over or pick — j/k must not underflow on
@@ -73,30 +82,30 @@ pub(crate) fn picker_key(
             // prefix-match, the hint promised a jump that could not
             // happen). No match: the cursor stays.
             if let KeyCode::Char(ch) = key.code {
-                if let Some(pos) = jump_to(&list, c, ch) {
+                if let Some(pos) = jump_to(&list, ch) {
                     c = pos;
                 }
             }
-            ui.modal = Some(Modal::ModelPicker {
+            ui.modal = Some(Modal::ModelPicker(ModelPickerState {
                 agent,
                 kind,
                 models: list,
                 current,
                 cursor: c,
                 job,
-            });
+            }));
             return Ok(());
         }
     }
     if !closed {
-        ui.modal = Some(Modal::ModelPicker {
+        ui.modal = Some(Modal::ModelPicker(ModelPickerState {
             agent,
             kind,
             models: list,
             current,
             cursor: c,
             job,
-        });
+        }));
     }
     Ok(())
 }
@@ -171,8 +180,7 @@ pub(crate) fn picker_rows(
 /// here is `opencode/…`, a bare letter can never prefix-match, the hint
 /// promised a jump that could not happen). `None`: no match, keep the
 /// cursor.
-fn jump_to(list: &[String], cursor: usize, ch: char) -> Option<usize> {
-    let _ = cursor; // the caller applies the position; None keeps it
+fn jump_to(list: &[String], ch: char) -> Option<usize> {
     let needle = ch.to_lowercase().to_string();
     // The MODEL name only (after the provider slash) — the provider
     // itself must never match ("opencode" contains 'd', 'e', 'n'…).
@@ -196,7 +204,7 @@ mod jump_tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        assert_eq!(jump_to(&list, 0, 'd'), Some(2), "d jumps to deepseek");
+        assert_eq!(jump_to(&list, 'd'), Some(2), "d jumps to deepseek");
     }
 
     #[test]
@@ -205,7 +213,7 @@ mod jump_tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        assert_eq!(jump_to(&list, 1, 'b'), Some(0), "the first match wins");
+        assert_eq!(jump_to(&list, 'b'), Some(0), "the first match wins");
     }
 
     #[test]
@@ -215,6 +223,6 @@ mod jump_tests {
             "opencode/big-pickle".to_string(),
         ]
         .to_vec();
-        assert_eq!(jump_to(&list, 7, 'z'), None);
+        assert_eq!(jump_to(&list, 'z'), None);
     }
 }
