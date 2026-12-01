@@ -40,6 +40,11 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             key: k(KeyCode::Char('a')),
         },
         Cmd {
+            label: "re-arm ended workflow",
+            hint: "R",
+            key: k(KeyCode::Char('R')),
+        },
+        Cmd {
             label: "send message",
             hint: "s",
             key: k(KeyCode::Char('s')),

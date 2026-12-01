@@ -116,6 +116,7 @@ drover — the console
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
+              R re-arm an ENDED workflow (pre-fills the arm form) ·
               s message · ⏎ details
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc)
@@ -1956,6 +1957,30 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 gate: false,
                 src: TextEditor::new("", true),
             }));
+        }
+        // `R` (re-arm): pre-fill the arm form from the selected ENDED
+        // workflow — name, dst, prompt, verify, gate and the sources as
+        // `agent:task` text. Nothing re-typed, history kept (the new run
+        // gets a fresh id).
+        KeyCode::Char('R') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                if drover_core::workflow::rearmable(&wf.state) {
+                    let src = crate::src_picker::append_sources_to_text("", &wf.sources);
+                    ui.modal = Some(Modal::ArmForm(ArmFormData {
+                        field: 0,
+                        name: TextEditor::from(wf.name.as_str()),
+                        dst: TextEditor::from(wf.dst_agent.as_str()),
+                        prompt: TextEditor::from(wf.prompt.as_str()),
+                        verify: TextEditor::from(
+                            wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or(""),
+                        ),
+                        gate: wf.require_gate,
+                        src: TextEditor::from(src.as_str()),
+                    }));
+                } else {
+                    toast(ui, "re-arm (R) works on ended workflows only".into(), true);
+                }
+            }
         }
         KeyCode::Char('s') => {
             let to = TextEditor::from(ui.agent_name().as_str());
@@ -3873,7 +3898,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 ),
                 Span::raw("   "),
                 Span::styled(
-                    "a arm · s msg · ⏎ details · t transcript",
+                    "a arm · R re-arm · s msg · ⏎ details · t transcript",
                     Style::new().fg(PAL.accent),
                 ),
                 Span::raw("   esc screen"),
@@ -8284,6 +8309,95 @@ mod src_picker_tests {
             gate: false,
             src: TextEditor::new("", true),
         })
+    }
+
+    /// `R` on an ENDED workflow pre-fills the arm form from its contract
+    /// (name, dst, prompt, verify, gate, sources as `agent:task`); `R` on an
+    /// ACTIVE workflow toasts and opens nothing. On the real handler.
+    #[test]
+    fn capital_r_rearms_an_ended_workflow_into_the_form() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let mut wf = drover_core::workflow::Workflow {
+            id: "w-ended".into(),
+            name: "nightly".into(),
+            sources: vec![
+                drover_core::SourceRef {
+                    agent: "local".into(),
+                    task: "t-1".into(),
+                },
+                drover_core::SourceRef {
+                    agent: "kkk".into(),
+                    task: "t-2".into(),
+                },
+            ],
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "run the nightly".into(),
+            verify: Some(drover_core::workflow::VerifyStep {
+                agent: "local".into(),
+                command: "cargo test".into(),
+            }),
+            max_iterations: 3,
+            require_gate: true,
+            state: "ended:exhausted".into(),
+            iterations: 3,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf.clone()];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ArmForm(f)) => {
+                assert_eq!(f.name.to_string(), "nightly");
+                assert_eq!(f.dst.to_string(), "local");
+                assert_eq!(f.prompt.to_string(), "run the nightly");
+                assert_eq!(f.verify.to_string(), "cargo test");
+                assert!(f.gate, "gate carried");
+                assert_eq!(
+                    f.src.to_string(),
+                    "local:t-1 kkk:t-2",
+                    "sources as agent:task text"
+                );
+            }
+            other => panic!("expected the pre-filled arm form, got {other:?}"),
+        }
+        ui.modal = None; // the first phase left the form open — close it
+        wf.state = "fired".into(); // an ACTIVE workflow must refuse re-arm
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf];
+        }
+        let board = ui.board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        )
+        .unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("ended workflows only")),
+            "an active workflow refuses re-arm: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "no form opened for an active workflow"
+        );
     }
 
     fn picker(ui: &mut Ui) -> &SrcPickerState {
