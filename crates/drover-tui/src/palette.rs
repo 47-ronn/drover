@@ -15,9 +15,13 @@
 //! shortcuts (`a/s/x/t/y`, `d/m/K//`) are easy to forget.
 
 use crate::board::Board;
-use crate::ui::{Modal, Ui};
+use crate::ui::{shorten, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 /// One discoverable action in the palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +247,60 @@ pub(crate) fn palette_key(
             Ok(())
         }
     }
+}
+
+// === the modal's own renderer (the wave-147 mirror) =======================
+
+/// Render the command palette (P2 #5): a query line, then the filtered
+/// commands with the selected one highlighted and its key hint right-aligned.
+pub(crate) fn render_palette(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    items: &[Cmd],
+    query: &str,
+    cursor: &mut usize,
+) {
+    let filtered = cmd_filter(items, query);
+    let n = filtered.len();
+    *cursor = clamp_cursor(*cursor, n);
+
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.saturating_sub(3).max(1);
+    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
+    rows.push(Line::from(Span::styled(
+        format!(" {query}▕  {n} of {}", cmd_filter(items, "").len()),
+        Style::new().fg(PAL.accent).bold(),
+    )));
+    for (i, cmd) in filtered.iter().enumerate().take(body_h) {
+        if i == *cursor {
+            let mut spans = vec![
+                Span::styled(" ▸ ", Style::new().fg(PAL.accent)),
+                Span::styled(cmd.label, Style::new().fg(PAL.accent).bold()),
+            ];
+            spans.push(Span::raw(" ".repeat(2)));
+            spans.push(Span::styled(
+                shorten(cmd.hint, 8),
+                Style::new().fg(PAL.subtext),
+            ));
+            rows.push(Line::from(spans));
+        } else {
+            rows.push(Line::from(Span::styled(
+                format!("   {}", cmd.label),
+                Style::new().fg(PAL.text),
+            )));
+        }
+    }
+    rows.push(Line::from(Span::styled(
+        "type to filter · ↑↓/j/k pick · ⏎ run · esc close",
+        Style::new().fg(PAL.subtext),
+    )));
+    let p = Paragraph::new(rows).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.accent))
+            .title(" command palette "),
+    );
+    f.render_widget(p, area);
 }
 
 #[cfg(test)]

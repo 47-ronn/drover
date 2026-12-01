@@ -2558,335 +2558,6 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
 
 // --- modal rendering ======================================================
 
-/// P1.4 transcript renderer: manual windowing (no re-wrap), scroll clamped
-/// to the last full page and written back, title carries name, a hint line
-/// tells you the keys. Pure line source: `crate::transcript`. Long lines
-/// scroll horizontally with ←/→ (hx clamped to the widest line, so a short
-/// transcript can never drift sidewise into empty space).
-/// The inbox: rows newest-first + the selected envelope's full detail
-/// below (to/from/state, payload, reply). Long content clips at the
-/// bottom of the popup — the rows always stay visible at the top.
-/// ⏎ from the inbox: one envelope, full-screen and scrollable — long
-/// replies read whole (the transcript's windowing pattern).
-fn render_envelope_detail(
-    f: &mut ratatui::Frame,
-    area: Rect,
-    env: &drover_core::envelope::Envelope,
-    scroll: &mut usize,
-) {
-    let now = drover_core::now_ms();
-    let mut lines: Vec<Line> = Vec::new();
-    for l in crate::inbox::inbox_detail(env, now) {
-        lines.push(Line::from(Span::styled(
-            format!(" {}", l),
-            Style::new().fg(PAL.text),
-        )));
-    }
-    let total = lines.len();
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let body_h = inner_h.max(1);
-    *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
-    let start = *scroll;
-    let rows: Vec<Line> = lines.into_iter().skip(start).take(body_h).collect();
-    let p = Paragraph::new(rows).wrap(Wrap { trim: false }).block(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::new().fg(PAL.border))
-            .title(format!(
-                " envelope — {} → {} · {} · y yank · j/k PgUp/PgDn scroll · esc inbox ",
-                env.from, env.to_agent, env.topic
-            )),
-    );
-    f.render_widget(p, area);
-}
-
-fn render_inbox(
-    f: &mut ratatui::Frame,
-    area: Rect,
-    mail: &[drover_core::envelope::Envelope],
-    cursor: usize,
-    query: &str,
-    typing: bool,
-) {
-    let now = drover_core::now_ms();
-    let visible = crate::inbox::inbox_filtered(mail, query);
-    let mut lines: Vec<Line> = Vec::new();
-    // The filter line: what's typed + how many match (the journal's "N of M").
-    lines.push(Line::from(Span::styled(
-        if typing {
-            format!("filter ▏ {query}▍")
-        } else if query.is_empty() {
-            "filter ▏ (type to filter — host/topic/reply)".to_string()
-        } else {
-            format!("filter ▏ {query}  ·  {} of {}", visible.len(), mail.len())
-        },
-        Style::new().fg(PAL.subtext),
-    )));
-    // The rows window: keep the cursor visible, cap at 12 rows so the
-    // detail below always has room (the journal's window_start).
-    let row_start = crate::journal::window_start(cursor, 12);
-    // Build ONLY the windowed rows: a long inbox (hundreds) must not
-    // render every line every frame.
-    let window: Vec<&drover_core::envelope::Envelope> =
-        visible.iter().skip(row_start).take(12).collect();
-    for (i, l) in crate::inbox::inbox_lines_ref(window, now)
-        .iter()
-        .enumerate()
-    {
-        let sel = row_start + i == cursor;
-        lines.push(Line::from(Span::styled(
-            format!(" {} ", l),
-            if sel {
-                Style::new().fg(PAL.accent).bold()
-            } else {
-                Style::new().fg(PAL.text)
-            },
-        )));
-    }
-    if let Some(e) = visible.get(cursor) {
-        lines.push(Line::from(""));
-        for l in crate::inbox::inbox_detail(e, now) {
-            lines.push(Line::from(Span::styled(
-                format!(" {}", l),
-                Style::new().fg(PAL.text),
-            )));
-        }
-    }
-    let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::new().fg(PAL.border))
-            .title(format!(
-                " inbox — {} envelope(s) · j/k move · esc close ",
-                mail.len()
-            )),
-    );
-    f.render_widget(p, area);
-}
-
-#[allow(clippy::too_many_arguments)] // a renderer needs its inputs
-fn render_task_transcript(
-    f: &mut ratatui::Frame,
-    area: Rect,
-    wf_name: &str,
-    agent: &str,
-    task: Option<&drover_core::remote_agents_shared::AutonomousTask>,
-    scroll: &mut usize,
-    hx: &mut usize,
-    verify: &[String],
-) {
-    let Some(task) = task else {
-        // BACKLOG #15: the wire read runs on a detached worker — this frame
-        // is the honest "on its way", not a lie about the task.
-        let rows = vec![
-            Line::from(Span::styled(
-                format!("loading transcript from {agent}…"),
-                Style::new().fg(PAL.subtext),
-            )),
-            Line::from(""),
-            Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
-        ];
-        let p = Paragraph::new(rows).block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_style(Style::new().fg(PAL.accent))
-                .title(format!(" task transcript — {wf_name} ")),
-        );
-        f.render_widget(p, area);
-        return;
-    };
-    let lines = crate::transcript::transcript_lines(task, drover_core::now_ms());
-    // P1.4 dobór: the verify journal rides below the task's own output —
-    // the WHY behind the verdict (command, exit code, output tail).
-    let mut lines = lines;
-    lines.extend(verify.iter().cloned());
-    let total = lines.len();
-    // Inside the border: a head line + a hint line + the windowed body.
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let body_h = inner_h.saturating_sub(2).max(1);
-    let inner_w = area.width.saturating_sub(2) as usize;
-    *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
-    let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-    *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
-    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 2);
-    let head = format!("agent {agent} · task {}", task.id);
-    rows.push(Line::from(Span::styled(head, Style::new().fg(PAL.subtext))));
-    for l in lines.iter().skip(*scroll).take(body_h) {
-        rows.push(Line::from(crate::hscroll::window(l, *hx, inner_w)));
-    }
-    rows.push(Line::from(Span::styled(
-        if *hx > 0 {
-            format!(
-                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · x{}+ · {}/{}",
-                *hx,
-                *scroll + 1,
-                total.max(1)
-            )
-        } else {
-            format!(
-                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · {}/{}",
-                *scroll + 1,
-                total.max(1)
-            )
-        },
-        Style::new().fg(PAL.subtext),
-    )));
-    let p = Paragraph::new(rows).block(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::new().fg(PAL.accent))
-            .title(format!(" task transcript — {wf_name} ")),
-    );
-    f.render_widget(p, area);
-}
-
-/// Render the command palette (P2 #5): a query line, then the filtered
-/// commands with the selected one highlighted and its key hint right-aligned.
-fn render_palette(
-    f: &mut ratatui::Frame,
-    area: Rect,
-    items: &[Cmd],
-    query: &str,
-    cursor: &mut usize,
-) {
-    let filtered = palette::cmd_filter(items, query);
-    let n = filtered.len();
-    *cursor = palette::clamp_cursor(*cursor, n);
-
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let body_h = inner_h.saturating_sub(3).max(1);
-    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
-    rows.push(Line::from(Span::styled(
-        format!(" {query}▕  {n} of {}", palette::cmd_filter(items, "").len()),
-        Style::new().fg(PAL.accent).bold(),
-    )));
-    for (i, cmd) in filtered.iter().enumerate().take(body_h) {
-        if i == *cursor {
-            let mut spans = vec![
-                Span::styled(" ▸ ", Style::new().fg(PAL.accent)),
-                Span::styled(cmd.label, Style::new().fg(PAL.accent).bold()),
-            ];
-            spans.push(Span::raw(" ".repeat(2)));
-            spans.push(Span::styled(
-                shorten(cmd.hint, 8),
-                Style::new().fg(PAL.subtext),
-            ));
-            rows.push(Line::from(spans));
-        } else {
-            rows.push(Line::from(Span::styled(
-                format!("   {}", cmd.label),
-                Style::new().fg(PAL.text),
-            )));
-        }
-    }
-    rows.push(Line::from(Span::styled(
-        "type to filter · ↑↓/j/k pick · ⏎ run · esc close",
-        Style::new().fg(PAL.subtext),
-    )));
-    let p = Paragraph::new(rows).block(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::new().fg(PAL.accent))
-            .title(" command palette "),
-    );
-    f.render_widget(p, area);
-}
-
-/// Render the event journal (P2 #9): a query line, then the windowed event
-/// rows with the selected one highlighted. Newest on top (the board reports
-/// newest first); age is relative — seconds matter, the journal is read right
-/// after the fact.
-fn render_journal(
-    f: &mut ratatui::Frame,
-    area: Rect,
-    entries: &[drover_core::board::JournalLine],
-    query: &str,
-    cursor: &mut usize,
-    hx: &mut usize,
-) {
-    let filtered = crate::journal::visible(entries, query);
-    let n = filtered.len();
-    *cursor = crate::journal::clamp_cursor(*cursor, n);
-
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let body_h = inner_h.saturating_sub(3).max(1);
-    let start = crate::journal::window_start(*cursor, body_h);
-    let now = drover_core::now_ms();
-    // P2 #9 dobór: ←/→ scroll long lines horizontally. The row prefix is
-    // 27 cols (▸ / age / host); the line gets the rest. hx clamps against
-    // the widest VISIBLE line (a narrowed filter re-clamps — no drift).
-    let inner_w = area.width.saturating_sub(2) as usize;
-    const PREFIX: usize = 2 + 9 + 16;
-    let line_w = inner_w.saturating_sub(PREFIX);
-    let widest = filtered
-        .iter()
-        .map(|e| e.line.chars().count())
-        .max()
-        .unwrap_or(0);
-    *hx = crate::hscroll::clamp_h(*hx, widest, line_w);
-    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
-    rows.push(Line::from(Span::styled(
-        format!(" {query}▕  {n} of {}", entries.len()),
-        Style::new().fg(PAL.accent).bold(),
-    )));
-    for (i, e) in filtered.iter().enumerate().skip(start).take(body_h) {
-        let host = e.agent.as_deref().unwrap_or("relay");
-        let age = crate::journal::age(now.saturating_sub(e.t));
-        let sel = i == *cursor;
-        rows.push(Line::from(vec![
-            Span::styled(if sel { "▸ " } else { "  " }, Style::new().fg(PAL.accent)),
-            Span::styled(format!("{age:>8} "), Style::new().fg(PAL.subtext)),
-            Span::styled(
-                format!("{:<16}", host),
-                if sel {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.accent)
-                },
-            ),
-            Span::styled(
-                crate::hscroll::window(&e.line, *hx, line_w),
-                if sel {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.text)
-                },
-            ),
-        ]));
-    }
-    if n == 0 {
-        rows.push(Line::from(Span::styled(
-            "no events match",
-            Style::new().fg(PAL.subtext),
-        )));
-    }
-    rows.push(Line::from(Span::styled(
-        if *hx > 0 {
-            format!(
-                "type to filter · j/k move · ←/→ hscroll · x{}+ · PgUp/PgDn page · g/G top/end · esc close",
-                *hx
-            )
-        } else {
-            "type to filter · j/k move · ←/→ hscroll · PgUp/PgDn page · g/G top/end · esc close".to_string()
-        },
-        Style::new().fg(PAL.subtext),
-    )));
-    let title = if query.is_empty() {
-        " event journal · live ".to_string()
-    } else {
-        format!(" event journal · {query} ")
-    };
-    let p = Paragraph::new(rows)
-        .block(
-            Block::new()
-                .borders(Borders::ALL)
-                .border_style(Style::new().fg(PAL.accent))
-                .title(title),
-        )
-        .wrap(Wrap { trim: false });
-    f.render_widget(p, area);
-}
-
 /// P3 #11 settings modal (`F4`): the resolved `[ui]` values — the config
 /// file they came from (or that there is none) and the effective notify /
 /// scrollback / poll rate. Read-only: shows what you are actually running,
@@ -2942,7 +2613,16 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         ..
     } = modal
     {
-        render_task_transcript(f, popup, wf_name, agent, task.as_ref(), scroll, hx, verify);
+        crate::transcript::render_task_transcript(
+            f,
+            popup,
+            wf_name,
+            agent,
+            task.as_ref(),
+            scroll,
+            hx,
+            verify,
+        );
         return;
     }
     // P2 #5 palette: its own renderer (query line + highlighted rows).
@@ -2952,7 +2632,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         cursor,
     } = modal
     {
-        render_palette(f, popup, items, query, cursor);
+        crate::palette::render_palette(f, popup, items, query, cursor);
         return;
     }
     // P2 #9 journal: its own renderer (query line + windowed rows).
@@ -2963,7 +2643,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         hx,
     } = modal
     {
-        render_journal(f, popup, entries, query, cursor, hx);
+        crate::journal::render_journal(f, popup, entries, query, cursor, hx);
         return;
     }
     // P3 #11 settings: its own renderer (a key → value → origin table).
@@ -2973,7 +2653,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     }
     // The envelope detail: its own full-screen scrollable renderer.
     if let Modal::EnvelopeDetail { env, scroll, .. } = modal {
-        render_envelope_detail(f, popup, env, scroll);
+        crate::inbox::render_envelope_detail(f, popup, env, scroll);
         return;
     }
     // The inbox: its own renderer (rows + the selected envelope's detail).
@@ -2984,7 +2664,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         typing,
     } = modal
     {
-        render_inbox(f, popup, mail, *cursor, query, *typing);
+        crate::inbox::render_inbox(f, popup, mail, *cursor, query, *typing);
         return;
     }
     // The third element: the FOCUSED LINE index (forms only) — the

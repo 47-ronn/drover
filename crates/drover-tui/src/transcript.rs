@@ -14,8 +14,10 @@ use drover_core::remote_agents_shared::{
     AutonomousTask, SessionMessage, SessionSearchHit, TaskStatus,
 };
 use drover_core::workflow::strip_ansi;
+use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 /// PgUp/PgDn step inside the transcript (render clamps against total).
 pub const TRANSCRIPT_PAGE: usize = 20;
@@ -263,6 +265,84 @@ pub(crate) fn view_rows(
         Style::new().fg(PAL.subtext),
     )));
     Some((" cited context ", rows))
+}
+
+// === the modal's own renderer (the wave-147 mirror) =======================
+
+#[allow(clippy::too_many_arguments)] // a renderer needs its inputs
+pub(crate) fn render_task_transcript(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    wf_name: &str,
+    agent: &str,
+    task: Option<&drover_core::remote_agents_shared::AutonomousTask>,
+    scroll: &mut usize,
+    hx: &mut usize,
+    verify: &[String],
+) {
+    let Some(task) = task else {
+        // BACKLOG #15: the wire read runs on a detached worker — this frame
+        // is the honest "on its way", not a lie about the task.
+        let rows = vec![
+            Line::from(Span::styled(
+                format!("loading transcript from {agent}…"),
+                Style::new().fg(PAL.subtext),
+            )),
+            Line::from(""),
+            Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
+        ];
+        let p = Paragraph::new(rows).block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_style(Style::new().fg(PAL.accent))
+                .title(format!(" task transcript — {wf_name} ")),
+        );
+        f.render_widget(p, area);
+        return;
+    };
+    let lines = crate::transcript::transcript_lines(task, drover_core::now_ms());
+    // P1.4 dobór: the verify journal rides below the task's own output —
+    // the WHY behind the verdict (command, exit code, output tail).
+    let mut lines = lines;
+    lines.extend(verify.iter().cloned());
+    let total = lines.len();
+    // Inside the border: a head line + a hint line + the windowed body.
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.saturating_sub(2).max(1);
+    let inner_w = area.width.saturating_sub(2) as usize;
+    *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
+    let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
+    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 2);
+    let head = format!("agent {agent} · task {}", task.id);
+    rows.push(Line::from(Span::styled(head, Style::new().fg(PAL.subtext))));
+    for l in lines.iter().skip(*scroll).take(body_h) {
+        rows.push(Line::from(crate::hscroll::window(l, *hx, inner_w)));
+    }
+    rows.push(Line::from(Span::styled(
+        if *hx > 0 {
+            format!(
+                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · x{}+ · {}/{}",
+                *hx,
+                *scroll + 1,
+                total.max(1)
+            )
+        } else {
+            format!(
+                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · {}/{}",
+                *scroll + 1,
+                total.max(1)
+            )
+        },
+        Style::new().fg(PAL.subtext),
+    )));
+    let p = Paragraph::new(rows).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.accent))
+            .title(format!(" task transcript — {wf_name} ")),
+    );
+    f.render_widget(p, area);
 }
 
 #[cfg(test)]

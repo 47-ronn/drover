@@ -3,10 +3,14 @@
 //! console showed nothing. The board already carries the envelopes (publish
 //! copies the store); this pure layer renders them. No wire involved.
 
-use crate::ui::{emit_osc52, toast, Modal, Ui};
+use crate::ui::{emit_osc52, toast, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use drover_core::{envelope::Envelope, Board};
+use ratatui::layout::Rect;
+use ratatui::style::{Style, Stylize};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 /// The one-letter state mark (the board's language): queued ◐ waiting for
 /// delivery, delivered → in the agent's context, replied ✓ answered,
@@ -334,6 +338,104 @@ pub(crate) fn modal_key(
         typing,
     });
     Ok(())
+}
+
+// === the modals' renderers (the wave-147 mirror: keys AND render) ========
+
+pub(crate) fn render_envelope_detail(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    env: &drover_core::envelope::Envelope,
+    scroll: &mut usize,
+) {
+    let now = drover_core::now_ms();
+    let mut lines: Vec<Line> = Vec::new();
+    for l in crate::inbox::inbox_detail(env, now) {
+        lines.push(Line::from(Span::styled(
+            format!(" {}", l),
+            Style::new().fg(PAL.text),
+        )));
+    }
+    let total = lines.len();
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.max(1);
+    *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
+    let start = *scroll;
+    let rows: Vec<Line> = lines.into_iter().skip(start).take(body_h).collect();
+    let p = Paragraph::new(rows).wrap(Wrap { trim: false }).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.border))
+            .title(format!(
+                " envelope — {} → {} · {} · y yank · j/k PgUp/PgDn scroll · esc inbox ",
+                env.from, env.to_agent, env.topic
+            )),
+    );
+    f.render_widget(p, area);
+}
+
+pub(crate) fn render_inbox(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    mail: &[drover_core::envelope::Envelope],
+    cursor: usize,
+    query: &str,
+    typing: bool,
+) {
+    let now = drover_core::now_ms();
+    let visible = crate::inbox::inbox_filtered(mail, query);
+    let mut lines: Vec<Line> = Vec::new();
+    // The filter line: what's typed + how many match (the journal's "N of M").
+    lines.push(Line::from(Span::styled(
+        if typing {
+            format!("filter ▏ {query}▍")
+        } else if query.is_empty() {
+            "filter ▏ (type to filter — host/topic/reply)".to_string()
+        } else {
+            format!("filter ▏ {query}  ·  {} of {}", visible.len(), mail.len())
+        },
+        Style::new().fg(PAL.subtext),
+    )));
+    // The rows window: keep the cursor visible, cap at 12 rows so the
+    // detail below always has room (the journal's window_start).
+    let row_start = crate::journal::window_start(cursor, 12);
+    // Build ONLY the windowed rows: a long inbox (hundreds) must not
+    // render every line every frame.
+    let window: Vec<&drover_core::envelope::Envelope> =
+        visible.iter().skip(row_start).take(12).collect();
+    for (i, l) in crate::inbox::inbox_lines_ref(window, now)
+        .iter()
+        .enumerate()
+    {
+        let sel = row_start + i == cursor;
+        lines.push(Line::from(Span::styled(
+            format!(" {} ", l),
+            if sel {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.text)
+            },
+        )));
+    }
+    if let Some(e) = visible.get(cursor) {
+        lines.push(Line::from(""));
+        for l in crate::inbox::inbox_detail(e, now) {
+            lines.push(Line::from(Span::styled(
+                format!(" {}", l),
+                Style::new().fg(PAL.text),
+            )));
+        }
+    }
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.border))
+            .title(format!(
+                " inbox — {} envelope(s) · j/k move · esc close ",
+                mail.len()
+            )),
+    );
+    f.render_widget(p, area);
 }
 
 #[cfg(test)]
