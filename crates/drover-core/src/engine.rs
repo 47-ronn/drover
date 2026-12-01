@@ -2389,6 +2389,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fired_task_running_on_a_dead_host_stalls() {
+        // The commonest real-world death: fired, the dst host vanished,
+        // the task stuck RUNNING forever. The stall arm covers Fired —
+        // 7h without a transition → ended:stalled (the vanish-to-failed
+        // case is different: a MISSING task is already the failure).
+        let hour = 60 * 60 * 1000;
+        let s = tmp_store("stall-fired");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.state = "fired:waiting for the host".into();
+        wf.dst_agent = "local".into();
+        wf.fired_task = Some("t-9".into());
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::with_task("local", "t-9", TaskStatus::Running, "");
+        let now = crate::now_ms();
+
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now,
+            6 * hour,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Fired,
+            "the task runs: the workflow waits"
+        );
+
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now + 7 * hour,
+            6 * hour,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Stalled
+            },
+            "7h without a transition → stalled"
+        );
+    }
+
+    #[tokio::test]
     async fn pure_timer_holds_until_the_deadline() {
         // The AGENTS.md promise: empty sources + wake_in = a PURE TIMER —
         // arm now, dispatch AT the deadline. The pre-fix code dispatched
