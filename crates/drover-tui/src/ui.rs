@@ -2899,6 +2899,14 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 KeyCode::Up | KeyCode::Char('k') if !typing => cursor = cursor.saturating_sub(1),
                 KeyCode::Home | KeyCode::Char('g') if !typing => cursor = 0,
                 KeyCode::End | KeyCode::Char('G') if !typing => cursor = n.saturating_sub(1),
+                KeyCode::PageDown if !typing => {
+                    cursor =
+                        crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, true);
+                }
+                KeyCode::PageUp if !typing => {
+                    cursor =
+                        crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, false);
+                }
                 KeyCode::Char('/') if !typing => typing = true,
                 _ => {}
             }
@@ -4866,7 +4874,15 @@ fn render_inbox(
         },
         Style::new().fg(PAL.subtext),
     )));
-    for (i, l) in crate::inbox::inbox_lines(&visible, now).iter().enumerate() {
+    // The rows window: keep the cursor visible, cap at 12 rows so the
+    // detail below always has room (the journal's window_start).
+    let row_start = crate::journal::window_start(cursor, 12);
+    for (i, l) in crate::inbox::inbox_lines(&visible, now)
+        .iter()
+        .enumerate()
+        .skip(row_start)
+        .take(12)
+    {
         let sel = i == cursor;
         lines.push(Line::from(Span::styled(
             format!(" {} ", l),
@@ -9231,7 +9247,14 @@ mod src_picker_tests {
         };
         assert_eq!(mail.len(), 2);
         assert_eq!(*cursor, 0);
-        // `/` starts the filter; letters narrow it to the reply match.
+        // PgDn pages by INBOX_PAGE: cursor 0 → 1 (the second envelope).
+        handle_key(&mut ui, &board, key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { cursor, .. }) => assert_eq!(*cursor, 1, "the page moved"),
+            other => panic!("expected the inbox, got {other:?}"),
+        }
+        // `/` starts the filter; letters narrow it to the reply match (the
+        // cursor clamps into the shrunken result set).
         handle_key(&mut ui, &board, key(KeyCode::Char('/'), KeyModifiers::NONE)).unwrap();
         for ch in "inboxproof".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
