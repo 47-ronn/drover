@@ -220,6 +220,16 @@ pub fn needs_you_edge(prev: Option<&str>, cur: &str) -> bool {
 /// loud. First-seen envelopes seed silently (history is not news — the
 /// operator who sent them knows). Returns the toasts and the updated
 /// seen-map.
+/// Char-safe truncation for a toast: one line (newlines flatten), the
+/// ellipsis marks the cut.
+fn truncate_for_toast(s: &str, max: usize) -> String {
+    let one_line = s.replace('\n', " ");
+    if one_line.chars().count() <= max {
+        return one_line;
+    }
+    let cut: String = one_line.chars().take(max).collect();
+    format!("{cut}…")
+}
 pub fn envelope_transitions(
     prev: &std::collections::HashMap<String, String>,
     cur: &[drover_core::envelope::Envelope],
@@ -240,7 +250,18 @@ pub fn envelope_transitions(
         now.insert(e.id.clone(), e.state.clone());
         match e.state.as_str() {
             "delivered" => events.push((format!("mail → {} delivered", e.to_agent), false)),
-            "replied" => events.push((format!("mail → {} replied — M to read", e.to_agent), false)),
+            "replied" => {
+                // The head of the answer rides in the toast: the operator
+                // decides whether to open M without opening M.
+                let head = e
+                    .reply
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| truncate_for_toast(r, 48))
+                    .unwrap_or_else(|| "M to read".into());
+                events.push((format!("mail → {} replied — {head}", e.to_agent), false));
+            }
             "failed" => events.push((format!("mail → {} FAILED", e.to_agent), true)),
             _ => {}
         }
@@ -539,12 +560,31 @@ mod tests {
         let (events, prev) = envelope_transitions(&prev, &[mk("e1", "delivered")]);
         assert_eq!(events.len(), 1);
         assert!(events[0].0.contains("delivered") && !events[0].1);
-        // delivered → replied: "M to read".
-        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")]);
-        assert!(events[0].0.contains("M to read"));
+        // delivered → replied: the toast carries the reply's head.
+        let mut with_reply = mk("e1", "replied");
+        with_reply.reply = Some("INBOXPROOF\nsecond line".into());
+        let (events, prev) = envelope_transitions(&prev, &[with_reply]);
+        assert!(
+            events[0].0.contains("INBOXPROOF line two") || events[0].0.contains("INBOXPROOF"),
+            "the head rides: {:?}",
+            events
+        );
+        assert!(!events[0].0.contains('\n'), "one line: {:?}", events);
         // No change: silent.
-        let (events, _) = envelope_transitions(&prev, &[mk("e1", "replied")]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")]);
         assert!(events.is_empty());
+        // A long reply truncates with the ellipsis (e2 first seeds as
+        // delivered silently, then transitions to replied).
+        let (events, prev) = envelope_transitions(&prev, &[mk("e2", "delivered")]);
+        assert!(events.is_empty(), "e2 seeds silently: {events:?}");
+        let mut long = mk("e2", "replied");
+        long.reply = Some("x".repeat(80));
+        let (events, prev) = envelope_transitions(&prev, &[long]);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].0.contains("…"), "truncated: {:?}", events);
+        // The empty-reply fallback (e2 again: replied → FAILED keeps prev).
+        let (events, _) = envelope_transitions(&prev, &[mk("e2", "failed")]);
+        assert!(events[0].1, "the failure stays loud: {:?}", events);
         // → FAILED: loud.
         let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")]);
         assert!(events[0].1, "the failure is loud: {:?}", events);
