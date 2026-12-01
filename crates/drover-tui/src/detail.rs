@@ -270,3 +270,44 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    fn wf() -> Workflow {
+        Workflow {
+            id: "d-1".into(),
+            name: "detail proof".into(),
+            sources: vec![drover_core::SourceRef {
+                agent: "web-1".into(),
+                task: "t1".into(),
+            }],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "bump and commit".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "fired".into(),
+            iterations: 0,
+            fired_task: Some("t-9".into()),
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        }
+    }
+
+    #[test]
+    fn wf_detail_carries_the_contract() {
+        let board = drover_core::board::shared();
+        let w = wf();
+        let text = wf_detail(&w, &board.blocking_read());
+        let s = text.to_string();
+        assert!(s.contains("detail proof"), "the name: {s}");
+        assert!(s.contains("d-1"), "the id: {s}");
+        assert!(s.contains("bump and commit"), "the prompt: {s}");
+        assert!(s.contains("local"), "the dst: {s}");
+    }
+}

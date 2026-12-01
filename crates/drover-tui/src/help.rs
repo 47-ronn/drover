@@ -146,3 +146,94 @@ pub(crate) fn info_rows<'a>(
         lines.into_iter().skip(s).take(INFO_VISIBLE).collect(),
     )
 }
+
+#[cfg(test)]
+mod info_tests {
+    use super::*;
+
+    fn body() -> String {
+        (0..40)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn info_rows_window_the_body_to_info_visible_lines() {
+        let b = body();
+        let (title, lines) = info_rows(" help ", &b, 0);
+        assert_eq!(title, " help ");
+        assert_eq!(lines.len(), INFO_VISIBLE, "the window is INFO_VISIBLE");
+        assert!(
+            lines[0].to_string().contains("line 0"),
+            "the top starts at 0"
+        );
+        // Scroll 5: the window slides, the count stays.
+        let (_, lines) = info_rows(" help ", &b, 5);
+        assert_eq!(lines.len(), INFO_VISIBLE);
+        assert!(
+            lines[0].to_string().contains("line 5"),
+            "the window slid: {}",
+            lines[0]
+        );
+    }
+
+    #[test]
+    fn info_scroll_clamps_to_the_last_full_window() {
+        let body = body(); // 40 lines, INFO_VISIBLE = 18 → max scroll 22
+        let max = body.lines().count().saturating_sub(INFO_VISIBLE);
+        assert_eq!(max, 22);
+        // A scroll past the end clamps to the last full window.
+        let (_, lines) = info_rows(" help ", &body, 999);
+        assert!(
+            lines.last().unwrap().to_string().contains("line 39"),
+            "the tail visible"
+        );
+        // The key handler: PageDown jumps 10, Home clamps to 0, Esc —
+        // and ANY other key — closes (the catch-all is the contract).
+        let mut slot = Some(Modal::Info {
+            title: " help ".into(),
+            body: body.clone(),
+            scroll: 0,
+        });
+        info_key(
+            &mut slot,
+            " help ".into(),
+            body.clone(),
+            0,
+            &key(KeyCode::PageDown),
+        )
+        .unwrap();
+        let scroll = match &slot {
+            Some(Modal::Info { scroll, .. }) => *scroll,
+            other => panic!("PgDn keeps the info open, got {other:?}"),
+        };
+        assert_eq!(scroll, 10, "PageDown jumps 10");
+        info_key(
+            &mut slot,
+            " help ".into(),
+            body.clone(),
+            scroll,
+            &key(KeyCode::Home),
+        )
+        .unwrap();
+        let scroll = match &slot {
+            Some(Modal::Info { scroll, .. }) => *scroll,
+            other => panic!("still open, got {other:?}"),
+        };
+        assert_eq!(scroll, 0, "Home clamps to the top");
+        info_key(
+            &mut slot,
+            " help ".into(),
+            body.clone(),
+            0,
+            &key(KeyCode::Char('x')),
+        )
+        .unwrap();
+        assert!(slot.is_none(), "any other key closes the info");
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
+    }
+}
