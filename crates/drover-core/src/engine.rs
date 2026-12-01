@@ -576,11 +576,19 @@ async fn join_met<F: Fleet>(
     events: &mut Vec<WfNote>,
 ) -> Result<()> {
     if wf.require_gate {
-        let reason = format!(
-            "join met ({} source{}): approve to dispatch",
-            sources.len().max(1),
-            if sources.is_empty() { "" } else { "s" }
-        );
+        // The honest reason: an empty join is vacuously met — nothing is
+        // being waited for, so the old `.max(1)` clamp lied ("1 source"
+        // on a zero-source arm, wave 152's cosmetic). The plural rides
+        // the real count.
+        let reason = if sources.is_empty() {
+            "no sources — the join is vacuously met: approve to dispatch".to_string()
+        } else {
+            format!(
+                "join met ({} source{}): approve to dispatch",
+                sources.len(),
+                if sources.len() == 1 { "" } else { "s" }
+            )
+        };
         if store.set_needs_human(&wf.id, &reason)? {
             tracing::info!("drover: workflow {} parked at gate: {reason}", wf.id);
         }
@@ -2112,6 +2120,33 @@ mod tests {
         s2.insert(&wf).unwrap();
         tick(&s2, &fleet, "drover").await;
         assert!(matches!(state(&s2, "w1").await, WfState::NeedsHuman { .. }));
+        // The park reason is HONEST about the empty join (wave 152's
+        // cosmetic: the old `.max(1)` clamp claimed "1 source" on a
+        // zero-source arm, and the plural read "1 sources").
+        let row = s2.get("w1").unwrap().expect("the row exists");
+        assert!(
+            row.state.contains("no sources — the join is vacuously met"),
+            "the reason tells the truth: {}",
+            row.state
+        );
+    }
+
+    #[tokio::test]
+    async fn the_park_reason_counts_sources_and_pluralizes() {
+        // One source: "1 source" (no stray plural); the honest count.
+        let s = tmp_store("park-one");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.require_gate = true;
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "done already");
+        tick(&s, &fleet, "drover").await;
+        let row = s.get("w1").unwrap().expect("the row exists");
+        assert!(
+            row.state
+                .contains("join met (1 source): approve to dispatch"),
+            "one source, honest singular: {}",
+            row.state
+        );
     }
 
     #[tokio::test]
