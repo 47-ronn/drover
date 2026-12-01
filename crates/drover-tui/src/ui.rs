@@ -515,6 +515,11 @@ enum Detail {
 struct Ui {
     board: SharedBoard,
     store: Arc<Store>,
+    /// The console's OWN tmux session, when it runs inside one. Panes of
+    /// this session are the console's own pty — offering them turns a
+    /// compose ⏎ into a mirror loop (text lands back in the console,
+    /// wave 31). `None` = not in tmux (or detection failed): filter no-op.
+    own_session: Option<String>,
     wake: mpsc::Sender<()>,
     /// Wire-command channel into the engine's live peer.
     req: mpsc::Sender<UiRequest>,
@@ -623,6 +628,35 @@ impl Hit {
             && col < r.x.saturating_add(r.width)
             && row >= r.y
             && row < r.y.saturating_add(r.height)
+    }
+}
+
+/// The console's OWN tmux session name, when it runs inside tmux. Panes of
+/// this session are the console's own pty — the kkk agent lists them like
+/// any pane, and picking one turns compose ⏎ into a mirror loop (the sent
+/// keystrokes land right back in the console; wave 31). Detection is
+/// startup-only and cheap: `tmux display-message -p '#S'` (works only with
+/// `$TMUX` set). Failure/absence → `None`: no filtering.
+fn detect_own_session() -> Option<String> {
+    std::env::var_os("TMUX")?;
+    let out = std::process::Command::new("tmux")
+        .args(["display-message", "-p", "#S"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Drop the console's own-session panes from a pane list (pure; order
+/// preserved). `own = None` → no-op. The pane the console itself runs in
+/// is not an agent surface: typing into it feeds the console.
+pub(crate) fn filter_own_panes(
+    panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
+    own: Option<&str>,
+) -> Vec<drover_core::remote_agents_shared::PaneInfo> {
+    match own {
+        Some(sess) => panes.into_iter().filter(|p| p.session != sess).collect(),
+        None => panes,
     }
 }
 
@@ -995,7 +1029,7 @@ impl Ui {
         match self.cmd_bg(&name, drover_core::remote_agents_shared::Command::PaneList) {
             Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) => {
                 self.pane_idx = self.pane_idx.min(panes.len().saturating_sub(1));
-                self.panes = panes;
+                self.panes = filter_own_panes(panes, self.own_session.as_deref());
             }
             _ => {
                 self.panes.clear();
@@ -1235,6 +1269,7 @@ fn app(
     let poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
     let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
     let mut ui = Ui {
+        own_session: detect_own_session(),
         board,
         store,
         wake,
@@ -5520,6 +5555,27 @@ mod freeze_tests {
         }
     }
 
+    /// Wave 31 lead: the kkk agent lists the console's OWN pty as a pane
+    /// (`e2e:bash.0` — session == the console's tmux session). Picking it
+    /// turns compose ⏎ into a mirror loop. `refresh_panes` must drop it.
+    #[test]
+    fn own_session_panes_are_filtered_from_the_strip() {
+        let mut mirror = pane_of("e2e:bash.0");
+        mirror.session = "e2e".into();
+        let panes = vec![mirror, pane_of("ra:bash.0"), pane_of("ra:bash.1")];
+        let kept = filter_own_panes(panes, Some("e2e"));
+        assert_eq!(
+            kept.iter().map(|p| p.target.as_str()).collect::<Vec<_>>(),
+            vec!["ra:bash.0", "ra:bash.1"],
+            "the console's own pane is not an agent surface"
+        );
+        // Order of the rest is preserved.
+        assert_eq!(filter_own_panes(Vec::new(), Some("e2e")).len(), 0);
+        // Not in tmux (own = None): no filtering at all.
+        let panes = vec![pane_of("e2e:bash.0"), pane_of("ra:bash.0")];
+        assert_eq!(filter_own_panes(panes, None).len(), 2);
+    }
+
     /// Ui wired to a fake engine. `stall = true`: it takes every request and
     /// never replies, holding the oneshots alive — a silent host behind a
     /// live link, exactly the wave-21 situation. `stall = false`: it answers
@@ -5572,6 +5628,7 @@ mod freeze_tests {
         let store = std::env::temp_dir().join(format!("drover-freeze-{}.db", uuid::Uuid::new_v4()));
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let ui = Ui {
+            own_session: None,
             board,
             store: Arc::new(Store::load(store)),
             wake,
@@ -5926,6 +5983,7 @@ mod job_tests {
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         Ui {
+            own_session: None,
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(
                 std::env::temp_dir().join(format!("drover-jobs-{}.db", uuid::Uuid::new_v4())),
@@ -6274,6 +6332,7 @@ mod key_close_tests {
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         Ui {
+            own_session: None,
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-keys.db"))),
             wake,
@@ -6979,6 +7038,7 @@ mod key_close_tests {
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let mut ui = Ui {
+            own_session: None,
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-tkey.db"))),
             wake,
@@ -7097,6 +7157,7 @@ mod key_close_tests {
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let mut ui = Ui {
+            own_session: None,
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-thx.db"))),
             wake,
@@ -7434,6 +7495,7 @@ mod direct_mode_tests {
         let store = std::env::temp_dir().join(format!("drover-direct-{}.db", uuid::Uuid::new_v4()));
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let ui = Ui {
+            own_session: None,
             board,
             store: Arc::new(Store::load(store)),
             wake,
@@ -7608,6 +7670,7 @@ mod workflow_filter_tests {
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         Ui {
+            own_session: None,
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-wffilter.db"))),
             wake,
@@ -7824,6 +7887,7 @@ mod journal_tests {
 
     fn board_with_journal() -> (Ui, drover_core::board::Board) {
         let ui = Ui {
+            own_session: None,
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal.db"))),
             wake: mpsc::channel::<()>(1).0,
@@ -7958,6 +8022,7 @@ mod journal_tests {
     #[test]
     fn page_home_end_and_esc_for_real() {
         let mut ui = Ui {
+            own_session: None,
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal2.db"))),
             wake: mpsc::channel::<()>(1).0,
