@@ -1331,7 +1331,9 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
             b.id.clone(),
         ))
     });
-    let events = peer.events(40).await;
+    // P2 #9 добор: the FULL peer journal window reaches the board —
+    // the old 40 hid events 41..200 that the peer was still keeping.
+    let events = peer.events(crate::peer::JOURNAL_WINDOW).await;
     let workflows = store.list().unwrap_or_default();
     let envelopes = store.envelopes().unwrap_or_default();
     let mut b = board.write().await;

@@ -41,6 +41,12 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 type Reply = std::result::Result<CommandResult, String>;
 type Pending = Arc<RwLock<HashMap<String, oneshot::Sender<Reply>>>>;
 
+/// How many journal events the peer keeps AND the board surfaces (P2 #9
+/// добор): publish used to take only 40 of these 200 — events 41..200 were
+/// alive in the peer but invisible to the F3 journal. One constant, both
+/// sides, no drift.
+pub const JOURNAL_WINDOW: usize = 200;
+
 /// A live connection to the relay: writer handle + reader-fed shared state.
 /// Cloneable — the engine hands copies to spawned per-agent scan tasks; all
 /// clones share the one socket, pending map, and roster.
@@ -368,7 +374,7 @@ async fn fail_all(pending: &Pending, why: &str) {
     }
 }
 
-async fn push_event(
+pub(crate) async fn push_event(
     events: &Arc<RwLock<VecDeque<crate::board::JournalLine>>>,
     agent: Option<String>,
     line: String,
@@ -379,7 +385,7 @@ async fn push_event(
         agent,
         line,
     });
-    ev.truncate(200);
+    ev.truncate(JOURNAL_WINDOW);
 }
 
 /// Dial and authenticate; returns the stream + session id.
@@ -453,6 +459,11 @@ enum DialErr {
 
 #[cfg(test)]
 mod tests {
+    use super::{push_event, JOURNAL_WINDOW};
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
     #[test]
     fn ws_request_puts_token_in_header_not_url() {
         let req = super::ws_request("wss://relay.example/ws/room/dev", "tok-123").unwrap();
@@ -462,5 +473,28 @@ mod tests {
         );
         let req_plain = super::ws_request("wss://relay.example/ws/room/dev", "").unwrap();
         assert!(req_plain.headers().get("authorization").is_none());
+    }
+
+    /// P2 #9 добор: the peer's journal window holds 200 events and keeps the
+    /// NEWEST ones (push_front + truncate) — publish surfaces all of them,
+    /// so the F3 journal shows the whole window, not a 40-line slice.
+    #[tokio::test]
+    async fn journal_window_keeps_the_newest_200() {
+        let ev = Arc::new(RwLock::new(VecDeque::new()));
+        for i in 0..210 {
+            push_event(&ev, Some(format!("h{i}")), format!("event {i}")).await;
+        }
+        let peer_events = {
+            let e = ev.read().await;
+            e.iter()
+                .take(super::JOURNAL_WINDOW)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(peer_events.len(), JOURNAL_WINDOW);
+        // Newest first: event 209 (the last pushed) leads; event 9 (the
+        // 200th from the top) is the oldest kept — 0..9 dropped.
+        assert_eq!(peer_events[0].line, "event 209");
+        assert_eq!(peer_events[199].line, "event 10");
     }
 }
