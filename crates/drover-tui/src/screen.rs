@@ -96,7 +96,11 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 if send_only {
                     " send-only host — it dispatches work but runs nothing (pick another ↑↓)"
                 } else {
-                    " no panes — ctrl+p to start one"
+                    // Wave 224's lesson: "no panes" read as "this host has
+                    // no panes" — but the strip shows what the host's
+                    // AGENT hosts (its own tmux), never the operator's
+                    // own terminal panes. Say so.
+                    " no panes hosted by this host's agent — ctrl+p to start one"
                 },
                 Style::new().fg(PAL.subtext),
             )]
@@ -344,5 +348,39 @@ mod render_tests {
         // the live-only state).
         assert!(s.contains("ra:test.0"), "the pane box renders: {s}");
         assert!(s.contains("input ▏"), "the input line renders: {s}");
+    }
+
+    /// The no-pane placeholder states WHERE panes come from: the host's
+    /// agent hosts them (wave 224's cross-tool confusion — an operator's
+    /// own tmux panes never appear in this strip, and "no panes" used to
+    /// read as "this host has none").
+    #[test]
+    fn the_no_panes_placeholder_names_the_hosting_agent() {
+        let backend = ratatui::backend::TestBackend::new(92, 42);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let (mut ui, _cap) = ui_with_engine();
+        ui.panes.clear(); // the empty-strip branch
+        let mut board = ui.board.blocking_read().clone();
+        // The honest wording needs a command-capable agent (a send-only
+        // one has its own, different placeholder).
+        if let Some(a) = board.agents.get_mut(ui.agent_idx) {
+            a.accepts_commands = true;
+        }
+        let area = ratatui::layout::Rect::new(0, 0, 92, 42);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..42)
+            .map(|y| (0..92).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("hosted by this host's agent"),
+            "the placeholder names the hosting agent: {s}"
+        );
+        assert!(
+            !s.contains("no panes — ctrl+p"),
+            "the vague old wording is gone: {s}"
+        );
     }
 }
