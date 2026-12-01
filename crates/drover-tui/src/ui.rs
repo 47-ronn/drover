@@ -203,14 +203,7 @@ pub(crate) enum Modal {
     /// BACKLOG #15: `job: Some(_)` = the list is still loading on a detached
     /// worker (the two wire reads used to park the console up to 60 s on a
     /// silent host); `drain_jobs` fills it when the reply lands.
-    ModelPicker {
-        agent: String,
-        kind: AgentKind,
-        models: Vec<String>,
-        current: Option<String>,
-        cursor: usize,
-        job: Option<u64>,
-    },
+    ModelPicker(crate::model_picker::ModelPickerState),
     /// Set the API key of (agent, kind), for a picked provider.
     KeyForm {
         agent: String,
@@ -820,12 +813,12 @@ impl Ui {
         list: Vec<String>,
         err: Option<String>,
     ) {
-        let Some(Modal::ModelPicker {
+        let Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
             job: j,
             agent,
             kind,
             ..
-        }) = self.modal.clone()
+        })) = self.modal.clone()
         else {
             return;
         };
@@ -853,14 +846,14 @@ impl Ui {
                 .as_ref()
                 .and_then(|c| list.iter().position(|m| m == c))
                 .unwrap_or(0);
-            self.modal = Some(Modal::ModelPicker {
+            self.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
                 agent,
                 kind,
                 job: None,
                 models: list,
                 current,
                 cursor,
-            });
+            }));
         }
     }
 
@@ -2128,14 +2121,14 @@ pub(crate) fn model_picker_for(
             err,
         });
     });
-    ui.modal = Some(Modal::ModelPicker {
+    ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
         agent: agent.id.clone(),
         kind,
         models: Vec::new(),
         current: None,
         cursor: 0,
         job: Some(job),
-    });
+    }));
 }
 
 // === modal handling ======================================================
@@ -2319,14 +2312,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             topic,
             payload,
         } => crate::forms::send_form_key(ui, field, to, topic, payload, key),
-        Modal::ModelPicker {
-            agent,
-            kind,
-            models: list,
-            current,
-            cursor,
-            job,
-        } => crate::model_picker::picker_key(ui, agent, kind, list, current, cursor, job, key),
+        Modal::ModelPicker(p) => crate::model_picker::picker_key(ui, p, key),
         Modal::ModelForm { agent, kind, value } => {
             crate::forms::model_form_key(ui, agent, kind, value, key)
         }
@@ -2724,16 +2710,14 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             let (t, l, f) = crate::forms::model_form_rows(kind, value);
             (t, l, Some(f))
         }
-        Modal::ModelPicker {
-            kind,
-            models: list,
-            current,
-            cursor,
-            job,
-            ..
-        } => {
-            let (t, l) =
-                crate::model_picker::picker_rows(kind, list, current.as_ref(), *cursor, *job);
+        Modal::ModelPicker(p) => {
+            let (t, l) = crate::model_picker::picker_rows(
+                &p.kind,
+                &p.models,
+                p.current.as_ref(),
+                p.cursor,
+                p.job,
+            );
             (t, l, None)
         }
         Modal::KeyForm {
@@ -3340,11 +3324,11 @@ mod freeze_tests {
             t0.elapsed()
         );
         match &ui.modal {
-            Some(Modal::ModelPicker {
+            Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
                 job: Some(_),
                 models,
                 ..
-            }) => assert!(models.is_empty(), "loading, not a fake list"),
+            })) => assert!(models.is_empty(), "loading, not a fake list"),
             other => panic!("m must open the picker immediately, got {other:?}"),
         }
     }
@@ -3487,14 +3471,14 @@ mod job_tests {
     }
 
     fn loading_picker(job: u64) -> Modal {
-        Modal::ModelPicker {
+        Modal::ModelPicker(crate::model_picker::ModelPickerState {
             agent: "a1".into(),
             kind: AgentKind::Opencode,
             models: Vec::new(),
             current: None,
             cursor: 0,
             job: Some(job),
-        }
+        })
     }
 
     fn loading_transcript(job: u64) -> Modal {
@@ -3538,13 +3522,13 @@ mod job_tests {
             .unwrap();
         ui.drain_jobs();
         match &ui.modal {
-            Some(Modal::ModelPicker {
+            Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
                 models,
                 current,
                 cursor,
                 job,
                 ..
-            }) => {
+            })) => {
                 assert_eq!(models, &vec!["o/x".to_string(), "o/y".to_string()]);
                 assert_eq!(current.as_deref(), Some("o/y"));
                 assert_eq!(*cursor, 1, "the cursor lands on the current model");
@@ -3630,7 +3614,9 @@ mod job_tests {
             .unwrap();
         ui.drain_jobs();
         match &ui.modal {
-            Some(Modal::ModelPicker { models, job, .. }) => {
+            Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+                models, job, ..
+            })) => {
                 assert!(models.is_empty(), "stale result dropped");
                 assert_eq!(*job, Some(8), "still loading its OWN job");
             }
@@ -3660,7 +3646,9 @@ mod job_tests {
             t0.elapsed()
         );
         match &ui.modal {
-            Some(Modal::ModelPicker { models, job, .. }) => {
+            Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+                models, job, ..
+            })) => {
                 assert!(
                     models.is_empty() && job.is_some(),
                     "still loading, untouched"
@@ -3993,25 +3981,25 @@ mod key_close_tests {
             ),
             (
                 "ModelPicker",
-                Modal::ModelPicker {
+                Modal::ModelPicker(crate::model_picker::ModelPickerState {
                     agent: "local".into(),
                     kind: AgentKind::Opencode,
                     models: vec!["openrouter/x".into(), "openrouter/y".into()],
                     current: None,
                     cursor: 0,
                     job: None,
-                },
+                }),
             ),
             (
                 "ModelPicker (loading)",
-                Modal::ModelPicker {
+                Modal::ModelPicker(crate::model_picker::ModelPickerState {
                     agent: "local".into(),
                     kind: AgentKind::Opencode,
                     models: Vec::new(),
                     current: None,
                     cursor: 0,
                     job: Some(9),
-                },
+                }),
             ),
             (
                 "KeyForm",
@@ -4463,14 +4451,14 @@ mod key_close_tests {
         // shape instead: the picker must not be re-created when the handler
         // reported a close. Esc covers the same code path (closed flag).
         let mut ui = bare_ui();
-        let modal = Modal::ModelPicker {
+        let modal = Modal::ModelPicker(crate::model_picker::ModelPickerState {
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: vec!["a/b".into()],
             current: None,
             cursor: 0,
             job: None,
-        };
+        });
         ui.modal = Some(modal);
         let m = ui.modal.clone().unwrap();
         let board = drover_core::board::shared();
