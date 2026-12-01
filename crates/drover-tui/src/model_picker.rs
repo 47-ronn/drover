@@ -67,17 +67,13 @@ pub(crate) fn picker_key(
         }
         _ => {
             // Filter-as-you-type? v0: keep the cursor model simple.
-            // Any char jumps to the first prefix match.
+            // Any char jumps to the first match: prefix first (the
+            // unprefixed case), then SUBSTRING (wave 129's honest note:
+            // every model here is `opencode/…` — a bare letter can never
+            // prefix-match, the hint promised a jump that could not
+            // happen). No match: the cursor stays.
             if let KeyCode::Char(ch) = key.code {
-                if let Some(pos) = list
-                    .iter()
-                    .position(|m| m.starts_with(&ch.to_lowercase().to_string()))
-                    .or_else(|| {
-                        list.iter().position(|m| {
-                            m.to_lowercase().starts_with(&ch.to_lowercase().to_string())
-                        })
-                    })
-                {
+                if let Some(pos) = jump_to(&list, c, ch) {
                     c = pos;
                 }
             }
@@ -168,4 +164,57 @@ pub(crate) fn picker_rows(
         Style::new().fg(PAL.subtext),
     )));
     (" pick a model ", rows)
+}
+
+/// The letter-jump: the first model matching `ch` — prefix first (the
+/// unprefixed case), then SUBSTRING (wave 129's honest note: every model
+/// here is `opencode/…`, a bare letter can never prefix-match, the hint
+/// promised a jump that could not happen). `None`: no match, keep the
+/// cursor.
+fn jump_to(list: &[String], cursor: usize, ch: char) -> Option<usize> {
+    let _ = cursor; // the caller applies the position; None keeps it
+    let needle = ch.to_lowercase().to_string();
+    // The MODEL name only (after the provider slash) — the provider
+    // itself must never match ("opencode" contains 'd', 'e', 'n'…).
+    let name = |m: &String| m.rsplit('/').next().unwrap_or(m).to_lowercase();
+    list.iter()
+        .position(|m| name(m).starts_with(&needle))
+        .or_else(|| list.iter().position(|m| name(m).contains(&needle)))
+}
+
+#[cfg(test)]
+mod jump_tests {
+    use super::*;
+
+    #[test]
+    fn a_letter_jumps_to_the_first_substring_match() {
+        let list: Vec<String> = [
+            "opencode/beam-free",
+            "opencode/big-pickle",
+            "opencode/deepseek-v4",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(jump_to(&list, 0, 'd'), Some(2), "d jumps to deepseek");
+    }
+
+    #[test]
+    fn prefix_match_wins_over_substring() {
+        let list: Vec<String> = ["opencode/beam-free", "opencode/big-pickle", "opencode/bolt"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(jump_to(&list, 1, 'b'), Some(0), "the first match wins");
+    }
+
+    #[test]
+    fn no_match_keeps_the_cursor() {
+        let list: Vec<String> = [
+            "opencode/beam-free".to_string(),
+            "opencode/big-pickle".to_string(),
+        ]
+        .to_vec();
+        assert_eq!(jump_to(&list, 7, 'z'), None);
+    }
 }
