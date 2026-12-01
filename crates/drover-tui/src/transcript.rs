@@ -7,12 +7,15 @@
 //! it here. ANSI escape garbage is stripped (same `strip_ansi` the board
 //! uses); scrolling is plain line math, unit-tested.
 
-use crate::ui::Modal;
-use crate::ui::Ui;
+use crate::ui::{shorten, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
-use drover_core::remote_agents_shared::{AutonomousTask, TaskStatus};
+use drover_core::remote_agents_shared::{
+    AutonomousTask, SessionMessage, SessionSearchHit, TaskStatus,
+};
 use drover_core::workflow::strip_ansi;
+use ratatui::style::{Style, Stylize};
+use ratatui::text::{Line, Span};
 
 /// PgUp/PgDn step inside the transcript (render clamps against total).
 pub const TRANSCRIPT_PAGE: usize = 20;
@@ -170,6 +173,96 @@ pub(crate) fn transcript_key(
         });
     }
     Ok(())
+}
+
+// === the history-search renders ============================================
+
+/// The hits list's rows: the hint header, the windowed hit rows (provider,
+/// title, `[role]` tag — user in peach, else accent — and the highlighted
+/// snippet) and the `… N of M` tail.
+pub(crate) fn hits_rows(
+    hits: &[SessionSearchHit],
+    cursor: usize,
+) -> (&'static str, Vec<Line<'static>>) {
+    let height = 12usize.min(hits.len());
+    let start = cursor.saturating_sub(height / 2);
+    let mut rows: Vec<Line> = vec![Line::from(Span::styled(
+        " hits — j/k move · ⏎ context · esc close ",
+        Style::new().fg(PAL.subtext),
+    ))];
+    for (i, h) in hits.iter().enumerate().skip(start).take(height) {
+        let sel = i == cursor;
+        let style = if sel {
+            Style::new().fg(PAL.accent).bold()
+        } else {
+            Style::new().fg(PAL.text)
+        };
+        rows.push(Line::from(vec![
+            Span::styled(format!("{:<9}", h.provider), Style::new().fg(PAL.subtext)),
+            Span::styled(shorten(&h.title, 24), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                format!("  [{}] ", h.role),
+                Style::new().fg(if h.role == "user" {
+                    PAL.peach
+                } else {
+                    PAL.accent
+                }),
+            ),
+            Span::styled(shorten(&h.snippet, 46), style),
+        ]));
+    }
+    if hits.len() > height {
+        rows.push(Line::from(Span::styled(
+            format!("… {} of {}", start + height, hits.len()),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    (" history search ", rows)
+}
+
+/// The cited-context rows around one hit: the hit's header, then every
+/// message's role mark with up to four lines of its text. `None` when the
+/// cursor has no hit — the caller skips the frame's modal entirely.
+pub(crate) fn view_rows(
+    hits: &[SessionSearchHit],
+    cursor: usize,
+    messages: &[SessionMessage],
+) -> Option<(&'static str, Vec<Line<'static>>)> {
+    let h = hits.get(cursor)?;
+    let mut rows: Vec<Line> = vec![
+        Line::from(vec![
+            Span::styled("context of ", Style::new().fg(PAL.subtext)),
+            Span::styled(shorten(&h.title, 46), Style::new().fg(PAL.text)),
+        ]),
+        Line::from(Span::styled(
+            format!("{} · message {} of this session", h.provider, h.seq),
+            Style::new().fg(PAL.subtext),
+        )),
+        Line::from(""),
+    ];
+    for m in messages {
+        let role_style = match m.role.as_str() {
+            "user" => Style::new().fg(PAL.peach),
+            "assistant" => Style::new().fg(PAL.accent),
+            _ => Style::new().fg(PAL.subtext),
+        };
+        rows.push(Line::from(Span::styled(
+            format!("{} ▸", m.role),
+            role_style,
+        )));
+        for line in m.text.lines().take(4) {
+            rows.push(Line::from(Span::styled(
+                format!("  {}", line),
+                Style::new().fg(PAL.text),
+            )));
+        }
+    }
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        "esc/⏎ back to the hits",
+        Style::new().fg(PAL.subtext),
+    )));
+    Some((" cited context ", rows))
 }
 
 #[cfg(test)]

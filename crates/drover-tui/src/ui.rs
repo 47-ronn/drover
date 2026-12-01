@@ -3066,88 +3066,16 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         } => crate::dialogs::picker_rows(sessions, active, *cursor),
         Modal::ResumeForm { title, prompt, .. } => crate::forms::resume_form_rows(title, prompt),
         Modal::SearchForm { query, .. } => crate::forms::search_form_rows(query),
-        Modal::SearchHits { hits, cursor, .. } => {
-            let height = 12usize.min(hits.len());
-            let start = cursor.saturating_sub(height / 2);
-            let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-                " hits — j/k move · ⏎ context · esc close ",
-                Style::new().fg(PAL.subtext),
-            ))];
-            for (i, h) in hits.iter().enumerate().skip(start).take(height) {
-                let sel = i == *cursor;
-                let style = if sel {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.text)
-                };
-                rows.push(Line::from(vec![
-                    Span::styled(format!("{:<9}", h.provider), Style::new().fg(PAL.subtext)),
-                    Span::styled(shorten(&h.title, 24), Style::new().fg(PAL.subtext)),
-                    Span::styled(
-                        format!("  [{}] ", h.role),
-                        Style::new().fg(if h.role == "user" {
-                            PAL.peach
-                        } else {
-                            PAL.accent
-                        }),
-                    ),
-                    Span::styled(shorten(&h.snippet, 46), style),
-                ]));
-            }
-            if hits.len() > height {
-                rows.push(Line::from(Span::styled(
-                    format!("… {} of {}", start + height, hits.len()),
-                    Style::new().fg(PAL.subtext),
-                )));
-            }
-            (" history search ", rows)
-        }
+        Modal::SearchHits { hits, cursor, .. } => crate::transcript::hits_rows(hits, *cursor),
         Modal::TranscriptView {
             hits,
             cursor,
             messages,
             ..
-        } => {
-            let Some(h) = hits.get(*cursor) else {
-                return;
-            };
-            {
-                let mut rows: Vec<Line> = vec![
-                    Line::from(vec![
-                        Span::styled("context of ", Style::new().fg(PAL.subtext)),
-                        Span::styled(shorten(&h.title, 46), Style::new().fg(PAL.text)),
-                    ]),
-                    Line::from(Span::styled(
-                        format!("{} · message {} of this session", h.provider, h.seq),
-                        Style::new().fg(PAL.subtext),
-                    )),
-                    Line::from(""),
-                ];
-                for m in messages {
-                    let role_style = match m.role.as_str() {
-                        "user" => Style::new().fg(PAL.peach),
-                        "assistant" => Style::new().fg(PAL.accent),
-                        _ => Style::new().fg(PAL.subtext),
-                    };
-                    rows.push(Line::from(Span::styled(
-                        format!("{} ▸", m.role),
-                        role_style,
-                    )));
-                    for line in m.text.lines().take(4) {
-                        rows.push(Line::from(Span::styled(
-                            format!("  {}", line),
-                            Style::new().fg(PAL.text),
-                        )));
-                    }
-                }
-                rows.push(Line::from(""));
-                rows.push(Line::from(Span::styled(
-                    "esc/⏎ back to the hits",
-                    Style::new().fg(PAL.subtext),
-                )));
-                (" cited context ", rows)
-            }
-        }
+        } => match crate::transcript::view_rows(hits, *cursor, messages) {
+            Some(rows) => rows,
+            None => return,
+        },
         // handled above (own renderer, early return)
         Modal::TaskTranscript { .. } => unreachable!(),
         // handled above (own renderer, early return)
