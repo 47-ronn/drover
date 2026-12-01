@@ -106,21 +106,21 @@ drover --headless --room dev --token <secret>
 # Arm a workflow: when tasks t1 (on web-1) AND t2 (on web-2) finish,
 # dispatch a prompt to web-1, then verify with `cargo test`, up to 3 rounds,
 # but only after I approve:
+# (the arm form has the same rows: `verify on`, `wake in`, `max iter`, `gate`)
 drover arm \
   --name release-checks \
   --src web-1:t1 --src web-2:t2 --join all \
   --dst web-1 \
   --prompt "bump the version and commit" \
-  --verify-on web-1 --verify "cargo test --workspace" \   # verify can run on another host (the arm form has a `verify on` row)
-  --wake-in 3600            # optional: fire in 1 h even if the join isn't met (the arm form has a `wake in` row)
+  --verify-on web-1 --verify "cargo test --workspace" \
+  --wake-in 3600 \
   --max-iter 3 \
-  --gate \
-  --wake-in 3600            # optional: fire in 1 h even if the join isn't met
+  --gate
 
 drover list          # workflows + states
 drover log <id|name> # the recorded run: every fire, verify, ending — the evidence
-drover approve <id>  # release a parked (gated) workflow
-drover cancel <id>   # end a workflow
+drover approve <id|name>  # release a parked (gated) workflow
+drover cancel <id|name>   # end a workflow
 drover dump          # everything as JSON (for scripts)
 
 # Or arm from the console: `a` on the [2] workflows board → the arm form.
@@ -147,7 +147,7 @@ EOF
 # The DSL is self-documented in ~/.config/drover/AGENTS.md (written on start).
 ```
 
-Inside the console: `Tab` cycles the views, `j/k` moves within a view, `PgUp/PgDn` pages a long list, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `q` quits.
+Inside the console: `Tab` cycles the views, `j/k` moves within a view, `PgUp/PgDn` pages a long list, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `ctrl+q` quits.
 
 ## How a workflow runs
 
