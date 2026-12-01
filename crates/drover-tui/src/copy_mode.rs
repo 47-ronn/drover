@@ -12,6 +12,9 @@
 //! Columns are in CHARS (not bytes, not display cells): pane text is rendered
 //! verbatim, wide glyphs are the terminal's problem; slicing stays UTF-8 safe.
 
+use crate::ui::{emit_osc52, toast, Ui};
+use anyhow::Result;
+use crossterm::event::KeyEvent;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 /// A position in the captured text. `col` is a char index into `lines[row]`,
@@ -547,6 +550,119 @@ pub fn osc52_sequence(text: &str) -> String {
 }
 
 // === tests: pure layer =====================================================
+
+// === The interactive layer: the modal's keys, applied to the Ui ========
+// (the pure classification/state above; this section routes keys into it
+// through the Ui's pub(crate) fields — the P5 slice, mirroring inbox.rs).
+
+pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
+    let Some(cp) = ui.copy else { return Ok(()) };
+    // The search prompt swallows keys FIRST (herdr's route_copy_search_prompt_key):
+    // Esc cancels the PROMPT (copy mode stays), Enter commits the jump.
+    if ui.copy_search.is_some() {
+        match key.code {
+            KeyCode::Esc => ui.copy_search = None,
+            KeyCode::Enter => {
+                let q = ui.copy_search.take().unwrap_or_default();
+                if !q.is_empty() {
+                    ui.copy_last = Some(q);
+                    copy_search_jump(ui, &cp, true);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(q) = ui.copy_search.as_mut() {
+                    q.pop();
+                }
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(q) = ui.copy_search.as_mut() {
+                    q.push(c);
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+    let page = ui.screen_h.max(1) as usize;
+    match classify_copy_key(key.code, key.modifiers) {
+        CopyKey::Ignore => {}
+        CopyKey::Exit => exit_copy(ui),
+        CopyKey::ToggleAnchor => ui.copy = Some(toggle_anchor(&cp)),
+        CopyKey::Linewise => ui.copy = Some(toggle_linewise(&cp)),
+        CopyKey::Move(m) => {
+            ui.copy = Some(apply_motion(&cp, &lines, m, page));
+            sync_copy_scroll(ui, lines.len());
+        }
+        CopyKey::Extend(m) => {
+            ui.copy = Some(extend(&cp, &lines, m, page));
+            sync_copy_scroll(ui, lines.len());
+        }
+        CopyKey::Yank => yank_copy(ui, &cp, &lines),
+        CopyKey::SearchStart => ui.copy_search = Some(String::new()),
+        CopyKey::SearchNext => copy_search_jump(ui, &cp, true),
+        CopyKey::SearchPrev => copy_search_jump(ui, &cp, false),
+    }
+    Ok(())
+}
+
+/// Leave copy mode for real: the prompt, the last query and the footer
+/// indicator must not survive it. A stale `copy_search` would keep eating
+/// keys on the screen view — the same class as a resurrected modal.
+fn exit_copy(ui: &mut Ui) {
+    ui.copy = None;
+    ui.copy_search = None;
+    ui.copy_last = None;
+    ui.copy_hit = None;
+}
+
+/// Jump to the last query's match (`n`/`N`, or the commit of a fresh one).
+/// The footer indicator `⌕ i/n` is recomputed AT the jump so it always
+/// describes the landed cursor; no query / no match → say so in a toast.
+fn copy_search_jump(ui: &mut Ui, cp: &CopyState, forward: bool) {
+    let Some(q) = ui.copy_last.clone() else {
+        toast(ui, "no search yet — / first".into(), true);
+        return;
+    };
+    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+    let hit = if forward {
+        find_next(&lines, cp.cursor, &q)
+    } else {
+        find_prev(&lines, cp.cursor, &q)
+    };
+    let Some(pos) = hit else {
+        ui.copy_hit = None;
+        toast(ui, format!("no match: {q}"), true);
+        return;
+    };
+    let matches = all_matches(&lines, &q);
+    let idx = match_index(&matches, pos).unwrap_or(0);
+    ui.copy = Some(search_jump(cp, &lines, &q, forward));
+    ui.copy_hit = Some((idx, matches.len()));
+    sync_copy_scroll(ui, lines.len());
+}
+
+/// Keep the copy cursor inside the visible window by nudging `scroll`.
+fn sync_copy_scroll(ui: &mut Ui, total: usize) {
+    let inner_h = ui.screen_h.max(1) as usize;
+    if let Some(c) = ui.copy {
+        ui.scroll = scroll_to_show(ui.scroll, total, inner_h, c.cursor.row);
+    }
+}
+
+/// `y`: OSC52 the selection (or current line), exit copy mode, say so.
+fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
+    // Nothing selected and the cursor sits on a blank line: emitting an empty
+    // OSC52 would CLEAR the clipboard. Say so and stay in copy mode.
+    let Some(text) = yankable(cp, lines) else {
+        toast(ui, "nothing to copy on this line".into(), true);
+        return;
+    };
+    let n = text.chars().count();
+    emit_osc52(&text, ui.term_caps.tmux);
+    exit_copy(ui);
+    toast(ui, format!("copied {n} chars · OSC52"), false);
+}
 
 #[cfg(test)]
 mod tests {
