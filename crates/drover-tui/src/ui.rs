@@ -377,6 +377,14 @@ pub(crate) enum Modal {
         /// The filter is being typed (letters feed it, Enter keeps it).
         typing: bool,
     },
+    /// ⏎ from the inbox: one envelope, full-screen and scrollable (long
+    /// replies clip in the inbox list — here they read whole).
+    EnvelopeDetail {
+        /// The envelope being read.
+        env: drover_core::envelope::Envelope,
+        /// First visible body line (clamped at render).
+        scroll: usize,
+    },
     /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
     /// context-aware, type-to-filter menu of the view's commands. Each item
     /// maps to the SAME key the view handler implements, so ⏎ on an item just
@@ -2897,6 +2905,34 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match modal {
+        Modal::EnvelopeDetail { env, mut scroll } => {
+            // Scroll keys only; Esc returns to the INBOX (the mail list
+            // re-derives from the board — the context is preserved).
+            match key.code {
+                KeyCode::Esc => {
+                    ui.modal = Some(Modal::Inbox {
+                        mail: crate::inbox::sorted_newest_first(&board.envelopes),
+                        cursor: 0,
+                        query: String::new(),
+                        typing: false,
+                    });
+                    return Ok(());
+                }
+                KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
+                KeyCode::PageDown | KeyCode::Char(' ') => {
+                    scroll = scroll.saturating_add(crate::transcript::TRANSCRIPT_PAGE)
+                }
+                KeyCode::PageUp => {
+                    scroll = scroll.saturating_sub(crate::transcript::TRANSCRIPT_PAGE)
+                }
+                KeyCode::Home | KeyCode::Char('g') => scroll = 0,
+                KeyCode::End | KeyCode::Char('G') => scroll = usize::MAX,
+                _ => {}
+            }
+            ui.modal = Some(Modal::EnvelopeDetail { env, scroll });
+            Ok(())
+        }
         Modal::Inbox {
             mail,
             mut cursor,
@@ -2914,7 +2950,21 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     ui.modal = None;
                     return Ok(());
                 }
-                KeyCode::Enter => typing = false,
+                KeyCode::Enter => {
+                    if typing {
+                        typing = false;
+                    } else {
+                        // ⏎ on a row: the full-screen detail (long replies
+                        // read whole, scrollable — the transcript pattern).
+                        if let Some(e) = visible.get(cursor) {
+                            ui.modal = Some(Modal::EnvelopeDetail {
+                                env: e.clone(),
+                                scroll: 0,
+                            });
+                            return Ok(());
+                        }
+                    }
+                }
                 KeyCode::Backspace if typing => {
                     query.pop();
                 }
@@ -4943,6 +4993,40 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'st
 /// The inbox: rows newest-first + the selected envelope's full detail
 /// below (to/from/state, payload, reply). Long content clips at the
 /// bottom of the popup — the rows always stay visible at the top.
+/// ⏎ from the inbox: one envelope, full-screen and scrollable — long
+/// replies read whole (the transcript's windowing pattern).
+fn render_envelope_detail(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    env: &drover_core::envelope::Envelope,
+    scroll: &mut usize,
+) {
+    let now = drover_core::now_ms();
+    let mut lines: Vec<Line> = Vec::new();
+    for l in crate::inbox::inbox_detail(env, now) {
+        lines.push(Line::from(Span::styled(
+            format!(" {}", l),
+            Style::new().fg(PAL.text),
+        )));
+    }
+    let total = lines.len();
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let body_h = inner_h.max(1);
+    *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
+    let start = *scroll;
+    let rows: Vec<Line> = lines.into_iter().skip(start).take(body_h).collect();
+    let p = Paragraph::new(rows).wrap(Wrap { trim: false }).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.border))
+            .title(format!(
+                " envelope — {} → {} · {} · j/k PgUp/PgDn scroll · esc inbox ",
+                env.from, env.to_agent, env.topic
+            )),
+    );
+    f.render_widget(p, area);
+}
+
 fn render_inbox(
     f: &mut ratatui::Frame,
     area: Rect,
@@ -5320,6 +5404,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     let popup = match modal {
         Modal::TaskTranscript { .. } => centered(area, 92, 88),
         Modal::Inbox { .. } => centered(area, 92, 70),
+        Modal::EnvelopeDetail { .. } => centered(area, 92, 88),
         Modal::Palette { .. } => centered(area, 44, 50),
         Modal::Journal { .. } => centered(area, 92, 70),
         Modal::Settings { .. } => centered(area, 62, 16),
@@ -5367,6 +5452,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     // P3 #11 settings: its own renderer (a key → value → origin table).
     if let Modal::Settings { cfg } = modal {
         render_settings(f, popup, cfg);
+        return;
+    }
+    // The envelope detail: its own full-screen scrollable renderer.
+    if let Modal::EnvelopeDetail { env, scroll } = modal {
+        render_envelope_detail(f, popup, env, scroll);
         return;
     }
     // The inbox: its own renderer (rows + the selected envelope's detail).
@@ -5926,6 +6016,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         }
         // handled above (own renderer, early return)
         Modal::TaskTranscript { .. } => unreachable!(),
+        // handled above (own renderer, early return)
+        Modal::EnvelopeDetail { .. } => unreachable!(),
         // handled above (own renderer, early return)
         Modal::Inbox { .. } => unreachable!(),
         // handled above (own renderer, early return)
@@ -7281,6 +7373,24 @@ mod key_close_tests {
                 },
             ),
             (
+                "EnvelopeDetail",
+                Modal::EnvelopeDetail {
+                    env: drover_core::envelope::Envelope {
+                        id: "e".into(),
+                        to_agent: "local".into(),
+                        topic: "t".into(),
+                        payload: "p".into(),
+                        from: "drover-kkk".into(),
+                        state: "replied".into(),
+                        task_id: None,
+                        reply: Some("r".into()),
+                        created_at: 1,
+                        delivered_at: None,
+                    },
+                    scroll: 0,
+                },
+            ),
+            (
                 "Palette",
                 Modal::Palette {
                     items: palette::workflow_cmds(),
@@ -7342,10 +7452,19 @@ mod key_close_tests {
             let m = ui.modal.clone().unwrap();
             modal_key(&mut ui, &board, m, &esc()).unwrap();
             let still_open = ui.modal.is_some();
-            // Esc on a transcript goes BACK to the hits (still a modal), and
-            // Esc on the src picker (P3 #10) goes BACK to the arm form (the
-            // typed fields are carried — never dropped) — the two deliberate
-            // exceptions, and neither is in this list.
+            // Esc on a transcript goes BACK to the hits (still a modal), Esc
+            // on the src picker (P3 #10) goes BACK to the arm form (the
+            // typed fields are carried — never dropped), and Esc on the
+            // envelope detail (wave 62) goes BACK to the inbox (the mail
+            // list re-derives from the board) — the three deliberate
+            // exceptions, and none is in this list.
+            if name == "EnvelopeDetail" {
+                assert!(
+                    matches!(ui.modal, Some(Modal::Inbox { .. })),
+                    "{name}: Esc returns to the inbox (the documented exception)"
+                );
+                continue;
+            }
             assert!(
                 !still_open,
                 "{name}: Esc must close the modal, it stayed open"
@@ -9521,6 +9640,37 @@ mod src_picker_tests {
             Some(Modal::Inbox { typing, .. }) => assert!(!typing, "Enter keeps"),
             other => panic!("expected the inbox, got {other:?}"),
         }
+        // ⏎ on a row: the full-screen detail of THAT envelope…
+        let cursor_before = match &ui.modal {
+            Some(Modal::Inbox { cursor, .. }) => *cursor,
+            other => panic!("expected the inbox, got {other:?}"),
+        };
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::EnvelopeDetail { env, scroll }) => {
+                assert_eq!(env.to_agent, "local");
+                assert_eq!(env.reply.as_deref(), Some("INBOXPROOF"));
+                assert_eq!(*scroll, 0, "opens at the top");
+            }
+            other => panic!("⏎ opens the detail, got {other:?}"),
+        }
+        // Esc returns to the INBOX (the mail list preserved, cursor kept).
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { mail, cursor, .. }) => {
+                assert_eq!(mail.len(), 2, "the inbox is back");
+                assert_eq!(*cursor, cursor_before, "the cursor is kept");
+            }
+            other => panic!("esc returns to the inbox, got {other:?}"),
+        }
+        // j/k scrolls inside the detail; esc closes the inbox.
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::EnvelopeDetail { scroll, .. }) => assert_eq!(*scroll, 1, "scrolls"),
+            other => panic!("expected the detail, got {other:?}"),
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(ui.modal.is_none(), "esc closes the inbox");
     }

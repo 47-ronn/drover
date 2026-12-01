@@ -249,7 +249,12 @@ pub fn envelope_transitions(
         }
         now.insert(e.id.clone(), e.state.clone());
         match e.state.as_str() {
-            "delivered" => events.push((format!("mail → {} delivered", e.to_agent), false)),
+            "delivered" => events.push((
+                // The topic rides: with several messages in flight the
+                // operator knows WHICH landed (parity with the replied head).
+                format!("mail → {} delivered — {}", e.to_agent, e.topic),
+                false,
+            )),
             "replied" => {
                 // The head of the answer rides in the toast: the operator
                 // decides whether to open M without opening M.
@@ -559,7 +564,7 @@ mod tests {
         // queued → delivered: informational.
         let (events, prev) = envelope_transitions(&prev, &[mk("e1", "delivered")]);
         assert_eq!(events.len(), 1);
-        assert!(events[0].0.contains("delivered") && !events[0].1);
+        assert!(events[0].0.contains("delivered — proof") && !events[0].1);
         // delivered → replied: the toast carries the reply's head.
         let mut with_reply = mk("e1", "replied");
         with_reply.reply = Some("INBOXPROOF\nsecond line".into());
