@@ -1310,6 +1310,9 @@ fn app(
     // Wave 197: the last seen mtime of config.toml — a change reloads the
     // [ui] values live (the file stays the source; the flags still win).
     let mut last_cfg_mtime: Option<std::time::SystemTime> = None;
+    // Wave 199: the broken declared files already toasted (the live
+    // re-scan's dedup — a known broken file must not re-toast every scan).
+    let mut reported_broken: std::collections::HashSet<String> = std::collections::HashSet::new();
     let scrollback = cfg.scrollback;
     let poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
     let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
@@ -1389,6 +1392,31 @@ fn app(
                     fresh.scrollback,
                     fresh.poll_ms
                 );
+            }
+        }
+        // Wave 199: workflows.d LIVE re-scan (~every 10 s) — a dropped
+        // declared file arms without a restart. The loader is idempotent
+        // per name; NEW broken files toast ONCE (the dedup set), known
+        // ones stay quiet (no spam every scan).
+        if ui.ticks % 40 == 0 {
+            if let Some((dir, _, _)) = &boot.reload {
+                let wf_dir = dir.join("workflows.d");
+                if let Ok((armed, _known, broken)) =
+                    drover_core::declare::load_declared(&ui.store, &wf_dir)
+                {
+                    if armed > 0 {
+                        toast(
+                            &mut ui,
+                            format!("workflows.d: {armed} declared workflow(s) armed"),
+                            false,
+                        );
+                    }
+                    for b in broken {
+                        if reported_broken.insert(b.clone()) {
+                            toast(&mut ui, format!("workflows.d: {b}"), true);
+                        }
+                    }
+                }
             }
         }
         // Transitions (needs you / ended) become toasts, whatever view you

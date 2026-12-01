@@ -100,7 +100,9 @@ Split a spec across hosts, each in its own git worktree, then merge:
    (`join = "all"`), `prompt` = merge the worktrees + open a PR.
 
 Files here are plain TOML — edit freely, drop a new one in, and the next
-drover start picks it up.
+drover start picks it up (the running console ALSO re-scans the directory
+every ~10 s — a dropped file arms without a restart; a broken file is
+skipped with a boot/live toast).
 "#;
 
 /// One TOML workflow definition (the on-disk shape; see [`AGENTS_MD`]).
