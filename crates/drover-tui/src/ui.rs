@@ -170,6 +170,8 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              / filters (host/topic/reply text), Enter keeps, esc closes.
              `s` refuses an empty payload/to (an empty prompt would waste
              an agent run).
+  ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
+             returns to YOUR row (the filter and the place ride along).
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
 ctrl+q quits from anywhere; esc backs out of anything.";
@@ -386,6 +388,11 @@ pub(crate) enum Modal {
         env: drover_core::envelope::Envelope,
         /// First visible body line (clamped at render).
         scroll: usize,
+        /// The inbox row the reader came from — esc returns to it (the
+        /// place, not the top of the list).
+        row: usize,
+        /// The inbox filter as it was — esc restores the view as left.
+        query: String,
     },
     /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
     /// context-aware, type-to-filter menu of the view's commands. Each item
@@ -2907,19 +2914,33 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match modal {
-        Modal::EnvelopeDetail { env, mut scroll } => {
-            // Scroll keys only; Esc returns to the INBOX (the mail list
-            // re-derives from the board — the context is preserved).
+        Modal::EnvelopeDetail {
+            env,
+            mut scroll,
+            row,
+            query,
+        } => {
+            // Scroll keys, `y` yank; Esc returns to the INBOX at the row
+            // the reader came from (the mail list re-derives from the
+            // board, the filter and the place are preserved).
             match key.code {
                 KeyCode::Esc => {
                     ui.modal = Some(Modal::Inbox {
                         mail: crate::inbox::sorted_newest_first(&board.envelopes),
-                        cursor: 0,
-                        query: String::new(),
+                        cursor: row,
+                        query,
                         typing: false,
                     });
                     return Ok(());
                 }
+                KeyCode::Char('y') => match crate::inbox::yankable(&env) {
+                    Some(text) => {
+                        let n = text.chars().count();
+                        emit_osc52(&text, ui.term_caps.tmux);
+                        toast(ui, format!("copied {n} chars · OSC52"), false);
+                    }
+                    None => toast(ui, "nothing to copy".into(), true),
+                },
                 KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
                 KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
                 KeyCode::PageDown | KeyCode::Char(' ') => {
@@ -2932,7 +2953,12 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 KeyCode::End | KeyCode::Char('G') => scroll = usize::MAX,
                 _ => {}
             }
-            ui.modal = Some(Modal::EnvelopeDetail { env, scroll });
+            ui.modal = Some(Modal::EnvelopeDetail {
+                env,
+                scroll,
+                row,
+                query,
+            });
             Ok(())
         }
         Modal::Inbox {
@@ -2962,6 +2988,8 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                             ui.modal = Some(Modal::EnvelopeDetail {
                                 env: e.clone(),
                                 scroll: 0,
+                                row: cursor,
+                                query: query.clone(),
                             });
                             return Ok(());
                         }
@@ -5033,7 +5061,7 @@ fn render_envelope_detail(
             .borders(Borders::ALL)
             .border_style(Style::new().fg(PAL.border))
             .title(format!(
-                " envelope — {} → {} · {} · j/k PgUp/PgDn scroll · esc inbox ",
+                " envelope — {} → {} · {} · y yank · j/k PgUp/PgDn scroll · esc inbox ",
                 env.from, env.to_agent, env.topic
             )),
     );
@@ -5468,7 +5496,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         return;
     }
     // The envelope detail: its own full-screen scrollable renderer.
-    if let Modal::EnvelopeDetail { env, scroll } = modal {
+    if let Modal::EnvelopeDetail { env, scroll, .. } = modal {
         render_envelope_detail(f, popup, env, scroll);
         return;
     }
@@ -7401,6 +7429,8 @@ mod key_close_tests {
                         delivered_at: None,
                     },
                     scroll: 0,
+                    row: 0,
+                    query: String::new(),
                 },
             ),
             (
@@ -9721,7 +9751,7 @@ mod src_picker_tests {
         };
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         match &ui.modal {
-            Some(Modal::EnvelopeDetail { env, scroll }) => {
+            Some(Modal::EnvelopeDetail { env, scroll, .. }) => {
                 assert_eq!(env.to_agent, "local");
                 assert_eq!(env.reply.as_deref(), Some("INBOXPROOF"));
                 assert_eq!(*scroll, 0, "opens at the top");
@@ -9747,6 +9777,78 @@ mod src_picker_tests {
         handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(ui.modal.is_none(), "esc closes the inbox");
+    }
+
+    /// The detail serves the reader: `y` yanks the reply from WHERE you
+    /// read it (no esc detour to the list), and esc returns to the inbox
+    /// AT THE ROW the reader came from — not the top (the wave-67 claim
+    /// "cursor kept" was hardcoded 0; it is true for every row now).
+    #[test]
+    fn envelope_detail_yanks_and_esc_returns_to_the_row_you_came_from() {
+        use drover_core::envelope::Envelope;
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let mk = |state: &str, to: &str, topic: &str, reply: Option<&str>, at: u64| Envelope {
+            id: format!("e-{at}"),
+            to_agent: to.into(),
+            topic: topic.into(),
+            payload: "the payload".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(|s| s.into()),
+            created_at: at,
+            delivered_at: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.envelopes = vec![
+                mk("replied", "local", "first", Some("REPLY ONE"), 100),
+                mk("replied", "kkk", "second", Some("REPLY TWO"), 200),
+            ];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Hosts;
+        handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
+        // Newest first: cursor 0 = e-200. Move to the OLDER row (j) and
+        // open ITS detail.
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::EnvelopeDetail { env, .. }) => {
+                assert_eq!(env.id, "e-100", "the detail of the row under the cursor");
+            }
+            other => panic!("expected the detail, got {other:?}"),
+        }
+        // `y` yanks the reply from the detail (the toast is the receipt;
+        // the OSC52 path is the list's, byte-proven in wave 35).
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("copied") && t.text.contains("OSC52")),
+            "y yanks from the detail: {:?}",
+            ui.toasts
+        );
+        // Esc returns to the inbox AT ROW 1 — the place, not the top.
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { cursor, .. }) => {
+                assert_eq!(*cursor, 1, "esc keeps the reader's place");
+            }
+            other => panic!("expected the inbox, got {other:?}"),
+        }
+        // ⏎ again: the same envelope's detail (the row under the cursor).
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::EnvelopeDetail {
+                env, row, query, ..
+            }) => {
+                assert_eq!(env.id, "e-100");
+                assert_eq!(*row, 1);
+                assert!(query.is_empty(), "the filter rides along");
+            }
+            other => panic!("expected the detail, got {other:?}"),
+        }
     }
 
     #[test]
