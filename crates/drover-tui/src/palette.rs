@@ -14,6 +14,9 @@
 //! model). The palette serves the management views where the many-letters
 //! shortcuts (`a/s/x/t/y`, `d/m/K//`) are easy to forget.
 
+use crate::board::Board;
+use crate::ui::{Modal, Ui};
+use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// One discoverable action in the palette.
@@ -172,6 +175,73 @@ pub fn clamp_cursor(cursor: usize, n: usize) -> usize {
         0
     } else {
         cursor.min(n - 1)
+    }
+}
+
+/// The palette modal's keys — the interactive layer over the pure
+/// filtering: type-to-filter (a typed char NARROWS the list, it is not
+/// dispatched as a shortcut), backspace, ↑↓/j/k, and ⏎ running the
+/// highlighted command by re-routing its key through the view handler
+/// (that is what makes the palette discoverability-only). Esc and any
+/// other key close.
+pub(crate) fn palette_key(
+    ui: &mut Ui,
+    board: &Board,
+    items: Vec<Cmd>,
+    mut query: String,
+    mut cursor: usize,
+    key: &KeyEvent,
+) -> Result<()> {
+    let filtered = cmd_filter(&items, &query);
+    let n = filtered.len();
+    cursor = clamp_cursor(cursor, n);
+    // Re-open (write the mutated state back) after filter/nav edits.
+    let reopen = |ui: &mut Ui, items: Vec<Cmd>, query: String, cursor: usize| {
+        ui.modal = Some(Modal::Palette {
+            items,
+            query,
+            cursor,
+        });
+    };
+
+    match key.code {
+        // Type-to-filter (the palette's point — the typed char filters
+        // a list, it is NOT dispatched as a shortcut).
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            query.push(c);
+            reopen(ui, items, query, 0);
+            Ok(())
+        }
+        KeyCode::Backspace => {
+            query.pop();
+            reopen(ui, items, query, cursor);
+            Ok(())
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            reopen(ui, items, query, (cursor + 1).min(n.saturating_sub(1)));
+            Ok(())
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            reopen(ui, items, query, cursor.saturating_sub(1));
+            Ok(())
+        }
+        KeyCode::Enter => {
+            // Run the highlighted command: clear the palette and
+            // re-route its key through the view handler. That (not a
+            // private reimplementation) is what makes the palette
+            // discoverability-only.
+            ui.modal = None;
+            if let Some(cmd) = filtered.get(cursor).cloned() {
+                crate::ui::handle_key(ui, board, cmd.key)
+            } else {
+                Ok(())
+            }
+        }
+        _ => {
+            // Esc and anything else: close (the esc guard covers it).
+            ui.modal = None;
+            Ok(())
+        }
     }
 }
 
