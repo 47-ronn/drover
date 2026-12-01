@@ -3300,6 +3300,16 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             let mut p = prompt;
             match key.code {
                 KeyCode::Esc => ui.modal = None,
+                // An empty prompt would resume the dialog with NOTHING to
+                // continue — a wasted dispatch. Honest toast, the form
+                // stays (the wave-68 contract: no silent no-ops).
+                KeyCode::Enter if p.trim().is_empty() => {
+                    toast(
+                        ui,
+                        "prompt is empty — what should the host continue with?".into(),
+                        true,
+                    );
+                }
                 KeyCode::Enter if !p.trim().is_empty() => {
                     ui.modal = None;
                     // Resume in place: the host continues its own dialog with
@@ -9917,6 +9927,38 @@ mod src_picker_tests {
         // share the same helper — one language for the whole form.
         assert_eq!(cursor_mark(true).content, "▏");
         assert_eq!(cursor_mark(false).content, "");
+    }
+
+    /// An empty resume prompt must not silently no-op: the confirm modal
+    /// eats Enter and the operator waits forever (the wave-68 class —
+    /// honest toasts, the form stays). Live find of the dialogs dogfood.
+    #[test]
+    fn resume_form_refuses_an_empty_prompt_honestly() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::ResumeForm {
+            agent: "local".into(),
+            provider: "opencode".into(),
+            id: "ses-1".into(),
+            title: "untitled".into(),
+            prompt: TextEditor::new("", true),
+        });
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("prompt is empty")),
+            "the empty prompt is called out: {:?}",
+            ui.toasts
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::ResumeForm { .. })),
+            "the form stays"
+        );
+        // A typed prompt submits (the form closes — the resume goes out).
+        if let Some(Modal::ResumeForm { prompt, .. }) = ui.modal.as_mut() {
+            *prompt = TextEditor::from("reply with RESUMEPROOF");
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "a real prompt submits");
     }
 
     #[test]
