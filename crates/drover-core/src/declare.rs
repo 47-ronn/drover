@@ -22,7 +22,9 @@ pub const AGENTS_MD: &str = r#"# Drover — workflows as files
 `~/.config/drover/workflows.d/*.toml` defines fleet workflows. Drover loads
 every file on start; a file whose `name` already exists in the store is
 skipped (idempotent — restart re-arms nothing that is already armed, and
-never re-runs a finished name unless you rename it).
+never re-runs a finished name unless you rename it). A file that fails to
+parse or violates the contract (an empty name/dst/prompt) is skipped too —
+a warning lands in the log and the console boots without it.
 
 ## Schema
 
@@ -187,7 +189,11 @@ pub fn ensure_config_dir(config_dir: &std::path::Path) -> Result<std::path::Path
     let wf_dir = config_dir.join("workflows.d");
     std::fs::create_dir_all(&wf_dir).context("create drover config dir")?;
     let agents_md = config_dir.join("AGENTS.md");
-    if !agents_md.exists() {
+    // The doc is GENERATED from the DSL constant — refresh it whenever the
+    // constant differs from what is on disk. A stale contract lies to the
+    // agents that read it (a hand edit is clobbered by design: the source
+    // of truth is the code, and drift is how the lie starts).
+    if std::fs::read_to_string(&agents_md).map_or(true, |s| s != AGENTS_MD) {
         std::fs::write(&agents_md, AGENTS_MD).context("write AGENTS.md")?;
     }
     Ok(wf_dir)
