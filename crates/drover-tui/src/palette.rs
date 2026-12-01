@@ -304,6 +304,51 @@ pub(crate) fn render_palette(
 }
 
 #[cfg(test)]
+mod render_smoke_tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+
+    fn frame_string(w: u16, h: u16, draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, Rect::new(0, 0, w, h))).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn items() -> Vec<Cmd> {
+        vec![
+            Cmd {
+                label: "arm",
+                hint: "a",
+                key: KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+            },
+            Cmd {
+                label: "rescan host",
+                hint: "d",
+                key: KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            },
+        ]
+    }
+
+    #[test]
+    fn render_palette_paints_its_title_query_and_rows() {
+        let items = items();
+        let mut cursor = 0usize;
+        let s = frame_string(60, 12, |f, a| {
+            render_palette(f, a, &items, "", &mut cursor);
+        });
+        assert!(s.contains(" command palette "), "title: {s}");
+        assert!(s.contains(" 2 of 2"), "the counter: {s}");
+        assert!(s.contains("arm"), "the row renders: {s}");
+        assert!(s.contains("type to filter"), "the hint: {s}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

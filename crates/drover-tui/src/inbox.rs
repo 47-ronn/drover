@@ -439,6 +439,59 @@ pub(crate) fn render_inbox(
 }
 
 #[cfg(test)]
+mod render_smoke_tests {
+    use super::*;
+
+    fn frame_string(w: u16, h: u16, draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, Rect::new(0, 0, w, h))).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn env() -> Envelope {
+        Envelope {
+            id: "e1".into(),
+            to_agent: "local".into(),
+            topic: "wave156".into(),
+            payload: "say pong".into(),
+            from: "drover-kkk".into(),
+            state: "delivered".into(),
+            task_id: Some("t-1".into()),
+            reply: None,
+            created_at: 0,
+            delivered_at: None,
+        }
+    }
+
+    #[test]
+    fn render_inbox_paints_its_title_and_filter() {
+        let mail = vec![env()];
+        let s = frame_string(60, 14, |f, a| {
+            render_inbox(f, a, &mail, 0, "", false);
+        });
+        assert!(s.contains(" inbox — 1 envelope(s) "), "title: {s}");
+        assert!(s.contains("filter ▏"), "the filter line: {s}");
+        assert!(s.contains("wave156"), "the row renders");
+    }
+
+    #[test]
+    fn render_envelope_detail_paints_its_title_and_payload() {
+        let e = env();
+        let mut scroll = 0usize;
+        let s = frame_string(60, 14, |f, a| {
+            render_envelope_detail(f, a, &e, &mut scroll);
+        });
+        assert!(s.contains("envelope — drover-kkk → local"), "title: {s}");
+        assert!(s.contains("say pong"), "the payload renders: {s}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use drover_core::now_ms;

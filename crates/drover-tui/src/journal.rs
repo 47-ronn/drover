@@ -341,6 +341,38 @@ pub(crate) fn render_journal(
 }
 
 #[cfg(test)]
+mod render_smoke_tests {
+    use super::*;
+
+    fn frame_string(w: u16, h: u16, draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, Rect::new(0, 0, w, h))).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn render_journal_paints_its_title_and_entry() {
+        let entries = vec![JournalLine {
+            t: drover_core::now_ms(),
+            agent: Some("local".into()),
+            line: "workflow wf-1 fired".into(),
+        }];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(80, 12, |f, a| {
+            render_journal(f, a, &entries, "", &mut cursor, &mut hx);
+        });
+        assert!(s.contains(" event journal · live "), "title: {s}");
+        assert!(s.contains("workflow wf-1 fired"), "the entry renders: {s}");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
