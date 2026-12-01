@@ -4621,14 +4621,18 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
                 let hit = ui
                     .copy_hit
                     .map_or(String::new(), |(i, n)| format!("  ⌕ {}/{}", i + 1, n));
+                // The hit indicator rides FIRST: the key list is long (it
+                // grew with v/V/shift-arrows) and at a 150-col pane its
+                // tail clips — the state must not (wave-75 live find: the
+                // jump landed, the operator never saw where).
                 f.render_widget(
                     Line::from(vec![
-                        Span::styled("copy ▏ ", Style::new().fg(PAL.accent).bold()),
+                        Span::styled("copy ▏", Style::new().fg(PAL.accent).bold()),
+                        Span::styled(hit, Style::new().fg(PAL.accent)),
                         Span::styled(
-                            "hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · esc exit",
+                            " hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · esc exit",
                             Style::new().fg(PAL.subtext),
                         ),
-                        Span::styled(hit, Style::new().fg(PAL.accent)),
                     ]),
                     input_area,
                 );
