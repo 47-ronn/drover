@@ -171,6 +171,18 @@ impl Store {
 
     /// Find a workflow by its human name (the declared-file load key).
     /// Newest first — one name should exist once in practice.
+    /// How many workflows carry this name (the ambiguity count for the
+    /// name-resolving verbs — the newest is chosen, but the operator
+    /// should KNOW there was a choice).
+    pub fn count_by_name(&self, name: &str) -> Result<usize> {
+        let conn = self.db.lock().unwrap();
+        Ok(conn.query_row(
+            "SELECT count(*) FROM workflows WHERE name = ?1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        )? as usize)
+    }
+
     pub fn find_by_name(&self, name: &str) -> Result<Option<Workflow>> {
         let conn = self.db.lock().unwrap();
         let mut stmt = conn.prepare(&format!(
