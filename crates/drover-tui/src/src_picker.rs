@@ -109,6 +109,30 @@ pub fn task_mark(status: TaskStatus) -> &'static str {
     }
 }
 
+/// The hosts worth picking sources from: command-capable roster entries by
+/// name, sorted, deduped. Send-only peers (the console itself) can't answer
+/// task_list — they're not sources.
+pub fn src_hosts(agents: &[drover_core::AgentInfo]) -> Vec<String> {
+    let mut names: Vec<String> = agents
+        .iter()
+        .filter(|a| a.accepts_commands)
+        .map(|a| a.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Tab in the picker: the NEXT host, wrapping around. `None` = fewer than
+/// two hosts (nothing to cycle) or the current host left the list.
+pub fn next_host(hosts: &[String], current: &str) -> Option<String> {
+    if hosts.len() < 2 {
+        return None;
+    }
+    let i = hosts.iter().position(|h| h == current)?;
+    Some(hosts[(i + 1) % hosts.len()].clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +214,50 @@ mod tests {
         assert_eq!(task_mark(TaskStatus::Queued), "◐");
         assert_eq!(task_mark(TaskStatus::Done), "✓");
         assert_eq!(task_mark(TaskStatus::Failed), "✗");
+    }
+
+    /// P3 #10-добор: the picker cycles ALL command-capable hosts, not just
+    /// dst — send-only peers are not sources, names sort+dedup, Tab wraps.
+    #[test]
+    fn src_hosts_filters_send_only_and_next_host_wraps() {
+        let kkk = drover_core::AgentInfo {
+            id: "k1".into(),
+            name: "kkk".into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: true,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        };
+        let mut local = kkk.clone();
+        local.id = "l1".into();
+        local.name = "local".into();
+        let mut drover = kkk.clone();
+        drover.id = "d1".into();
+        drover.name = "drover".into();
+        drover.accepts_commands = false; // send-only: never a source
+        let hosts = src_hosts(&[local.clone(), drover, kkk.clone(), local]);
+        assert_eq!(
+            hosts,
+            vec!["kkk", "local"],
+            "send-only out, sorted, deduped"
+        );
+        assert_eq!(next_host(&hosts, "kkk").as_deref(), Some("local"));
+        assert_eq!(next_host(&hosts, "local").as_deref(), Some("kkk"), "wraps");
+        assert_eq!(next_host(&hosts, "ghost"), None, "unknown current");
+        let single = src_hosts(&[kkk]);
+        assert_eq!(
+            next_host(&single, "kkk"),
+            None,
+            "one host: nothing to cycle"
+        );
     }
 }
