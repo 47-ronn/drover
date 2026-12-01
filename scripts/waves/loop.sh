@@ -11,7 +11,21 @@
 # A timeout (rc=124) is "over budget", not a failure, and does not count.
 set -uo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# SELF-MODIFICATION GUARD (same class as wave.sh, wave 24): this supervisor
+# outlives many waves, and a wave may evolve THIS file mid-run — a mid-file
+# edit shifts the bytes under the running reader's incremental offsets and
+# the loop executes garbage (or dies). Snapshot + re-exec, same trick as
+# wave.sh; the plural env names keep the two guards from colliding (the
+# child wave.sh must snapshot itself independently, not inherit ours).
+if [ -z "${DROVER_WAVES_SNAPSHOT:-}" ]; then
+  SNAP="$(mktemp "${TMPDIR:-/tmp}/drover-waves-snap.XXXXXXXX")"
+  cp -- "$0" "$SNAP" || exit 1
+  export DROVER_WAVES_SNAPSHOT="$SNAP"
+  export DROVER_WAVES_SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+  exec bash "$SNAP" "$@"
+fi
+SCRIPT_DIR="${DROVER_WAVES_SELF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+trap 'rm -f "$DROVER_WAVES_SNAPSHOT"' EXIT
 REPO=$(cd "$SCRIPT_DIR/../.." && pwd)
 GAP="${DROVER_WAVE_GAP:-10}"          # seconds between waves
 MAX_RUNS="${DROVER_WAVES_MAX:-0}"     # 0 = forever

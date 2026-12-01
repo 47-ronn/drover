@@ -9,7 +9,24 @@
 #   record BLOCKED in the journal.
 set -uo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# SELF-MODIFICATION GUARD (found live in wave 24): bash reads a script
+# incrementally, but waves EVOLVE this runner mid-flight — the wave's agent
+# commits runner changes while its own runner process is still executing the
+# file. The running instance then reads NEW bytes at OLD offsets and executes
+# garbage ("by: command not found" at line 70 — that word sits in a comment
+# right above it; wave-start markers vanished; the status file recorded a
+# lying rc). Snapshot the script to a private temp file and re-exec THAT: the
+# snapshot's bytes cannot shift under the reader's feet.
+if [ -z "${DROVER_WAVE_SNAPSHOT:-}" ]; then
+  SNAP="$(mktemp "${TMPDIR:-/tmp}/drover-wave-snap.XXXXXXXX")"
+  cp -- "$0" "$SNAP" || exit 1
+  # Across the exec, $0 becomes the snapshot — carry the real locations.
+  export DROVER_WAVE_SNAPSHOT="$SNAP"
+  export DROVER_WAVE_SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+  exec bash "$SNAP" "$@"
+fi
+SCRIPT_DIR="${DROVER_WAVE_SELF_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+trap 'rm -f "$DROVER_WAVE_SNAPSHOT"' EXIT
 REPO=$(cd "$SCRIPT_DIR/../.." && pwd)
 PROMPT="${DROVER_WAVE_PROMPT:-$REPO/docs/prompt.md}"
 LOG="${DROVER_WAVE_LOG:-/tmp/drover-wave.log}"
