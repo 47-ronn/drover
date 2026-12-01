@@ -2915,6 +2915,16 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             78.min(area.width.saturating_sub(2)),
             ((crate::help::INFO_VISIBLE + 2) as u16).min(area.height.saturating_sub(2)),
         ),
+        // The forms: CONTENT-sized absolute geometry (the wave-86 lesson —
+        // percentages silently starve the rows). The window (BACKLOG #18)
+        // then only scrolls what genuinely cannot fit.
+        Modal::ArmForm(_) => centered_abs(area, 62, 14),
+        Modal::KeyForm { .. } => centered_abs(area, 62, 9),
+        Modal::ResumeForm { .. } => centered_abs(area, 62, 8),
+        Modal::PaneForm { .. }
+        | Modal::SendForm { .. }
+        | Modal::ModelForm { .. }
+        | Modal::SearchForm { .. } => centered_abs(area, 62, 7),
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
@@ -2977,29 +2987,52 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         render_inbox(f, popup, mail, *cursor, query, *typing);
         return;
     }
-    let (title, lines): (&str, Vec<Line>) = match modal {
+    // The third element: the FOCUSED LINE index (forms only) — the
+    // renderer windows the rows around it on a short terminal (BACKLOG #18).
+    let (title, lines, scroll_to): (&str, Vec<Line>, Option<usize>) = match modal {
         Modal::Settings { .. } => unreachable!("broken out above — settings has its own renderer"),
-        Modal::Confirm { question, .. } => crate::confirm::confirm_rows(question),
+        Modal::Confirm { question, .. } => {
+            let (t, l) = crate::confirm::confirm_rows(question);
+            (t, l, None)
+        }
         Modal::Info {
             title,
             body,
             scroll,
-        } => crate::help::info_rows(title, body, *scroll),
+        } => {
+            let (t, l) = crate::help::info_rows(title, body, *scroll);
+            (t, l, None)
+        }
         Modal::PaneForm {
             field,
             agent,
             name,
             cli_idx,
-        } => crate::forms::pane_form_rows(*field, agent, name, *cli_idx),
-        Modal::ArmForm(f) => crate::forms::arm_form_rows(f),
-        Modal::SrcPicker(p) => crate::src_picker::picker_rows(p),
+        } => {
+            let (t, l, f) = crate::forms::pane_form_rows(*field, agent, name, *cli_idx);
+            (t, l, Some(f))
+        }
+        Modal::ArmForm(f) => {
+            let (t, l, focus) = crate::forms::arm_form_rows(f);
+            (t, l, Some(focus))
+        }
+        Modal::SrcPicker(p) => {
+            let (t, l) = crate::src_picker::picker_rows(p);
+            (t, l, None)
+        }
         Modal::SendForm {
             field,
             to,
             topic,
             payload,
-        } => crate::forms::send_form_rows(*field, to, topic, payload),
-        Modal::ModelForm { kind, value, .. } => crate::forms::model_form_rows(kind, value),
+        } => {
+            let (t, l, f) = crate::forms::send_form_rows(*field, to, topic, payload);
+            (t, l, Some(f))
+        }
+        Modal::ModelForm { kind, value, .. } => {
+            let (t, l, f) = crate::forms::model_form_rows(kind, value);
+            (t, l, Some(f))
+        }
         Modal::ModelPicker {
             kind,
             models: list,
@@ -3007,29 +3040,48 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             cursor,
             job,
             ..
-        } => crate::model_picker::picker_rows(kind, list, current.as_ref(), *cursor, *job),
+        } => {
+            let (t, l) =
+                crate::model_picker::picker_rows(kind, list, current.as_ref(), *cursor, *job);
+            (t, l, None)
+        }
         Modal::KeyForm {
             kind,
             provider,
             value,
             ..
-        } => crate::forms::key_form_rows(kind, provider, value),
+        } => {
+            let (t, l, f) = crate::forms::key_form_rows(kind, provider, value);
+            (t, l, Some(f))
+        }
         Modal::DialogPicker {
             sessions,
             active,
             cursor,
             ..
-        } => crate::dialogs::picker_rows(sessions, active, *cursor),
-        Modal::ResumeForm { title, prompt, .. } => crate::forms::resume_form_rows(title, prompt),
-        Modal::SearchForm { query, .. } => crate::forms::search_form_rows(query),
-        Modal::SearchHits { hits, cursor, .. } => crate::transcript::hits_rows(hits, *cursor),
+        } => {
+            let (t, l) = crate::dialogs::picker_rows(sessions, active, *cursor);
+            (t, l, None)
+        }
+        Modal::ResumeForm { title, prompt, .. } => {
+            let (t, l, f) = crate::forms::resume_form_rows(title, prompt);
+            (t, l, Some(f))
+        }
+        Modal::SearchForm { query, .. } => {
+            let (t, l, f) = crate::forms::search_form_rows(query);
+            (t, l, Some(f))
+        }
+        Modal::SearchHits { hits, cursor, .. } => {
+            let (t, l) = crate::transcript::hits_rows(hits, *cursor);
+            (t, l, None)
+        }
         Modal::TranscriptView {
             hits,
             cursor,
             messages,
             ..
         } => match crate::transcript::view_rows(hits, *cursor, messages) {
-            Some(rows) => rows,
+            Some((t, l)) => (t, l, None),
             None => return,
         },
         // handled above (own renderer, early return)
@@ -3043,6 +3095,14 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         // handled above (own renderer, early return)
         Modal::Journal { .. } => unreachable!(),
     };
+    // BACKLOG #18: the forms window their rows around the FOCUSED line —
+    // on a short terminal the focus stays visible instead of sinking
+    // below the fold (the arm form's ctrl+n → gate was blind there).
+    // The window counts LOGICAL lines; a hint wrapping at narrow widths
+    // may eat a display row, the label column still rides the focus.
+    let avail_rows = popup.height.saturating_sub(2) as usize;
+    let inner_w = popup.width.saturating_sub(2) as usize;
+    let lines = crate::forms::form_window(lines, scroll_to, avail_rows, inner_w);
     let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::new()
             .borders(Borders::ALL)
