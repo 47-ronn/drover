@@ -193,6 +193,13 @@ pub(crate) fn drover_log_path() -> std::path::PathBuf {
     path
 }
 
+/// The log file is bounded like every store table (the wave-69 prune
+/// family): past [`LOG_CAP`] bytes the boot keeps only the newest
+/// [`LOG_KEEP`] bytes (line-snapped) under a cut marker. Append-forever
+/// was the last unbounded-on-disk artifact.
+pub(crate) const LOG_CAP: u64 = 1_000_000;
+pub(crate) const LOG_KEEP: u64 = 256_000;
+
 /// Where the log lives for a store path: the store's dir (the data default
 /// without one) + `drover.log`. Pure — the settings modal shows it (F4),
 /// so the operator can FIND the engine's diagnostics without a hunt.
@@ -200,6 +207,42 @@ pub(crate) fn log_path_for(db: Option<&std::path::Path>) -> std::path::PathBuf {
     db.and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(drover_core::config::data_dir)
         .join("drover.log")
+}
+
+/// Bound the log at boot: past `cap` bytes keep only the newest `keep`
+/// (snapped to a line boundary) under an honest cut marker. Errors never
+/// break the boot — an untrimmable log is better than no console.
+pub(crate) fn trim_log(path: &std::path::Path, cap: u64, keep: u64) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() <= cap {
+        return false;
+    }
+    let trimmed = (|| -> std::io::Result<()> {
+        use std::io::{Read as _, Seek as _, Write as _};
+        let mut f = std::fs::OpenOptions::new().read(true).open(path)?;
+        f.seek(std::io::SeekFrom::End(-(keep as i64)))?;
+        let mut tail = Vec::new();
+        f.read_to_end(&mut tail)?;
+        // Snap forward to a line boundary — never start mid-line.
+        if let Some(i) = tail.iter().position(|b| *b == b'\n') {
+            tail = tail.split_off(i + 1);
+        }
+        let mut w = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(path)?;
+        writeln!(
+            w,
+            "--- log trimmed at boot: {} bytes -> the newest {} kept (see F4 for the path) ---",
+            meta.len(),
+            tail.len()
+        )?;
+        w.write_all(&tail)?;
+        Ok(())
+    })();
+    trimmed.is_ok()
 }
 
 #[tokio::main]
@@ -224,6 +267,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     if is_console {
         let log_path = drover_log_path();
+        trim_log(&log_path, LOG_CAP, LOG_KEEP);
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -615,9 +659,58 @@ async fn run_console(
 
 #[cfg(test)]
 mod log_path_tests {
+    use super::trim_log;
+
     /// The log lives NEXT TO THE STORE — the F4 settings row shows it, so
     /// "where do the engine diagnostics go" is answered in the console
     /// (the wave-71 dogfood hunted for it and found nothing).
+    /// The log is bounded at boot like every store table: a huge file is
+    /// cut to a line-snapped tail under a marker; a small one is untouched;
+    /// a missing one is a no-op.
+    #[test]
+    fn trim_log_bounds_the_file_and_keeps_the_tail() {
+        let dir = std::env::temp_dir().join(format!("drover-trim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drover.log");
+        // Small: untouched.
+        std::fs::write(&path, "tiny log\n").unwrap();
+        assert!(!trim_log(&path, 1_000_000, 256_000), "small file: no trim");
+        assert_eq!(std::fs::read(&path).unwrap(), b"tiny log\n");
+        // Huge: trimmed to the newest tail, marker first, lines whole.
+        let mut huge = String::new();
+        for i in 0..20_000 {
+            huge.push_str(&format!(
+                "line {i} of the big log — some diagnostics here\n"
+            ));
+        }
+        std::fs::write(&path, &huge).unwrap();
+        assert!(trim_log(&path, 100_000, 20_000), "huge file: trimmed");
+        let after = std::fs::read(&path).unwrap();
+        assert!(
+            after.len() < 30_000,
+            "bounded near the keep budget, got {}",
+            after.len()
+        );
+        let text = String::from_utf8_lossy(&after);
+        assert!(
+            text.starts_with("--- log trimmed at boot:"),
+            "the cut is honest: {text:?}",
+            text = &text[..80]
+        );
+        assert!(
+            text.contains("line 19999 of the big log"),
+            "the NEWEST lines survive"
+        );
+        assert!(!text.contains("line 0 of"), "the oldest lines are gone");
+        // Every kept line is whole (starts after a newline — the marker's).
+        for l in text.lines().skip(1) {
+            assert!(l.starts_with("line "), "whole lines only: {l:?}");
+        }
+        // Missing file: a no-op, never an error.
+        assert!(!trim_log(&dir.join("nope.log"), 1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_log_lives_next_to_the_store() {
         use std::path::Path;
