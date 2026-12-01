@@ -2303,10 +2303,16 @@ pub(crate) fn build_tree(
 fn rescan_selected(ui: &mut Ui) {
     let Some(a) = ui.agent() else { return };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let sent = ui.req.blocking_send(UiRequest::Rescan {
-        agent: a.id.clone(),
-        reply: tx,
-    });
+    // BOUNDED send (BACKLOG #16): a full request queue means the engine is
+    // stalled on a wire call — the old `blocking_send` here parked the whole
+    // console. The scan is dropped at the door, honestly, instead.
+    let sent = drover_core::models::send_bounded(
+        &ui.req,
+        UiRequest::Rescan {
+            agent: a.id.clone(),
+            reply: tx,
+        },
+    );
     match sent {
         Ok(()) => {
             // BOUNDED wait: the engine serves the scan at its own pace (two
@@ -2327,7 +2333,7 @@ fn rescan_selected(ui: &mut Ui) {
                 ),
             }
         }
-        Err(_) => toast(ui, "drover engine is gone".into(), true),
+        Err(e) => toast(ui, e.to_string(), true),
     }
 }
 
@@ -5631,6 +5637,109 @@ mod freeze_tests {
         assert!(
             ui.toasts.iter().any(|t| t.text.contains("engine is gone")),
             "says the engine is gone: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// A queue-filling helper: a channel with ONE slot, already occupied by
+    /// an unanswered request — the console's view of an engine stalled on a
+    /// dead peer (BACKLOG #16). The receiver is kept alive: a closed
+    /// channel is "engine gone", a FULL one is "engine busy".
+    fn full_engine_queue() -> (
+        mpsc::Sender<UiRequest>,
+        mpsc::Receiver<UiRequest>,
+        tokio::sync::oneshot::Receiver<
+            std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+        >,
+    ) {
+        let (tx, rx) = mpsc::channel::<UiRequest>(1);
+        let (msg, held) =
+            UiRequest::cmd("a1", drover_core::remote_agents_shared::Command::PaneList);
+        tx.try_send(msg).unwrap();
+        (tx, rx, held)
+    }
+
+    #[test]
+    fn refresh_screen_survives_a_full_request_queue() {
+        // BACKLOG #16: the engine stalled on a dead-but-rostered peer and
+        // stopped draining its request queue. Once full, the old
+        // `blocking_send` parked the console thread FOREVER — dead screen,
+        // keys queueing behind it. The bounded send drops the call at the
+        // door: the screen keeps its last snapshot, the console stays live.
+        let (mut ui, _, _) = ui_on_engine(vec![pane_of("ra:0.0")], false);
+        let (full_tx, _full_rx, _held) = full_engine_queue();
+        ui.req = full_tx;
+        let t0 = std::time::Instant::now();
+        ui.refresh_screen();
+        let took = t0.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(200),
+            "refresh_screen parked {took:?} on a full queue"
+        );
+        // Honest, too: no data arrived, the screen keeps its last snapshot.
+        assert_eq!(ui.screen, "the last screen we had");
+    }
+
+    #[test]
+    fn rescan_selected_on_a_full_queue_toasts_busy_instead_of_parking() {
+        // The manual re-scan used to `blocking_send` into the stalled
+        // engine's full queue — an infinite park of the same freeze class.
+        // Now: instant "engine busy" toast, no scan queued behind the stall.
+        let (mut ui, _, _) = ui_on_engine(Vec::new(), false);
+        let (full_tx, mut full_rx, _held) = full_engine_queue();
+        ui.req = full_tx;
+        ui.view = View::Hosts;
+        let t0 = std::time::Instant::now();
+        rescan_selected(&mut ui);
+        let took = t0.elapsed();
+        assert!(
+            took < std::time::Duration::from_millis(200),
+            "rescan parked {took:?} on a full queue"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("busy")),
+            "says the engine is busy: {:?}",
+            ui.toasts
+        );
+        // The re-scan itself was dropped at the door: the queue still holds
+        // exactly the one pre-filled request.
+        assert!(full_rx.try_recv().is_ok());
+        assert!(full_rx.try_recv().is_err(), "no rescan was queued");
+    }
+
+    /// BACKLOG #16 + #15: a user verb (`m` model picker) against a stalled
+    /// engine with a FULL queue — the picker opens instantly (loading), the
+    /// worker's bounded send fails fast, and the error lands as a toast
+    /// that CLOSES the picker. No dead modal, no parked console.
+    #[test]
+    fn model_picker_verb_on_a_full_queue_toasts_and_closes_fast() {
+        let (mut ui, _, _) = ui_on_engine(Vec::new(), true);
+        let agent = ui.agents()[0].clone();
+        let (full_tx, _full_rx, _held) = full_engine_queue();
+        ui.req = full_tx;
+        let t0 = std::time::Instant::now();
+        model_picker_for(&mut ui, &agent, AgentKind::Opencode, "");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(1),
+            "the picker must open before any wire reply, took {:?}",
+            t0.elapsed()
+        );
+        assert!(ui.modal.is_some(), "loading picker is up");
+        // The worker fails on the bounded send almost immediately; drain
+        // until the error lands (it closes the picker + toasts).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while ui.modal.is_some() && std::time::Instant::now() < deadline {
+            ui.drain_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            ui.modal.is_none(),
+            "the busy error must close the picker, modal still: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("busy")),
+            "says the engine is busy: {:?}",
             ui.toasts
         );
     }
