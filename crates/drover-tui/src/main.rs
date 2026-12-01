@@ -14,6 +14,7 @@ mod keys;
 mod modal_tests;
 mod notify;
 mod palette;
+mod settings;
 mod src_picker;
 mod text_editor;
 mod transcript;
