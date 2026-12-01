@@ -216,8 +216,11 @@ pub(crate) fn log_path_for(db: Option<&std::path::Path>) -> std::path::PathBuf {
 }
 
 /// Bound the log at boot: past `cap` bytes keep only the newest `keep`
-/// (snapped to a line boundary) under an honest cut marker. Errors never
-/// break the boot — an untrimmable log is better than no console.
+/// (snapped to a line boundary) under an honest cut marker, and the
+/// WHOLE pre-trim file survives one generation deep as `<log>.1`
+/// (replaced at the next trim — the disk stays bounded at ~2×cap).
+/// Errors never break the boot — an untrimmable log is better than no
+/// console.
 pub(crate) fn trim_log(path: &std::path::Path, cap: u64, keep: u64) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -227,7 +230,14 @@ pub(crate) fn trim_log(path: &std::path::Path, cap: u64, keep: u64) -> bool {
     }
     let trimmed = (|| -> std::io::Result<()> {
         use std::io::{Read as _, Seek as _, Write as _};
-        let mut f = std::fs::OpenOptions::new().read(true).open(path)?;
+        // The generation: the pre-trim file survives WHOLE as `<name>.1`
+        // (replaced at each trim) — the cut no longer discards history,
+        // and the disk stays bounded at roughly twice the cap.
+        let mut gen1 = path.as_os_str().to_owned();
+        gen1.push(".1");
+        let gen1 = std::path::PathBuf::from(gen1);
+        std::fs::rename(path, &gen1)?;
+        let mut f = std::fs::File::open(&gen1)?;
         f.seek(std::io::SeekFrom::End(-(keep as i64)))?;
         let mut tail = Vec::new();
         f.read_to_end(&mut tail)?;
@@ -235,15 +245,13 @@ pub(crate) fn trim_log(path: &std::path::Path, cap: u64, keep: u64) -> bool {
         if let Some(i) = tail.iter().position(|b| *b == b'\n') {
             tail = tail.split_off(i + 1);
         }
-        let mut w = std::fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(path)?;
+        let mut w = std::fs::File::create(path)?;
         writeln!(
             w,
-            "--- log trimmed at boot: {} bytes -> the newest {} kept (see F4 for the path) ---",
+            "--- log trimmed at boot: {} bytes -> the newest {} kept; the whole pre-trim log is {} ---",
             meta.len(),
-            tail.len()
+            tail.len(),
+            gen1.display()
         )?;
         w.write_all(&tail)?;
         Ok(())
@@ -715,6 +723,12 @@ mod log_path_tests {
         }
         std::fs::write(&path, &huge).unwrap();
         assert!(trim_log(&path, 100_000, 20_000), "huge file: trimmed");
+        let gen = dir.join("drover.log.1");
+        assert_eq!(
+            std::fs::read(&gen).unwrap(),
+            huge.as_bytes(),
+            "the generation holds the pre-trim log whole"
+        );
         let after = std::fs::read(&path).unwrap();
         assert!(
             after.len() < 30_000,
@@ -728,6 +742,10 @@ mod log_path_tests {
             text = &text[..80]
         );
         assert!(
+            text.contains("drover.log.1"),
+            "the marker names the generation"
+        );
+        assert!(
             text.contains("line 19999 of the big log"),
             "the NEWEST lines survive"
         );
@@ -736,6 +754,24 @@ mod log_path_tests {
         for l in text.lines().skip(1) {
             assert!(l.starts_with("line "), "whole lines only: {l:?}");
         }
+        // A second trim REPLACES the generation with the new pre-trim file.
+        let mut more = String::new();
+        for i in 0..20_000 {
+            more.push_str(&format!("gen2 line {i}\n"));
+        }
+        std::fs::write(&path, &more).unwrap();
+        assert!(trim_log(&path, 100_000, 20_000), "second trim");
+        assert_eq!(
+            std::fs::read(&gen).unwrap(),
+            more.as_bytes(),
+            "the generation is replaced, not appended"
+        );
+        let bytes2 = std::fs::read(&path).unwrap();
+        let text2 = String::from_utf8_lossy(&bytes2);
+        assert!(
+            text2.contains("gen2 line 19999") && !text2.contains("of the big log"),
+            "the new generation's tail is live"
+        );
         // Missing file: a no-op, never an error.
         assert!(!trim_log(&dir.join("nope.log"), 1, 1));
         let _ = std::fs::remove_dir_all(&dir);
