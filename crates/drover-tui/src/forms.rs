@@ -264,6 +264,25 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
             return Ok(());
         }
         KeyCode::Enter => {
+            // The contract's SPINE first: a nameless or destination-less
+            // workflow is a zombie the operator can only cancel (wave 143's
+            // live find — the store carried a nameless parked row born from
+            // a blind submit on a tiny terminal). Per-field, SendForm's
+            // voice; the garbage stays in the form, honestly.
+            for (label, text) in [
+                ("name", nm.to_string()),
+                ("dst", ds.to_string()),
+                ("prompt", pr.to_string()),
+            ] {
+                if text.trim().is_empty() {
+                    toast(
+                        ui,
+                        format!("{label} is empty — the contract needs it"),
+                        true,
+                    );
+                    return Ok(());
+                }
+            }
             // CLI parity (`--max-iter`): the verify-loop budget;
             // empty = 1 (single pass). Garbage stays in the form.
             let mi_text = mi.to_string().trim().to_string();
