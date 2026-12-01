@@ -142,6 +142,11 @@ impl Fleet for crate::peer::Peer {
 /// group after its own timeout; we set ours explicitly).
 pub const VERIFY_TIMEOUT_MS: u64 = 600_000;
 
+/// The WIRE bound for the verify call: the host's command budget (the
+/// host kills the process at VERIFY_TIMEOUT) plus the probe slack — a
+/// FROZEN verify host cannot park the serial tick past this.
+pub const VERIFY_WIRE_TIMEOUT_MS: u64 = VERIFY_TIMEOUT_MS + 10_000;
+
 /// A workflow that sits in a *waiting* state (armed / approved / fired /
 /// verifying) with no transition for this long ends `stalled`. Waiting on a
 /// human (`needs_human`) is exempt — that is the point of a gate. Six hours
@@ -793,9 +798,23 @@ async fn step_verify<F: Fleet>(
         });
         return Ok(());
     };
-    let out = fleet
-        .exec(&verify.agent, &verify.command, VERIFY_TIMEOUT_MS)
-        .await?;
+    // BOUNDED (the wave-104/105 pattern, the last unbounded wire call):
+    // the host runs the command within its budget; a FROZEN host fails
+    // the wire in the budget + probe slack, and the verify retries next
+    // tick (the workflow stays verifying).
+    let exec = fleet.exec(&verify.agent, &verify.command, VERIFY_TIMEOUT_MS);
+    let out = match tokio::time::timeout(
+        std::time::Duration::from_millis(VERIFY_WIRE_TIMEOUT_MS),
+        exec,
+    )
+    .await
+    {
+        Ok(r) => r?,
+        Err(_) => bail!(
+            "verify exec to {} timed out (wire) — retrying next tick",
+            verify.agent
+        ),
+    };
     // Record the evidence in the run journal (P1.4 dobór): the transcript
     // (`t`) reads these `verify` events — the WHY behind the verdict that
     // the fired task's own output can't show.
@@ -1528,6 +1547,8 @@ mod tests {
         /// Each exec call pops its result; empty → exit 0.
         exec_results: Mutex<VecDeque<i32>>,
         cancelled: Mutex<Vec<(String, String)>>, // (agent, task_id)
+        /// The exec NEVER answers (a frozen verify host) when set.
+        hang_exec: bool,
     }
 
     use std::collections::VecDeque;
@@ -1594,6 +1615,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((agent.into(), command.into()));
+            if self.hang_exec {
+                std::future::pending::<()>().await;
+                unreachable!()
+            }
             let code = self.exec_results.lock().unwrap().pop_front().unwrap_or(0);
             Ok(ExecOut {
                 exit_code: code,
@@ -1619,6 +1644,12 @@ mod tests {
                 .unwrap()
                 .insert((agent.into(), id.into()), task(result, status));
             f
+        }
+
+        /// The verify exec NEVER answers (a frozen verify host).
+        fn with_hanging_exec(mut self) -> Self {
+            self.hang_exec = true;
+            self
         }
         /// Complete a follow-up task (simulate the host finishing).
         fn finish(&mut self, agent: &str, id: &str, status: TaskStatus) {
@@ -2513,6 +2544,42 @@ mod tests {
             fleet.attempts.lock().unwrap().len(),
             2,
             "the expiry lets the knock through"
+        );
+    }
+
+    /// A FROZEN verify host cannot park the serial tick: the verify exec
+    /// is wire-bounded — under the paused clock the 610s bound fires
+    /// instantly; the workflow stays verifying with the honest note and
+    /// the next tick retries.
+    #[tokio::test(start_paused = true)]
+    async fn a_frozen_verify_host_cannot_park_the_tick() {
+        let s = tmp_store("verify-frozen");
+        let mut wf = wf_all(&[]); // fires at once
+        wf.name = "frozen-verify".into();
+        wf.verify = Some(crate::workflow::VerifyStep {
+            agent: "frozen-verifier".into(),
+            command: "cargo test".into(),
+        });
+        s.insert(&wf).unwrap();
+        let mut fleet = FakeFleet::default().with_hanging_exec();
+
+        // The fire happens; the follow-up finishes → the verify starts.
+        tick(&s, &fleet, "drover").await;
+        let task = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+        fleet.finish("dst", &task, TaskStatus::Done);
+        tick(&s, &fleet, "drover").await;
+        assert!(matches!(state(&s, "w1").await, WfState::Verifying));
+
+        // The verify exec NEVER answers — but the tick COMPLETES bounded
+        // (the wire bound auto-fires under the paused clock), the state
+        // stays verifying, and the note says WHY.
+        tick(&s, &fleet, "drover").await;
+        let w = s.get("w1").unwrap().unwrap();
+        assert_eq!(w.state, "verifying", "the verify failed honestly");
+        assert!(
+            w.note.as_deref().unwrap_or("").contains("timed out (wire)"),
+            "the note says WHY: {:?}",
+            w.note
         );
     }
 
