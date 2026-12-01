@@ -150,7 +150,8 @@ enum Cmd {
         /// Subject/routing tag ("review", "progress", …)
         #[arg(long)]
         topic: String,
-        /// Message body (omit to read it from stdin — pipes welcome)
+        /// Message body; `-` or omit reads it from stdin (pipes welcome)
+        #[arg(allow_hyphen_values = true)]
         #[arg(long)]
         payload: Option<String>,
         /// Sender id (default: this drover's agent id)

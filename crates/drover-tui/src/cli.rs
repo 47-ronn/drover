@@ -5,7 +5,7 @@
 //! (console bootstrap vs store verbs) live apart now.
 
 use crate::Cmd;
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use std::io::Read as _;
 
 /// A readable local timestamp for `drover log` (UTC HH:MM:SS + age).
@@ -19,6 +19,29 @@ fn age_stamp(at: u64) -> String {
 use drover_core::config::Config;
 use drover_core::store::Store;
 use drover_core::workflow::Workflow;
+
+/// The send payload: an explicit string is taken as-is EXCEPT `-`, which
+/// reads stdin (the README's `git diff | drover send … -`); a MISSING
+/// payload reads stdin too. An EMPTY payload is an honest error — an
+/// empty envelope would waste the destination agent's run (the wave-68
+/// contract, on the CLI side).
+fn resolve_send_payload(payload: &Option<String>) -> Result<String> {
+    let text = match payload {
+        Some(p) if p != "-" => p.clone(),
+        other => {
+            let mut buf = String::new();
+            std::io::stdin()
+                .read_to_string(&mut buf)
+                .context("read payload from stdin")?;
+            let _ = other;
+            buf
+        }
+    };
+    if text.trim().is_empty() {
+        bail!("payload is empty — nothing to send (an empty prompt would waste the agent's run)");
+    }
+    Ok(text)
+}
 
 /// Resolve a workflow by id first, then by NAME (the newest match — the
 /// same contract `drover log` has). The operator's natural key is the name
@@ -152,16 +175,7 @@ pub(crate) async fn manage(
             payload,
             from,
         } => {
-            let payload = match payload {
-                Some(p) => p.clone(),
-                None => {
-                    let mut buf = String::new();
-                    std::io::stdin()
-                        .read_to_string(&mut buf)
-                        .context("read payload from stdin")?;
-                    buf
-                }
-            };
+            let payload = resolve_send_payload(payload)?;
             let from = from.clone().unwrap_or_else(|| cfg.id.clone());
             let env = store.queue_envelope(to, topic, &payload, &from)?;
             println!("queued message {} → {} (topic '{}')", env.id, to, topic);
@@ -321,8 +335,47 @@ pub(crate) async fn manage(
 
 #[cfg(test)]
 mod cli_tests {
+    use super::manage;
     use super::resolve_wf;
+    use crate::{Cmd, Config};
     use drover_core::store::Store;
+
+    /// The CLI send's payload honesty (the wave-68 contract on the CLI
+    /// side): an empty explicit payload errors and queues NOTHING — the
+    /// console form's refusal, mirrored for scripts.
+    #[test]
+    fn cli_send_refuses_an_empty_payload() {
+        let dir = std::env::temp_dir().join(format!("drover-sendempty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("send.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("send.db"),
+        };
+        let cmd = Cmd::Send {
+            to: "ghost".into(),
+            topic: "t".into(),
+            payload: Some("   ".into()),
+            from: None,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = rt.block_on(manage(&cfg, &store, &cmd, None));
+        assert!(res.is_err(), "the blank payload must error, not queue");
+        assert!(
+            store.envelopes().unwrap().is_empty(),
+            "nothing queued on an empty payload"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The CLI verbs speak the operator's key: approve/cancel resolve a
     /// workflow NAME (the newest match) the same way `log` does — the
