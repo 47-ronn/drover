@@ -1378,7 +1378,7 @@ fn app(
 
 // === key handling =========================================================
 
-fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
+pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
@@ -2200,60 +2200,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
         } => crate::inbox::modal_key(ui, mail, cursor, query, typing, key),
         Modal::Palette {
             items,
-            mut query,
-            mut cursor,
-        } => {
-            let filtered = palette::cmd_filter(&items, &query);
-            let n = filtered.len();
-            cursor = palette::clamp_cursor(cursor, n);
-            // Re-open (write the mutated state back) after filter/nav edits.
-            let reopen = |ui: &mut Ui, items: Vec<Cmd>, query: String, cursor: usize| {
-                ui.modal = Some(Modal::Palette {
-                    items,
-                    query,
-                    cursor,
-                });
-            };
-            match key.code {
-                // Type-to-filter (the palette's point — the typed char filters
-                // a list, it is NOT dispatched as a shortcut).
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    query.push(c);
-                    reopen(ui, items, query, 0);
-                    Ok(())
-                }
-                KeyCode::Backspace => {
-                    query.pop();
-                    reopen(ui, items, query, cursor);
-                    Ok(())
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    reopen(ui, items, query, (cursor + 1).min(n.saturating_sub(1)));
-                    Ok(())
-                }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    reopen(ui, items, query, cursor.saturating_sub(1));
-                    Ok(())
-                }
-                KeyCode::Enter => {
-                    // Run the highlighted command: clear the palette and
-                    // re-route its key through the view handler. That (not a
-                    // private reimplementation) is what makes the palette
-                    // discoverability-only.
-                    ui.modal = None;
-                    if let Some(cmd) = filtered.get(cursor).cloned() {
-                        handle_key(ui, board, cmd.key)
-                    } else {
-                        Ok(())
-                    }
-                }
-                _ => {
-                    // Esc and anything else: close (the esc guard covers it).
-                    ui.modal = None;
-                    Ok(())
-                }
-            }
-        }
+            query,
+            cursor,
+        } => crate::palette::palette_key(ui, board, items, query, cursor, key),
+
         Modal::Journal {
             entries,
             query,
