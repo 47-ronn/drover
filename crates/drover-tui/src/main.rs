@@ -182,17 +182,24 @@ enum Cmd {
 
 /// The console-mode log file: next to the store (drover.log), so `drover.log`
 /// diagnostics live where the data does.
-fn drover_log_path() -> std::path::PathBuf {
+pub(crate) fn drover_log_path() -> std::path::PathBuf {
     // Prefer the same dir as --db if given, else the data default.
     let db = std::env::args()
         .position(|a| a == "--db")
         .and_then(|i| std::env::args().nth(i + 1))
         .map(std::path::PathBuf::from);
-    let dir = db
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(drover_core::config::data_dir);
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("drover.log")
+    let path = log_path_for(db.as_deref());
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
+    path
+}
+
+/// Where the log lives for a store path: the store's dir (the data default
+/// without one) + `drover.log`. Pure — the settings modal shows it (F4),
+/// so the operator can FIND the engine's diagnostics without a hunt.
+pub(crate) fn log_path_for(db: Option<&std::path::Path>) -> std::path::PathBuf {
+    db.and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(drover_core::config::data_dir)
+        .join("drover.log")
 }
 
 #[tokio::main]
@@ -604,4 +611,26 @@ async fn run_console(
         a.kill();
     }
     outcome
+}
+
+#[cfg(test)]
+mod log_path_tests {
+    /// The log lives NEXT TO THE STORE — the F4 settings row shows it, so
+    /// "where do the engine diagnostics go" is answered in the console
+    /// (the wave-71 dogfood hunted for it and found nothing).
+    #[test]
+    fn the_log_lives_next_to_the_store() {
+        use std::path::Path;
+        // With a store: the store's dir + drover.log.
+        let p = super::log_path_for(Some(Path::new("/tmp/opencode/e2e.db")));
+        assert_eq!(p.to_str(), Some("/tmp/opencode/drover.log"));
+        assert_eq!(p.file_name(), Some(std::ffi::OsStr::new("drover.log")));
+        // Without: the data default.
+        let p = super::log_path_for(None);
+        assert_eq!(
+            p,
+            drover_core::config::data_dir().join("drover.log"),
+            "the default sits in the data dir"
+        );
+    }
 }
