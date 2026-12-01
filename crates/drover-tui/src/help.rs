@@ -15,6 +15,9 @@ drover — the console
 
 [1] screen    the agent wrapper: live terminal, type + ⏎ sends into it
               ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k kill
+              panes = what the host's agent hosts — ctrl+p asks it to
+                start one (drover's own companion hosts them in its
+                private tmux; panes from your own terminal don't show)
               agent state per pane (read off its screen, 1 Hz):
                 ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
@@ -237,6 +240,20 @@ mod info_tests {
         )
         .unwrap();
         assert!(slot.is_none(), "any other key closes the info");
+    }
+
+    #[test]
+    fn help_states_where_panes_come_from() {
+        // Wave 224: the operator's own tmux panes never show in the
+        // strip — HELP must say whose panes these are.
+        assert!(
+            HELP.contains("what the host's agent hosts"),
+            "the pane-origin truth is in HELP"
+        );
+        assert!(
+            HELP.contains("private tmux"),
+            "the local companion's isolation is stated"
+        );
     }
 
     fn key(code: KeyCode) -> KeyEvent {
