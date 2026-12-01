@@ -6057,12 +6057,15 @@ mod src_picker_tests {
     }
 
     fn arm_form(dst: &str) -> Modal {
+        // The spine (name/prompt) is prefilled: these tests concern the
+        // picker/verify/wake behaviors, and the form now refuses an empty
+        // contract (the wave-143 spine guard) before any of that runs.
         Modal::ArmForm(ArmFormData {
             join_any: false,
             field: 8,
-            name: TextEditor::new("", true),
+            name: TextEditor::new("wf-spine", true),
             dst: TextEditor::from(dst),
-            prompt: TextEditor::new("", true),
+            prompt: TextEditor::new("p", true),
             verify: TextEditor::new("", true),
             verify_on: TextEditor::new("", true),
             max_iter: TextEditor::new("", true),
@@ -6550,6 +6553,72 @@ mod src_picker_tests {
     /// an empty payload would hand the agent an empty prompt (a wasted
     /// run); an empty `to` would queue an undeliverable envelope. Both
     /// toast honestly and the form STAYS (nothing queued).
+    #[test]
+    fn arm_form_refuses_empty_name_dst_prompt() {
+        // Wave 143's live find: the store carried a NAMELESS parked
+        // workflow — the arm form submitted an empty contract. The spine
+        // (name/dst/prompt) is now refused per-field, SendForm's voice.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        let empty = || ArmFormData {
+            field: 0,
+            name: TextEditor::new("", true),
+            dst: TextEditor::new("", true),
+            prompt: TextEditor::new("", true),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: TextEditor::new("", true),
+        };
+        // Empty everything: the name fires first.
+        ui.modal = Some(Modal::ArmForm(empty()));
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("name is empty")),
+            "the empty name is called out: {:?}",
+            ui.toasts
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm { .. })),
+            "the form stays"
+        );
+        // Name + dst but no prompt: the prompt fires.
+        ui.toasts.clear();
+        let mut f = empty();
+        f.name = TextEditor::from("w");
+        f.dst = TextEditor::from("local");
+        ui.modal = Some(Modal::ArmForm(f));
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("prompt is empty")),
+            "the empty prompt is called out: {:?}",
+            ui.toasts
+        );
+        // The full spine submits: the form closes, the store takes the row.
+        ui.toasts.clear();
+        ui.modal = Some(Modal::ArmForm({
+            let mut f = empty();
+            f.name = TextEditor::from("arm-refusal-proof");
+            f.dst = TextEditor::from("local");
+            f.prompt = TextEditor::from("p");
+            f
+        }));
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "a full contract submits");
+        assert!(
+            ui.store
+                .list()
+                .unwrap()
+                .iter()
+                .any(|w| w.name == "arm-refusal-proof"),
+            "the workflow landed in the store"
+        );
+    }
+
     #[test]
     fn send_form_refuses_empty_payload_and_empty_to() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
