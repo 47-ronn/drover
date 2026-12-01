@@ -846,7 +846,7 @@ impl Ui {
             self.modal = Some(Modal::ModelForm {
                 agent,
                 kind,
-                value: TextEditor::from(current.as_deref().unwrap_or("")),
+                value: TextEditor::new(current.as_deref().unwrap_or(""), true),
             });
         } else {
             let cursor = current
@@ -1609,7 +1609,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             let clis = detect_cli_templates(&models::ReqCmd(&ui.req), &agent);
             ui.modal = Some(Modal::PaneForm {
                 field: 0,
-                agent: TextEditor::from(agent.as_str()),
+                agent: TextEditor::new(agent.as_str(), true),
                 name: TextEditor::new("", true),
                 cli_idx: clis.first().copied().unwrap_or(0),
             });
@@ -1699,23 +1699,30 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
     ui.detail = None;
     ui.modal = Some(Modal::ArmForm(ArmFormData {
         field: 0,
-        name: TextEditor::from(wf.name.as_str()),
-        dst: TextEditor::from(wf.dst_agent.as_str()),
-        prompt: TextEditor::from(wf.prompt.as_str()),
-        verify: TextEditor::from(wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or("")),
-        verify_on: TextEditor::from(wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or("")),
-        max_iter: TextEditor::from(wf.max_iterations.to_string().as_str()),
+        name: TextEditor::new(wf.name.as_str(), true),
+        dst: TextEditor::new(wf.dst_agent.as_str(), true),
+        prompt: TextEditor::new(wf.prompt.as_str(), true),
+        verify: TextEditor::new(
+            wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or(""),
+            true,
+        ),
+        verify_on: TextEditor::new(
+            wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or(""),
+            true,
+        ),
+        max_iter: TextEditor::new(wf.max_iterations.to_string().as_str(), true),
         join_any: matches!(wf.join, drover_core::Join::Any),
         // The wake carries the REMAINING seconds — a stale absolute
         // deadline would fire instantly.
-        wake_in: TextEditor::from(
+        wake_in: TextEditor::new(
             wf.wake_at
                 .map(|t| (t.saturating_sub(drover_core::now_ms()) / 1000).to_string())
                 .unwrap_or_default()
                 .as_str(),
+            true,
         ),
         gate: wf.require_gate,
-        src: TextEditor::from(src.as_str()),
+        src: TextEditor::new(src.as_str(), true),
     }));
 }
 
