@@ -134,7 +134,7 @@ drover dump          # everything as JSON (for scripts)
 # Message a WORKING agent mid-flight (its reply is collected back):
 drover send --to web-2 --topic review --payload 'take another look at the diff'
 drover inbox                     # envelopes + replies, newest first
-git diff | drover send --to web-2 --topic patch -  # stdin payload works too
+git diff | drover send --to web-2 --topic patch --payload -  # `-` reads stdin; an empty payload is an error
 
 # Or declare workflows as files (auto-armed on start, idempotent per name):
 mkdir -p ~/.config/drover/workflows.d
