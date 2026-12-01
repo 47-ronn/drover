@@ -638,9 +638,17 @@ async fn step_dispatch<F: Fleet>(
 ) -> Result<()> {
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, sources, iteration, None);
-    let task_id = fleet
-        .dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()))
-        .await?;
+    // BOUNDED: a frozen dst cannot park the serial tick on the wire
+    // timeout — the fire fails in probe time and retries next tick
+    // (the wave-104 pattern, applied to the fire path).
+    let fire = fleet.dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()));
+    let task_id = match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fire).await {
+        Ok(r) => r?,
+        Err(_) => bail!(
+            "fire dispatch to {} timed out (probe) — retrying next tick",
+            wf.dst_agent
+        ),
+    };
     if store.set_fired(&wf.id, &task_id, iteration)? {
         events.push(WfNote {
             agent: Some(wf.dst_agent.clone()),
@@ -869,9 +877,16 @@ async fn step_redispatch<F: Fleet>(
 ) -> Result<()> {
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, &[], iteration, previous);
-    let task_id = fleet
-        .dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()))
-        .await?;
+    // BOUNDED (the wave-104 pattern): the re-fire fails in probe time on
+    // a frozen dst and the verify loop retries next tick.
+    let fire = fleet.dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()));
+    let task_id = match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fire).await {
+        Ok(r) => r?,
+        Err(_) => bail!(
+            "re-fire dispatch to {} timed out (probe) — retrying next tick",
+            wf.dst_agent
+        ),
+    };
     if store.redispatch(&wf.id, &task_id, iteration)? {
         events.push(WfNote {
             agent: Some(wf.dst_agent.clone()),
@@ -2394,6 +2409,55 @@ mod tests {
     /// the envelope waits out the cooldown (the serial tick must not
     /// starve behind frozen wire calls); the expiry lets the next knock
     /// through.
+    /// A FROZEN dst cannot park the serial tick: the fire dispatch is
+    /// bounded by the probe timeout — the tick completes, the workflow
+    /// stays armed with the honest note, and the next tick retries.
+    #[tokio::test]
+    async fn a_frozen_dst_cannot_park_the_fire() {
+        use std::future::pending;
+        struct FrozenDst;
+        impl Fleet for FrozenDst {
+            async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+                Ok(None)
+            }
+            async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+                pending::<()>().await; // never resolves — the wire is frozen
+                unreachable!()
+            }
+            async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+                Err(anyhow::anyhow!("frozen"))
+            }
+            async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+                Err(anyhow::anyhow!("frozen"))
+            }
+        }
+
+        let s = tmp_store("fire-frozen");
+        let mut wf = wf_all(&[]); // no sources, no gate → the fire at once
+        wf.name = "frozen-fire".into();
+        wf.dst_agent = "frozen-host".into();
+        s.insert(&wf).unwrap();
+        let fleet = FrozenDst;
+
+        // The tick completes (the 10s bound auto-advances under the paused
+        // clock) instead of parking forever.
+        let ev = tick(&s, &fleet, "drover").await;
+        let w = s.get("w1").unwrap().unwrap();
+        assert_eq!(w.state, "armed", "the fire failed honestly — still armed");
+        assert!(
+            w.note
+                .as_deref()
+                .unwrap_or("")
+                .contains("timed out (probe)"),
+            "the note says WHY: {:?}",
+            w.note
+        );
+        assert!(
+            ev.iter().any(|n| n.line.contains("tick error")),
+            "the tick error speaks once: {ev:?}"
+        );
+    }
+
     #[tokio::test]
     async fn delivery_retries_respect_the_cooldown() {
         let s = tmp_store("env-cooldown");
