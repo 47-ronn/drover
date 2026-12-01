@@ -57,6 +57,31 @@ pub fn inbox_lines(envelopes: &[Envelope], now: u64) -> Vec<String> {
         .collect()
 }
 
+/// Type-to-filter (the journal's pattern): case-insensitive substring over
+/// to_agent, topic, payload and reply. Empty query = everything.
+pub fn inbox_matches(e: &Envelope, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let hay = format!(
+        "{} {} {} {}",
+        e.to_agent.to_lowercase(),
+        e.topic.to_lowercase(),
+        e.payload.to_lowercase(),
+        e.reply.as_deref().unwrap_or("").to_lowercase()
+    );
+    hay.contains(&q)
+}
+
+/// The filtered envelopes, newest first.
+pub fn inbox_filtered(envelopes: &[Envelope], query: &str) -> Vec<Envelope> {
+    sorted_newest_first(envelopes)
+        .into_iter()
+        .filter(|e| inbox_matches(e, query))
+        .collect()
+}
+
 /// The full detail of one envelope: every field the operator could need —
 /// to/from, state with age, topic, the payload, and the reply.
 pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
@@ -128,6 +153,25 @@ mod tests {
         );
         assert!(lines[1].starts_with("✓ local · review"), "older second");
         assert!(lines[1].contains("the answer"), "the reply is the preview");
+    }
+
+    #[test]
+    fn inbox_filter_matches_host_topic_and_reply() {
+        let mail = vec![
+            env("replied", Some("the INBOXPROOF answer"), 100),
+            env("queued", None, 200),
+        ];
+        // empty query = everything; host/topic/reply all match.
+        assert_eq!(inbox_filtered(&mail, "").len(), 2);
+        assert_eq!(inbox_filtered(&mail, "local").len(), 2);
+        assert_eq!(inbox_filtered(&mail, "review").len(), 2);
+        assert_eq!(inbox_filtered(&mail, "inboxproof").len(), 1, "reply text");
+        assert_eq!(
+            inbox_filtered(&mail, "queued").len(),
+            0,
+            "queued env has no reply; the query misses its fields"
+        );
+        assert_eq!(inbox_filtered(&mail, "zzz").len(), 0);
     }
 
     #[test]

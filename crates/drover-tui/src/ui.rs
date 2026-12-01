@@ -162,8 +162,9 @@ F4 ui settings (from any view): the resolved [ui] values — config file,
              notify / scrollback / poll rate, and the flags that override.
              [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
              and --poll-ms win over the file.
-M inbox (on the board): the envelopes `s` sent — state marks, the reply
+M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
+             / filters (host/topic/reply text), Enter keeps, esc closes.
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
 ctrl+q quits from anywhere; esc backs out of anything.";
@@ -368,6 +369,10 @@ pub(crate) enum Modal {
         mail: Vec<drover_core::envelope::Envelope>,
         /// The row under the cursor.
         cursor: usize,
+        /// Type-to-filter (the journal's pattern): host/topic/reply text.
+        query: String,
+        /// The filter is being typed (letters feed it, Enter keeps it).
+        typing: bool,
     },
     /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
     /// context-aware, type-to-filter menu of the view's commands. Each item
@@ -1563,6 +1568,17 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             });
             return Ok(());
         }
+        // `M` (mail): the inbox from ANY list view (the screen view is a
+        // typing context — `M` types there).
+        KeyCode::Char('M') if ui.view != View::Screen => {
+            ui.modal = Some(Modal::Inbox {
+                mail: crate::inbox::sorted_newest_first(&board.envelopes),
+                cursor: 0,
+                query: String::new(),
+                typing: false,
+            });
+            return Ok(());
+        }
         // Digit jumps work in the LIST views; the screen view is a typing
         // context (digits go into the input line — it IS the agent's
         // keyboard). Tab cycles views from anywhere.
@@ -2014,14 +2030,6 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                     toast(ui, "not parked at a gate".into(), true);
                 }
             }
-        }
-        // `M` (mail): the console's inbox — the envelopes `s` sent, with
-        // their states and replies. Data rides the board; no wire.
-        KeyCode::Char('M') => {
-            ui.modal = Some(Modal::Inbox {
-                mail: crate::inbox::sorted_newest_first(&board.envelopes),
-                cursor: 0,
-            });
         }
         KeyCode::Char('x') => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
@@ -2861,24 +2869,46 @@ fn form3(field: &mut usize, fields: &mut [&mut TextEditor], key: &KeyEvent) -> O
 
 fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
     match modal {
-        Modal::Inbox { mail, mut cursor } => {
-            // j/k move, g/G ends, Esc closes (Inbox is in modals()). The
-            // render draws the selected envelope's detail below the rows.
-            let n = mail.len();
+        Modal::Inbox {
+            mail,
+            mut cursor,
+            mut query,
+            mut typing,
+        } => {
+            // While typing, letters feed the filter (the journal's pattern);
+            // Enter keeps it. Otherwise: j/k move, g/G ends, Esc closes
+            // (Inbox is in modals()). The render draws the filtered rows and
+            // the selected envelope's detail below.
+            let visible = crate::inbox::inbox_filtered(&mail, &query);
+            let n = visible.len();
             match key.code {
                 KeyCode::Esc => {
                     ui.modal = None;
                     return Ok(());
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
+                KeyCode::Enter => typing = false,
+                KeyCode::Backspace if typing => {
+                    query.pop();
+                }
+                KeyCode::Char(c) if typing && !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    query.push(c);
+                }
+                KeyCode::Down | KeyCode::Char('j') if !typing => {
                     cursor = (cursor + 1).min(n.saturating_sub(1));
                 }
-                KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
-                KeyCode::Home | KeyCode::Char('g') => cursor = 0,
-                KeyCode::End | KeyCode::Char('G') => cursor = n.saturating_sub(1),
+                KeyCode::Up | KeyCode::Char('k') if !typing => cursor = cursor.saturating_sub(1),
+                KeyCode::Home | KeyCode::Char('g') if !typing => cursor = 0,
+                KeyCode::End | KeyCode::Char('G') if !typing => cursor = n.saturating_sub(1),
+                KeyCode::Char('/') if !typing => typing = true,
                 _ => {}
             }
-            ui.modal = Some(Modal::Inbox { mail, cursor });
+            let cursor = cursor.min(visible.len().saturating_sub(1));
+            ui.modal = Some(Modal::Inbox {
+                mail,
+                cursor,
+                query,
+                typing,
+            });
             Ok(())
         }
         Modal::Palette {
@@ -4819,10 +4849,24 @@ fn render_inbox(
     area: Rect,
     mail: &[drover_core::envelope::Envelope],
     cursor: usize,
+    query: &str,
+    typing: bool,
 ) {
     let now = drover_core::now_ms();
+    let visible = crate::inbox::inbox_filtered(mail, query);
     let mut lines: Vec<Line> = Vec::new();
-    for (i, l) in crate::inbox::inbox_lines(mail, now).iter().enumerate() {
+    // The filter line: what's typed + how many match (the journal's "N of M").
+    lines.push(Line::from(Span::styled(
+        if typing {
+            format!("filter ▏ {query}▍")
+        } else if query.is_empty() {
+            "filter ▏ (type to filter — host/topic/reply)".to_string()
+        } else {
+            format!("filter ▏ {query}  ·  {} of {}", visible.len(), mail.len())
+        },
+        Style::new().fg(PAL.subtext),
+    )));
+    for (i, l) in crate::inbox::inbox_lines(&visible, now).iter().enumerate() {
         let sel = i == cursor;
         lines.push(Line::from(Span::styled(
             format!(" {} ", l),
@@ -4833,7 +4877,7 @@ fn render_inbox(
             },
         )));
     }
-    if let Some(e) = mail.get(cursor) {
+    if let Some(e) = visible.get(cursor) {
         lines.push(Line::from(""));
         for l in crate::inbox::inbox_detail(e, now) {
             lines.push(Line::from(Span::styled(
@@ -5217,8 +5261,14 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         return;
     }
     // The inbox: its own renderer (rows + the selected envelope's detail).
-    if let Modal::Inbox { mail, cursor } = modal {
-        render_inbox(f, popup, mail, *cursor);
+    if let Modal::Inbox {
+        mail,
+        cursor,
+        query,
+        typing,
+    } = modal
+    {
+        render_inbox(f, popup, mail, *cursor, query, *typing);
         return;
     }
     let (title, lines): (&str, Vec<Line>) = match modal {
@@ -7027,6 +7077,8 @@ mod key_close_tests {
                 Modal::Inbox {
                     mail: Vec::new(),
                     cursor: 0,
+                    query: String::new(),
+                    typing: false,
                 },
             ),
             (
@@ -9143,6 +9195,68 @@ mod src_picker_tests {
         ui.detail = Some(Detail::Workflow("w-detail".into()));
         handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(ui.detail.is_none(), "esc still backs out");
+    }
+
+    /// The inbox everywhere: `M` opens it from a HOSTS view (not just the
+    /// board), `/` starts the filter, letters narrow it live, Enter keeps,
+    /// Esc closes. On the real handler with two seeded envelopes.
+    #[test]
+    fn m_opens_the_inbox_from_hosts_and_typing_filters() {
+        use drover_core::envelope::Envelope;
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let mk = |state: &str, to: &str, topic: &str, reply: Option<&str>, at: u64| Envelope {
+            id: format!("e-{at}"),
+            to_agent: to.into(),
+            topic: topic.into(),
+            payload: "the payload".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(|s| s.into()),
+            created_at: at,
+            delivered_at: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.envelopes = vec![
+                mk("replied", "local", "proof", Some("INBOXPROOF"), 100),
+                mk("queued", "kkk", "handoff", None, 200),
+            ];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Hosts;
+        handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
+        let Some(Modal::Inbox { mail, cursor, .. }) = &ui.modal else {
+            panic!("M opens the inbox from hosts: {:?}", ui.modal);
+        };
+        assert_eq!(mail.len(), 2);
+        assert_eq!(*cursor, 0);
+        // `/` starts the filter; letters narrow it to the reply match.
+        handle_key(&mut ui, &board, key(KeyCode::Char('/'), KeyModifiers::NONE)).unwrap();
+        for ch in "inboxproof".chars() {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        match &ui.modal {
+            Some(Modal::Inbox {
+                query,
+                typing,
+                cursor,
+                ..
+            }) => {
+                assert_eq!(query, "inboxproof");
+                assert!(typing, "letters feed the filter");
+                assert_eq!(*cursor, 0);
+            }
+            other => panic!("expected the inbox, got {other:?}"),
+        }
+        // Enter keeps the filter (typing off); Esc closes the inbox.
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { typing, .. }) => assert!(!typing, "Enter keeps"),
+            other => panic!("expected the inbox, got {other:?}"),
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "esc closes the inbox");
     }
 
     #[test]
