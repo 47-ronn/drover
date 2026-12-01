@@ -3,7 +3,12 @@
 //! `⏎` answers on the board.
 
 use crate::board::Board;
-use crate::ui::{shorten, simple_block, Detail, PAL};
+use crate::ui::{
+    open_rearm_form, open_task_transcript, shorten, simple_block, toast, Action, Detail, Modal, Ui,
+    PAL,
+};
+use anyhow::Result;
+use crossterm::event::KeyCode;
 use drover_core::workflow::Workflow;
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
@@ -195,4 +200,73 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
         ))),
     }
     lines
+}
+
+/// The detail overlay's verbs (the wave-47 contract): `y` approves the
+/// gate, `t` opens the fired task's transcript, `R` re-arms an ended
+/// run, `x` hands over to the cancel confirm; Esc/Enter back out.
+pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
+    // The workflow detail answers its verbs (wave 47's live trap: `y`
+    // with the detail open died silently — the operator reads the full
+    // contract, then approves/cancels right there).
+    if let Some(crate::ui::Detail::Workflow(id)) = ui.detail.clone() {
+        match code {
+            KeyCode::Char('y') => match ui.store.approve(&id) {
+                Ok(true) => {
+                    toast(ui, "approved".into(), false);
+                    let _ = ui.wake.try_send(());
+                }
+                _ => toast(ui, "not parked at a gate".into(), true),
+            },
+            // `t`: the fired task's transcript, right from the detail.
+            KeyCode::Char('t') => {
+                let wf = ui
+                    .board
+                    .blocking_read()
+                    .workflows
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .cloned();
+                if let Some(wf) = wf {
+                    open_task_transcript(ui, &wf);
+                }
+                return Ok(());
+            }
+            // `R`: re-arm (ended only) — the form replaces the detail.
+            KeyCode::Char('R') => {
+                let wf = ui
+                    .board
+                    .blocking_read()
+                    .workflows
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .cloned();
+                if let Some(wf) = wf {
+                    open_rearm_form(ui, &wf);
+                }
+                return Ok(());
+            }
+            KeyCode::Char('x') => {
+                let name = ui
+                    .board
+                    .blocking_read()
+                    .workflows
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .map(|w| w.name.clone())
+                    .unwrap_or_else(|| id.to_string());
+                ui.detail = None;
+                ui.modal = Some(Modal::Confirm {
+                    question: format!("cancel workflow '{name}'?"),
+                    then_do: Box::new(Action::CancelWorkflow { id }),
+                });
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    if matches!(code, KeyCode::Esc | KeyCode::Enter) {
+        ui.detail = None;
+    }
+    Ok(())
 }
