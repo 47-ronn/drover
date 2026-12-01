@@ -24,14 +24,28 @@ use drover_core::workflow::Workflow;
 /// same contract `drover log` has). The operator's natural key is the name
 /// they typed at arm time; the wave-82 live find: `approve gate82` failed
 /// on the name while `log gate82` resolved it — the verbs must agree.
+/// Resolve by id first, then by name; the second element is HOW MANY
+/// workflows carry that name (0 when resolved by id — ids are unique).
+/// The newest wins, but a silent choice between same-named runs is the
+/// operator's blind spot: the count lets the verbs SAY so.
 pub(crate) fn resolve_wf(
     store: &Store,
     id_or_name: &str,
-) -> Result<Option<drover_core::workflow::Workflow>> {
+) -> Result<(Option<drover_core::workflow::Workflow>, usize)> {
     if let Some(w) = store.get(id_or_name)? {
-        return Ok(Some(w));
+        return Ok((Some(w), 0));
     }
-    store.find_by_name(id_or_name)
+    let named = store.count_by_name(id_or_name)?;
+    Ok((store.find_by_name(id_or_name)?, named))
+}
+
+/// The ambiguity note, printed when a name matched more than one run.
+fn ambiguity_note(id_or_name: &str, named: usize) {
+    if named > 1 {
+        println!(
+            "  ({named} workflows named '{id_or_name}' — the newest chosen; pass the id to disambiguate)"
+        );
+    }
 }
 
 /// Store-only subcommands: no relay connection needed. (`config_dir` is used
@@ -204,13 +218,22 @@ pub(crate) async fn manage(
         }
         Cmd::Log { id } => {
             // Workflow id, workflow name, or envelope id.
+            let mut named_count = 0usize;
             let reference = match store.get(id)? {
                 Some(_) => id.clone(),
-                None => match store.find_by_name(id)? {
-                    Some(wf) => wf.id,
-                    None => id.clone(), // envelope ids live in the same journal
-                },
+                None => {
+                    named_count = store.count_by_name(id)?;
+                    match store.find_by_name(id)? {
+                        Some(wf) => wf.id,
+                        None => id.clone(), // envelope ids live in the same journal
+                    }
+                }
             };
+            if named_count > 1 {
+                println!(
+                    "  ({named_count} workflows named '{id}' — the newest chosen; pass the id to disambiguate)"
+                );
+            }
             let events = store.events(&reference)?;
             let wf_name = store
                 .get(&reference)?
@@ -260,10 +283,11 @@ pub(crate) async fn manage(
             Ok(())
         }
         Cmd::Approve { id } => {
-            let Some(wf) = resolve_wf(store, id)? else {
+            let (Some(wf), named) = resolve_wf(store, id)? else {
                 println!("no workflow '{id}' (drover list to see what exists)");
                 return Ok(());
             };
+            ambiguity_note(id, named);
             if store.approve(&wf.id)? {
                 println!(
                     "approved {} ({}): the engine dispatches on its next tick",
@@ -275,10 +299,11 @@ pub(crate) async fn manage(
             Ok(())
         }
         Cmd::Cancel { id } => {
-            let Some(wf) = resolve_wf(store, id)? else {
+            let (Some(wf), named) = resolve_wf(store, id)? else {
                 println!("no workflow '{id}' (drover list to see what exists)");
                 return Ok(());
             };
+            ambiguity_note(id, named);
             if store.cancel(&wf.id)? {
                 println!("cancelled {} ({})", wf.id, wf.name);
             } else {
@@ -328,19 +353,34 @@ mod cli_tests {
         };
         assert!(store.insert(&wf).unwrap());
         // By NAME: resolved to the id, approved.
-        let found = resolve_wf(&store, "gate82")
-            .unwrap()
-            .expect("name resolves");
+        let (found, named) = resolve_wf(&store, "gate82").unwrap();
+        assert_eq!(named, 1, "one gate82 exists — no ambiguity note");
+        let found = found.expect("name resolves");
         assert_eq!(found.id, "w-verbs");
         assert!(store.approve(&found.id).unwrap(), "the gate releases");
         // By ID: the same workflow.
+        let (by_id, named) = resolve_wf(&store, "w-verbs").unwrap();
         assert_eq!(
-            resolve_wf(&store, "w-verbs").unwrap().unwrap().id,
-            "w-verbs",
+            by_id.map(|w| w.id).as_deref(),
+            Some("w-verbs"),
             "the id still resolves first"
         );
+        assert_eq!(named, 0, "an id match has no name ambiguity");
         // Missing: None (the verb prints an honest 'no workflow').
-        assert!(resolve_wf(&store, "nope").unwrap().is_none());
+        assert!(resolve_wf(&store, "nope").unwrap().0.is_none());
+        // TWO same-name workflows: the count surfaces the ambiguity.
+        let mut dup = wf.clone();
+        dup.id = "w-verbs-2".into();
+        dup.created_at = 2; // the newest
+        assert!(store.insert(&dup).unwrap());
+        let (found2, named2) = resolve_wf(&store, "gate82").unwrap();
+        assert_eq!(named2, 2, "the ambiguity is counted");
+        assert_eq!(
+            found2.map(|w| w.id).as_deref(),
+            Some("w-verbs-2"),
+            "the newest still wins"
+        );
+
         // Cancel by name after the run ends.
         wf.state = "ended:done".into();
         let mut w = store.get("w-verbs").unwrap().unwrap();
@@ -348,9 +388,8 @@ mod cli_tests {
         store
             .set_ended(&w.id, drover_core::workflow::Ending::Cancelled, None)
             .unwrap();
-        let found = resolve_wf(&store, "gate82")
-            .unwrap()
-            .expect("name still resolves");
+        let (found, _) = resolve_wf(&store, "gate82").unwrap();
+        let found = found.expect("name still resolves");
         assert!(
             store.cancel(&found.id).unwrap() || found.state.starts_with("ended"),
             "cancel on an ended row is an honest no-op"
