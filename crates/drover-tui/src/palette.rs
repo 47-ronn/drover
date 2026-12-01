@@ -49,8 +49,11 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "M",
             key: k(KeyCode::Char('M')),
         },
+        // The label carries the FOOTER's word: the view says `s msg`, so
+        // an operator typing "msg" must find it (the wave-76 live find —
+        // "send message" had no substring relation to "msg").
         Cmd {
-            label: "send message",
+            label: "send msg (message to an agent)",
             hint: "s",
             key: k(KeyCode::Char('s')),
         },
@@ -205,6 +208,32 @@ mod tests {
     #[test]
     fn no_match_is_empty() {
         assert!(cmd_filter(&host_cmds(), "zzzz").is_empty());
+    }
+
+    /// The palette speaks the OPERATOR's vocabulary: the words the
+    /// footer uses must find the commands (the wave-76 live find — the
+    /// footer says `s msg`, but a palette labeled "send message" filtered
+    /// to 0 of 10 on "msg").
+    #[test]
+    fn the_footers_words_find_the_commands() {
+        let wf = workflow_cmds();
+        assert!(
+            cmd_filter(&wf, "msg").iter().any(|c| c.hint == "s"),
+            "\"msg\" finds the send command"
+        );
+        assert!(
+            cmd_filter(&wf, "arm").iter().any(|c| c.hint == "a"),
+            "\"arm\" finds the arm command"
+        );
+        assert!(
+            cmd_filter(&wf, "replies").iter().any(|c| c.hint == "M"),
+            "\"replies\" finds the inbox"
+        );
+        let hosts = host_cmds();
+        assert!(
+            cmd_filter(&hosts, "dial").len() >= 2,
+            "\"dial\" finds both dialog commands"
+        );
     }
 
     #[test]
