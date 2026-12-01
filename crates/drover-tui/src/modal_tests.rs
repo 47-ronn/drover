@@ -132,6 +132,7 @@ fn sample_modal(name: &str) -> Modal {
         },
         "ArmForm" => Modal::ArmForm(crate::ui::ArmFormData {
             verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
             wake_in: TextEditor::new("", true),
             field: 0,
             name: TextEditor::new("", true),
@@ -237,6 +238,7 @@ fn sample_modal(name: &str) -> Modal {
             host_idx: 0,
             form: crate::ui::ArmFormData {
                 verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
                 wake_in: TextEditor::new("", true),
                 field: 4,
                 name: TextEditor::new("", true),
