@@ -798,6 +798,12 @@ enum Probe {
 
 /// Human-readable age ("7h 12m", "2d 3h", "45m") for stall notes and the board.
 pub fn fmt_age(ms: u64) -> String {
+    // Sub-minute ages speak in seconds — "0m" told an operator nothing
+    // (a 15 s wake deadline rendered as `fires in 0m`; the wave-73 live
+    // find). A `42s` uptime or state age reads the same way.
+    if ms < 60_000 {
+        return format!("{}s", ms / 1000);
+    }
     let mins = ms / 60_000;
     let (h, m) = (mins / 60, mins % 60);
     if h >= 24 {
@@ -1983,6 +1989,11 @@ mod tests {
         assert_eq!(fmt_age(45 * 60_000), "45m");
         assert_eq!(fmt_age(7 * 60 * 60 * 1000 + 12 * 60_000), "7h 12m");
         assert_eq!(fmt_age((2 * 24 + 3) * 60 * 60 * 1000), "2d 3h");
+        // Sub-minute: seconds, not a meaningless "0m" (wave-73 live find).
+        assert_eq!(fmt_age(15_000), "15s");
+        assert_eq!(fmt_age(0), "0s");
+        assert_eq!(fmt_age(59_999), "59s");
+        assert_eq!(fmt_age(60_000), "1m", "the minute boundary stays minute");
     }
 
     #[tokio::test]
