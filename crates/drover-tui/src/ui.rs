@@ -121,7 +121,7 @@ pub struct Palette {
 }
 /// P1.2 agent-state colors (one meaning per color): working green,
 /// waiting yellow (loud but not the red NEEDS YOU), idle dim, dead peach.
-pub fn state_color(s: AgentState) -> Color {
+pub(crate) fn state_color(s: AgentState) -> Color {
     match s {
         AgentState::Working => PAL.green,
         AgentState::Waiting => PAL.yellow,
@@ -663,11 +663,11 @@ impl Ui {
     fn agent_name(&self) -> String {
         self.agent().map(|a| a.name).unwrap_or_default()
     }
-    fn pane(&self) -> Option<drover_core::remote_agents_shared::PaneInfo> {
+    pub(crate) fn pane(&self) -> Option<drover_core::remote_agents_shared::PaneInfo> {
         self.panes.get(self.pane_idx).cloned()
     }
     /// Detected state of a pane (P1.2), if we have seen its screen.
-    fn pane_state(&self, agent: &str, target: &str) -> Option<AgentState> {
+    pub(crate) fn pane_state(&self, agent: &str, target: &str) -> Option<AgentState> {
         if target.is_empty() {
             return None;
         }
@@ -4122,7 +4122,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     }
 
     match ui.view {
-        View::Screen => render_screen(f, board, ui, body),
+        View::Screen => crate::screen::render_screen(f, board, ui, body),
         View::Workflows => render_workflows(f, board, ui, body),
         View::Hosts => render_hosts(f, board, ui, body),
     }
@@ -4226,308 +4226,6 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
 }
 
 // --- screen view ---------------------------------------------------------
-
-fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect) {
-    let [side, main] = Layout::horizontal([Constraint::Length(26), Constraint::Min(8)]).areas(area);
-
-    // Sidebar: agents + NEEDS YOU.
-    {
-        let [agents_area, needs_area] =
-            Layout::vertical([Constraint::Min(3), Constraint::Length(6)]).areas(side);
-        ui.hit.agents = agents_area;
-        ui.hit.needs = needs_area;
-        let items: Vec<ListItem> = board
-            .agents
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let dot = if a.autonomous { "●" } else { "·" };
-                let selected = i == ui.agent_idx;
-                let style = if selected {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.subtext)
-                };
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!("{:>2} ", i + 1), Style::new().fg(PAL.subtext)),
-                    Span::styled(a.name.clone(), style),
-                    Span::styled(format!(" {dot}"), Style::new().fg(PAL.subtext)),
-                ]))
-            })
-            .collect();
-        let list = List::new(items)
-            .block(simple_block(" agents "))
-            .highlight_style(Style::new().bg(PAL.subtext));
-        let mut st = ListState::default();
-        st.select(Some(ui.agent_idx));
-        f.render_stateful_widget(list, agents_area, &mut st);
-
-        // NEEDS YOU: the loud section.
-        let needs: Vec<Workflow> = board
-            .workflows
-            .iter()
-            .filter(|w| w.is_needs_human())
-            .cloned()
-            .collect();
-        let items: Vec<ListItem> = if needs.is_empty() {
-            vec![ListItem::new(Line::from(Span::styled(
-                "—",
-                Style::new().fg(PAL.subtext),
-            )))]
-        } else {
-            needs
-                .iter()
-                .map(|w| {
-                    ListItem::new(Line::from(vec![
-                        Span::styled("!! ", Style::new().fg(PAL.red).bold()),
-                        Span::styled(w.name.clone(), Style::new().fg(PAL.red).bold()),
-                        Span::styled("  (2: workflows, y)", Style::new().fg(PAL.subtext)),
-                    ]))
-                })
-                .collect()
-        };
-        let list = List::new(items).block(simple_block(" needs you "));
-        f.render_widget(list, needs_area);
-    }
-
-    // Main: the agent screen + panes strip + input line.
-    {
-        let [panes_area, screen_area, input_area] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Min(3),
-            Constraint::Length(1),
-        ])
-        .areas(main);
-
-        // Panes strip (of the selected agent).
-        let pane_spans: Vec<Span> = if ui.panes.is_empty() {
-            // Say why there is nothing: a send-only peer is not a broken one.
-            let send_only = board
-                .agents
-                .get(ui.agent_idx)
-                .is_some_and(|a| !a.accepts_commands);
-            vec![Span::styled(
-                if send_only {
-                    " send-only host — it dispatches work but runs nothing (pick another ↑↓)"
-                } else {
-                    " no panes — ctrl+p to start one"
-                },
-                Style::new().fg(PAL.subtext),
-            )]
-        } else {
-            let strip_agent = board
-                .agents
-                .get(ui.agent_idx)
-                .map(|a| a.name.clone())
-                .unwrap_or_default();
-            ui.panes
-                .iter()
-                .enumerate()
-                .flat_map(|(i, p)| {
-                    let sel = i == ui.pane_idx;
-                    let style = if sel {
-                        Style::new().fg(PAL.accent).bold()
-                    } else if p.dead {
-                        Style::new().fg(PAL.peach)
-                    } else {
-                        Style::new().fg(PAL.subtext)
-                    };
-                    // P1.2: agent state icon (unknown = no marker).
-                    let state = if p.dead {
-                        Some(AgentState::Dead)
-                    } else {
-                        ui.pane_state(&strip_agent, &p.target)
-                    };
-                    let mut spans =
-                        vec![Span::styled(format!(" {:>2}:{}", i + 1, p.window), style)];
-                    if let Some(st) = state {
-                        spans.push(Span::styled(
-                            format!(" {}", st.icon()),
-                            Style::new().fg(state_color(st)),
-                        ));
-                    }
-                    spans
-                })
-                .collect()
-        };
-        f.render_widget(Line::from(pane_spans), panes_area);
-        ui.hit.panes = panes_area;
-
-        // The screen: the last pane_read, sliced to the viewport at the
-        // current scroll offset (0 = live bottom, following the agent).
-        let agent_name = board
-            .agents
-            .get(ui.agent_idx)
-            .map(|a| a.name.clone())
-            .unwrap_or_default();
-        let pane_target = ui.pane().map(|p| p.target.clone()).unwrap_or_default();
-        let inner_h = screen_area.height.saturating_sub(2) as usize; // borders
-        ui.screen_h = inner_h as u16;
-        let all: Vec<String> = ui.screen.lines().map(str::to_string).collect();
-        let total = all.len();
-        let max_scroll = total.saturating_sub(inner_h) as u16;
-        if ui.scroll > max_scroll {
-            ui.scroll = max_scroll;
-        }
-        let end = total.saturating_sub(ui.scroll as usize);
-        let start = end.saturating_sub(inner_h);
-        // Copy mode: paint selection + cursor over the captured text; the
-        // last search query highlights EVERY match on screen (wave 30),
-        // not just the one under the cursor.
-        let copy_sel = ui
-            .copy
-            .as_ref()
-            .and_then(|c| copy_mode::visual_range(c, &all));
-        let copy_cursor = ui.copy.as_ref().map(|c| c.cursor);
-        let in_copy = ui.copy.is_some();
-        let (needle_chars, hits) = match ui.copy_last.as_ref() {
-            Some(q) if !q.is_empty() => (q.chars().count(), copy_mode::all_matches(&all, q)),
-            _ => (0, Vec::new()),
-        };
-        let lines: Vec<Line> = all[start..end]
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                if in_copy {
-                    let row = start + i;
-                    let ranges = copy_mode::match_ranges_for_row(&hits, needle_chars, row);
-                    styled_copy_line(l, row, copy_cursor, copy_sel, &ranges)
-                } else {
-                    Line::from(Span::raw((*l).to_string()))
-                }
-            })
-            .collect();
-        let tail = if total > inner_h {
-            if ui.scroll == 0 {
-                format!(" [{}/{}] ", total, total)
-            } else {
-                format!(" [-{} of {}] ", ui.scroll, max_scroll)
-            }
-        } else {
-            String::new()
-        };
-        let copy_badge = if in_copy { " [COPY]" } else { "" };
-        // Wave 5: the agent owns the keyboard right now.
-        let direct_badge = if ui.direct { " [DIRECT]" } else { "" };
-        // P1.2: agent state in the title (icon + label), when known.
-        let state_badge = match ui.pane_state(&agent_name, &pane_target) {
-            Some(st) => format!(" {} {}", st.icon(), st.label()),
-            None => String::new(),
-        };
-        let title =
-            format!(" {agent_name} {pane_target}{tail}{copy_badge}{direct_badge}{state_badge}");
-        let screen = Paragraph::new(lines)
-            .block(simple_block(&title))
-            .wrap(Wrap { trim: false });
-        f.render_widget(screen, screen_area);
-        // Scrollbar: a 1-column thumb on the screen's right inner edge.
-        if max_scroll > 0 {
-            let track = Rect {
-                x: screen_area.x + screen_area.width.saturating_sub(1),
-                y: screen_area.y + 1,
-                width: 1,
-                height: inner_h as u16,
-            };
-            let track_h = track.height as usize;
-            let thumb_len = ((inner_h * track_h) / total.max(1)).max(1).min(track_h);
-            let scrolled = (max_scroll - ui.scroll) as usize;
-            let thumb_top = if max_scroll == 0 {
-                0
-            } else {
-                (scrolled * track_h.saturating_sub(thumb_len)) / max_scroll as usize
-            };
-            let thumb = Rect {
-                x: track.x,
-                y: track.y + thumb_top as u16,
-                width: 1,
-                height: thumb_len as u16,
-            };
-            let bar_style = if ui.scroll > 0 {
-                Style::new().fg(PAL.accent)
-            } else {
-                Style::new().fg(PAL.subtext)
-            };
-            f.render_widget(Block::new().style(bar_style), thumb);
-        }
-        // Record the screen rect for wheel/click handling.
-        ui.hit.screen = screen_area;
-
-        // The input line (what ⏎ will send). Says WHERE it goes.
-        let to = if pane_target.is_empty() {
-            "no pane — ctrl+p".to_string()
-        } else {
-            format!("→ {pane_target}")
-        };
-        let hint = if ui.scroll > 0 {
-            format!(
-                "   scrolled -{} · end/ctrl+e live · type to send",
-                ui.scroll
-            )
-        } else {
-            "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll".to_string()
-        };
-        if ui.direct {
-            // Direct mode: no local line — the agent has the keyboard.
-            f.render_widget(
-                Line::from(vec![
-                    Span::styled("direct ▏ ", Style::new().fg(PAL.peach).bold()),
-                    Span::styled(format!("keys → {pane_target}"), Style::new().fg(PAL.text)),
-                    Span::styled(
-                        "   Tab/arrows/ctrl+c/Esc go to the agent · ctrl+t compose · ctrl+q quit",
-                        Style::new().fg(PAL.subtext),
-                    ),
-                ]),
-                input_area,
-            );
-        } else if in_copy {
-            // Copy mode hides the input line; the hint says the keys. While
-            // the `/` prompt is open it IS the line (query + cursor).
-            if let Some(q) = ui.copy_search.clone() {
-                f.render_widget(
-                    Line::from(vec![
-                        Span::styled("copy ▏ /", Style::new().fg(PAL.accent).bold()),
-                        Span::styled(q, Style::new().fg(PAL.text)),
-                        Span::styled("▍", Style::new().fg(PAL.accent)),
-                        Span::styled("  ⏎ jump · esc cancel", Style::new().fg(PAL.subtext)),
-                    ]),
-                    input_area,
-                );
-            } else {
-                let hit = ui
-                    .copy_hit
-                    .map_or(String::new(), |(i, n)| format!("  ⌕ {}/{}", i + 1, n));
-                // The hit indicator rides FIRST: the key list is long (it
-                // grew with v/V/shift-arrows) and at a 150-col pane its
-                // tail clips — the state must not (wave-75 live find: the
-                // jump landed, the operator never saw where).
-                f.render_widget(
-                    Line::from(vec![
-                        Span::styled("copy ▏", Style::new().fg(PAL.accent).bold()),
-                        Span::styled(hit, Style::new().fg(PAL.accent)),
-                        Span::styled(
-                            " hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · esc exit",
-                            Style::new().fg(PAL.subtext),
-                        ),
-                    ]),
-                    input_area,
-                );
-            }
-        } else {
-            f.render_widget(
-                Line::from(vec![
-                    Span::styled("input ▏ ", Style::new().fg(PAL.accent)),
-                    Span::raw(ui.input.clone()),
-                    Span::styled("▍", Style::new().fg(PAL.accent)),
-                    Span::styled(format!(" {to}"), Style::new().fg(PAL.subtext)),
-                    Span::styled(hint, Style::new().fg(PAL.subtext)),
-                ]),
-                input_area,
-            );
-        }
-    }
-}
-
-// --- workflows view ------------------------------------------------------
 
 fn render_workflows(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect) {
     // Master–detail, like the hosts view: the board on the left, the
@@ -6145,7 +5843,7 @@ fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'static> {
 
 /// One pane line in copy mode: selection background + reversed cursor cell.
 /// Columns are char indices (matches `copy_mode::Pos`); UTF-8 safe.
-fn styled_copy_line(
+pub(crate) fn styled_copy_line(
     text: &str,
     row: usize,
     cursor: Option<Pos>,
@@ -6199,7 +5897,7 @@ fn styled_copy_line(
     Line::from(spans)
 }
 
-fn simple_block(title: &str) -> Block<'_> {
+pub(crate) fn simple_block(title: &str) -> Block<'_> {
     Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(PAL.border))
