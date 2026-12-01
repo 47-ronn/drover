@@ -46,7 +46,7 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 
 **Event journal (`F3`)** from any view: the tail of what the engine and peer observed — the connection, hosts joining/leaving, task transitions, auto-scans, and each workflow's lifecycle (`fired → task on the host`, `ended <ending>`, `stalled`). Type to filter by host or text, `j/k`/`↑↓` move, `←/→` on long lines, `PgUp/PgDn` page, `g/G` top/end, `esc` close. The orchestrator's own log, at your fingertips — no separate `drover log` round trip.
 
-**UI settings (`F4`)** from any view: the effective `[ui]` values — the config file (or that there is none), the **log file** (engine + console diagnostics live there — `drover.log` next to the store), `notify` (osc9|bell|off), `scrollback` and `poll` (agent-screen refresh cadence) — plus the flags that override them. Read-only, `esc` closes. The file is `<config-dir>/config.toml` (default `~/.config/drover/config.toml`):
+**UI settings (`F4`)** from any view: the effective `[ui]` values — the config file (or that there is none), the **log file** (engine + console diagnostics live there — `drover.log` next to the store), `notify` (osc9|bell|off), `scrollback` and `poll` (agent-screen refresh cadence) — plus the flags that override them. Read-only, `esc` closes — and the file is re-read **live**: an edit to `config.toml` applies without a restart (the flags still win). The file is `<config-dir>/config.toml` (default `~/.config/drover/config.toml`):
 
 ```toml
 [ui]
