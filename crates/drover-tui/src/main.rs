@@ -23,10 +23,9 @@ mod wf_filter;
 
 pub use text_editor::TextEditor;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
-use drover_core::{board, Config, Store, Workflow};
-use std::io::Read;
+use drover_core::{board, Config, Store};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -186,6 +185,8 @@ enum Cmd {
     Dump,
 }
 
+mod cli;
+
 /// The console-mode log file: next to the store (drover.log), so `drover.log`
 /// diagnostics live where the data does.
 pub(crate) fn drover_log_path() -> std::path::PathBuf {
@@ -260,6 +261,7 @@ pub(crate) fn trim_log(path: &std::path::Path, cap: u64, keep: u64) -> bool {
 }
 
 #[tokio::main]
+
 async fn main() -> Result<()> {
     // rustls: exactly ONE CryptoProvider must be installed process-wide
     // before the first TLS handshake — the default relay is wss://, and
@@ -315,7 +317,7 @@ async fn main() -> Result<()> {
 
     match &cli.cmd {
         Some(cmd) => {
-            manage(&cfg, &store, cmd, cli.config_dir.as_deref()).await?;
+            cli::manage(&cfg, &store, cmd, cli.config_dir.as_deref()).await?;
             Ok(())
         }
         None => {
@@ -331,285 +333,6 @@ async fn main() -> Result<()> {
             .await
         }
     }
-}
-
-/// Resolve a workflow by id first, then by NAME (the newest match — the
-/// same contract `drover log` has). The operator's natural key is the name
-/// they typed at arm time; the wave-82 live find: `approve gate82` failed
-/// on the name while `log gate82` resolved it — the verbs must agree.
-fn resolve_wf(store: &Store, id_or_name: &str) -> Result<Option<drover_core::workflow::Workflow>> {
-    if let Some(w) = store.get(id_or_name)? {
-        return Ok(Some(w));
-    }
-    store.find_by_name(id_or_name)
-}
-
-/// Store-only subcommands: no relay connection needed. (`config_dir` is used
-/// only by the console path — kept in the signature for symmetry.)
-async fn manage(
-    cfg: &Config,
-    store: &Store,
-    cmd: &Cmd,
-    _config_dir: Option<&std::path::Path>,
-) -> Result<()> {
-    match cmd {
-        Cmd::Arm {
-            name,
-            sources,
-            join,
-            dst,
-            prompt,
-            verify_on,
-            verify,
-            max_iter,
-            gate,
-            wake_in,
-            from_file,
-        } => {
-            let mut wf = if let Some(path) = from_file {
-                let text = std::fs::read_to_string(path)
-                    .with_context(|| format!("read {}", path.display()))?;
-                drover_core::declare::Declared::from_toml(&text)
-                    .with_context(|| format!("parse {}", path.display()))?
-                    .into_workflow()?
-            } else {
-                Workflow {
-                    id: String::new(), // filled below
-                    name: String::new(),
-                    sources: Vec::new(),
-                    join: drover_core::Join::All,
-                    dst_agent: String::new(),
-                    prompt: String::new(),
-                    verify: None,
-                    max_iterations: 1,
-                    require_gate: false,
-                    state: "armed".into(),
-                    iterations: 0,
-                    fired_task: None,
-                    note: None,
-                    created_at: 0,
-                    state_changed_at: 0,
-                    wake_at: None,
-                }
-            };
-            // Flags override the file (name too — a re-run of a file's content).
-            wf.id = uuid::Uuid::new_v4().to_string();
-            wf.name = name.clone();
-            if !sources.is_empty() {
-                wf.sources = drover_core::store::parse_sources(sources)?;
-            }
-            if let Some(j) = drover_core::Join::parse(join) {
-                wf.join = j;
-            } else {
-                return Err(anyhow::anyhow!("--join expects all|any"));
-            }
-            wf.dst_agent = dst.clone();
-            wf.prompt = prompt.clone();
-            if let Some(v) = verify {
-                wf.verify = Some(drover_core::VerifyStep {
-                    agent: verify_on.clone().unwrap_or_else(|| dst.clone()),
-                    command: v.clone(),
-                });
-            } else if verify_on.is_some() {
-                anyhow::bail!("--verify-on without --verify — drop it or add --verify");
-            }
-            wf.max_iterations = (*max_iter).max(1);
-            wf.require_gate = *gate;
-            let now = drover_core::now_ms();
-            wf.created_at = now;
-            wf.state_changed_at = now;
-            wf.wake_at = wake_in.map(|s| drover_core::workflow::wake_deadline(now, s));
-            wf.state = "armed".into();
-
-            let id = wf.id.clone();
-            store.insert(&wf).context("arm workflow")?;
-            println!("armed workflow {id}");
-            println!(
-                "  join {} over {} source(s) → {}",
-                wf.join.as_str(),
-                wf.sources.len(),
-                wf.dst_agent
-            );
-            if let Some(t) = wf.wake_at {
-                println!(
-                    "  wake: fires anyway at {}",
-                    drover_core::engine::fmt_age_until(t)
-                );
-            }
-            if *gate {
-                println!("  gated: run `drover approve {id}` when the board shows NEEDS YOU");
-            }
-            println!("  watch: drover list  ·  evidence: drover log {id}");
-            Ok(())
-        }
-        Cmd::Send {
-            to,
-            topic,
-            payload,
-            from,
-        } => {
-            let payload = match payload {
-                Some(p) => p.clone(),
-                None => {
-                    let mut buf = String::new();
-                    std::io::stdin()
-                        .read_to_string(&mut buf)
-                        .context("read payload from stdin")?;
-                    buf
-                }
-            };
-            let from = from.clone().unwrap_or_else(|| cfg.id.clone());
-            let env = store.queue_envelope(to, topic, &payload, &from)?;
-            println!("queued message {} → {} (topic '{}')", env.id, to, topic);
-            println!(
-                "  a running drover delivers it on its next tick (drover inbox for the reply)"
-            );
-            Ok(())
-        }
-        Cmd::Inbox { full } => {
-            if let Some(id) = full {
-                let all = store.envelopes()?;
-                let Some(env) = all.iter().find(|e| &e.id == id) else {
-                    anyhow::bail!("no envelope {id}");
-                };
-                println!(
-                    "message {}  topic {}  → {}",
-                    env.id, env.topic, env.to_agent
-                );
-                println!(
-                    "from {}  state {}  queued {}",
-                    env.from,
-                    env.state,
-                    drover_core::engine::fmt_age(
-                        drover_core::now_ms().saturating_sub(env.created_at)
-                    )
-                );
-                println!("--- payload ---\n{}\n--- end ---", env.payload);
-                if let Some(r) = &env.reply {
-                    println!("--- reply ---\n{r}\n--- end ---");
-                }
-                return Ok(());
-            }
-            let all = store.envelopes()?;
-            if all.is_empty() {
-                println!("no messages (drover send --to <agent> --topic <t> --payload '…')");
-                return Ok(());
-            }
-            for e in all {
-                let age = drover_core::engine::fmt_age(
-                    drover_core::now_ms().saturating_sub(e.created_at),
-                );
-                let tail = e
-                    .reply
-                    .clone()
-                    .unwrap_or_else(|| e.state.clone())
-                    .replace('\n', " ");
-                let tail = drover_core::workflow::truncate(&tail, 60);
-                println!(
-                    "{:<38} {:<10} → {:<14} {:>6}  {}",
-                    e.id, e.topic, e.to_agent, age, tail
-                );
-            }
-            Ok(())
-        }
-        Cmd::Log { id } => {
-            // Workflow id, workflow name, or envelope id.
-            let reference = match store.get(id)? {
-                Some(_) => id.clone(),
-                None => match store.find_by_name(id)? {
-                    Some(wf) => wf.id,
-                    None => id.clone(), // envelope ids live in the same journal
-                },
-            };
-            let events = store.events(&reference)?;
-            let wf_name = store
-                .get(&reference)?
-                .map(|w| w.name)
-                .or_else(|| {
-                    store
-                        .envelopes()
-                        .ok()
-                        .and_then(|e| e.into_iter().find(|e| e.id == reference))
-                        .map(|e| format!("message {}", e.id))
-                })
-                .unwrap_or_default();
-            if events.is_empty() {
-                println!("no events recorded for {id}");
-                return Ok(());
-            }
-            println!("== {reference} ({wf_name}) ==");
-            for e in events {
-                println!(
-                    "{}  {:<10} {}",
-                    age_stamp(e.at),
-                    e.kind,
-                    drover_core::workflow::truncate(&e.detail, 400)
-                );
-            }
-            Ok(())
-        }
-        Cmd::List => {
-            let all = store.list()?;
-            if all.is_empty() {
-                println!("no workflows (arm one: drover arm --name … --dst … --prompt …)");
-                return Ok(());
-            }
-            for w in all {
-                println!(
-                    "{:<38} {:<14} {:<8} iters {}/{} dst {} fired {} note {}",
-                    w.id,
-                    w.name,
-                    w.state,
-                    w.iterations,
-                    w.max_iterations,
-                    w.dst_agent,
-                    w.fired_task.as_deref().unwrap_or("-"),
-                    w.note.as_deref().unwrap_or(""),
-                );
-            }
-            Ok(())
-        }
-        Cmd::Approve { id } => {
-            let Some(wf) = resolve_wf(store, id)? else {
-                println!("no workflow '{id}' (drover list to see what exists)");
-                return Ok(());
-            };
-            if store.approve(&wf.id)? {
-                println!(
-                    "approved {} ({}): the engine dispatches on its next tick",
-                    wf.id, wf.name
-                );
-            } else {
-                println!("{} ({}) is not parked at a gate", wf.id, wf.name);
-            }
-            Ok(())
-        }
-        Cmd::Cancel { id } => {
-            let Some(wf) = resolve_wf(store, id)? else {
-                println!("no workflow '{id}' (drover list to see what exists)");
-                return Ok(());
-            };
-            if store.cancel(&wf.id)? {
-                println!("cancelled {} ({})", wf.id, wf.name);
-            } else {
-                println!("{} ({}) was already ended", wf.id, wf.name);
-            }
-            Ok(())
-        }
-        Cmd::Dump => {
-            let all = store.list()?;
-            println!("{}", serde_json::to_string_pretty(&all)?);
-            Ok(())
-        }
-    }
-}
-
-/// A readable local timestamp for `drover log` (UTC HH:MM:SS + age).
-fn age_stamp(at: u64) -> String {
-    let secs = at / 1000;
-    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
-    let date = secs / 86_400; // days since epoch — enough to tell runs apart
-    format!("[d{date:05} {h:02}:{m:02}:{s:02}]")
 }
 
 /// P3 #11: per-flag overrides for the `[ui]` settings file. Grouped so
@@ -695,9 +418,7 @@ async fn run_console(
 
 #[cfg(test)]
 mod log_path_tests {
-    use super::resolve_wf;
     use super::trim_log;
-    use drover_core::store::Store;
 
     /// The log lives NEXT TO THE STORE — the F4 settings row shows it, so
     /// "where do the engine diagnostics go" is answered in the console
@@ -774,65 +495,6 @@ mod log_path_tests {
         );
         // Missing file: a no-op, never an error.
         assert!(!trim_log(&dir.join("nope.log"), 1, 1));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The CLI verbs speak the operator's key: approve/cancel resolve a
-    /// workflow NAME (the newest match) the same way `log` does — the
-    /// wave-82 live find: `approve gate82` failed on the name while
-    /// `log gate82` resolved it.
-    #[test]
-    fn approve_and_cancel_resolve_the_operators_name() {
-        let dir = std::env::temp_dir().join(format!("drover-verbs-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::load(dir.join("verbs.db"));
-        let mut wf = drover_core::workflow::Workflow {
-            id: "w-verbs".into(),
-            name: "gate82".into(),
-            sources: Vec::new(),
-            join: drover_core::workflow::Join::All,
-            dst_agent: "local".into(),
-            prompt: "p".into(),
-            verify: None,
-            max_iterations: 1,
-            require_gate: true,
-            state: "needs_human:join met (1 source): approve to dispatch".into(),
-            iterations: 0,
-            fired_task: None,
-            note: None,
-            created_at: 1,
-            state_changed_at: 1,
-            wake_at: None,
-        };
-        assert!(store.insert(&wf).unwrap());
-        // By NAME: resolved to the id, approved.
-        let found = resolve_wf(&store, "gate82")
-            .unwrap()
-            .expect("name resolves");
-        assert_eq!(found.id, "w-verbs");
-        assert!(store.approve(&found.id).unwrap(), "the gate releases");
-        // By ID: the same workflow.
-        assert_eq!(
-            resolve_wf(&store, "w-verbs").unwrap().unwrap().id,
-            "w-verbs",
-            "the id still resolves first"
-        );
-        // Missing: None (the verb prints an honest 'no workflow').
-        assert!(resolve_wf(&store, "nope").unwrap().is_none());
-        // Cancel by name after the run ends.
-        wf.state = "ended:done".into();
-        let mut w = store.get("w-verbs").unwrap().unwrap();
-        w.state = "ended:done".into();
-        store
-            .set_ended(&w.id, drover_core::workflow::Ending::Cancelled, None)
-            .unwrap();
-        let found = resolve_wf(&store, "gate82")
-            .unwrap()
-            .expect("name still resolves");
-        assert!(
-            store.cancel(&found.id).unwrap() || found.state.starts_with("ended"),
-            "cancel on an ended row is an honest no-op"
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
