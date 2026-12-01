@@ -27,7 +27,7 @@
 - **Fleet messages** — `drover send --to <agent> --topic <t> --payload '…'` delivers an envelope *into the working context of a running agent* (it lands in the host AI's input mid-flight, Herdr-style); the agent's answer is collected back and shown in `drover inbox`. Two agents exchanging intermediate results — not just follow-ups after a task finishes.
 - **Recorded runs** — every arm, park, approve, fire, wake, verify, ending, delivery, and reply lands in a run journal: `drover log <id|name>` prints the evidence.
 - **Workflows as files** — `~/.config/drover/workflows.d/*.toml` declares workflows (auto-armed on start, idempotent per name), and `~/.config/drover/AGENTS.md` self-describes the DSL to any agent — the same files `sync_dir` can distribute fleet-wide.
-- **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you). `⏎` opens the full contract of a workflow or the card of a host; `t` opens the **transcript of the fired task** (`TaskGet`: status, exit code, full output + error, scrollable); `Tab` moves the focus (workflows / fleet / journal), `j/k` moves within it.
+- **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you). `⏎` opens the full contract of a workflow or the card of a host; `t` opens the **transcript of the fired task** (`TaskGet`: status, exit code, full output + error, **plus the verify journal** — every verify pass with its command, exit code and output tail).
 - **Persistence** — workflows live in SQLite (`~/.local/share/drover/workflows.db`); restart drover and running workflows continue, parked ones stay parked.
 
 ## The console (v0.3): a wrapper around your agents
@@ -37,7 +37,7 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 | View | What it is | Keys |
 |---|---|---|
 | `[1] screen` | the agent wrapper: live pane screen with **scrollback**, input line, panes strip | `↑↓` agent · `←→` pane · type + `⏎` send · `PgUp/PgDn` scroll · `ctrl+u/ctrl+d` half page · `ctrl+e` live · **`ctrl+t` direct (keys → agent)** · `ctrl+p` start pane · `ctrl+k` kill · **`ctrl+y`/`F2` copy mode**: `hjkl`/arrows move · `w/b/e` word moves · `0/$` line ends · `PgUp/PgDn` · `g/G` · **`/` search** (type, `⏎` jumps, `n`/`N` next/prev with wrap, `⌕ i/n` in the footer, every match underlined on screen) · `v` select · **`V` whole lines** · `shift+arrows` extend · `y` yank via **OSC52** (inside tmux the sequence is also sent passthrough-wrapped, so the outer terminal's clipboard gets it even with `set-clipboard off` — tmux ≥ 3.3 with `allow-passthrough on`) · `esc` exit |
-| `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `PgUp/PgDn` page · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen · **`t` transcript** of the fired task (full output, `PgUp/PgDn`, `←/→` on long lines, `esc`) · **`/` live filter** (type to narrow by name/agent/note, `Enter` keeps, `esc` clears; `PgUp/PgDn` page the matches). In the arm form, the **src row's `p`** picks sources from the dst host's live tasks (`⏎` toggle, `g` merge, `esc` cancel) |
+| `[2] workflows` | the board — master/detail: the list on the left, the selected workflow's full contract and **who holds the next step** on the right | `j/k` move · `PgUp/PgDn` page · `y` approve · `x` cancel · `a` arm · `s` message · `⏎` full screen · **`t` transcript** of the fired task (full output, `PgUp/PgDn`, `←/→` on long lines, `esc`) · **`/` live filter** (type to narrow by name/agent/note, `Enter` keeps, `esc` clears; `PgUp/PgDn` page the matches). In the arm form, the **src row's `p`** picks sources from ANY command-capable host — the picker starts on dst and `Tab` cycles to the next (`⏎` toggle, `g` merge, `esc` cancel; picks survive host switches) |
 | `[3] hosts` | the fleet as a **tree**: host → its CLIs → the panes running each CLI, plus its **existing dialogs** (auto-indexed at startup by the host's own agent) | `j/k` move · `←/→` or `space` fold/unfold · click opens a branch · `⏎` on a host = dialogs (pick → resume), on a CLI = its model, on a pane = jump to it · `/` search the whole history (BM25) · `m` model · `K` api key · `d` re-scan |
 
 **Command palette (`ctrl+k`)** in the management views (`[2] workflows`, `[3] hosts`): a type-to-filter menu of that view's commands — type to narrow, `↑↓`/`j/k` to pick, `⏎` to run, `esc` to close. The agent's own terminal (`[1] screen`) keeps its keys: there `ctrl+k` is still **kill pane**, not a menu.
@@ -121,9 +121,10 @@ drover cancel <id>   # end a workflow
 drover dump          # everything as JSON (for scripts)
 
 # Or arm from the console: `a` on the [2] workflows board → the arm form.
-# The `src` row's `p` opens the dst host's LIVE tasks (`task_list`) — pick
-# one or more with ⏎, `g` merges them into the workflow (the same
-# `--src host:task` list you'd type on the CLI, minus the guessing). You can
+# The `src` row's `p` opens live tasks (`task_list`) — it starts on the dst
+# host and `Tab` cycles ALL command-capable hosts; pick one or more with ⏎,
+# `g` merges them into the workflow (the same `--src host:task` list you'd
+# type on the CLI, minus the guessing). You can
 # also just TYPE `agent:task` pairs in the src row; tokens without a `:` are
 # dropped on submit but reported in a warning toast — never silently.
 
@@ -143,7 +144,7 @@ EOF
 # The DSL is self-documented in ~/.config/drover/AGENTS.md (written on start).
 ```
 
-Inside the console: `Tab` cycles the focus (workflows / fleet / journal), `j/k` moves within it, `PgUp/PgDn` pages a long board, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `q` quits.
+Inside the console: `Tab` cycles the views, `j/k` moves within a view, `PgUp/PgDn` pages a long list, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `x` cancels, `r` forces a tick, `Esc` backs out of a detail, `q` quits.
 
 ## How a workflow runs
 
