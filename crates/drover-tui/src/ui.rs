@@ -5612,11 +5612,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                     },
                     Style::new().fg(PAL.text),
                 ),
-                if src_focused {
-                    Span::styled("▏", Style::new().fg(PAL.accent))
-                } else {
-                    Span::raw("")
-                },
+                cursor_mark(src_focused),
                 Span::styled("  (p pick · type agent:task)", Style::new().fg(PAL.subtext)),
             ]);
             (
@@ -5643,6 +5639,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                             },
                             Style::new().fg(PAL.text),
                         ),
+                        cursor_mark(*field == 4),
                         Span::styled(
                             "  host the verify command runs on",
                             Style::new().fg(PAL.subtext),
@@ -5665,6 +5662,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                             },
                             Style::new().fg(PAL.text),
                         ),
+                        cursor_mark(*field == 5),
                         Span::styled(
                             "  verify-fail loop budget (CLI --max-iter)",
                             Style::new().fg(PAL.subtext),
@@ -5687,6 +5685,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                             },
                             Style::new().fg(PAL.text),
                         ),
+                        cursor_mark(*field == 6),
                         Span::styled(
                             "  fire at the deadline even unmet (CLI --wake-in)",
                             Style::new().fg(PAL.subtext),
@@ -5713,20 +5712,40 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                                 Style::new().fg(PAL.text)
                             },
                         ),
+                        cursor_mark(*field == 7),
                         Span::styled(
                             "  over the sources (space/←→ toggle)",
                             Style::new().fg(PAL.subtext),
                         ),
                     ]),
                     src_line,
-                    Line::from(format!(
-                        "gate    {}   (space toggles · ctrl+n jumps here)",
-                        if *gate {
-                            "YES — parked for a human"
-                        } else {
-                            "no"
-                        }
-                    )),
+                    Line::from(vec![
+                        Span::styled(
+                            "gate    ",
+                            if *field == 9 {
+                                Style::new().fg(PAL.accent).bold()
+                            } else {
+                                Style::new().fg(PAL.subtext)
+                            },
+                        ),
+                        Span::styled(
+                            if *gate {
+                                "YES — parked for a human"
+                            } else {
+                                "no"
+                            },
+                            if *gate {
+                                Style::new().fg(PAL.accent)
+                            } else {
+                                Style::new().fg(PAL.text)
+                            },
+                        ),
+                        cursor_mark(*field == 9),
+                        Span::styled(
+                            "   (space toggles · ctrl+n jumps here)",
+                            Style::new().fg(PAL.subtext),
+                        ),
+                    ]),
                     Line::from(""),
                     Line::from(Span::styled(
                         "tab next · ⏎ arm · esc cancel",
@@ -6087,6 +6106,18 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     f.render_widget(p, popup);
 }
 
+/// The form's ONE focus language: the accent cursor bar rides the focused
+/// row — placeholder or not. Label styling alone lost the driver twice
+/// (wave 73: `wake in no timer …` looked identical focused and not, and
+/// the typing went into the wrong field).
+fn cursor_mark(focused: bool) -> Span<'static> {
+    if focused {
+        Span::styled("▏", Style::new().fg(PAL.accent))
+    } else {
+        Span::raw("")
+    }
+}
+
 fn form_line(label: &str, value: &TextEditor, focused: bool) -> Line<'static> {
     let style = if focused {
         Style::new().fg(PAL.accent).bold()
@@ -6094,14 +6125,11 @@ fn form_line(label: &str, value: &TextEditor, focused: bool) -> Line<'static> {
         Style::new().fg(PAL.subtext)
     };
     let (vis, _) = value.viewport(34);
-    let mut spans = vec![
+    Line::from(vec![
         Span::styled(format!("{label:<10}"), style),
         Span::styled(vis, Style::new().fg(PAL.text)),
-    ];
-    if focused {
-        spans.push(Span::styled("▏", Style::new().fg(PAL.accent)));
-    }
-    Line::from(spans)
+        cursor_mark(focused),
+    ])
 }
 
 /// The template's label (shell / opencode / claude / codex).
@@ -9861,6 +9889,30 @@ mod src_picker_tests {
             }
             other => panic!("expected the detail, got {other:?}"),
         }
+    }
+
+    /// The form marks THE FOCUSED ROW on every row kind. Label styling
+    /// alone lost the driver twice (wave 73: `wake in no timer …` looked
+    /// identical focused and not — the typing went into the wrong field;
+    /// and the gate row, where ctrl+n lands, had NO focus signal at all).
+    /// One cursor language: `▏` rides the focused row, placeholder or not.
+    #[test]
+    fn the_form_marks_the_focused_row_even_when_empty() {
+        let e = TextEditor::new("", true);
+        let focused = form_line("wake", &e, true);
+        assert!(
+            focused.spans.iter().any(|s| s.content == "▏"),
+            "the focused row shows the cursor"
+        );
+        let idle = form_line("wake", &e, false);
+        assert!(
+            !idle.spans.iter().any(|s| s.content == "▏"),
+            "an idle row does not"
+        );
+        // The inline rows (verify-on/max-iter/wake-in/join/gate) and src
+        // share the same helper — one language for the whole form.
+        assert_eq!(cursor_mark(true).content, "▏");
+        assert_eq!(cursor_mark(false).content, "");
     }
 
     #[test]
