@@ -3,7 +3,8 @@
 
 use crate::agent_state::AgentState;
 use crate::board::Board;
-use crate::ui::{agent_detail_lines, hosts_tree, simple_block, state_color, TreeKind, Ui, PAL};
+use crate::detail::agent_detail_lines;
+use crate::ui::{hosts_tree, simple_block, state_color, TreeKind, Ui, PAL};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};

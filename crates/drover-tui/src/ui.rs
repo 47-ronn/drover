@@ -4221,126 +4221,11 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         ui.modal = Some(modal);
     }
     if let Some(detail) = &ui.detail {
-        render_detail(f, board, body, detail);
+        crate::detail::render_detail(f, board, body, detail);
     }
 }
 
 // --- screen view ---------------------------------------------------------
-
-pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'static>> {
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(a.name.clone(), Style::new().bold().fg(PAL.accent)),
-            Span::raw(format!("  ({})", a.id)),
-        ]),
-        Line::from(format!("mode    {:?}  v{}", a.mode, a.version)),
-        Line::from(format!("host    {} · {} / {}", a.hostname, a.os, a.arch)),
-        Line::from(format!(
-            "caps    autonomous {} · exec {}",
-            a.autonomous, a.accepts_commands
-        )),
-        Line::from(format!(
-            "up      {}",
-            drover_core::engine::fmt_age(board.updated_at.saturating_sub(a.connected_at)),
-        )),
-    ];
-    // A send-only peer is never scanned (there is nothing to ask it): say so
-    // once instead of showing "scanning…" forever. That empty card is what
-    // made the hosts view look broken when the cursor sat on drover itself.
-    if !a.accepts_commands {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "send-only peer — it dispatches work but runs nothing,",
-            Style::new().fg(PAL.peach),
-        )));
-        lines.push(Line::from(Span::styled(
-            "so there are no CLIs or dialogs to show. Pick another host ↑↓.",
-            Style::new().fg(PAL.subtext),
-        )));
-        return lines;
-    }
-    // CLIs — auto-detected at startup (the engine's scan), never by hand.
-    lines.push(Line::from(Span::styled("CLIs", Style::new().bold())));
-    match board.detected.get(&a.id) {
-        Some(dets) if !dets.is_empty() => {
-            for d in dets {
-                lines.push(Line::from(format!(
-                    "  {:<10} {}",
-                    d.kind.as_str(),
-                    if d.kind.editable() {
-                        "model/key editable"
-                    } else {
-                        "detected"
-                    }
-                )));
-            }
-        }
-        Some(_) => lines.push(Line::from(Span::styled(
-            "  none found",
-            Style::new().fg(PAL.subtext),
-        ))),
-        None => lines.push(Line::from(Span::styled(
-            "  scanning… (auto at startup)",
-            Style::new().fg(PAL.subtext),
-        ))),
-    }
-    // Dialogs — the host's existing AI conversations, indexed by its own
-    // agent at drover's startup. ⏎ opens the picker (resume), / searches.
-    lines.push(Line::from(Span::styled("dialogs", Style::new().bold())));
-    if let Some(err) = board.scan_err.get(&a.id) {
-        lines.push(Line::from(Span::styled(
-            format!("  scan failed: {err}"),
-            Style::new().fg(PAL.red),
-        )));
-        lines.push(Line::from(Span::styled(
-            "  d re-scans — a cold index on a big history can pass the 60s wire timeout",
-            Style::new().fg(PAL.subtext),
-        )));
-    }
-    match board.sessions.get(&a.id) {
-        Some(hs) if !hs.list.is_empty() => {
-            for s in hs.list.iter().take(8) {
-                let live = hs.active.contains(&s.id);
-                let mark = if live {
-                    Span::styled(" ●", Style::new().fg(PAL.green))
-                } else if !s.resumable {
-                    Span::styled(" ◌", Style::new().fg(PAL.subtext))
-                } else {
-                    Span::raw("  ")
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(format!("  {:<9}", s.provider), Style::new().fg(PAL.subtext)),
-                    Span::styled(
-                        format!(
-                            "{:>7} ",
-                            drover_core::engine::fmt_age(
-                                board.updated_at.saturating_sub(s.updated)
-                            )
-                        ),
-                        Style::new().fg(PAL.subtext),
-                    ),
-                    mark,
-                    Span::raw(format!(" {}", shorten(&s.title, 44))),
-                ]));
-            }
-            if hs.list.len() > 8 {
-                lines.push(Line::from(Span::styled(
-                    format!("  … +{} more — ⏎ to pick one", hs.list.len() - 8),
-                    Style::new().fg(PAL.subtext),
-                )));
-            }
-        }
-        Some(_) => lines.push(Line::from(Span::styled(
-            "  none on this host",
-            Style::new().fg(PAL.subtext),
-        ))),
-        None => lines.push(Line::from(Span::styled(
-            "  indexing… (auto at startup)",
-            Style::new().fg(PAL.subtext),
-        ))),
-    }
-    lines
-}
 
 // --- modal rendering ======================================================
 
@@ -5510,77 +5395,6 @@ use crate::geometry::{centered, centered_abs};
 
 // --- detail overlay ======================================================
 
-fn render_detail(f: &mut ratatui::Frame, board: &Board, area: Rect, detail: &Detail) {
-    let text: ratatui::text::Text = match detail {
-        Detail::Workflow(id) => match board.workflows.iter().find(|w| w.id == *id) {
-            Some(w) => wf_detail(w, board),
-            None => ratatui::text::Text::raw(format!("workflow {id} is gone")),
-        },
-    };
-    f.render_widget(Clear, area);
-    let title = match detail {
-        Detail::Workflow(_) => {
-            " workflow · y approve · x cancel · t transcript · R re-arm · esc back "
-        }
-    };
-    f.render_widget(
-        Paragraph::new(text)
-            .wrap(Wrap { trim: false })
-            .block(simple_block(title)),
-        area,
-    );
-}
-
-pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'static> {
-    let mut lines = vec![
-        Line::from(vec![
-            Span::styled(w.name.clone(), Style::new().bold().fg(PAL.accent)),
-            Span::raw(format!("  —  {}", w.id)),
-        ]),
-        Line::from(format!("state   {}", w.state)),
-        Line::from(format!(
-            "join    {} over {} source(s) → dst {}",
-            w.join.as_str(),
-            w.sources.len(),
-            w.dst_agent
-        )),
-    ];
-    for (i, s) in w.sources.iter().enumerate() {
-        lines.push(Line::from(format!("  {}. {}#{}", i + 1, s.agent, s.task)));
-    }
-    lines.push(Line::from(format!("prompt  {}", w.prompt)));
-    if let Some(v) = &w.verify {
-        lines.push(Line::from(format!("verify  {} $ {}", v.agent, v.command)));
-    }
-    lines.push(Line::from(format!(
-        "iter    {}/{}",
-        w.iterations, w.max_iterations
-    )));
-    // P2 parity: a timed workflow shows WHEN it will fire (the deadline is
-    // the contract — the operator armed it, the operator sees it).
-    if let Some(t) = w.wake_at {
-        lines.push(Line::from(format!(
-            "wake    fires {}",
-            drover_core::engine::fmt_age_until(t)
-        )));
-    }
-    if w.require_gate {
-        lines.push(Line::from(Span::styled(
-            "gate    human approval required",
-            Style::new().fg(PAL.red),
-        )));
-    }
-    if let Some(note) = &w.note {
-        lines.push(Line::from(format!("note    {note}")));
-    }
-    lines.push(Line::from(format!(
-        "age     created {} ago · last transition {} ago",
-        drover_core::engine::fmt_age(board.updated_at.saturating_sub(w.created_at)),
-        drover_core::engine::fmt_age(board.updated_at.saturating_sub(w.state_changed_at)),
-    )));
-    lines.into()
-}
-
 /// One pane line in copy mode: selection background + reversed cursor cell.
 /// Columns are char indices (matches `copy_mode::Pos`); UTF-8 safe.
 pub(crate) fn styled_copy_line(
@@ -6457,7 +6271,6 @@ mod job_tests {
 
 #[cfg(test)]
 mod wf_detail_tests {
-    use super::*;
 
     /// P2 parity: a timed workflow's contract shows WHEN it fires — the
     /// deadline is part of the contract the operator armed.
@@ -6487,21 +6300,21 @@ mod wf_detail_tests {
             let mut b = board.blocking_write();
             b.updated_at = now;
         }
-        let text = wf_detail(&w, &board.blocking_read()).to_string();
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
         assert!(
             text.contains("wake    fires in"),
             "the deadline is in the contract: {text}"
         );
         // A passed deadline says "now", not a negative nonsense.
         w.wake_at = Some(now - 5_000);
-        let text = wf_detail(&w, &board.blocking_read()).to_string();
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
         assert!(
             text.contains("wake    fires now"),
             "passed deadline: {text}"
         );
         // No wake → no wake line at all.
         w.wake_at = None;
-        let text = wf_detail(&w, &board.blocking_read()).to_string();
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
         assert!(!text.contains("wake    "), "no timer, no line: {text}");
     }
 }
@@ -9607,7 +9420,7 @@ mod hosts_card_tests {
     fn send_only_host_says_so_instead_of_scanning_forever() {
         let b = Board::default();
         let a = agent("d1", "drover", false);
-        let t = text(&agent_detail_lines(&a, &b));
+        let t = text(&crate::detail::agent_detail_lines(&a, &b));
         assert!(t.contains("send-only"), "must explain itself: {t}");
         assert!(
             !t.contains("scanning…") && !t.contains("indexing…"),
@@ -9619,7 +9432,7 @@ mod hosts_card_tests {
     fn an_unscanned_host_still_says_scanning() {
         let b = Board::default();
         let a = agent("h1", "kkk", true);
-        let t = text(&agent_detail_lines(&a, &b));
+        let t = text(&crate::detail::agent_detail_lines(&a, &b));
         assert!(t.contains("scanning…"), "a real host does scan: {t}");
     }
 
@@ -9628,7 +9441,7 @@ mod hosts_card_tests {
         let mut b = Board::default();
         b.scan_err.insert("h1".into(), "no reply within 60s".into());
         let a = agent("h1", "kkk", true);
-        let t = text(&agent_detail_lines(&a, &b));
+        let t = text(&crate::detail::agent_detail_lines(&a, &b));
         assert!(t.contains("scan failed"), "the error is shown: {t}");
         assert!(t.contains("no reply within 60s"), "and names it: {t}");
         assert!(t.contains("d re-scans"), "and says what to do: {t}");
