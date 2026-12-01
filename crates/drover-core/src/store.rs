@@ -48,6 +48,14 @@ pub const ENVELOPE_CAP: usize = 200;
 /// the events journal (`drover log <id>` reads it by id).
 pub const WORKFLOW_HISTORY_CAP: usize = 100;
 
+/// How many event rows (`drover log <id>`'s evidence journal) the store
+/// keeps — the NEWEST window. Rows referenced by a LIVE workflow (not
+/// `ended:*`) or a live envelope (queued/delivered) survive however old:
+/// a run's evidence cannot vanish under the run; after it ends, the
+/// oldest evidence decays first (audit: the table grew unbounded — every
+/// transition inserts, nothing ever deleted).
+pub const EVENT_CAP: usize = 2000;
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -341,6 +349,7 @@ impl Store {
             rusqlite::params![now_ms(), kind, reference, detail],
         )
         .context("record event")?;
+        self.prune_events_locked(conn);
         Ok(())
     }
 
@@ -485,7 +494,8 @@ impl Store {
     /// [`WORKFLOW_HISTORY_CAP`] kept). Active states are never pruned.
     /// The evidence of pruned runs survives in the events journal —
     /// `drover log <id>` reads it (audit: the table grew unbounded and
-    /// publish copied every row every tick).
+    /// publish copied every row every tick). The journal itself is capped
+    /// now (`prune_events_locked`) — the evidence window, not forever.
     fn prune_ended_workflows_locked(&self, conn: &Connection) {
         if let Err(e) = conn.execute(
             "DELETE FROM workflows WHERE state LIKE 'ended:%' AND id NOT IN \
@@ -509,6 +519,25 @@ impl Store {
             rusqlite::params![ENVELOPE_CAP],
         ) {
             tracing::warn!("envelope prune: {e}");
+        }
+    }
+
+    /// Cap the events table (the `drover log <id>` evidence journal): the
+    /// newest [`EVENT_CAP`] rows are kept; rows whose reference belongs to
+    /// a LIVE workflow (not `ended:*`) or a live envelope
+    /// (queued/delivered) are NEVER pruned, however old — the evidence of
+    /// a running thing cannot vanish under it; ended things' evidence
+    /// decays oldest-first (audit: the table grew unbounded — publish
+    /// never reads it, only the CLI does).
+    fn prune_events_locked(&self, conn: &Connection) {
+        if let Err(e) = conn.execute(
+            "DELETE FROM events WHERE rowid NOT IN \
+             (SELECT rowid FROM events ORDER BY at DESC, rowid DESC LIMIT ?1) \
+             AND reference NOT IN (SELECT id FROM workflows WHERE state NOT LIKE 'ended:%') \
+             AND reference NOT IN (SELECT id FROM envelopes WHERE state IN ('queued','delivered'))",
+            rusqlite::params![EVENT_CAP],
+        ) {
+            tracing::warn!("events prune: {e}");
         }
     }
 
@@ -858,6 +887,125 @@ mod tests {
         assert!(
             events.iter().any(|e| e.kind == "armed"),
             "drover log <id> still works after the prune"
+        );
+    }
+
+    /// Audit: the events table grew unbounded — every transition inserts,
+    /// nothing ever deleted, and the rows outlive even their pruned
+    /// workflows. The prune caps the table at the newest [`EVENT_CAP`]
+    /// rows; a LIVE reference (active workflow, queued/delivered envelope)
+    /// is never pruned however old — even OUTSIDE the window — and once a
+    /// thing ends, its evidence decays oldest-first. `drover log <id>`
+    /// keeps working throughout.
+    #[test]
+    fn events_prune_caps_rows_and_spares_live_references() {
+        let s = tmp_store("evprune");
+        // A live gated workflow — its evidence is OLD and must survive.
+        let mut g = wf("live-wf");
+        g.state = "needs_human:gate".into();
+        assert!(s.insert(&g).unwrap());
+        // Months of history, seeded directly: EVENT_CAP + 100 rows on an
+        // ended run, then 3 OLD rows on the live one.
+        {
+            let conn = s.db.lock().unwrap();
+            for i in 0..(super::EVENT_CAP as i64 + 100) {
+                conn.execute(
+                    "INSERT INTO events (at, kind, reference, detail)
+                     VALUES (?1, 'note', 'old-run', 'history')",
+                    [i],
+                )
+                .unwrap();
+            }
+            for i in 0..3 {
+                conn.execute(
+                    "INSERT INTO events (at, kind, reference, detail)
+                     VALUES (?1, 'note', 'live-wf', 'gate evidence')",
+                    [super::EVENT_CAP as i64 + 200 + i],
+                )
+                .unwrap();
+            }
+        }
+        // One real envelope transition fires the prune (record_locked is
+        // the single choke point of every event insert).
+        let env = s.queue_envelope("local", "proof", "body", "me").unwrap();
+        let count = |sql: &str| -> usize {
+            s.db.lock()
+                .unwrap()
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap() as usize
+        };
+        // The window is full: the envelope's row + the live 3 + the newest
+        // seeded history = EVENT_CAP.
+        assert_eq!(
+            count("SELECT count(*) FROM events"),
+            super::EVENT_CAP,
+            "the table is capped"
+        );
+        // The live workflow's OLD evidence survived (`drover log <id>`) —
+        // 3 seeded rows + the `armed` row its insert recorded.
+        assert_eq!(
+            s.events("live-wf").unwrap().len(),
+            4,
+            "live evidence spared"
+        );
+        // The seeded ended-run history decayed oldest-first: the window
+        // holds the envelope's row, the armed row, the live 3, then the
+        // newest seeded history.
+        assert_eq!(
+            count("SELECT count(*) FROM events WHERE reference = 'old-run'"),
+            super::EVENT_CAP - 5,
+            "the oldest history decayed"
+        );
+        // The queued envelope's evidence reads back via the CLI path.
+        assert!(
+            s.events(&env.id)
+                .unwrap()
+                .iter()
+                .any(|e| e.kind == "message"),
+            "drover log <id> works for the live envelope"
+        );
+        // Now the envelope FAILS (terminal — no longer spared) and 2000
+        // NEWER rows land: its evidence falls outside the window and dies.
+        s.set_envelope_failed(&env.id, "boom").unwrap();
+        {
+            let conn = s.db.lock().unwrap();
+            for i in 0..super::EVENT_CAP {
+                conn.execute(
+                    "INSERT INTO events (at, kind, reference, detail)
+                     VALUES (?1, 'note', 'fresh-run', 'history')",
+                    [9_000_000_000_000i64 + i as i64],
+                )
+                .unwrap();
+            }
+        }
+        // A transition on a SECOND envelope fires the prune again.
+        let env2 = s.queue_envelope("local", "proof2", "body2", "me").unwrap();
+        assert!(
+            s.events(&env.id).unwrap().is_empty(),
+            "the failed envelope's evidence decayed once terminal"
+        );
+        assert_eq!(
+            s.events("live-wf").unwrap().len(),
+            4,
+            "live evidence still spared"
+        );
+        // env2 is live but OUTSIDE the window — spared is spared.
+        assert_eq!(
+            s.events(&env2.id).unwrap().len(),
+            1,
+            "a live row outside the window survives"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM events WHERE reference = 'old-run'"),
+            0,
+            "the ended history fully decayed"
+        );
+        // The cap plus the spared live rows outside it (env2's queued row,
+        // the armed row, the live 3).
+        assert_eq!(
+            count("SELECT count(*) FROM events"),
+            super::EVENT_CAP + 5,
+            "cap + the spared live rows"
         );
     }
 
