@@ -6015,6 +6015,14 @@ fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'static> {
         "iter    {}/{}",
         w.iterations, w.max_iterations
     )));
+    // P2 parity: a timed workflow shows WHEN it will fire (the deadline is
+    // the contract — the operator armed it, the operator sees it).
+    if let Some(t) = w.wake_at {
+        lines.push(Line::from(format!(
+            "wake    fires {}",
+            drover_core::engine::fmt_age_until(t)
+        )));
+    }
     if w.require_gate {
         lines.push(Line::from(Span::styled(
             "gate    human approval required",
@@ -6901,6 +6909,57 @@ mod job_tests {
             "the toast names the silent host: {:?}",
             ui.toasts
         );
+    }
+}
+
+#[cfg(test)]
+mod wf_detail_tests {
+    use super::*;
+
+    /// P2 parity: a timed workflow's contract shows WHEN it fires — the
+    /// deadline is part of the contract the operator armed.
+    #[test]
+    fn wf_detail_shows_the_wake_deadline() {
+        let now = drover_core::now_ms();
+        let mut w = drover_core::workflow::Workflow {
+            id: "w".into(),
+            name: "timed".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: Some(now + 120_000),
+        };
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.updated_at = now;
+        }
+        let text = wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            text.contains("wake    fires in"),
+            "the deadline is in the contract: {text}"
+        );
+        // A passed deadline says "now", not a negative nonsense.
+        w.wake_at = Some(now - 5_000);
+        let text = wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            text.contains("wake    fires now"),
+            "passed deadline: {text}"
+        );
+        // No wake → no wake line at all.
+        w.wake_at = None;
+        let text = wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(!text.contains("wake    "), "no timer, no line: {text}");
     }
 }
 
