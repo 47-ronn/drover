@@ -544,6 +544,7 @@ impl Toast {
 
 // === UI state =============================================================
 
+#[derive(Clone)]
 enum Detail {
     Workflow(String),
 }
@@ -1431,6 +1432,37 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     }
     // A detail screen: Esc/⏎ back.
     if ui.detail.is_some() {
+        // The workflow detail answers its verbs (wave 47's live trap: `y`
+        // with the detail open died silently — the operator reads the full
+        // contract, then approves/cancels right there).
+        if let Some(Detail::Workflow(id)) = ui.detail.clone() {
+            match code {
+                KeyCode::Char('y') => match ui.store.approve(&id) {
+                    Ok(true) => {
+                        toast(ui, "approved".into(), false);
+                        let _ = ui.wake.try_send(());
+                    }
+                    _ => toast(ui, "not parked at a gate".into(), true),
+                },
+                KeyCode::Char('x') => {
+                    let name = ui
+                        .board
+                        .blocking_read()
+                        .workflows
+                        .iter()
+                        .find(|w| w.id == *id)
+                        .map(|w| w.name.clone())
+                        .unwrap_or_else(|| id.to_string());
+                    ui.detail = None;
+                    ui.modal = Some(Modal::Confirm {
+                        question: format!("cancel workflow '{name}'?"),
+                        then_do: Box::new(Action::CancelWorkflow { id }),
+                    });
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         if matches!(code, KeyCode::Esc | KeyCode::Enter) {
             ui.detail = None;
         }
@@ -5741,14 +5773,14 @@ fn centered(area: Rect, percent_w: u16, percent_h: u16) -> Rect {
 
 fn render_detail(f: &mut ratatui::Frame, board: &Board, area: Rect, detail: &Detail) {
     let text: ratatui::text::Text = match detail {
-        Detail::Workflow(id) => match board.workflows.iter().find(|w| &w.id == id) {
+        Detail::Workflow(id) => match board.workflows.iter().find(|w| w.id == *id) {
             Some(w) => wf_detail(w, board),
             None => ratatui::text::Text::raw(format!("workflow {id} is gone")),
         },
     };
     f.render_widget(Clear, area);
     let title = match detail {
-        Detail::Workflow(_) => " workflow · esc back ",
+        Detail::Workflow(_) => " workflow · y approve · x cancel · esc back ",
     };
     f.render_widget(
         Paragraph::new(text)
@@ -8990,6 +9022,67 @@ mod src_picker_tests {
     /// CLI parity: the `verify on` row names the host the verify command
     /// runs on (empty = dst — the CLI's `--verify-on` default). Enter
     /// submits from any row; the stored contract must carry the host.
+    /// Wave 47's live trap closed: the workflow detail answers its verbs —
+    /// `y` approves the gate WITHOUT leaving the detail, `x` hands over to
+    /// the cancel confirm (the detail closes). Esc/⏎ still go back.
+    #[test]
+    fn the_workflow_detail_answers_y_and_x() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let wf = drover_core::workflow::Workflow {
+            id: "w-detail".into(),
+            name: "gated".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:join met (1 source): approve to dispatch".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        };
+        let _ = ui.store.insert(&wf); // approve transitions the STORED row
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf.clone()];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        // ⏎ opens the detail of the selected row…
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(ui.detail.is_some(), "⏎ opens the detail");
+        // …`y` approves it IN the detail (the old code swallowed the key).
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        let stored = ui
+            .store
+            .list()
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("the workflow recorded");
+        assert_eq!(stored.state, "approved", "y approved from the detail");
+        assert!(ui.toasts.iter().any(|t| t.text.contains("approved")));
+        assert!(ui.detail.is_some(), "the detail stays open after y");
+        // `x` closes the detail and opens the cancel confirm.
+        handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.detail.is_none(), "x hands over to the confirm");
+        assert!(
+            matches!(&ui.modal, Some(Modal::Confirm { question, .. }) if question.contains("gated")),
+            "the cancel confirm carries the workflow name: {:?}",
+            ui.modal
+        );
+        // Esc/⏎ still go back.
+        ui.modal = None;
+        ui.detail = Some(Detail::Workflow("w-detail".into()));
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.detail.is_none(), "esc still backs out");
+    }
+
     #[test]
     fn submit_carries_the_verify_host_into_the_contract() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
