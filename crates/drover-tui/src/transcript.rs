@@ -51,7 +51,7 @@ pub fn transcript_header(task: &AutonomousTask, now_ms: u64) -> Vec<String> {
 
 /// Clean output text → screen lines. ANSI-stripped; trailing CR removed;
 /// an empty string yields no lines.
-fn clean_lines(s: &str) -> Vec<String> {
+pub(crate) fn clean_lines(s: &str) -> Vec<String> {
     let cleaned = strip_ansi(s);
     cleaned
         .lines()

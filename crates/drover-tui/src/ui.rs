@@ -162,6 +162,8 @@ F4 ui settings (from any view): the resolved [ui] values — config file,
              notify / scrollback / poll rate, and the flags that override.
              [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
              and --poll-ms win over the file.
+M inbox (on the board): the envelopes `s` sent — state marks, the reply
+             previews, the selected envelope's payload + reply below.
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 // === palette: one meaning per color (herdr/compozy lesson) ==============
@@ -355,6 +357,15 @@ pub(crate) enum Modal {
         verify: Vec<String>,
         /// The loading job this modal waits on, if any.
         job: Option<u64>,
+    },
+    /// The console's inbox (P2 parity): the envelopes `s` sent — state
+    /// marks, the reply previews, ⏎ opens the full detail of the selection.
+    /// Data rides the board (`publish` copies the store) — no wire.
+    Inbox {
+        /// The envelopes, newest first.
+        mail: Vec<drover_core::envelope::Envelope>,
+        /// The row under the cursor.
+        cursor: usize,
     },
     /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
     /// context-aware, type-to-filter menu of the view's commands. Each item
@@ -2006,6 +2017,14 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 }
             }
         }
+        // `M` (mail): the console's inbox — the envelopes `s` sent, with
+        // their states and replies. Data rides the board; no wire.
+        KeyCode::Char('M') => {
+            ui.modal = Some(Modal::Inbox {
+                mail: crate::inbox::sorted_newest_first(&board.envelopes),
+                cursor: 0,
+            });
+        }
         KeyCode::Char('s') => {
             let to = TextEditor::from(ui.agent_name().as_str());
             ui.modal = Some(Modal::SendForm {
@@ -2774,6 +2793,26 @@ fn form3(field: &mut usize, fields: &mut [&mut TextEditor], key: &KeyEvent) -> O
 
 fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
     match modal {
+        Modal::Inbox { mail, mut cursor } => {
+            // j/k move, g/G ends, Esc closes (Inbox is in modals()). The
+            // render draws the selected envelope's detail below the rows.
+            let n = mail.len();
+            match key.code {
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    return Ok(());
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    cursor = (cursor + 1).min(n.saturating_sub(1));
+                }
+                KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
+                KeyCode::Home | KeyCode::Char('g') => cursor = 0,
+                KeyCode::End | KeyCode::Char('G') => cursor = n.saturating_sub(1),
+                _ => {}
+            }
+            ui.modal = Some(Modal::Inbox { mail, cursor });
+            Ok(())
+        }
         Modal::Palette {
             items,
             mut query,
@@ -4683,6 +4722,49 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'st
 /// tells you the keys. Pure line source: `crate::transcript`. Long lines
 /// scroll horizontally with ←/→ (hx clamped to the widest line, so a short
 /// transcript can never drift sidewise into empty space).
+/// The inbox: rows newest-first + the selected envelope's full detail
+/// below (to/from/state, payload, reply). Long content clips at the
+/// bottom of the popup — the rows always stay visible at the top.
+fn render_inbox(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    mail: &[drover_core::envelope::Envelope],
+    cursor: usize,
+) {
+    let now = drover_core::now_ms();
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, l) in crate::inbox::inbox_lines(mail, now).iter().enumerate() {
+        let sel = i == cursor;
+        lines.push(Line::from(Span::styled(
+            format!(" {} ", l),
+            if sel {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.text)
+            },
+        )));
+    }
+    if let Some(e) = mail.get(cursor) {
+        lines.push(Line::from(""));
+        for l in crate::inbox::inbox_detail(e, now) {
+            lines.push(Line::from(Span::styled(
+                format!(" {}", l),
+                Style::new().fg(PAL.text),
+            )));
+        }
+    }
+    let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.border))
+            .title(format!(
+                " inbox — {} envelope(s) · j/k move · esc close ",
+                mail.len()
+            )),
+    );
+    f.render_widget(p, area);
+}
+
 #[allow(clippy::too_many_arguments)] // a renderer needs its inputs
 fn render_task_transcript(
     f: &mut ratatui::Frame,
@@ -4995,6 +5077,7 @@ fn render_settings(f: &mut ratatui::Frame, area: Rect, cfg: &drover_core::config
 fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     let popup = match modal {
         Modal::TaskTranscript { .. } => centered(area, 92, 88),
+        Modal::Inbox { .. } => centered(area, 92, 70),
         Modal::Palette { .. } => centered(area, 44, 50),
         Modal::Journal { .. } => centered(area, 92, 70),
         Modal::Settings { .. } => centered(area, 62, 16),
@@ -5042,6 +5125,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     // P3 #11 settings: its own renderer (a key → value → origin table).
     if let Modal::Settings { cfg } = modal {
         render_settings(f, popup, cfg);
+        return;
+    }
+    // The inbox: its own renderer (rows + the selected envelope's detail).
+    if let Modal::Inbox { mail, cursor } = modal {
+        render_inbox(f, popup, mail, *cursor);
         return;
     }
     let (title, lines): (&str, Vec<Line>) = match modal {
@@ -5540,6 +5628,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         }
         // handled above (own renderer, early return)
         Modal::TaskTranscript { .. } => unreachable!(),
+        // handled above (own renderer, early return)
+        Modal::Inbox { .. } => unreachable!(),
         // handled above (own renderer, early return)
         Modal::Palette { .. } => unreachable!(),
         // handled above (own renderer, early return)
@@ -6815,6 +6905,13 @@ mod key_close_tests {
                     scroll: 0,
                     hx: 0,
                     job: Some(9),
+                },
+            ),
+            (
+                "Inbox",
+                Modal::Inbox {
+                    mail: Vec::new(),
+                    cursor: 0,
                 },
             ),
             (
