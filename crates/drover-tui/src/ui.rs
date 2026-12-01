@@ -148,7 +148,7 @@ pub const PAL: Palette = Palette {
 // === views ================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum View {
+pub(crate) enum View {
     Screen,
     Workflows,
     Hosts,
@@ -364,7 +364,7 @@ pub(crate) enum Modal {
 /// here; the app loop drains the channel each frame and fills the modal
 /// whose job id matches. A modal closed (esc) before the reply lands drops
 /// its result — a closed modal is never resurrected.
-enum JobDone {
+pub(crate) enum JobDone {
     /// The `m` model picker's payload: the current model + the live list.
     /// `err` = the `inspect` probe never answered (silent host) — toast and
     /// close; the free-text fallback is for a host that IS there.
@@ -483,7 +483,7 @@ pub(crate) enum Action {
 // === toasts ===============================================================
 
 #[derive(Debug, Clone)]
-struct Toast {
+pub(crate) struct Toast {
     text: String,
     added: std::time::Instant,
     err: bool,
@@ -498,124 +498,124 @@ impl Toast {
 // === UI state =============================================================
 
 #[derive(Clone, Debug)]
-enum Detail {
+pub(crate) enum Detail {
     Workflow(String),
 }
 
-struct Ui {
-    board: SharedBoard,
-    store: Arc<Store>,
+pub(crate) struct Ui {
+    pub(crate) board: SharedBoard,
+    pub(crate) store: Arc<Store>,
     /// The console's OWN tmux session, when it runs inside one. Panes of
     /// this session are the console's own pty — offering them turns a
     /// compose ⏎ into a mirror loop (text lands back in the console,
     /// wave 31). `None` = not in tmux (or detection failed): filter no-op.
-    own_session: Option<String>,
-    wake: mpsc::Sender<()>,
+    pub(crate) own_session: Option<String>,
+    pub(crate) wake: mpsc::Sender<()>,
     /// Wire-command channel into the engine's live peer.
-    req: mpsc::Sender<UiRequest>,
+    pub(crate) req: mpsc::Sender<UiRequest>,
     /// Async user-verb jobs (BACKLOG #15): workers spawned for modal-opening
     /// verbs (`m`, `t`) send their results here; the app loop drains
     /// `jobs` every frame and fills the modal that started the job.
-    job_tx: std::sync::mpsc::Sender<JobDone>,
+    pub(crate) job_tx: std::sync::mpsc::Sender<JobDone>,
     /// The receiving half of the job channel — owned by the console thread.
-    jobs: std::sync::mpsc::Receiver<JobDone>,
+    pub(crate) jobs: std::sync::mpsc::Receiver<JobDone>,
 
-    view: View,
+    pub(crate) view: View,
     /// Sidebar agent selection (index into board.agents).
-    agent_idx: usize,
+    pub(crate) agent_idx: usize,
     /// Panes of the selected agent (from `pane_list`).
-    panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
-    pane_idx: usize,
+    pub(crate) panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
+    pub(crate) pane_idx: usize,
     /// Last pane screen (from `pane_read`), rendered as-is.
-    screen: String,
+    pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
-    scroll: u16,
+    pub(crate) scroll: u16,
     /// Screen viewport height in lines, set by the renderer — PageUp and the
     /// scrollbar need it, and the renderer is the only one that knows it.
-    screen_h: u16,
+    pub(crate) screen_h: u16,
     /// Scrollback lines the last `pane_read` asked for (0 = visible only).
-    history: u32,
+    pub(crate) history: u32,
     /// Composing input line (sent into the pane on ⏎).
-    input: String,
+    pub(crate) input: String,
     /// Direct mode: every key goes to the pane (Tab completion, arrows,
     /// ctrl+c, Esc) instead of composing a local line. Protocol: the pure
     /// mapping lives in `keys.rs`; this flag only says "we are in it".
-    direct: bool,
+    pub(crate) direct: bool,
     /// Printable keys typed in direct mode, coalesced into one send.
-    direct_buf: String,
+    pub(crate) direct_buf: String,
     /// Tick counter for the screen poll (every ~1 s).
-    ticks: u32,
+    pub(crate) ticks: u32,
 
-    wf_idx: usize,
+    pub(crate) wf_idx: usize,
     /// P2 #6 live filter on the workflows board (`/` to type, Esc to clear).
-    wf_filter: crate::wf_filter::WfFilter,
-    model_idx: usize,
+    pub(crate) wf_filter: crate::wf_filter::WfFilter,
+    pub(crate) model_idx: usize,
     /// Last seen workflow states — the console turns transitions into
     /// toasts (a workflow that needs you or ends must not go unnoticed).
-    seen_wf: std::collections::HashMap<String, String>,
+    pub(crate) seen_wf: std::collections::HashMap<String, String>,
     /// The envelope states already toasted (the mail lifecycle, once per
     /// transition — the needs-you pattern).
-    seen_env: std::collections::HashMap<String, String>,
+    pub(crate) seen_env: std::collections::HashMap<String, String>,
     /// Rectangles of the last frame, for the mouse hit-testing.
-    hit: Hit,
+    pub(crate) hit: Hit,
     /// Map from workflow index to board item index (group headers are items).
-    wf_item_of: Vec<usize>,
+    pub(crate) wf_item_of: Vec<usize>,
     /// Hosts view: the tree row under the cursor.
-    tree_idx: usize,
+    pub(crate) tree_idx: usize,
     /// First tree row painted (manual windowing → click mapping stays exact).
-    tree_offset: usize,
+    pub(crate) tree_offset: usize,
     /// Open tree branches ("host:<id>" / "cli:<id>:<label>").
-    expanded: std::collections::HashSet<String>,
+    pub(crate) expanded: std::collections::HashSet<String>,
 
     /// Per-pane activity (P1.2): last seen screen + detected state,
     /// keyed `agent\0target`. Fed by `refresh_screen` + `peek_panes`.
-    pane_activity: std::collections::HashMap<String, PaneActivity>,
+    pub(crate) pane_activity: std::collections::HashMap<String, PaneActivity>,
     /// Copy mode (P1.1): read-only cursor + selection over `screen`;
     /// keyboard is routed here while `Some`; screen re-reads are paused.
-    copy: Option<CopyState>,
+    pub(crate) copy: Option<CopyState>,
     /// Copy search (P1.1 dobor): the `/` prompt buffer while editing.
-    copy_search: Option<String>,
+    pub(crate) copy_search: Option<String>,
     /// Last committed search query — what `n`/`N` repeat.
-    copy_last: Option<String>,
+    pub(crate) copy_last: Option<String>,
     /// Where the last search jump landed: (0-based index, total matches) for
     /// the footer `⌕ i/n`. Computed at jump time (copy mode pauses screen
     /// re-reads, so the lines cannot drift under a live indicator).
-    copy_hit: Option<(usize, usize)>,
-    modal: Option<Modal>,
-    detail: Option<Detail>,
-    toasts: Vec<Toast>,
+    pub(crate) copy_hit: Option<(usize, usize)>,
+    pub(crate) modal: Option<Modal>,
+    pub(crate) detail: Option<Detail>,
+    pub(crate) toasts: Vec<Toast>,
 
     /// P1.3 terminal notifications on NEEDS YOU transitions.
-    notify_mode: crate::notify::NotifyMode,
+    pub(crate) notify_mode: crate::notify::NotifyMode,
     /// P3 #11: resolved `[ui]` settings (config.toml + CLI overrides) — the
     /// F4 settings modal shows the effective values and their source.
-    cfg: drover_core::config::UiConfig,
+    pub(crate) cfg: drover_core::config::UiConfig,
     /// Effective scrollback lines (from `cfg`): how far back a scrolled read
     /// may reach. Copied in so the hot loop never re-reads the config.
-    scrollback: u32,
+    pub(crate) scrollback: u32,
     /// Screen refresh cadence in TICKS (derived from `cfg.poll_ms`): how
     /// often the no-key loop re-reads the agent screen.
-    poll_ticks: u32,
+    pub(crate) poll_ticks: u32,
     /// Detected terminal capabilities (OSC 9 / tmux passthrough).
-    term_caps: crate::notify::TermCaps,
+    pub(crate) term_caps: crate::notify::TermCaps,
     /// Last seen states for notification edge detection (id → state),
     /// `None` = first snapshot (seed only). Independent of toast seeding.
-    notif_prev: Option<crate::notify::SeenStates>,
+    pub(crate) notif_prev: Option<crate::notify::SeenStates>,
 }
 
 /// Last frame's interactive areas, so a mouse click can be mapped back to
 /// "that agent" / "that pane" / "that workflow" (herdr-style directness).
 #[derive(Debug, Default, Clone, Copy)]
-struct Hit {
-    agents: Rect,
-    needs: Rect,
-    panes: Rect,
-    screen: Rect,
-    wf_list: Rect,
+pub(crate) struct Hit {
+    pub(crate) agents: Rect,
+    pub(crate) needs: Rect,
+    pub(crate) panes: Rect,
+    pub(crate) screen: Rect,
+    pub(crate) wf_list: Rect,
 }
 
 impl Hit {
-    fn has(&self, r: Rect, col: u16, row: u16) -> bool {
+    pub(crate) fn has(&self, r: Rect, col: u16, row: u16) -> bool {
         !r.is_empty()
             && col >= r.x
             && col < r.x.saturating_add(r.width)
@@ -654,7 +654,7 @@ pub(crate) fn filter_own_panes(
 }
 
 impl Ui {
-    fn agents(&self) -> Vec<drover_core::AgentInfo> {
+    pub(crate) fn agents(&self) -> Vec<drover_core::AgentInfo> {
         self.board.blocking_read().agents.clone()
     }
     fn agent(&self) -> Option<drover_core::AgentInfo> {
@@ -916,7 +916,7 @@ impl Ui {
         }
     }
     /// Select an agent by index: rebinds panes/screen, always back to live.
-    fn select_agent(&mut self, idx: usize) {
+    pub(crate) fn select_agent(&mut self, idx: usize) {
         // Direct mode is bound to the pane you aimed at: flush what was typed
         // into it, then leave the mode before the target changes.
         self.flush_direct();
@@ -931,7 +931,7 @@ impl Ui {
     }
 
     /// Select a pane of the current agent: new screen, back to live.
-    fn select_pane(&mut self, idx: usize) {
+    pub(crate) fn select_pane(&mut self, idx: usize) {
         self.flush_direct();
         self.direct = false;
         self.pane_idx = idx;
@@ -1103,7 +1103,7 @@ impl Ui {
 
     /// Scroll by `delta` lines (positive = up, back in time). Leaving the
     /// live bottom re-reads with scrollback; coming back snaps to live.
-    fn scroll_by(&mut self, delta: i32) {
+    pub(crate) fn scroll_by(&mut self, delta: i32) {
         let was = self.scroll;
         let max = self.max_scroll() as i32;
         self.scroll = (self.scroll as i32 + delta).clamp(0, max) as u16;
@@ -1342,7 +1342,7 @@ fn app(
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(&mut ui, &snapshot, key)?;
                 }
-                Event::Mouse(m) => handle_mouse(&mut ui, &snapshot, m),
+                Event::Mouse(m) => crate::mouse::handle_mouse(&mut ui, &snapshot, m),
                 _ => {}
             }
         } else {
@@ -1568,137 +1568,6 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         View::Screen => screen_keys(ui, board, key),
         View::Workflows => workflow_keys(ui, board, key),
         View::Hosts => host_keys(ui, board, key),
-    }
-}
-
-/// Mouse: direct manipulation (herdr-style). Click a host to select it, click
-/// a workflow row to focus it, click "needs you" to jump there, wheel to
-/// scroll the terminal. Modals keep the keyboard contract (Esc), so clicks
-/// are ignored while one is open.
-fn handle_mouse(ui: &mut Ui, board: &Board, m: crossterm::event::MouseEvent) {
-    use crossterm::event::{MouseButton, MouseEventKind};
-    if ui.modal.is_some() || ui.detail.is_some() {
-        return;
-    }
-    let (col, row) = (m.column, m.row);
-    match m.kind {
-        MouseEventKind::ScrollUp => {
-            if ui.view == View::Screen {
-                ui.scroll_by(3);
-            } else if ui.view == View::Workflows {
-                ui.wf_idx = ui.wf_idx.saturating_sub(1);
-            } else {
-                ui.model_idx = ui.model_idx.saturating_sub(1);
-                ui.agent_idx = ui.model_idx;
-            }
-        }
-        MouseEventKind::ScrollDown => {
-            if ui.view == View::Screen {
-                ui.scroll_by(-3);
-            } else if ui.view == View::Workflows {
-                let n = board_rows(board).len();
-                if n > 0 {
-                    ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
-                }
-            } else {
-                let n = ui.agents().len();
-                if n > 0 {
-                    ui.model_idx = (ui.model_idx + 1).min(n - 1);
-                    ui.agent_idx = ui.model_idx;
-                }
-            }
-        }
-        MouseEventKind::Down(MouseButton::Left) => {
-            // Hosts sidebar → the clicked tree row.
-            if ui.hit.has(ui.hit.agents, col, row) {
-                if ui.view == View::Hosts {
-                    let line = (row.saturating_sub(ui.hit.agents.y + 1)) as usize;
-                    let idx = ui.tree_offset + line;
-                    let rows = hosts_tree(board, ui);
-                    if idx < rows.len() {
-                        ui.tree_idx = idx;
-                        let r = rows[idx].clone();
-                        // Click = select, and open the branch if there is one
-                        // (the compozy "click a parent → its children drop
-                        // down" behaviour). Clicking a pane row dives into it.
-                        if r.agent_idx != ui.agent_idx {
-                            let a = ui.agents();
-                            if let Some(a) = a.get(r.agent_idx) {
-                                if a.accepts_commands {
-                                    ui.select_agent(r.agent_idx);
-                                } else {
-                                    ui.agent_idx = r.agent_idx;
-                                    ui.panes.clear();
-                                    ui.screen.clear();
-                                }
-                            }
-                        }
-                        let key = tree_key(&r, board);
-                        match r.kind {
-                            TreeKind::Host | TreeKind::Cli => {
-                                if r.caret.trim() != " " && !ui.expanded.remove(&key) {
-                                    ui.expanded.insert(key);
-                                }
-                            }
-                            TreeKind::Pane => {
-                                ui.view = View::Screen;
-                                if let Some(pi) = r.pane_idx {
-                                    ui.select_pane(pi);
-                                }
-                            }
-                            TreeKind::More => {
-                                if let Some(k) = &r.more_key {
-                                    ui.expanded.insert(k.clone());
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let idx = (row.saturating_sub(ui.hit.agents.y + 1)) as usize;
-                    if idx < ui.agents().len() {
-                        ui.select_agent(idx);
-                    }
-                }
-                return;
-            }
-            // "needs you" → jump to the board on that workflow.
-            if ui.hit.has(ui.hit.needs, col, row) {
-                let idx = (row.saturating_sub(ui.hit.needs.y + 1)) as usize;
-                let needs: Vec<String> = board
-                    .workflows
-                    .iter()
-                    .filter(|w| w.is_needs_human())
-                    .map(|w| w.id.clone())
-                    .collect();
-                if let Some(id) = needs.get(idx) {
-                    ui.view = View::Workflows;
-                    let rows = board_rows(board);
-                    ui.wf_idx = rows.iter().position(|(w, _)| &w.id == id).unwrap_or(0);
-                }
-                return;
-            }
-            // Workflow rows: the clicked LIST ITEM maps back to a workflow
-            // (group headers are items too, so the index spaces differ).
-            if ui.view == View::Workflows && ui.hit.has(ui.hit.wf_list, col, row) {
-                let item = (row.saturating_sub(ui.hit.wf_list.y + 1)) as usize;
-                if let Some(idx) = ui.wf_item_of.iter().position(|&x| x == item) {
-                    ui.wf_idx = idx;
-                }
-                return;
-            }
-            // Panes strip: pick by horizontal position (segments of ~14 cols).
-            if ui.view == View::Screen && ui.hit.has(ui.hit.panes, col, row) && !ui.panes.is_empty()
-            {
-                let rel = col.saturating_sub(ui.hit.panes.x) as usize;
-                let idx = if ui.panes.is_empty() {
-                    0
-                } else {
-                    (rel / 14).min(ui.panes.len() - 1)
-                };
-                ui.select_pane(idx);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -2263,7 +2132,7 @@ fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
 // opens into the CLIs found on it, and a CLI into the panes running it.
 
 /// Per-pane activity (P1.2): last seen screen + detected state.
-struct PaneActivity {
+pub(crate) struct PaneActivity {
     state: AgentState,
     last_text: String,
 }
@@ -2281,11 +2150,11 @@ const TREE_PANE_CAP: usize = 8;
 #[derive(Debug, Clone)]
 pub(crate) struct TreeRow {
     pub(crate) kind: TreeKind,
-    agent_idx: usize,
+    pub(crate) agent_idx: usize,
     /// Host name / CLI label / pane title.
     pub(crate) label: String,
     /// The CLI this row is (or, for a pane, the CLI it runs under).
-    cli: Option<AgentKind>,
+    pub(crate) cli: Option<AgentKind>,
     pub(crate) pane_idx: Option<usize>,
     /// "▾ " (open), "▸ " (has children, closed) or "  " (leaf).
     pub(crate) caret: &'static str,
@@ -2295,7 +2164,7 @@ pub(crate) struct TreeRow {
     pub(crate) detail: String,
     /// Set on the synthetic "… N more" row: the expanded-key that, when added
     /// to `Ui::expanded`, reveals all of the CLI's panes at once (P2 #8).
-    more_key: Option<String>,
+    pub(crate) more_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2308,7 +2177,7 @@ pub(crate) enum TreeKind {
 }
 
 /// Expand/collapse key for a row (hosts by id, CLIs by host+label).
-fn tree_key(row: &TreeRow, board: &Board) -> String {
+pub(crate) fn tree_key(row: &TreeRow, board: &Board) -> String {
     let id = board
         .agents
         .get(row.agent_idx)
@@ -2329,7 +2198,7 @@ fn show_all_key(agent_id: &str, cli_label: &str) -> String {
 }
 
 /// The hosts tree for the console (thin wrapper: the UI's selection state).
-fn hosts_tree(board: &Board, ui: &Ui) -> Vec<TreeRow> {
+pub(crate) fn hosts_tree(board: &Board, ui: &Ui) -> Vec<TreeRow> {
     build_tree(board, ui.agent_idx, &ui.panes, &ui.expanded)
 }
 
@@ -4097,7 +3966,7 @@ fn toast(ui: &mut Ui, text: String, err: bool) {
 
 /// (workflow, group label) in board order: NEEDS YOU first, then running/
 /// waiting, then ended (compozy's board as a flat grouped list).
-fn board_rows(board: &Board) -> Vec<(Workflow, &'static str)> {
+pub(crate) fn board_rows(board: &Board) -> Vec<(Workflow, &'static str)> {
     let label = |s: &str| match WfState::parse(s) {
         Some(WfState::NeedsHuman { .. }) => "NEEDS YOU",
         Some(WfState::Fired) => "running",

@@ -188,6 +188,7 @@ enum Cmd {
 mod cli;
 mod geometry;
 mod help;
+mod mouse;
 
 /// The console-mode log file: next to the store (drover.log), so `drover.log`
 /// diagnostics live where the data does.
