@@ -195,6 +195,19 @@ impl Store {
         }
     }
 
+    /// Ended:cancelled workflows whose fired_task is set — the engine's
+    /// cancel pass dispatches TaskCancel for each (once; the journal is
+    /// the dedup).
+    pub fn cancelled_with_fired_task(&self) -> Result<Vec<Workflow>> {
+        self.query_many(
+            &format!(
+                "SELECT {WF_COLS} FROM workflows \
+                 WHERE state = 'ended:cancelled' AND fired_task IS NOT NULL"
+            ),
+            [],
+        )
+    }
+
     /// Guarded transition: move `id` from state-rank `from` to exactly `to`
     /// (a full state string). Returns the row as stored AFTER (None if the
     /// row vanished). `Ok(false)` = guard rejected (someone else moved first).
