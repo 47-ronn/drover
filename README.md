@@ -26,7 +26,7 @@
   - **named endings**: every workflow ends in exactly one of `done`, `blocked`, `failed`, `exhausted`, `stalled`, `cancelled` (`no-op` is reserved — the parser and the store accept it for external rows, but no engine path ends a workflow with it today) — no zombie states.
 - **Fleet messages** — `drover send --to <agent> --topic <t> --payload '…'` delivers an envelope *into the working context of a running agent* (it lands in the host AI's input mid-flight, Herdr-style); the agent's answer is collected back and shown in `drover inbox`. Two agents exchanging intermediate results — not just follow-ups after a task finishes. The stop half: `x` in the inbox withdraws a queued envelope (the delivery stops) and a delivered one's running task is cancelled on the host.
 - **Recorded runs** — every arm, park, approve, fire, wake, verify, ending, delivery, reply, cancel, and withdraw lands in a run journal: `drover log <id|name>` prints the evidence.
-- **Workflows as files** — `~/.config/drover/workflows.d/*.toml` declares workflows (auto-armed on start, idempotent per name), and `~/.config/drover/AGENTS.md` self-describes the DSL to any agent — the same files `sync_dir` can distribute fleet-wide.
+- **Workflows as files** — `~/.config/drover/workflows.d/*.toml` declares workflows (auto-armed on start and re-scanned live every ~10 s — a dropped file arms without a restart; idempotent per name), and `~/.config/drover/AGENTS.md` self-describes the DSL to any agent — the same files `sync_dir` can distribute fleet-wide.
 - **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you). `⏎` opens the full contract of a workflow or the card of a host; `t` opens the **transcript of the fired task** (`TaskGet`: status, exit code, full output + error, **plus the verify journal** — every verify pass with its command, exit code and output tail).
 - **Persistence** — workflows live in SQLite (`~/.local/share/drover/workflows.db`); restart drover and running workflows continue, parked ones stay parked. The console's own log (`drover.log`, shown in F4) is trimmed at boot to a 256 KB tail past 1 MB, with the whole pre-trim file kept one generation deep as `drover.log.1`.
 
@@ -136,7 +136,8 @@ drover send --to web-2 --topic review --payload 'take another look at the diff'
 drover inbox                     # envelopes + replies, newest first
 git diff | drover send --to web-2 --topic patch --payload -  # `-` reads stdin; an empty payload is an error
 
-# Or declare workflows as files (auto-armed on start, idempotent per name):
+# Or declare workflows as files (auto-armed on start; the running console
+# re-scans the directory every ~10 s — a dropped file arms live):
 mkdir -p ~/.config/drover/workflows.d
 cat > ~/.config/drover/workflows.d/briefing.toml <<'EOF'
 name = "daily-briefing"
