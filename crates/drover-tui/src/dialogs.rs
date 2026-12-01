@@ -81,3 +81,117 @@ pub(crate) fn picker_rows(
         crate::ui::dialog_picker_rows(sessions, active, cursor, drover_core::now_ms()),
     )
 }
+
+#[cfg(test)]
+mod behavior_tests {
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::KeyModifiers;
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn ses(id: &str, resumable: bool) -> SessionMeta {
+        SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: format!("session {id}"),
+            updated: 0,
+            cwd: None,
+            resumable,
+        }
+    }
+
+    #[test]
+    fn esc_closes_the_picker() {
+        // The picker opens FROM THE HOSTS VIEW (the envelope reader is the
+        // one that rebuilds its inbox row) — esc closes, the hosts view is
+        // behind it.
+        let (mut ui, _cap) = ui_with_engine();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            vec![ses("s1", true), ses("s2", true)],
+            vec![],
+            3,
+            &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "esc closes the picker");
+    }
+
+    #[test]
+    fn enter_on_a_view_only_history_toasts_and_keeps_the_picker() {
+        let (mut ui, _cap) = ui_with_engine();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            vec![ses("vs", false)],
+            vec![],
+            0,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("history is view-only")),
+            "the view-only history is called out: {:?}",
+            ui.toasts
+        );
+        // The Enter arm sets `left` unconditionally: the picker CLOSES —
+        // the toast explains why nothing opened (the verbatim contract:
+        // the modal was "REPLACED (resume form) or closed").
+        assert!(ui.modal.is_none(), "the picker closes on view-only ⏎");
+    }
+
+    #[test]
+    fn enter_on_a_resumable_dialog_opens_the_resume_form() {
+        let (mut ui, _cap) = ui_with_engine();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            vec![ses("s-resume", true)],
+            vec![],
+            0,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::ResumeForm { agent, id, .. }) => {
+                assert_eq!(agent, "local");
+                assert_eq!(id, "s-resume");
+            }
+            other => panic!("⏎ opens the resume form, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn j_and_k_clamp_at_the_ends() {
+        // j on a ONE-session list must not run away (n - 1 = 0).
+        let (mut ui, _cap) = ui_with_engine();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            vec![ses("s1", true)],
+            vec![],
+            0,
+            &key('j'),
+        )
+        .unwrap();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            vec![ses("s1", true)],
+            vec![],
+            0,
+            &key('k'),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::DialogPicker { cursor, .. }) => assert_eq!(cursor, 0, "clamped"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+}

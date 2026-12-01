@@ -52,3 +52,91 @@ pub(crate) fn confirm_rows(question: &str) -> (&'static str, Vec<Line<'static>>)
         ],
     )
 }
+
+#[cfg(test)]
+mod behavior_tests {
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::KeyModifiers;
+    use drover_core::workflow::Workflow;
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn wf() -> Workflow {
+        Workflow {
+            id: "confirm-wf".into(),
+            name: "confirm proof".into(),
+            sources: Vec::new(),
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        }
+    }
+
+    #[test]
+    fn y_fires_the_action_any_other_key_closes_without_it() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.store.insert(&wf()).unwrap();
+        // `n`: the modal closes, the workflow is UNTOUCHED.
+        confirm_key(
+            &mut ui,
+            Action::CancelWorkflow {
+                id: "confirm-wf".into(),
+            },
+            &key('n'),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "n closes");
+        assert_eq!(
+            ui.store.get("confirm-wf").unwrap().unwrap().state,
+            "armed",
+            "n does not fire the action"
+        );
+        // `y`: the modal closes AND the action fires — the row flips.
+        confirm_key(
+            &mut ui,
+            Action::CancelWorkflow {
+                id: "confirm-wf".into(),
+            },
+            &key('y'),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "y closes too");
+        assert_eq!(
+            ui.store.get("confirm-wf").unwrap().unwrap().state,
+            "ended:cancelled",
+            "y fired the CancelWorkflow"
+        );
+    }
+
+    #[test]
+    fn enter_confirms_like_y() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.store.insert(&wf()).unwrap();
+        confirm_key(
+            &mut ui,
+            Action::CancelWorkflow {
+                id: "confirm-wf".into(),
+            },
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert_eq!(
+            ui.store.get("confirm-wf").unwrap().unwrap().state,
+            "ended:cancelled",
+            "⏎ is yes"
+        );
+    }
+}

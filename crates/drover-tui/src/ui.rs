@@ -483,6 +483,14 @@ pub(crate) struct Toast {
 }
 
 impl Toast {
+    /// Test-only: the moved modules' behavior tests assert on toast TEXT
+    /// (the view-only history, the spine refusals) without reaching into
+    /// the private field.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
     fn age(&self) -> std::time::Duration {
         self.added.elapsed()
     }
@@ -4938,7 +4946,7 @@ mod key_close_tests {
 }
 
 #[cfg(test)]
-mod direct_mode_tests {
+pub(crate) mod direct_mode_tests {
     //! Wave 5: the agent's keyboard. Direct mode forwards EVERY key to the
     //! pane (Tab completion, arrows, ctrl+c, Esc), and `?` is typeable.
 
@@ -5002,9 +5010,11 @@ mod direct_mode_tests {
     }
 
     /// A Ui wired to a fake engine that records every PaneSend and answers.
-    /// `pub(super)` so the src-picker tests (same crate::ui) can drive the
-    /// arm form's `p` → task_list round trip on the real handler.
-    pub(super) fn ui_with_engine() -> (
+    /// `pub(crate)` (cfg(test) only — ships nothing) so the moved modules'
+    /// tests can drive their handlers on the real wiring: the src-picker
+    /// `p` → task_list round trip, dialogs' esc/inbox rebuild, confirm's
+    /// do_action.
+    pub(crate) fn ui_with_engine() -> (
         Ui,
         std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
     ) {
