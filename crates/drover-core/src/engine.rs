@@ -1338,7 +1338,9 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
     let envelopes = store.envelopes().unwrap_or_default();
     let mut b = board.write().await;
     b.agents = roster;
-    b.journal = events;
+    // P2 #9 dobór: the board ACCUMULATES the journal across reconnects —
+    // a fresh peer's empty window no longer wipes the F3 history.
+    b.journal = crate::board::merge_journal(&b.journal, &events, crate::board::JOURNAL_BOARD_CAP);
     b.workflows = workflows;
     b.envelopes = envelopes;
     b.updated_at = crate::now_ms();
