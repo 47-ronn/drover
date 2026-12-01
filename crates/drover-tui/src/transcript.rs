@@ -346,6 +346,86 @@ pub(crate) fn render_task_transcript(
 }
 
 #[cfg(test)]
+mod render_smoke_tests {
+    use super::*;
+
+    fn frame_string(w: u16, h: u16, draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, Rect::new(0, 0, w, h))).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn render_task() -> AutonomousTask {
+        AutonomousTask {
+            id: "t-123".into(),
+            initiator: None,
+            prompt: "do the thing".into(),
+            status: TaskStatus::Failed,
+            result: None,
+            error: Some("boom".into()),
+            created_at: 1_000_000,
+            started_at: Some(1_001_000),
+            finished_at: Some(1_061_000),
+            exit_code: Some(1),
+        }
+    }
+
+    #[test]
+    fn render_task_transcript_paints_its_title_and_head() {
+        let t = render_task();
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = vec!["── verify journal ──".into()];
+        let s = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf-name",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+            );
+        });
+        assert!(s.contains(" task transcript — wf-name "), "title: {s}");
+        assert!(s.contains("agent local · task t-123"), "the head line: {s}");
+        assert!(
+            s.contains("── verify journal ──"),
+            "the verify journal rides: {s}"
+        );
+    }
+
+    #[test]
+    fn render_task_transcript_shows_the_honest_loading_row() {
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = Vec::new();
+        let s = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf-name",
+                "local",
+                None,
+                &mut scroll,
+                &mut hx,
+                &verify,
+            );
+        });
+        assert!(
+            s.contains("loading transcript from local…"),
+            "BACKLOG #15's honest loading row: {s}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

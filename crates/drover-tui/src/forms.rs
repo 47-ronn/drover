@@ -1007,6 +1007,59 @@ pub(crate) fn form_window<'a>(
 }
 
 #[cfg(test)]
+mod rows_tests {
+    use super::*;
+
+    fn spine(name: &str) -> ArmFormData {
+        ArmFormData {
+            field: 0,
+            name: TextEditor::new(name, true),
+            dst: TextEditor::new("local", true),
+            prompt: TextEditor::new("p", true),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: TextEditor::new("", true),
+        }
+    }
+
+    #[test]
+    fn arm_rows_carry_the_cursor_on_the_focused_row() {
+        let mut f = spine("wf");
+        f.field = 0;
+        let (_, rows, focus) = arm_form_rows(&f);
+        assert_eq!(focus, 0);
+        assert!(
+            rows[0].to_string().contains('▏'),
+            "the cursor rides name: {}",
+            rows[0]
+        );
+        f.field = 9;
+        let (_, rows, focus) = arm_form_rows(&f);
+        assert_eq!(focus, 9);
+        assert!(
+            rows[9].to_string().contains("gate") && rows[9].to_string().contains('▏'),
+            "the cursor rides gate: {}",
+            rows[9]
+        );
+    }
+
+    #[test]
+    fn search_rows_focus_the_query_editor() {
+        let query = TextEditor::new("rust", true);
+        let (_, rows, _) = search_form_rows(&query);
+        assert!(
+            rows[2].to_string().contains("rust"),
+            "the editor row: {}",
+            rows[2]
+        );
+    }
+}
+
+#[cfg(test)]
 mod form_window_tests {
     use super::*;
 
