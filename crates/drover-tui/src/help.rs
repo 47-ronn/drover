@@ -47,6 +47,10 @@ drover — the console
               (empty = dst — the CLI's --verify-on)
               wake in = seconds to the fire deadline even unmet
               (empty = no timer — the CLI's --wake-in)
+              the deadline escapes the JOIN, never the HUMAN: a parked
+              (gated) workflow holds past its wake deadline until you
+              approve — and approving after the world moved re-checks
+              the sources (changed ones re-park, never fire blind)
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
