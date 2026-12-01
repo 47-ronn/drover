@@ -186,6 +186,7 @@ enum Cmd {
 }
 
 mod cli;
+mod help;
 
 /// The console-mode log file: next to the store (drover.log), so `drover.log`
 /// diagnostics live where the data does.
