@@ -7,6 +7,10 @@
 //! it here. ANSI escape garbage is stripped (same `strip_ansi` the board
 //! uses); scrolling is plain line math, unit-tested.
 
+use crate::ui::Modal;
+use crate::ui::Ui;
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::remote_agents_shared::{AutonomousTask, TaskStatus};
 use drover_core::workflow::strip_ansi;
 
@@ -116,6 +120,56 @@ pub fn verify_journal_lines(events: &[drover_core::store::Event]) -> Vec<String>
 /// body scrolls nowhere.
 pub fn clamp_scroll(scroll: usize, total: usize, visible: usize) -> usize {
     scroll.min(total.saturating_sub(visible))
+}
+
+/// The transcript modal's keys: the vertical scroll (j/k, PgUp/PgDn,
+/// g/G with the render-side clamp), the horizontal scroll (←/→), and
+/// esc. Everything else is the pure `transcript` layer's data.
+#[allow(clippy::too_many_arguments)] // the modal's full state
+pub(crate) fn transcript_key(
+    ui: &mut Ui,
+    wf_name: String,
+    agent: String,
+    task: Option<drover_core::remote_agents_shared::AutonomousTask>,
+    scroll: usize,
+    hx: usize,
+    verify: Vec<String>,
+    job: Option<u64>,
+    key: &KeyEvent,
+) -> Result<()> {
+    let mut sc = scroll;
+    let mut hh = hx;
+    let mut left = false;
+    match key.code {
+        KeyCode::Esc => {
+            ui.modal = None;
+            left = true;
+        }
+        KeyCode::Down | KeyCode::Char('j') => sc = sc.saturating_add(1),
+        KeyCode::Up | KeyCode::Char('k') => sc = sc.saturating_sub(1),
+        KeyCode::PageDown | KeyCode::Char(' ') => {
+            sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE)
+        }
+        KeyCode::PageUp => sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
+        KeyCode::Home | KeyCode::Char('g') => sc = 0,
+        // Render clamps against the real total; usize::MAX lands on the last page.
+        KeyCode::End | KeyCode::Char('G') => sc = usize::MAX,
+        KeyCode::Left => hh = hh.saturating_sub(1),
+        KeyCode::Right => hh = hh.saturating_add(1),
+        _ => {}
+    }
+    if !left {
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name,
+            agent,
+            task,
+            scroll: sc,
+            hx: hh,
+            verify,
+            job,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
