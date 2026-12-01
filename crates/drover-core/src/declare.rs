@@ -71,8 +71,9 @@ drover list                      # states + notes
 drover log <workflow-id|name>    # recorded events: every fire, verify, ending
 drover send --to web-2 --topic review --payload '…'   # message a WORKING agent
 drover inbox                     # the message conversation + replies
-drover approve <id>              # release a gated workflow (or y in the console)
-drover cancel <id>              # end one (or x in the console)
+drover approve <id|name>         # release a gated workflow (or y in the console)
+drover cancel <id|name>          # end one (or x in the console)
+drover send --to web-2 --topic patch --payload -   # `-` reads stdin (pipes welcome)
 ```
 
 The console (`drover --room … --token …`) shows the board: every host, every
@@ -234,6 +235,54 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
 
 #[cfg(test)]
 mod tests {
+    /// The AGENTS.md example is EXECUTED: both ```toml blocks are pulled
+    /// out of the doc and run through the parser — the documentation
+    /// cannot drift from the DSL (a doc change that breaks the parse
+    /// fails here; a parser change that breaks the doc fails here too).
+    #[test]
+    fn the_agents_md_examples_parse() {
+        let doc = AGENTS_MD;
+        let mut blocks = Vec::new();
+        let mut rest = doc;
+        while let Some(i) = rest.find("```toml") {
+            let body = &rest[i + 7..];
+            let close = body.find("```").expect("an unterminated toml block");
+            blocks.push(body[..close].to_string());
+            rest = &body[close + 3..];
+        }
+        assert_eq!(blocks.len(), 2, "both examples are in the doc");
+        // Block 1: the full schema — parses standalone, every field lands.
+        let declared = Declared::from_toml(&blocks[0])
+            .unwrap_or_else(|e| panic!("the schema example must parse: {e}"));
+        assert_eq!(declared.name, "release-checks");
+        assert_eq!(declared.dst, "web-1");
+        assert!(!declared.gate);
+        assert_eq!(declared.max_iter, Some(3));
+        assert_eq!(declared.wake_in, Some(3600));
+        let wf = declared
+            .into_workflow()
+            .unwrap_or_else(|e| panic!("the schema example must build: {e}"));
+        assert!(!wf.prompt.is_empty());
+        // Block 2: the [[sources]] FRAGMENT (no name/dst/prompt by design
+        // — the doc says "may be repeated"): appended to the required
+        // keys, it parses with BOTH sources.
+        let fragment = format!(
+            "name = \"frag\"\ndst = \"y\"\nprompt = \"p\"\n{}",
+            blocks[1]
+        );
+        let declared = Declared::from_toml(&fragment)
+            .unwrap_or_else(|e| panic!("the sources fragment must parse: {e}"));
+        assert_eq!(
+            declared.sources.len(),
+            2,
+            "the repeated [[sources]] blocks both land"
+        );
+        let wf = declared
+            .into_workflow()
+            .unwrap_or_else(|e| panic!("the fragment must build: {e}"));
+        assert_eq!(wf.sources.len(), 2);
+    }
+
     use super::*;
 
     const TOML_FULL: &str = r#"
