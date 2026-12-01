@@ -3,7 +3,7 @@
 //! [`peer`] speaks the `remote-agents-shared` wire protocol and joins a relay
 //! room as a send-only orchestrator peer. [`workflow`] models the v2 chain
 //! semantics (multi-source join, verify-and-loop, human gate, named endings).
-//! [`store`] persists workflows in SQLite with monotonic state transitions.
+//! [`store`] persists workflows in `SQLite` with monotonic state transitions.
 //! [`engine`] drives the state machine against any [`engine::Fleet`] (a live
 //! [`peer::Peer`] in production, a fake in tests). [`board`] is the shared
 //! read-model the console renders.
@@ -37,9 +37,9 @@ pub use store::{Event, Store};
 pub use workflow::{Ending, Join, SourceRef, VerifyStep, WfState, Workflow};
 
 /// Milliseconds since the Unix epoch (matches `remote_agent::autonomous::now_ms`).
+#[must_use]
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }

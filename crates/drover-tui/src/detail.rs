@@ -253,8 +253,7 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                     .workflows
                     .iter()
                     .find(|w| w.id == *id)
-                    .map(|w| w.name.clone())
-                    .unwrap_or_else(|| id.to_string());
+                    .map_or_else(|| id.clone(), |w| w.name.clone());
                 ui.detail = None;
                 ui.modal = Some(Modal::Confirm {
                     question: format!("cancel workflow '{name}'?"),

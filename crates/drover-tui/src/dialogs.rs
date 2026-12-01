@@ -12,7 +12,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::remote_agents_shared::SessionMeta;
 use ratatui::text::Line;
 
-/// The dialogs picker's keys: j/k move, ⏎ opens the ResumeForm for the
+/// The dialogs picker's keys: j/k move, ⏎ opens the `ResumeForm` for the
 /// selected dialog, esc cancels.
 pub(crate) fn picker_key(
     ui: &mut Ui,
@@ -40,13 +40,7 @@ pub(crate) fn picker_key(
                 ui.modal = None;
                 return Ok(());
             };
-            if !s.resumable {
-                toast(
-                    ui,
-                    format!("{} history is view-only on this host", s.provider),
-                    true,
-                );
-            } else {
+            if s.resumable {
                 ui.modal = Some(Modal::ResumeForm {
                     agent: agent.clone(),
                     provider: s.provider.clone(),
@@ -54,6 +48,12 @@ pub(crate) fn picker_key(
                     title: s.title.clone(),
                     prompt: TextEditor::new("", true),
                 });
+            } else {
+                toast(
+                    ui,
+                    format!("{} history is view-only on this host", s.provider),
+                    true,
+                );
             }
         }
         _ => {}

@@ -86,7 +86,7 @@ fn is_quit(e: &anyhow::Error) -> bool {
 }
 
 /// Reply bound for BACKGROUND wire reads (the 1 Hz pane/screen peeks, pane
-/// lists). A live host answers a PaneRead in well under a second, even over
+/// lists). A live host answers a `PaneRead` in well under a second, even over
 /// the relay; a host that went silent (roster entry alive, host gone) costs
 /// the console thread THIS much per call — never the full 30 s reply bound
 /// serially per pane (the wave-21 console freeze).
@@ -176,7 +176,7 @@ pub(crate) enum Modal {
         field: usize,
         agent: TextEditor,
         name: TextEditor,
-        /// Index into CLI_TEMPLATES (detected for this host).
+        /// Index into `CLI_TEMPLATES` (detected for this host).
         cli_idx: usize,
     },
     /// Arm a workflow (name, dst, prompt, verify, gate, src). The dst field
@@ -186,10 +186,10 @@ pub(crate) enum Modal {
     ArmForm(ArmFormData),
     /// P3 #10/37: pick the workflow's sources from ANY command-capable host
     /// (starts on dst; Tab cycles), the tasks'
-    /// (`task_list` over the wire, same shape as DialogPicker). ⏎ toggles a
+    /// (`task_list` over the wire, same shape as `DialogPicker`). ⏎ toggles a
     /// task, `g` returns with the picks merged into the form, Esc returns
     /// unchanged — the form is carried, never dropped (a closed picker can
-    /// not eat keys; guard test esc_on_src_picker_returns_to_the_arm_form).
+    /// not eat keys; guard test `esc_on_src_picker_returns_to_the_arm_form`).
     SrcPicker(SrcPickerState),
 
     /// Send a message into a WORKING agent's context.
@@ -219,14 +219,14 @@ pub(crate) enum Modal {
         value: TextEditor,
     },
     /// The host's indexed dialogs (auto-filled from the board's startup
-    /// scan — SessionList over the wire): pick one to resume.
+    /// scan — `SessionList` over the wire): pick one to resume.
     DialogPicker {
         agent: String,
         sessions: Vec<drover_core::remote_agents_shared::SessionMeta>,
         active: Vec<String>,
         cursor: usize,
     },
-    /// Continue one existing dialog on its own host (SessionResume — the
+    /// Continue one existing dialog on its own host (`SessionResume` — the
     /// agent runs it as an autonomous task with the session's context).
     ResumeForm {
         agent: String,
@@ -532,7 +532,7 @@ pub(crate) struct Ui {
     pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
     pub(crate) scroll: u16,
-    /// Screen viewport height in lines, set by the renderer — PageUp and the
+    /// Screen viewport height in lines, set by the renderer — `PageUp` and the
     /// scrollbar need it, and the renderer is the only one that knows it.
     pub(crate) screen_h: u16,
     /// Scrollback lines the last `pane_read` asked for (0 = visible only).
@@ -683,8 +683,7 @@ impl Ui {
         let changed = self
             .pane_activity
             .get(&key)
-            .map(|a| a.last_text != text)
-            .unwrap_or(false);
+            .is_some_and(|a| a.last_text != text);
         let state = agent_state::detect_active(text, command, dead, changed);
         self.pane_activity.insert(
             key,
@@ -1002,7 +1001,7 @@ impl Ui {
                         events.push((format!("{} ended: {}", w.name, ending.as_str()), !ok));
                     }
                     WfState::Verifying => {
-                        events.push((format!("{} fired → verifying", w.name), false))
+                        events.push((format!("{} fired → verifying", w.name), false));
                     }
                     _ => {}
                 }
@@ -1071,7 +1070,7 @@ impl Ui {
         }
     }
     /// Read the selected pane's screen. Live (scroll 0) reads the visible
-    /// screen only; scrolled reads reach back into scrollback so PageUp can
+    /// screen only; scrolled reads reach back into scrollback so `PageUp` can
     /// actually show what happened before.
     pub(crate) fn refresh_screen(&mut self) {
         let Some(p) = self.pane() else { return };
@@ -1107,8 +1106,8 @@ impl Ui {
     /// live bottom re-reads with scrollback; coming back snaps to live.
     pub(crate) fn scroll_by(&mut self, delta: i32) {
         let was = self.scroll;
-        let max = self.max_scroll() as i32;
-        self.scroll = (self.scroll as i32 + delta).clamp(0, max) as u16;
+        let max = i32::from(self.max_scroll());
+        self.scroll = (i32::from(self.scroll) + delta).clamp(0, max) as u16;
         if self.scroll != was {
             // Crossing the live boundary changes what we must ask for.
             if (was == 0) != (self.scroll == 0) {
@@ -1499,7 +1498,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         // Digit jumps work in the LIST views; the screen view is a typing
         // context (digits go into the input line — it IS the agent's
         // keyboard). Tab cycles views from anywhere.
-        KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3') if ui.view != View::Screen => {
+        KeyCode::Char('1' | '2' | '3') if ui.view != View::Screen => {
             ui.view = match code {
                 KeyCode::Char('1') => View::Screen,
                 KeyCode::Char('2') => View::Workflows,
@@ -1587,15 +1586,15 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         }
         // Scrollback (the herdr lesson: the terminal IS the screen, so it
         // must scroll). Wheel does the same; End/ctrl+e snaps back to live.
-        KeyCode::PageUp => ui.scroll_by(ui.screen_h.max(1) as i32),
-        KeyCode::PageDown => ui.scroll_by(-(ui.screen_h.max(1) as i32)),
-        KeyCode::Char('u') if ctrl => ui.scroll_by((ui.screen_h / 2).max(1) as i32),
-        KeyCode::Char('d') if ctrl => ui.scroll_by(-((ui.screen_h / 2).max(1) as i32)),
-        KeyCode::Char('e') if ctrl => ui.scroll_by(-(ui.max_scroll() as i32)),
+        KeyCode::PageUp => ui.scroll_by(i32::from(ui.screen_h.max(1))),
+        KeyCode::PageDown => ui.scroll_by(-i32::from(ui.screen_h.max(1))),
+        KeyCode::Char('u') if ctrl => ui.scroll_by(i32::from((ui.screen_h / 2).max(1))),
+        KeyCode::Char('d') if ctrl => ui.scroll_by(-i32::from((ui.screen_h / 2).max(1))),
+        KeyCode::Char('e') if ctrl => ui.scroll_by(-i32::from(ui.max_scroll())),
         KeyCode::Char(c) if !ctrl => {
             // Typing while scrolled = you want to write: snap to live first.
             if ui.scroll > 0 {
-                ui.scroll_by(-(ui.max_scroll() as i32));
+                ui.scroll_by(-i32::from(ui.max_scroll()));
             }
             ui.input.push(c);
         }
@@ -1644,7 +1643,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
 // === workflows view (the board) ==========================================
 
 /// P1.4: `t` on a board row → the FIRED task in full (`TaskGet` on the
-/// destination host — through the UiRequest channel, with the send-only
+/// destination host — through the `UiRequest` channel, with the send-only
 /// guard; never a private wire connection) in a scrollable transcript.
 /// BACKLOG #15: the modal opens IMMEDIATELY in a loading state and a
 /// detached worker parks on the reply bound — a silent host costs the
@@ -1714,14 +1713,8 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
         name: TextEditor::new(wf.name.as_str(), true),
         dst: TextEditor::new(wf.dst_agent.as_str(), true),
         prompt: TextEditor::new(wf.prompt.as_str(), true),
-        verify: TextEditor::new(
-            wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or(""),
-            true,
-        ),
-        verify_on: TextEditor::new(
-            wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or(""),
-            true,
-        ),
+        verify: TextEditor::new(wf.verify.as_ref().map_or("", |v| v.command.as_str()), true),
+        verify_on: TextEditor::new(wf.verify.as_ref().map_or("", |v| v.agent.as_str()), true),
         max_iter: TextEditor::new(wf.max_iterations.to_string().as_str(), true),
         join_any: matches!(wf.join, drover_core::Join::Any),
         // The wake carries the REMAINING seconds — a stale absolute
@@ -1740,7 +1733,7 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
 
 /// P3 #10/37: the arm form's src row → open live autonomous tasks (dst
 /// first; Tab cycles all command-capable hosts)
-/// (`task_list` over the wire — through `Ui::cmd`, the UiRequest channel, with
+/// (`task_list` over the wire — through `Ui::cmd`, the `UiRequest` channel, with
 /// the send-only guard; never a private connection). The form is carried in
 /// the picker, so g/Esc return to it. An empty task list falls back to the
 /// CLI's `--src a:t` text form.
@@ -1887,7 +1880,7 @@ pub(crate) fn build_tree(
             .get(&a.id)
             .map(|d| d.iter().map(|x| x.kind).collect())
             .unwrap_or_default();
-        let dialogs = board.sessions.get(&a.id).map(|h| h.list.len()).unwrap_or(0);
+        let dialogs = board.sessions.get(&a.id).map_or(0, |h| h.list.len());
         // Panes are fetched for the SELECTED host only (one wire call, not one
         // per host) — that is the host you clicked.
         let mine: Vec<(usize, &drover_core::remote_agents_shared::PaneInfo)> = if ai == agent_idx {
@@ -2383,7 +2376,7 @@ pub(crate) fn board_rows(board: &Board) -> Vec<(Workflow, &'static str)> {
         Some(WfState::NeedsHuman { .. }) => "NEEDS YOU",
         Some(WfState::Fired) => "running",
         Some(WfState::Verifying) => "verifying",
-        Some(WfState::Armed) | Some(WfState::Approved) => "waiting",
+        Some(WfState::Armed | WfState::Approved) => "waiting",
         Some(WfState::Ended { .. }) => "ended",
         None => "?",
     };
@@ -2834,7 +2827,7 @@ pub(crate) fn form_line(label: &str, value: &TextEditor, focused: bool) -> Line<
 
 /// The template's label (shell / opencode / claude / codex).
 pub(crate) fn cli_label(i: usize) -> &'static str {
-    CLI_TEMPLATES.get(i).map(|(n, _)| *n).unwrap_or("shell")
+    CLI_TEMPLATES.get(i).map_or("shell", |(n, _)| *n)
 }
 
 /// Truncate on a char boundary (never panics on multibyte titles).
@@ -3030,7 +3023,7 @@ mod freeze_tests {
     /// Ui wired to a fake engine. `stall = true`: it takes every request and
     /// never replies, holding the oneshots alive — a silent host behind a
     /// live link, exactly the wave-21 situation. `stall = false`: it answers
-    /// PaneRead instantly (a healthy host), recording the targets it saw.
+    /// `PaneRead` instantly (a healthy host), recording the targets it saw.
     #[allow(clippy::type_complexity)]
     fn ui_on_engine(
         panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
@@ -3158,7 +3151,7 @@ mod freeze_tests {
         ui.peek_panes();
         assert_eq!(
             targets.lock().unwrap().as_slice(),
-            ["ra:0.0", "ra:1.0", "ra:3.0", "ra:4.0"].map(|t| t.to_string()),
+            ["ra:0.0", "ra:1.0", "ra:3.0", "ra:4.0"].map(std::string::ToString::to_string),
             "the next pass peeks the NEXT slice, not the same two"
         );
     }
@@ -3352,7 +3345,7 @@ mod freeze_tests {
         }
     }
 
-    /// BACKLOG #15: `t` pulls the whole TaskGet over the wire; on a silent
+    /// BACKLOG #15: `t` pulls the whole `TaskGet` over the wire; on a silent
     /// host it used to park the console for the full 30 s reply bound before
     /// the toast. Now the transcript modal opens immediately, loading.
     #[test]
@@ -4726,7 +4719,7 @@ mod key_close_tests {
         modal_key(&mut ui, &b, m, &key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
         match &ui.modal {
             Some(Modal::TaskTranscript { scroll, .. }) => {
-                assert_eq!(*scroll, crate::transcript::TRANSCRIPT_PAGE)
+                assert_eq!(*scroll, crate::transcript::TRANSCRIPT_PAGE);
             }
             _ => panic!("still a transcript"),
         }
@@ -5020,11 +5013,11 @@ pub(crate) mod direct_mode_tests {
         }
     }
 
-    /// A Ui wired to a fake engine that records every PaneSend and answers.
+    /// A Ui wired to a fake engine that records every `PaneSend` and answers.
     /// `pub(crate)` (cfg(test) only — ships nothing) so the moved modules'
     /// tests can drive their handlers on the real wiring: the src-picker
-    /// `p` → task_list round trip, dialogs' esc/inbox rebuild, confirm's
-    /// do_action.
+    /// `p` → `task_list` round trip, dialogs' esc/inbox rebuild, confirm's
+    /// `do_action`.
     pub(crate) fn ui_with_engine() -> (
         Ui,
         std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
@@ -5428,9 +5421,9 @@ mod workflow_filter_tests {
         // The Добор exists for a LONG *filtered* board: PgDn must page within
         // the shown matches, not the whole board.
         let mut ui = bare_ui();
-        let mut names: Vec<String> = (0..30).map(|i| format!("alpha-{:02}", i)).collect();
+        let mut names: Vec<String> = (0..30).map(|i| format!("alpha-{i:02}")).collect();
         for i in 0..2 {
-            names.push(format!("beta-{:02}", i));
+            names.push(format!("beta-{i:02}"));
         }
         let board = board_with_wfs(&names);
         ui.wf_filter.query = "alpha".into();
@@ -5456,7 +5449,7 @@ mod workflow_filter_tests {
 #[cfg(test)]
 mod journal_tests {
     //! P2 #9: F3 opens the orchestrator event journal, type filters by
-    //! host/text on the REAL handler (modal_key), j/k + PgUp/PgDn + g/G move
+    //! host/text on the REAL handler (`modal_key`), j/k + PgUp/PgDn + g/G move
     //! the cursor, Esc closes for real. Guards the "journal swallows the
     //! keyboard after Esc" class of bug.
     use super::*;
@@ -5744,7 +5737,7 @@ mod journal_tests {
 mod src_picker_tests {
     //! P3 #10/37: the arm form's src row → live tasks on any command-capable
     //! host (starts on dst, Tab cycles). `p` opens
-    //! the picker (task_list over the wire), ⏎ toggles, `g` merges into the
+    //! the picker (`task_list` over the wire), ⏎ toggles, `g` merges into the
     //! form, Esc returns unchanged. The form is CARRIED — a closed picker can
     //! never eat keys (the invisible-modal bug class).
 
@@ -6479,7 +6472,7 @@ mod src_picker_tests {
             from: "drover-kkk".into(),
             state: state.into(),
             task_id: None,
-            reply: reply.map(|s| s.into()),
+            reply: reply.map(std::convert::Into::into),
             created_at: at,
             delivered_at: None,
         };
@@ -6580,7 +6573,7 @@ mod src_picker_tests {
             from: "drover-kkk".into(),
             state: state.into(),
             task_id: None,
-            reply: reply.map(|s| s.into()),
+            reply: reply.map(std::convert::Into::into),
             created_at: at,
             delivered_at: None,
         };

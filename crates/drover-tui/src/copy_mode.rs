@@ -405,7 +405,7 @@ pub fn visual_range(state: &CopyState, lines: &[String]) -> Option<(Pos, Pos)> {
     if !state.linewise {
         return Some((a, b));
     }
-    let end_len = lines.get(b.row).map(|l| l.chars().count()).unwrap_or(0);
+    let end_len = lines.get(b.row).map_or(0, |l| l.chars().count());
     Some((
         Pos { row: a.row, col: 0 },
         Pos {
@@ -523,9 +523,9 @@ const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 pub fn base64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(B64_ALPHABET[(n >> 18) as usize & 63] as char);
         out.push(B64_ALPHABET[(n >> 12) as usize & 63] as char);
@@ -669,7 +669,7 @@ mod tests {
     use super::*;
 
     fn lines(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+        v.iter().map(|s| (*s).to_string()).collect()
     }
 
     fn st(row: usize, col: usize) -> CopyState {

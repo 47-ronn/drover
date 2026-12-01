@@ -202,7 +202,7 @@ mod jump_tests {
             "opencode/deepseek-v4",
         ]
         .iter()
-        .map(|s| s.to_string())
+        .map(|s| (*s).to_string())
         .collect();
         assert_eq!(jump_to(&list, 'd'), Some(2), "d jumps to deepseek");
     }
@@ -211,7 +211,7 @@ mod jump_tests {
     fn prefix_match_wins_over_substring() {
         let list: Vec<String> = ["opencode/beam-free", "opencode/big-pickle", "opencode/bolt"]
             .iter()
-            .map(|s| s.to_string())
+            .map(|s| (*s).to_string())
             .collect();
         assert_eq!(jump_to(&list, 'b'), Some(0), "the first match wins");
     }

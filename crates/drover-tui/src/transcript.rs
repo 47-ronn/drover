@@ -3,7 +3,7 @@
 //! The board shows only a truncated `note` (≤500 chars); when a workflow
 //! `failed`, you need the WHOLE runner output. The console pulls the full
 //! [`AutonomousTask`] over the wire (`TaskGet` on the destination host,
-//! through the UiRequest channel — never a private connection) and renders
+//! through the `UiRequest` channel — never a private connection) and renders
 //! it here. ANSI escape garbage is stripped (same `strip_ansi` the board
 //! uses); scrolling is plain line math, unit-tested.
 
@@ -153,7 +153,7 @@ pub(crate) fn transcript_key(
         KeyCode::Down | KeyCode::Char('j') => sc = sc.saturating_add(1),
         KeyCode::Up | KeyCode::Char('k') => sc = sc.saturating_sub(1),
         KeyCode::PageDown | KeyCode::Char(' ') => {
-            sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE)
+            sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
         }
         KeyCode::PageUp => sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
         KeyCode::Home | KeyCode::Char('g') => sc = 0,
@@ -254,7 +254,7 @@ pub(crate) fn view_rows(
         )));
         for line in m.text.lines().take(4) {
             rows.push(Line::from(Span::styled(
-                format!("  {}", line),
+                format!("  {line}"),
                 Style::new().fg(PAL.text),
             )));
         }
@@ -518,7 +518,7 @@ mod tests {
         t.result = Some(big);
         let b = transcript_body(&t);
         assert!(b.iter().any(|l| l == "last line"), "{b:?}");
-        let total_len: usize = b.iter().map(|l| l.len()).sum();
+        let total_len: usize = b.iter().map(std::string::String::len).sum();
         assert!(total_len > 500);
     }
 

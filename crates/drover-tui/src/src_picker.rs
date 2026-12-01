@@ -4,7 +4,7 @@
 //! The picker is a list of the destination host's autonomous tasks; ⏎ toggles
 //! a task into `picked`, `g` merges the picks into the form (deduped by
 //! agent:task), Esc returns to the form unchanged. The form is carried, so a
-//! closed picker can never eat keys (same exception class as TranscriptView).
+//! closed picker can never eat keys (same exception class as `TranscriptView`).
 
 use crate::text_editor::TextEditor;
 use crate::ui::{toast, ArmFormData, Modal, SrcPickerState, Ui, PAL};
@@ -49,7 +49,7 @@ pub fn parse_sources_text(text: &str) -> Vec<SourceRef> {
 pub fn skipped_tokens(text: &str) -> Vec<String> {
     text.split_whitespace()
         .filter(|tok| tok.split_once(':').is_none())
-        .map(|tok| tok.to_string())
+        .map(std::string::ToString::to_string)
         .collect()
 }
 
@@ -117,7 +117,7 @@ pub fn task_mark(status: TaskStatus) -> &'static str {
 
 /// The hosts worth picking sources from: command-capable roster entries by
 /// name, sorted, deduped. Send-only peers (the console itself) can't answer
-/// task_list — they're not sources.
+/// `task_list` — they're not sources.
 pub fn src_hosts(agents: &[drover_core::AgentInfo]) -> Vec<String> {
     let mut names: Vec<String> = agents
         .iter()
@@ -142,7 +142,7 @@ pub fn next_host(hosts: &[String], current: &str) -> Option<String> {
 /// The src picker's keys — the interactive layer: Esc returns to the arm
 /// form (VISIBLE — the picker can never eat keys), j/k move, Enter/space
 /// toggles a task, `g` merges the picks into the arm form's src text,
-/// Tab cycles to the next command-capable host (the wire TaskList).
+/// Tab cycles to the next command-capable host (the wire `TaskList`).
 pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> Result<()> {
     let n = p.tasks.len();
     // Return path: Some(form) = back to the arm form (which is VISIBLE
@@ -238,7 +238,7 @@ pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static
                 format!("{:>2} {mark} ", i + 1),
                 Style::new().fg(PAL.subtext),
             ),
-            Span::styled(format!("{}{tick}", label), style),
+            Span::styled(format!("{label}{tick}"), style),
         ]));
     }
     if n > start + 18 {

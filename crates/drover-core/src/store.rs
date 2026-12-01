@@ -1,4 +1,4 @@
-//! Workflow persistence — SQLite, one row per workflow.
+//! Workflow persistence — `SQLite`, one row per workflow.
 //!
 //! Transitions are guarded and monotone (see `workflow::state_rank`): the
 //! store only moves a row to the SAME or a LATER state rank, so a stale write
@@ -82,7 +82,7 @@ impl Store {
         // erroring "database is locked" on every race with the console's
         // 5-second publish writes. Best-effort: exotic filesystems may
         // refuse WAL — the default journal + the timeout still apply.
-        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         Self {
             db: Mutex::new(conn),
@@ -118,10 +118,10 @@ impl Store {
                         .map(serde_json::to_string)
                         .transpose()
                         .context("serialize verify")?,
-                    wf.max_iterations as i64,
-                    wf.require_gate as i64,
+                    i64::from(wf.max_iterations),
+                    i64::from(wf.require_gate),
                     wf.state,
-                    wf.iterations as i64,
+                    i64::from(wf.iterations),
                     wf.fired_task,
                     wf.note,
                     wf.created_at as i64,
@@ -160,7 +160,10 @@ impl Store {
     /// All non-terminal workflows (the engine's working set).
     pub fn list_active(&self) -> Result<Vec<Workflow>> {
         let all = self.list()?;
-        Ok(all.into_iter().filter(|w| w.is_active()).collect())
+        Ok(all
+            .into_iter()
+            .filter(super::workflow::Workflow::is_active)
+            .collect())
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Workflow>> {
@@ -199,8 +202,8 @@ impl Store {
         }
     }
 
-    /// Ended:cancelled workflows whose fired_task is set — the engine's
-    /// cancel pass dispatches TaskCancel for each (once; the journal is
+    /// Ended:cancelled workflows whose `fired_task` is set — the engine's
+    /// cancel pass dispatches `TaskCancel` for each (once; the journal is
     /// the dedup).
     pub fn cancelled_with_fired_task(&self) -> Result<Vec<Workflow>> {
         self.query_many(
@@ -250,7 +253,7 @@ impl Store {
             .execute(
                 "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
                  WHERE id = ?1 AND state IN ('armed', 'approved')",
-                rusqlite::params![id, fired_task, iterations as i64, now_ms() as i64],
+                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
             )
             .context("set fired")?;
         if n == 1 {
@@ -276,7 +279,7 @@ impl Store {
             .execute(
                 "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
                  WHERE id = ?1 AND state IN ('fired', 'verifying')",
-                rusqlite::params![id, fired_task, iterations as i64, now_ms() as i64],
+                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
             )
             .context("redispatch workflow")?;
         if n == 1 {
@@ -452,7 +455,7 @@ impl Store {
                     s.title,
                     s.updated as i64,
                     s.cwd,
-                    if s.resumable { 1i64 } else { 0i64 },
+                    i64::from(s.resumable),
                 ])?;
             }
         }
@@ -613,7 +616,7 @@ impl Store {
         Ok(self
             .envelopes()?
             .into_iter()
-            .filter(|e| e.is_queued())
+            .filter(super::envelope::Envelope::is_queued)
             .collect())
     }
 
@@ -622,7 +625,7 @@ impl Store {
         Ok(self
             .envelopes()?
             .into_iter()
-            .filter(|e| e.is_delivered())
+            .filter(super::envelope::Envelope::is_delivered)
             .collect())
     }
 
@@ -718,7 +721,7 @@ fn row_to_env(row: &rusqlite::Row) -> rusqlite::Result<Envelope> {
     })
 }
 
-/// Does `table` carry `column`? (PRAGMA table_info — no error-string
+/// Does `table` carry `column`? (PRAGMA `table_info` — no error-string
 /// matching for migrations.)
 fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
     let mut stmt = match conn.prepare(&format!("PRAGMA table_info({table})")) {
@@ -727,7 +730,9 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
     };
     let rows = stmt.query_map([], |r| r.get::<_, String>(1));
     match rows {
-        Ok(rows) => rows.filter_map(|r| r.ok()).any(|name| name == column),
+        Ok(rows) => rows
+            .filter_map(std::result::Result::ok)
+            .any(|name| name == column),
         Err(_) => false,
     }
 }
@@ -858,8 +863,7 @@ mod tests {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         Store::load(dir.join("w.db"))
     }
@@ -927,14 +931,14 @@ mod tests {
     }
 
     /// The upgrade path: a db created by the PRE-migration schema (no
-    /// wake_at / state_changed_at — the v0.1 shape) must load, accept new
+    /// `wake_at` / `state_changed_at` — the v0.1 shape) must load, accept new
     /// workflows, and carry the migrated columns. This is exactly what the
     /// owner's production store hits on every upgrade.
     /// Audit: the envelopes table grew unbounded. The prune caps TERMINAL
-    /// envelopes at ENVELOPE_CAP (the newest kept) and never touches
+    /// envelopes at `ENVELOPE_CAP` (the newest kept) and never touches
     /// queued/delivered rows — live state survives however old.
     /// Audit #2: the workflows table grew unbounded (every arm forever).
-    /// The prune caps ENDED rows at WORKFLOW_HISTORY_CAP (the newest kept)
+    /// The prune caps ENDED rows at `WORKFLOW_HISTORY_CAP` (the newest kept)
     /// and never touches active states. The evidence of pruned runs
     /// survives in the events journal.
     #[test]
@@ -1159,7 +1163,7 @@ mod tests {
     }
 
     /// Audit: the CLI and the console SHARE one db file. A writer colliding
-    /// with the console's publish writes must WAIT (busy_timeout) instead
+    /// with the console's publish writes must WAIT (`busy_timeout`) instead
     /// of erroring "database is locked" — and WAL lets a read proceed while
     /// a write commits.
     #[test]
@@ -1181,7 +1185,7 @@ mod tests {
             .unwrap();
             let holder = std::thread::spawn(move || {
                 // B writes FROM ANOTHER STORE while A holds the file lock…
-                std::thread::sleep(std::time::Duration::from_millis(1000));
+                std::thread::sleep(std::time::Duration::from_secs(1));
             });
             // …and this main-thread store (a THIRD connection) READS during
             // the write — WAL allows it (the old rollback journal would

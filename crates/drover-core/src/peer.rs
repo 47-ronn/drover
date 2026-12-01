@@ -200,6 +200,7 @@ impl Peer {
     }
 
     /// Still connected?
+    #[must_use]
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
     }
@@ -210,11 +211,13 @@ impl Peer {
     }
 
     /// Our identity as announced.
+    #[must_use]
     pub fn info(&self) -> &AgentInfo {
         &self.info
     }
 
     /// Relay-assigned session id (short form for logs).
+    #[must_use]
     pub fn session(&self) -> &str {
         &self.session_id
     }
@@ -476,7 +479,7 @@ mod tests {
     }
 
     /// P2 #9 добор: the peer's journal window holds 200 events and keeps the
-    /// NEWEST ones (push_front + truncate) — publish surfaces all of them,
+    /// NEWEST ones (`push_front` + truncate) — publish surfaces all of them,
     /// so the F3 journal shows the whole window, not a 40-line slice.
     #[tokio::test]
     async fn journal_window_keeps_the_newest_200() {

@@ -218,10 +218,10 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
         if path.extension().and_then(|e| e.to_str()) != Some("toml") {
             continue;
         }
-        let fname = path
-            .file_name()
-            .map(|f| f.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.display().to_string());
+        let fname = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |f| f.to_string_lossy().to_string(),
+        );
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
@@ -230,7 +230,7 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
                 continue;
             }
         };
-        let wf = match Declared::from_toml(&text).and_then(|d| d.into_workflow()) {
+        let wf = match Declared::from_toml(&text).and_then(Declared::into_workflow) {
             Ok(w) => w,
             Err(e) => {
                 tracing::warn!("drover: skip {}: {e}", path.display());
@@ -383,8 +383,7 @@ task = "t2"
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.toml"), TOML_FULL).unwrap();
@@ -420,8 +419,7 @@ mod loader_tests {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         let store = crate::Store::load(dir.join("w.db"));
         let (armed, skipped, broken) =
@@ -437,8 +435,7 @@ mod loader_tests {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let good = dir.join("good.toml");

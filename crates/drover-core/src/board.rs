@@ -35,7 +35,7 @@ pub struct Board {
     /// Nobody presses "detect" — the engine fills this over the wire.
     pub detected: HashMap<String, Vec<crate::models::Detected>>,
     /// Per-agent dialog index (the host's AI-chat history, via the remote
-    /// agent's own SessionList) + which of those dialogs are live right now.
+    /// agent's own `SessionList`) + which of those dialogs are live right now.
     pub sessions: HashMap<String, HostSessions>,
     /// Why the last dialog scan failed, per agent. Without it a broken host
     /// looked like one that was "still indexing", forever.
@@ -67,6 +67,7 @@ pub struct JournalLine {
 
 impl Board {
     /// Header title: room + short session (no secrets ever).
+    #[must_use]
     pub fn title(&self) -> String {
         let session = if self.session.is_empty() {
             String::new()
@@ -87,6 +88,7 @@ pub type SharedBoard = Arc<RwLock<Board>>;
 /// interleave newest-first, the tail beyond `cap` is dropped. This is what
 /// makes the F3 journal survive reconnects — a fresh peer starts empty,
 /// but the board remembers.
+#[must_use]
 pub fn merge_journal(
     existing: &[JournalLine],
     incoming: &[JournalLine],
@@ -113,6 +115,7 @@ pub fn merge_journal(
 /// survives relay flaps).
 pub const JOURNAL_BOARD_CAP: usize = 400;
 
+#[must_use]
 pub fn shared() -> SharedBoard {
     Arc::new(RwLock::new(Board::default()))
 }
@@ -124,7 +127,7 @@ mod tests {
     fn ev(t: u64, agent: Option<&str>, line: &str) -> JournalLine {
         JournalLine {
             t,
-            agent: agent.map(|s| s.to_string()),
+            agent: agent.map(std::string::ToString::to_string),
             line: line.to_string(),
         }
     }

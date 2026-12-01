@@ -28,10 +28,11 @@ pub struct LocalAgent {
 }
 
 /// Where the companion's isolated world lives: `<db dir>/local-agent/`.
+#[must_use]
 pub fn isolate_dir(cfg: &Config) -> PathBuf {
     cfg.db_path
         .parent()
-        .map(|p| p.to_path_buf())
+        .map(std::path::Path::to_path_buf)
         .unwrap_or_default()
         .join("local-agent")
 }
@@ -56,8 +57,8 @@ pub fn detect_runner() -> Option<Vec<String>> {
             .stderr(Stdio::null())
             .output()
             .ok()
-            .filter(|o| o.status.success())
-            .is_some()
+            .as_ref()
+            .is_some_and(|o| o.status.success())
     };
     if which("opencode") {
         // One -c string: `exec 0</dev/null` closes stdin for the wrapper AND
@@ -140,8 +141,7 @@ fn find_binary() -> Result<PathBuf> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|s| s.success());
         if !exists {
             continue;
         }
@@ -158,8 +158,8 @@ fn find_binary() -> Result<PathBuf> {
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|s| s.starts_with("remote-agent 0."))
-            .is_some();
+            .as_ref()
+            .is_some_and(|s| s.starts_with("remote-agent 0."));
         if ok {
             return Ok(c.clone());
         }
@@ -203,9 +203,10 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
     let config_dir = config_root.join("remote-agents");
     std::fs::create_dir_all(&config_dir).context("create local-agent config dir")?;
 
-    let argv = runner
-        .map(|s| s.split_whitespace().map(str::to_string).collect::<Vec<_>>())
-        .unwrap_or_else(|| detect_runner().unwrap_or_default());
+    let argv = runner.map_or_else(
+        || detect_runner().unwrap_or_default(),
+        |s| s.split_whitespace().map(str::to_string).collect::<Vec<_>>(),
+    );
     let runner_toml = if argv.is_empty() {
         tracing::warn!(
             "drover: local agent has no AI runner (opencode/claude/codex not found) — panes and exec only"

@@ -1,5 +1,5 @@
-//! The form modals' keys: ArmForm / ResumeForm / SearchForm / SendForm /
-//! PaneForm / ModelForm / KeyForm — the field editors, the navigation,
+//! The form modals' keys: `ArmForm` / `ResumeForm` / `SearchForm` / `SendForm` /
+//! `PaneForm` / `ModelForm` / `KeyForm` — the field editors, the navigation,
 //! and the submits. The P5 slices: the forms' interactivity lives apart
 //! from the modal dispatch.
 
@@ -59,7 +59,7 @@ pub(crate) fn resume_form_key(
                             task.chars().take(8).collect::<String>()
                         ),
                         false,
-                    )
+                    );
                 }
                 Ok(_) => toast(ui, "resume queued".into(), false),
                 Err(e) => toast(ui, format!("resume: {e}"), true),
@@ -306,14 +306,11 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
             let wake_secs = wk.to_string().trim().to_string();
             let wake_in = if wake_secs.is_empty() {
                 Some(0u64)
+            } else if let Ok(s) = wake_secs.parse::<u64>() {
+                Some(s)
             } else {
-                match wake_secs.parse::<u64>() {
-                    Ok(s) => Some(s),
-                    Err(_) => {
-                        toast(ui, "wake in: seconds (empty = no timer)".into(), true);
-                        return Ok(());
-                    }
-                }
+                toast(ui, "wake in: seconds (empty = no timer)".into(), true);
+                return Ok(());
             };
             // submit — the src buffer becomes Workflow.sources.
             ui.modal = None;
@@ -426,7 +423,7 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
 }
 
 /// The start-a-pane form: the agent/name/cli fields; Enter starts the
-/// pane on the host (PaneStart through the bounded cmd path).
+/// pane on the host (`PaneStart` through the bounded cmd path).
 pub(crate) fn pane_form_key(
     ui: &mut Ui,
     field: usize,
@@ -474,14 +471,13 @@ pub(crate) fn pane_form_key(
         let name_s = if name_s.is_empty() {
             crate::ui::CLI_TEMPLATES
                 .get(ci)
-                .map(|(n, _)| n.to_string())
-                .unwrap_or_else(|| "pane".into())
+                .map_or_else(|| "pane".into(), |(n, _)| (*n).to_string())
         } else {
             name_s
         };
         let command = crate::ui::CLI_TEMPLATES
             .get(ci)
-            .map(|(_, c)| c.to_string())
+            .map(|(_, c)| (*c).to_string())
             .unwrap_or_default();
         let cmd_opt = if command.is_empty() {
             None
@@ -1068,7 +1064,7 @@ mod form_window_tests {
     }
 
     fn texts(lines: &[Line<'static>]) -> Vec<String> {
-        lines.iter().map(|l| l.to_string()).collect()
+        lines.iter().map(std::string::ToString::to_string).collect()
     }
 
     const WIDE: usize = 100; // no wrapping — one display row per line

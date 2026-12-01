@@ -59,10 +59,10 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
     ui.wf_item_of = item_of;
 
     if let Some(detail_area) = detail_area {
-        let text = rows
-            .get(ui.wf_idx)
-            .map(|(w, _)| wf_detail(w, board))
-            .unwrap_or_else(|| ratatui::text::Text::raw("select a workflow"));
+        let text = rows.get(ui.wf_idx).map_or_else(
+            || ratatui::text::Text::raw("select a workflow"),
+            |(w, _)| wf_detail(w, board),
+        );
         f.render_widget(
             Paragraph::new(text)
                 .wrap(Wrap { trim: false })
@@ -76,7 +76,7 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
 fn holder(w: &Workflow) -> String {
     match w.state_of() {
         Some(WfState::NeedsHuman { .. }) => "you".into(),
-        Some(WfState::Armed) | Some(WfState::Approved) => "sources".into(),
+        Some(WfState::Armed | WfState::Approved) => "sources".into(),
         Some(WfState::Fired) => w.dst_agent.clone(),
         Some(WfState::Verifying) => "verify".into(),
         Some(WfState::Ended { ending }) => ending.as_str().into(),

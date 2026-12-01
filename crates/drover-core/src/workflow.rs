@@ -17,7 +17,7 @@
 //! iteration budget (`exhausted`), was parked too long / lost its fleet
 //! (`stalled`), or was killed (`cancelled`).
 //!
-//! State machine (stringly in SQLite, ranked in [`state_rank`]):
+//! State machine (stringly in `SQLite`, ranked in [`state_rank`]):
 //! `armed → [needs_human → approved] → fired → verifying → ended:<ending>`.
 
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,7 @@ pub enum Join {
 }
 
 impl Join {
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "all" => Some(Join::All),
@@ -48,6 +49,7 @@ impl Join {
             _ => None,
         }
     }
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Join::All => "all",
@@ -89,6 +91,7 @@ pub enum Ending {
 }
 
 impl Ending {
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Ending::Done => "done",
@@ -100,6 +103,7 @@ impl Ending {
             Ending::Cancelled => "cancelled",
         }
     }
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "done" => Some(Ending::Done),
@@ -113,6 +117,7 @@ impl Ending {
         }
     }
     /// A happy end? `done` is the only one — `no-op` is at least harmless.
+    #[must_use]
     pub fn is_success(&self) -> bool {
         matches!(self, Ending::Done | Ending::NoOp)
     }
@@ -138,6 +143,7 @@ pub enum WfState {
 
 impl WfState {
     /// Wire/store form. Kept lowercase and stable.
+    #[must_use]
     pub fn as_str(&self) -> String {
         match self {
             WfState::Armed => "armed".into(),
@@ -157,6 +163,7 @@ impl WfState {
 
     /// Parse a stored state string. Unknown text → `None` (callers treat as
     /// corrupt and keep the local copy).
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         let (head, rest) = match s.split_once(':') {
             Some((h, r)) => (h, r),
@@ -177,6 +184,7 @@ impl WfState {
     }
 
     /// Terminal?
+    #[must_use]
     pub fn is_ended(&self) -> bool {
         matches!(self, WfState::Ended { .. })
     }
@@ -186,6 +194,7 @@ impl WfState {
 /// SAME or a LATER rank; `ended:*` all share the top so one ending can replace
 /// another (both are final, the newest wins). Unknown/corrupt ranks lowest so
 /// it can never overwrite a live state.
+#[must_use]
 pub fn state_rank(s: &str) -> i64 {
     let (head, _) = match s.split_once(':') {
         Some((h, r)) => (h, r),
@@ -253,12 +262,15 @@ pub struct Workflow {
 impl Workflow {
     /// The state as parsed model (corrupt string → `Armed` is NOT assumed;
     /// callers that get `None` must keep the row untouched).
+    #[must_use]
     pub fn state_of(&self) -> Option<WfState> {
         WfState::parse(&self.state)
     }
+    #[must_use]
     pub fn is_active(&self) -> bool {
         self.state_of().is_some_and(|s| !s.is_ended())
     }
+    #[must_use]
     pub fn is_needs_human(&self) -> bool {
         matches!(self.state_of(), Some(WfState::NeedsHuman { .. }))
     }
@@ -267,6 +279,7 @@ impl Workflow {
 /// Build the prompt actually dispatched to the destination: a header naming
 /// the workflow, each joined source's terminal status and (truncated) output,
 /// the iteration number, and then the operator's prompt.
+#[must_use]
 pub fn follow_up_prompt(
     wf: &Workflow,
     sources: &[(SourceRef, String, String)], // (src, status, output)
@@ -303,6 +316,7 @@ pub fn follow_up_prompt(
 /// Strip ANSI CSI/SGR escape sequences. Runner output ("Error: ..." in
 /// colour) lands in board notes, and the TUI renders notes raw — escape
 /// codes would otherwise show as garbage in the contract pane.
+#[must_use]
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -327,6 +341,7 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
+#[must_use]
 pub fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -339,6 +354,7 @@ pub fn truncate(s: &str, max: usize) -> String {
 /// `verify` event): the command, its exit code and an ANSI-clean output
 /// tail — stdout first, then stderr. This is the WHY behind the verdict
 /// that the fired task's own transcript can't show (P1.4 dobór).
+#[must_use]
 pub fn verify_detail(command: &str, exit_code: i32, stdout: &str, stderr: &str) -> String {
     let mut out = format!("$ {command}\nexit {exit_code}\n");
     let so = strip_ansi(stdout.trim());
@@ -357,6 +373,7 @@ pub fn verify_detail(command: &str, exit_code: i32, stdout: &str, stderr: &str) 
 /// huge input means "effectively never" — never a wrapped past time, which
 /// would fire instantly (found by audit: three call sites multiplied
 /// unchecked).
+#[must_use]
 pub fn wake_deadline(now: u64, seconds: u64) -> u64 {
     now.saturating_add(seconds.saturating_mul(1000))
 }
@@ -364,8 +381,9 @@ pub fn wake_deadline(now: u64, seconds: u64) -> u64 {
 /// `R` (re-arm) is offered only for ENDED workflows — re-arming an active
 /// one would fight its own loop. Unknown/corrupt state strings are not
 /// re-armable either.
+#[must_use]
 pub fn rearmable(state: &str) -> bool {
-    WfState::parse(state).map(|s| s.is_ended()).unwrap_or(false)
+    WfState::parse(state).is_some_and(|s| s.is_ended())
 }
 
 /// The contract's SPINE: name, destination and prompt must exist — a
@@ -428,7 +446,7 @@ mod tests {
         let d = verify_detail("test -f /tmp/nope", 1, "", "\x1b[31mNo such file\x1b[0m\n");
         assert!(d.starts_with("$ test -f /tmp/nope\nexit 1\n"), "shape: {d}");
         assert!(d.contains("stderr: No such file"), "ansi stripped: {d}");
-        assert!(!d.contains("\x1b"), "no ansi codes survive");
+        assert!(!d.contains('\x1b'), "no ansi codes survive");
         // stdout goes first, before stderr.
         let d2 = verify_detail("ls", 0, "out line\n", "");
         assert!(d2.contains("out line"));

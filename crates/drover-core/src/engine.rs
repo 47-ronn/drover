@@ -27,6 +27,7 @@ pub struct ExecOut {
 }
 
 impl ExecOut {
+    #[must_use]
     pub fn ok(&self) -> bool {
         self.exit_code == 0
     }
@@ -104,7 +105,7 @@ impl Fleet for crate::peer::Peer {
         {
             // The host echoes the cancelled task back (the cancel caught
             // something) or says Ok (it was already gone) — both are stops.
-            Ok(CommandResult::Task { .. }) | Ok(CommandResult::Ok) => Ok(()),
+            Ok(CommandResult::Task { .. } | CommandResult::Ok) => Ok(()),
             Ok(other) => bail!("unexpected TaskCancel answer from {agent}: {other:?}"),
             Err(e) => Err(e),
         }
@@ -143,7 +144,7 @@ impl Fleet for crate::peer::Peer {
 pub const VERIFY_TIMEOUT_MS: u64 = 600_000;
 
 /// The WIRE bound for the verify call: the host's command budget (the
-/// host kills the process at VERIFY_TIMEOUT) plus the probe slack — a
+/// host kills the process at `VERIFY_TIMEOUT`) plus the probe slack — a
 /// FROZEN verify host cannot park the serial tick past this.
 pub const VERIFY_WIRE_TIMEOUT_MS: u64 = VERIFY_TIMEOUT_MS + 10_000;
 
@@ -160,7 +161,7 @@ pub const STALL_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
 /// survives across ticks — per-process pacing, not durability).
 pub const DELIVERY_RETRY_COOLDOWN_MS: u64 = 5_000;
 
-/// envelope id -> the earliest next delivery attempt (now_ms).
+/// envelope id -> the earliest next delivery attempt (`now_ms`).
 pub type DeliveryCooldown = std::collections::HashMap<String, u64>;
 
 /// One engine pass over the active workflows. Each workflow moves at most one
@@ -266,8 +267,7 @@ pub(crate) async fn tick_at<F: Fleet>(
             };
             let already = store
                 .events(&wf.id)
-                .map(|e| e.iter().any(|e| e.kind == "task-cancel"))
-                .unwrap_or(false);
+                .is_ok_and(|e| e.iter().any(|e| e.kind == "task-cancel"));
             if already {
                 continue;
             }
@@ -310,7 +310,7 @@ pub(crate) async fn tick_at<F: Fleet>(
     events
 }
 
-/// Deliver every queued envelope: message-wrapped prompt → TaskDispatch on the
+/// Deliver every queued envelope: message-wrapped prompt → `TaskDispatch` on the
 /// destination. A dispatch failure keeps it queued (retry next tick); a
 /// success marks it delivered with its task id.
 async fn deliver_envelopes<F: Fleet>(
@@ -515,14 +515,13 @@ async fn step_armed<F: Fleet>(
             // First terminal source wins. A failed source counts as terminal
             // for ANY (it "won" the race) — but the follow-up should know, so
             // it rides as a failed context row.
-            let ctx: Vec<(SourceRef, String, String)> = joined
-                .first()
-                .cloned()
-                .map(|s| vec![s])
-                .unwrap_or_else(|| match failed {
+            let ctx: Vec<(SourceRef, String, String)> = joined.first().cloned().map_or_else(
+                || match failed {
                     Some((src, err)) => vec![(src, "failed".into(), err)],
                     None => vec![],
-                });
+                },
+                |s| vec![s],
+            );
             join_met(store, fleet, wf, &ctx, initiator, events).await
         }
         // Deadline passed with the join NOT met: fire anyway — every pending
@@ -617,10 +616,10 @@ async fn step_approved<F: Fleet>(
         match probe(fleet, &src.agent, &src.task).await {
             Probe::Task(t) => match t.status {
                 TaskStatus::Done => {
-                    sources.push((src.clone(), "done".into(), t.result.unwrap_or_default()))
+                    sources.push((src.clone(), "done".into(), t.result.unwrap_or_default()));
                 }
                 TaskStatus::Failed => {
-                    sources.push((src.clone(), "failed".into(), t.error.unwrap_or_default()))
+                    sources.push((src.clone(), "failed".into(), t.error.unwrap_or_default()));
                 }
                 _ => pending.push(src.clone()),
             },
@@ -966,6 +965,7 @@ enum Probe {
 }
 
 /// Human-readable age ("7h 12m", "2d 3h", "45m") for stall notes and the board.
+#[must_use]
 pub fn fmt_age(ms: u64) -> String {
     // Sub-minute ages speak in seconds — "0m" told an operator nothing
     // (a 15 s wake deadline rendered as `fires in 0m`; the wave-73 live
@@ -985,6 +985,7 @@ pub fn fmt_age(ms: u64) -> String {
 }
 
 /// How long until an absolute deadline ("in 5h 3m") — CLI output for `wake_in`.
+#[must_use]
 pub fn fmt_age_until(deadline: u64) -> String {
     let now = crate::now_ms();
     if deadline <= now {
@@ -1014,11 +1015,13 @@ pub struct WfNote {
 }
 
 /// Short id for journal rows ("a4f2b8c1") — ids are read by humans here.
+#[must_use]
 pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
 /// Journal row for a first fire. Pure (unit-tested).
+#[must_use]
 pub fn fire_line(
     name: &str,
     iteration: u32,
@@ -1030,6 +1033,7 @@ pub fn fire_line(
 }
 
 /// Journal row for a verify-loop re-fire (same as a fire, with the retry marked).
+#[must_use]
 pub fn re_fire_line(
     name: &str,
     iteration: u32,
@@ -1041,17 +1045,20 @@ pub fn re_fire_line(
 }
 
 /// Journal row for a terminal ending. Pure (unit-tested).
+#[must_use]
 pub fn end_line(name: &str, ending: &str) -> String {
     format!("workflow {name} ended {ending}")
 }
 
 /// Journal row for a stall (the orchestrator's own decision — no host).
+#[must_use]
 pub fn stall_line(name: &str) -> String {
     format!("workflow {name} stalled")
 }
 
 /// Journal row for a tick error — the reason RIDES (the row's note
 /// column clips; the journal is where the operator reads WHY).
+#[must_use]
 pub fn tick_error_line(name: &str, err: &str) -> String {
     format!(
         "workflow {name} tick error — {}",
@@ -1157,13 +1164,12 @@ impl LaneRouter {
         new_lane: impl FnOnce() -> mpsc::Sender<UiRequest>,
     ) -> bool {
         let agent = req.agent().to_string();
-        let lane = match self.lanes.get(&agent) {
-            Some(lane) => lane.clone(),
-            None => {
-                let lane = new_lane();
-                self.lanes.insert(agent.clone(), lane.clone());
-                lane
-            }
+        let lane = if let Some(lane) = self.lanes.get(&agent) {
+            lane.clone()
+        } else {
+            let lane = new_lane();
+            self.lanes.insert(agent.clone(), lane.clone());
+            lane
         };
         match lane.try_send(req) {
             Ok(()) => true,
@@ -1276,7 +1282,7 @@ pub async fn run(
         auto_scan(&board, &peer, &store, &mut scanned, RESCAN_EVERY).await;
         loop {
             tokio::select! {
-                _ = tokio::time::sleep(TICK) => {},
+                () = tokio::time::sleep(TICK) => {},
                 Some(()) = wake.recv() => {},
                 // A dead link fails its requests and reconnects.
                 else => break,
@@ -1318,7 +1324,7 @@ pub async fn run(
 /// Serial UI-request server, one lane PER AGENT (wave 24 leftover): requests
 /// for different hosts ride different lanes, so one zombie host's 60 s wire
 /// stall cannot starve another (healthy) host's reads — the wave-24 live run
-/// showed exactly that: a re-scan at a SIGSTOPped companion froze the screen
+/// showed exactly that: a re-scan at a `SIGSTOPped` companion froze the screen
 /// of the OTHER host for the whole stall. Within one agent the order is
 /// preserved (direct-mode keys must not overtake each other on the wire).
 /// It owns the request channel so the tick/publish loop NEVER stands on a
@@ -1339,7 +1345,7 @@ async fn serve_forever(
         if !peer_rx
             .borrow_and_update()
             .as_ref()
-            .is_some_and(|p| p.alive())
+            .is_some_and(super::peer::Peer::alive)
         {
             req.fail_offline();
             continue;
@@ -1374,7 +1380,7 @@ async fn serve_forever(
 /// scanned yet — or was scanned more than `every` ago — spawn a scan: the
 /// CLIs on the host and its existing dialogs. The remote agent already
 /// maintains the full-text index of its host's AI-chat history; drover just
-/// asks it for the list (SessionList) — no manual "detect" anywhere.
+/// asks it for the list (`SessionList`) — no manual "detect" anywhere.
 async fn auto_scan(
     board: &crate::board::SharedBoard,
     peer: &crate::peer::Peer,
@@ -1401,7 +1407,7 @@ async fn auto_scan(
 }
 
 /// Scan one host: detect its CLIs (one exec round trip), then index its
-/// dialogs (SessionList). Both land in the board for the console to read.
+/// dialogs (`SessionList`). Both land in the board for the console to read.
 async fn scan_agent(
     board: crate::board::SharedBoard,
     peer: crate::peer::Peer,
@@ -1708,8 +1714,7 @@ mod tests {
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         Store::load(dir.join("w.db"))
     }
@@ -1877,8 +1882,8 @@ mod tests {
             sources: srcs
                 .iter()
                 .map(|(a, t)| SourceRef {
-                    agent: a.to_string(),
-                    task: t.to_string(),
+                    agent: (*a).to_string(),
+                    task: (*t).to_string(),
                 })
                 .collect(),
             join: Join::All,
@@ -2461,7 +2466,7 @@ mod tests {
         let env = s
             .queue_envelope("web-2", "review", "take another look", "drover-test")
             .unwrap();
-        assert!(s.queued_envelopes().unwrap().len() == 1);
+        assert_eq!(s.queued_envelopes().unwrap().len(), 1);
         assert!(s.envelopes().unwrap()[0].is_queued());
 
         let fleet = FakeFleet::default();
@@ -2624,7 +2629,7 @@ mod tests {
     }
 
     /// Cancelling a workflow is a STOP the dispatched task must feel:
-    /// the engine hands TaskCancel to the dst host exactly once (the
+    /// the engine hands `TaskCancel` to the dst host exactly once (the
     /// journal records it — the pass's dedup), so an `x`/`drover cancel`
     /// never leaves an orphaned task burning the host's time.
     /// The delivery cooldown: a failed destination is knocked ONCE, then
@@ -2700,8 +2705,7 @@ mod tests {
         assert_eq!(fleet.attempts.lock().unwrap().len(), 1, "the first knock");
         assert!(
             cd.contains_key(&env.id),
-            "the failure arms the cooldown: {:?}",
-            cd
+            "the failure arms the cooldown: {cd:?}"
         );
 
         // Tick 2 within the cooldown: SKIPPED — no wire call at all.

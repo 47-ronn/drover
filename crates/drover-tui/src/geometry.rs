@@ -24,8 +24,8 @@ pub(crate) fn centered_abs(area: Rect, w: u16, h: u16) -> Rect {
 
 /// Herdr's popup geometry: centered, ≥6×4.
 pub(crate) fn centered(area: Rect, percent_w: u16, percent_h: u16) -> Rect {
-    let w = (area.width as u32 * percent_w as u32 / 100).max(6) as u16;
-    let h = (area.height as u32 * percent_h as u32 / 100).max(4) as u16;
+    let w = (u32::from(area.width) * u32::from(percent_w) / 100).max(6) as u16;
+    let h = (u32::from(area.height) * u32::from(percent_h) / 100).max(4) as u16;
     Rect {
         x: area.x + area.width.saturating_sub(w) / 2,
         y: area.y + area.height.saturating_sub(h) / 2,

@@ -2,7 +2,7 @@
 //!
 //! Default: connect + open the board. Subcommands manage the store without a
 //! connection (`arm`, `send`, `list`, `approve`, `cancel`, `log`, `inbox`,
-//! `dump`) — approvals and messages land in the shared SQLite and the
+//! `dump`) — approvals and messages land in the shared `SQLite` and the
 //! running engine picks them up on its next tick.
 
 mod agent_state;
@@ -83,7 +83,7 @@ struct Cli {
     #[arg(long)]
     scrollback_lines: Option<u32>,
 
-    /// Agent-screen refresh cadence in ms, min 250 (overrides [ui] poll_ms
+    /// Agent-screen refresh cadence in ms, min 250 (overrides [ui] `poll_ms`
     /// in config.toml)
     #[arg(long)]
     poll_ms: Option<u64>,
@@ -224,7 +224,7 @@ pub(crate) const LOG_KEEP: u64 = 256_000;
 /// without one) + `drover.log`. Pure — the settings modal shows it (F4),
 /// so the operator can FIND the engine's diagnostics without a hunt.
 pub(crate) fn log_path_for(db: Option<&std::path::Path>) -> std::path::PathBuf {
-    db.and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    db.and_then(|p| p.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_else(drover_core::config::data_dir)
         .join("drover.log")
 }
@@ -370,9 +370,7 @@ async fn run_console(
     local_runner: Option<&str>,
 ) -> Result<()> {
     // Config-as-files: AGENTS.md + declarative workflows (Herdr).
-    let cdir = config_dir
-        .map(Into::into)
-        .unwrap_or_else(drover_core::config::config_dir);
+    let cdir = config_dir.map_or_else(drover_core::config::config_dir, Into::into);
     let mut boot_notes: Vec<String> = Vec::new();
     match drover_core::declare::ensure_config_dir(&cdir) {
         Ok(wf_dir) => {

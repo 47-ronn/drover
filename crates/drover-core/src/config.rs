@@ -27,7 +27,7 @@ pub struct Config {
     pub tags: Vec<String>,
     /// Optional explicit E2E encryption key override (else derived from the token).
     pub encryption_key: Option<String>,
-    /// SQLite store path (default `~/.local/share/drover/workflows.db`).
+    /// `SQLite` store path (default `~/.local/share/drover/workflows.db`).
     pub db_path: std::path::PathBuf,
 }
 
@@ -83,6 +83,7 @@ impl Config {
 
     /// The E2E transport cipher (same derivation as remote-agents: token-derived
     /// unless an override key is set).
+    #[must_use]
     pub fn cipher(&self) -> remote_agents_shared::Cipher {
         remote_agents_shared::Cipher::for_transport(&self.token, self.encryption_key.as_deref())
     }
@@ -91,6 +92,7 @@ impl Config {
     /// never executes commands from other peers (orchestrators are not
     /// attack surface), and it does not run AI tasks itself (`autonomous:
     /// false`) — it drives the ones already running on the hosts.
+    #[must_use]
     pub fn agent_info(&self) -> AgentInfo {
         AgentInfo {
             id: self.id.clone(),
@@ -129,6 +131,7 @@ fn hostname_or(fallback: &str) -> String {
 
 /// The data dir the store defaults to (`~/.local/share/drover`), exposed so
 /// the console-mode log file can live next to the store.
+#[must_use]
 pub fn data_dir() -> std::path::PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -143,6 +146,7 @@ fn default_db_path() -> std::path::PathBuf {
 /// `AGENTS.md` (the self-describing workflow DSL), `workflows.d/*.toml`
 /// (declarative workflow definitions, auto-loaded on start) and `config.toml`
 /// (the UI settings, P3 #11).
+#[must_use]
 pub fn config_dir() -> std::path::PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from(".config"))
@@ -154,7 +158,7 @@ pub fn config_dir() -> std::path::PathBuf {
 pub const DEFAULT_SCROLLBACK: u32 = 400;
 
 /// Default idle refresh cadence of the agent screen in ms (the console's
-/// tick loop derives its poll_ticks from this); overridable via
+/// tick loop derives its `poll_ticks` from this); overridable via
 /// `[ui] poll_ms` / `--poll-ms`, floor 250 ms.
 pub const DEFAULT_POLL_MS: u64 = 1000;
 
@@ -230,6 +234,7 @@ impl UiConfig {
     /// Load `<config_dir>/config.toml` (missing/invalid → defaults), then
     /// apply CLI overrides (`Some` = the user explicitly asked — wins over
     /// both the file and the default).
+    #[must_use]
     pub fn load(
         config_dir: &std::path::Path,
         scrollback_override: Option<u32>,

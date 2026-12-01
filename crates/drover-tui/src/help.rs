@@ -131,7 +131,7 @@ pub(crate) fn info_key(
     Ok(())
 }
 
-/// The Info modal's visible rows: the body windowed to INFO_VISIBLE
+/// The Info modal's visible rows: the body windowed to `INFO_VISIBLE`
 /// logical lines at the scroll offset (the hand-wrapped text needs no
 /// display re-wrap — the popup is sized for its lines).
 pub(crate) fn info_rows<'a>(

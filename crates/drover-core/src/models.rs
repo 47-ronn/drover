@@ -1,11 +1,11 @@
 //! Models & provider keys manager — change what the fleet's agents run,
 //! from drover, without opening a single one of them.
 //!
-//! The use case that shaped this: opencode on a host goes through OpenRouter;
+//! The use case that shaped this: opencode on a host goes through `OpenRouter`;
 //! the key rotates; you should not have to SSH in and run the CLI. Drover
 //! *detects* which agent CLIs a host has (`command -v`), *reads* each one's
 //! config/model/key state, and *writes* changes back — over the same
-//! E2E-encrypted wire (Exec / ReadFile / WriteFile), from the TUI.
+//! E2E-encrypted wire (Exec / `ReadFile` / `WriteFile`), from the TUI.
 //!
 //! Per-agent knowledge (paths and field shapes) lives here, kept deliberately
 //! small and defensive — a missing config is an empty one, a broken file is
@@ -153,6 +153,7 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             AgentKind::Claude => "claude",
@@ -162,6 +163,7 @@ impl AgentKind {
             AgentKind::Qwen => "qwen",
         }
     }
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "claude" => Some(AgentKind::Claude),
@@ -173,6 +175,7 @@ impl AgentKind {
         }
     }
     /// Whether drover can edit this kind's model/key on a host.
+    #[must_use]
     pub fn editable(&self) -> bool {
         matches!(
             self,
@@ -212,6 +215,7 @@ impl Masked {
 
 /// `sk-or-v1-abcdef1234` → `sk-or…1234` (head 6, tail 4, ellipsis between).
 /// Short values collapse to a bare head; empty → "(unset)".
+#[must_use]
 pub fn mask_key(key: &str) -> String {
     let k = key.trim();
     if k.is_empty() {
@@ -240,12 +244,14 @@ const DETECT_CMD: &str = r#"printf 'home=%s\n' "$HOME"; for a in claude opencode
 
 /// The detection probe itself — shared verbatim by the console's sync path
 /// and the engine's async auto-scan, so they can never drift apart.
+#[must_use]
 pub fn detect_command() -> &'static str {
     DETECT_CMD
 }
 
 /// Parse a [`detect_command`] answer into detections. Pure — shared by the
 /// console's sync `detect` and the engine's async auto-scan.
+#[must_use]
 pub fn parse_detect(stdout: &str) -> Vec<Detected> {
     let mut home = String::new();
     let mut kinds: Vec<AgentKind> = Vec::new();
@@ -308,6 +314,7 @@ pub struct Paths {
 }
 
 impl Detected {
+    #[must_use]
     pub fn paths(&self) -> Paths {
         let home = self.home.trim_end_matches('/');
         match self.kind {
@@ -414,8 +421,7 @@ pub fn inspect<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<ModelStatus
             let key = model_doc
                 .pointer("/env/ANTHROPIC_API_KEY")
                 .and_then(|v| v.as_str())
-                .map(Masked::of)
-                .unwrap_or_else(Masked::none);
+                .map_or_else(Masked::none, Masked::of);
             (model, key)
         }
         AgentKind::Opencode => {
@@ -521,7 +527,7 @@ pub fn set_key<C: Cmd>(
             let mut doc = read_json_opt(cmd, agent, &paths.model_path)?;
             // settings.json `env` object → ANTHROPIC_API_KEY (Claude Code reads
             // provider env from settings; BASE_URL rides untouched).
-            if !doc.get("env").map(|v| v.is_object()).unwrap_or(false) {
+            if !doc.get("env").is_some_and(serde_json::Value::is_object) {
                 if let Some(obj) = doc.as_object_mut() {
                     obj.insert("env".into(), serde_json::json!({}));
                 }
@@ -537,7 +543,7 @@ pub fn set_key<C: Cmd>(
                 .clone()
                 .context("opencode auth path missing (internal error)")?;
             let mut doc = read_json_opt(cmd, agent, &p)?;
-            if !doc.get(provider).map(|v| v.is_object()).unwrap_or(false) {
+            if !doc.get(provider).is_some_and(serde_json::Value::is_object) {
                 if let Some(obj) = doc.as_object_mut() {
                     obj.insert(provider.into(), serde_json::json!({}));
                 }
@@ -860,17 +866,15 @@ mod tests {
                     duration_ms: None,
                     timed_out: None,
                 }),
-                Command::ReadFile { path } => self
-                    .files
-                    .borrow()
-                    .get(&path)
-                    .map(|c| {
+                Command::ReadFile { path } => self.files.borrow().get(&path).map_or_else(
+                    || bail_mock_read(&path),
+                    |c| {
                         Ok(CommandResult::File {
                             content: c.clone(),
                             size: c.len() as u64,
                         })
-                    })
-                    .unwrap_or_else(|| bail_mock_read(&path)),
+                    },
+                ),
                 Command::WriteFile { path, content, .. } => {
                     if let Some(e) = &self.write_err {
                         bail!("{e}");
@@ -1029,7 +1033,7 @@ mod tests {
             val.get("profile")
                 .and_then(|p| p.get("x"))
                 .and_then(|q| q.get("quiet"))
-                .and_then(|v| v.as_bool()),
+                .and_then(toml::Value::as_bool),
             Some(true)
         );
         let auth: serde_json::Value =
