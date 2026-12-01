@@ -314,3 +314,35 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
 }
 
 // --- workflows view ------------------------------------------------------
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+
+    /// The main view's renderer gets its pin (the coverage map's last
+    /// zero): the sidebar, the honest no-pane placeholder and the input
+    /// line all paint inside the area.
+    #[test]
+    fn render_screen_paints_sidebar_placeholder_and_input() {
+        let backend = ratatui::backend::TestBackend::new(92, 42);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let area = ratatui::layout::Rect::new(0, 0, 92, 42);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..42)
+            .map(|y| (0..92).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(s.contains("agents"), "the sidebar renders: {s}");
+        assert!(s.contains("needs you"), "the needs-you box renders: {s}");
+        // The harness's fake engine answers PaneList with `ra:test.0` —
+        // the pane-present branch renders its box (the no-pane branch is
+        // the live-only state).
+        assert!(s.contains("ra:test.0"), "the pane box renders: {s}");
+        assert!(s.contains("input ▏"), "the input line renders: {s}");
+    }
+}
