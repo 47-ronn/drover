@@ -6132,30 +6132,7 @@ fn dialog_picker_rows(
     rows
 }
 
-/// Like [`centered`], but the SIZE is absolute (content-fixed popups):
-/// centered in the area, clamped to fit.
-fn centered_abs(area: Rect, w: u16, h: u16) -> Rect {
-    let w = w.min(area.width).max(6);
-    let h = h.min(area.height).max(4);
-    Rect {
-        x: area.x + area.width.saturating_sub(w) / 2,
-        y: area.y + area.height.saturating_sub(h) / 2,
-        width: w,
-        height: h,
-    }
-}
-
-/// Herdr's popup geometry: centered, ≥6×4.
-fn centered(area: Rect, percent_w: u16, percent_h: u16) -> Rect {
-    let w = (area.width as u32 * percent_w as u32 / 100).max(6) as u16;
-    let h = (area.height as u32 * percent_h as u32 / 100).max(4) as u16;
-    Rect {
-        x: area.x + area.width.saturating_sub(w) / 2,
-        y: area.y + area.height.saturating_sub(h) / 2,
-        width: w.min(area.width),
-        height: h.min(area.height),
-    }
-}
+use crate::geometry::{centered, centered_abs};
 
 // --- detail overlay ======================================================
 
