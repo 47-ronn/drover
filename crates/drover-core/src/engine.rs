@@ -1529,13 +1529,11 @@ async fn serve(
     }
 }
 
-/// Refresh the board snapshot (roster, journal, workflows, messages).
-pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer, store: &Store) {
-    let mut roster = peer.roster().await;
-    // A stable order: hosts you can drive first (by name), send-only peers
-    // (this orchestrator) last. The relay's roster arrives in join order,
-    // which shuffles on every reconnect — a list that jumps under the cursor
-    // is unusable.
+/// The board's stable agent order: hosts you can drive first (by name),
+/// send-only peers (this orchestrator) last. The relay's roster arrives in
+/// join order, which shuffles on every reconnect — a list that jumps under
+/// the cursor is unusable. The sort is STABLE: equal keys keep join order.
+pub(crate) fn sort_roster_stably(roster: &mut [crate::AgentInfo]) {
     roster.sort_by(|a, b| {
         (!a.accepts_commands, a.name.to_lowercase(), a.id.clone()).cmp(&(
             !b.accepts_commands,
@@ -1543,6 +1541,12 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
             b.id.clone(),
         ))
     });
+}
+
+/// Refresh the board snapshot (roster, journal, workflows, messages).
+pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer, store: &Store) {
+    let mut roster = peer.roster().await;
+    sort_roster_stably(&mut roster);
     // P2 #9 добор: the FULL peer journal window reaches the board —
     // the old 40 hid events 41..200 that the peer was still keeping.
     let events = peer.events(crate::peer::JOURNAL_WINDOW).await;
@@ -2931,5 +2935,55 @@ mod tests {
                 ending: Ending::Stalled
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod roster_tests {
+    use super::*;
+
+    fn peer(id: &str, name: &str, accepts: bool) -> crate::AgentInfo {
+        crate::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: crate::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.1.52".into(),
+            autonomous: false,
+            accepts_commands: accepts,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
+    #[test]
+    fn the_roster_is_stable_drivable_first_self_last() {
+        // The README contract: "drivable hosts first, this orchestrator
+        // last" — and the order never shuffles on re-connect (equal keys
+        // keep join order: the sort is stable).
+        let mut roster = vec![
+            peer("z", "zeta", false),   // send-only
+            peer("a", "alpha", true),   // drivable
+            peer("d", "drover", false), // THIS orchestrator
+            peer("b", "beta", true),    // drivable
+            peer("y", "zeta", false),   // send-only, same name as zeta
+        ];
+        sort_roster_stably(&mut roster);
+        let order: Vec<String> = roster.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(
+            order,
+            vec!["a", "b", "d", "y", "z"],
+            "drivable by name first, send-only after; the id breaks name ties"
+        );
+        // Re-sorting the already-sorted roster is a no-op (deterministic).
+        sort_roster_stably(&mut roster);
+        let again: Vec<String> = roster.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(order, again);
     }
 }
