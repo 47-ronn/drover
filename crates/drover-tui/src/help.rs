@@ -83,7 +83,9 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
              y yanks the reply (or payload) via OSC52.
              x withdraws a QUEUED envelope (the delivery stops; a
-             mistyped payload must not reach the agent).
+             mistyped payload must not reach the agent) — a DELIVERED
+             one is withdrawn harder: its running task is cancelled
+             on the host.
              / filters (host/topic/reply text), Enter keeps, esc closes.
   ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
              returns to YOUR row (the filter and the place ride along).
