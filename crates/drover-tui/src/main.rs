@@ -420,7 +420,21 @@ async fn run_console(
             ui_overrides.scrollback_lines,
             ui_overrides.poll_ms,
         );
-        let res = ui::run(shared_board, store, wake_tx, req_tx, ui_cfg, boot_notes);
+        // The file stays the source: the console re-reads it when its
+        // mtime changes (wave 197 — edits apply live, no restart).
+        let reload = Some((
+            cdir.clone(),
+            ui_overrides.scrollback_lines,
+            ui_overrides.poll_ms,
+        ));
+        let res = ui::run(
+            shared_board,
+            store,
+            wake_tx,
+            req_tx,
+            ui_cfg,
+            ui::ConsoleBoot { boot_notes, reload },
+        );
         engine.abort();
         res
     };

@@ -57,7 +57,7 @@ pub fn run(
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
     cfg: drover_core::config::UiConfig,
-    boot_notes: Vec<String>,
+    boot: ConsoleBoot,
 ) -> Result<()> {
     std::thread::Builder::new()
         .name("drover-console".into())
@@ -66,7 +66,7 @@ pub fn run(
             // Mouse: click a host / a workflow row, wheel to scroll. Capture
             // is best-effort — a dumb terminal must not break the console.
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
-            let result = app(&mut terminal, board, store, wake, req, cfg, boot_notes);
+            let result = app(&mut terminal, board, store, wake, req, cfg, boot);
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
             match result {
@@ -656,6 +656,15 @@ pub(crate) fn filter_own_panes(
 }
 
 impl Ui {
+    /// Wave 197: apply a freshly loaded `[ui]` config live — notify mode,
+    /// scrollback, poll cadence. The file edits apply without a restart.
+    pub(crate) fn apply_ui_config(&mut self, cfg: &drover_core::config::UiConfig) {
+        self.cfg = cfg.clone();
+        self.scrollback = cfg.scrollback;
+        self.poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
+        self.notify_mode = crate::notify::NotifyMode::parse(&cfg.notify).unwrap_or_default();
+    }
+
     pub(crate) fn agents(&self) -> Vec<drover_core::AgentInfo> {
         self.board.blocking_read().agents.clone()
     }
@@ -1263,6 +1272,31 @@ impl Ui {
     }
 }
 
+/// The live-reload source (wave 197): the config file's dir + the CLI
+/// overrides — `None` in headless (nothing to re-read into).
+pub(crate) type ConfigReload = (std::path::PathBuf, Option<u32>, Option<u64>);
+
+/// What the console boot hands the loop: the preloaded toast notes and
+/// the config live-reload source.
+pub(crate) struct ConsoleBoot {
+    pub boot_notes: Vec<String>,
+    pub reload: Option<ConfigReload>,
+}
+
+/// Has config.toml changed since the last check? Updates the tracker.
+/// A missing file counts as changed only if we saw one before (a deleted
+/// config triggers one reload attempt, then goes quiet).
+fn config_file_changed(dir: &std::path::Path, last: &mut Option<std::time::SystemTime>) -> bool {
+    let mtime = std::fs::metadata(dir.join("config.toml"))
+        .and_then(|m| m.modified())
+        .ok();
+    let changed = mtime != *last;
+    if changed {
+        *last = mtime;
+    }
+    changed
+}
+
 fn app(
     terminal: &mut ratatui::DefaultTerminal,
     board: SharedBoard,
@@ -1270,9 +1304,12 @@ fn app(
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
     cfg: drover_core::config::UiConfig,
-    boot_notes: Vec<String>,
+    boot: ConsoleBoot,
 ) -> Result<()> {
     let notify_mode = crate::notify::NotifyMode::parse(&cfg.notify).unwrap_or_default();
+    // Wave 197: the last seen mtime of config.toml — a change reloads the
+    // [ui] values live (the file stays the source; the flags still win).
+    let mut last_cfg_mtime: Option<std::time::SystemTime> = None;
     let scrollback = cfg.scrollback;
     let poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
     let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
@@ -1315,7 +1352,8 @@ fn app(
         detail: None,
         // Boot notes (workflows.d skips, wave 146) surface as the FIRST
         // toasts — the operator sees why a declared file did not arm.
-        toasts: boot_notes
+        toasts: boot
+            .boot_notes
             .into_iter()
             .map(|text| Toast {
                 text,
@@ -1339,6 +1377,20 @@ fn app(
         // into the modal that started them — BEFORE the draw, so a reply
         // that landed during the last poll paints immediately.
         ui.drain_jobs();
+        // Wave 197: config.toml changed on disk? Reload the [ui] values
+        // live (one stat per tick; the CLI overrides re-apply on top).
+        if let Some((dir, sb_override, poll_override)) = &boot.reload {
+            if config_file_changed(dir, &mut last_cfg_mtime) {
+                let fresh = drover_core::config::UiConfig::load(dir, *sb_override, *poll_override);
+                ui.apply_ui_config(&fresh);
+                tracing::info!(
+                    "drover: config.toml reloaded live — notify {}, scrollback {}, poll {} ms",
+                    fresh.notify,
+                    fresh.scrollback,
+                    fresh.poll_ms
+                );
+            }
+        }
         // Transitions (needs you / ended) become toasts, whatever view you
         // are in — the compozy lesson: NEEDS YOU is the one loud thing.
         ui.note_changes(&snapshot);
@@ -5018,6 +5070,64 @@ pub(crate) mod direct_mode_tests {
     /// tests can drive their handlers on the real wiring: the src-picker
     /// `p` → `task_list` round trip, dialogs' esc/inbox rebuild, confirm's
     /// `do_action`.
+    #[test]
+    fn config_file_changed_tracks_mtime_once_per_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-cfg-chg-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[ui]\npoll_ms = 1000\n").unwrap();
+        let mut last = None;
+        // First sight initializes the tracker AND reports the change.
+        assert!(config_file_changed(&dir, &mut last));
+        // Unchanged file: quiet.
+        assert!(!config_file_changed(&dir, &mut last));
+        // Rewrite (bump the mtime explicitly — some filesystems have 1s
+        // granularity): changed again.
+        std::fs::write(&path, "[ui]\npoll_ms = 250\n").unwrap();
+        let bumped = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        filetime_set(&path, bumped);
+        assert!(config_file_changed(&dir, &mut last), "the rewrite reports");
+        assert!(
+            !config_file_changed(&dir, &mut last),
+            "quiet after the reload"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Set a file's mtime explicitly (mtime granularity workaround).
+    #[cfg(test)]
+    fn filetime_set(path: &std::path::Path, t: std::time::SystemTime) {
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn apply_ui_config_updates_the_live_fields() {
+        let (mut ui, _cap) = ui_with_engine();
+        let fresh = drover_core::config::UiConfig {
+            notify: "off".into(),
+            scrollback: 1234,
+            poll_ms: 500,
+            ..Default::default()
+        };
+        ui.apply_ui_config(&fresh);
+        assert_eq!(ui.cfg.notify, "off");
+        assert_eq!(ui.cfg.poll_ms, 500);
+        assert_eq!(ui.scrollback, 1234);
+        assert_eq!(ui.poll_ticks, 2, "500 ms / 250 = 2 ticks");
+        assert!(
+            matches!(ui.notify_mode, crate::notify::NotifyMode::Off),
+            "the notify mode re-derived"
+        );
+    }
+
     pub(crate) fn ui_with_engine() -> (
         Ui,
         std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
