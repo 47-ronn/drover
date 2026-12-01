@@ -2759,7 +2759,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         Modal::Inbox {
-            mail,
+            mut mail,
             mut cursor,
             mut query,
             mut typing,
@@ -2815,6 +2815,29 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 toast(ui, format!("copied {n} chars · OSC52"), false);
                             }
                             None => toast(ui, "nothing to copy on this line".into(), true),
+                        }
+                    }
+                }
+                KeyCode::Char('x') if !typing => {
+                    // The STOP half of `s`: a queued envelope can still be
+                    // withdrawn (a mistyped payload/address must not
+                    // deliver). Already-terminal rows refuse honestly.
+                    if let Some(e) = visible.get(cursor).cloned() {
+                        if e.state == "queued" {
+                            match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
+                                Ok(()) => {
+                                    toast(ui, "withdrawn — the delivery stops".into(), false);
+                                    let _ = ui.wake.try_send(());
+                                    // Patch the snapshot row: the ✗ shows NOW,
+                                    // the next publish cycle agrees.
+                                    if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
+                                        row.state = "failed".into();
+                                    }
+                                }
+                                Err(err) => toast(ui, format!("withdraw: {err}"), true),
+                            }
+                        } else {
+                            toast(ui, "only queued messages can be withdrawn".into(), true);
                         }
                     }
                 }
@@ -9818,6 +9841,72 @@ mod src_picker_tests {
     /// The help is longer than its modal: F1 opens it, j/End scroll the
     /// body (the transcript's windowing), esc still closes for real. The
     /// scroll clamps at the render (the tail is reachable, the head at 0).
+    /// `x` is the STOP half of `s`: a queued envelope can be withdrawn
+    /// (the delivery stops, the row shows ✗ NOW), a terminal row refuses
+    /// honestly. On the real handler with the real store.
+    #[test]
+    fn inbox_x_withdraws_queued_and_refuses_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        // The rows live in the STORE (the withdraw's UPDATE target); the
+        // board mirrors them for the view.
+        let queued = ui
+            .store
+            .queue_envelope("ghost", "t", "p", "me")
+            .expect("queued");
+        let replied = ui
+            .store
+            .queue_envelope("ghost", "t2", "p2", "me")
+            .expect("queued");
+        {
+            let mut b = ui.board.blocking_write();
+            let mut replied_view = replied.clone();
+            replied_view.state = "replied".into();
+            replied_view.reply = Some("an answer".into());
+            b.envelopes = vec![replied_view, queued.clone()];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Hosts;
+        handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
+        // Newest first: cursor 0 = the replied one — x refuses it.
+        handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("only queued")),
+            "a terminal row refuses: {:?}",
+            ui.toasts
+        );
+        let still = ui.store.envelopes().unwrap();
+        assert!(
+            still.iter().all(|e| e.state != "failed"),
+            "nothing was withdrawn"
+        );
+        // j to the queued row: x withdraws it (the store + the snapshot row).
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("withdrawn — the delivery stops")),
+            "the queued row withdraws: {:?}",
+            ui.toasts
+        );
+        let all = ui.store.envelopes().unwrap();
+        let withdrawn = all.iter().find(|e| e.id == queued.id).expect("the row");
+        assert_eq!(withdrawn.state, "failed");
+        assert_eq!(
+            withdrawn.reply.as_deref(),
+            Some("withdrawn by operator"),
+            "the WHY rides in the row"
+        );
+        // The snapshot row shows ✗ NOW (the modal's mail was patched).
+        match &ui.modal {
+            Some(Modal::Inbox { mail, .. }) => {
+                let row = mail.iter().find(|m| m.id == queued.id).expect("the row");
+                assert_eq!(row.state, "failed", "the ✗ shows immediately");
+            }
+            other => panic!("expected the inbox, got {other:?}"),
+        }
+    }
+
     #[test]
     fn the_help_scrolls_and_esc_still_closes() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
