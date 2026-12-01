@@ -1,4 +1,4 @@
-//! The [2] workflows view — the board: the list on the left (grouped
+//! The \[2\] workflows view — the board: the list on the left (grouped
 //! NEEDS YOU / running / waiting / ended), the selected workflow's full
 //! contract and who holds the next step on the right.
 

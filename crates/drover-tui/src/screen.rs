@@ -1,4 +1,4 @@
-//! The [1] screen view — the product's heart: the agent's live terminal
+//! The \[1\] screen view — the product's heart: the agent's live terminal
 //! (the tree of hosts on the left, the selected pane's screen with
 //! scrollback on the right), the panes strip and the input line.
 

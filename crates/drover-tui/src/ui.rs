@@ -566,7 +566,7 @@ pub(crate) struct Ui {
     pub(crate) tree_idx: usize,
     /// First tree row painted (manual windowing → click mapping stays exact).
     pub(crate) tree_offset: usize,
-    /// Open tree branches ("host:<id>" / "cli:<id>:<label>").
+    /// Open tree branches ("host:ID" / "cli:ID:label").
     pub(crate) expanded: std::collections::HashSet<String>,
 
     /// Per-pane activity (P1.2): last seen screen + detected state,

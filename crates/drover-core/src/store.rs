@@ -1,6 +1,6 @@
 //! Workflow persistence — SQLite, one row per workflow.
 //!
-//! Transitions are guarded and monotone (see [`workflow::state_rank`]): the
+//! Transitions are guarded and monotone (see `workflow::state_rank`): the
 //! store only moves a row to the SAME or a LATER state rank, so a stale write
 //! (a second approver racing a cancel, a crashed engine's retry arriving late)
 //! can never resurrect an earlier state, and a corrupt state string can never

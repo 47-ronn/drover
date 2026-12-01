@@ -54,7 +54,7 @@ struct Cli {
     #[arg(long, env = "DROVER_TOKEN")]
     token: Option<String>,
 
-    /// This orchestrator's agent id (default: drover-<hostname>)
+    /// This orchestrator's agent id (default: drover-HOSTNAME)
     #[arg(long, env = "DROVER_ID")]
     id: Option<String>,
 
@@ -109,7 +109,7 @@ enum Cmd {
         /// Workflow name (shows on the board; the declared-file load key)
         #[arg(long)]
         name: String,
-        /// Source task "<agent>:<task>" (repeat for several)
+        /// Source task "agent:task" (repeat for several)
         #[arg(long = "src")]
         sources: Vec<String>,
         /// Join semantics: all (default) or any
