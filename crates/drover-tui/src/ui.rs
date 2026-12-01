@@ -121,8 +121,9 @@ drover — the console
                 ←/→ hscroll long lines, esc)
               / live filter (type to narrow by name/agent/note, Enter keeps,
               esc clears) · N of M in the header
-              a → arm form: src row (p) = pick from the dst host's LIVE
-              tasks — ⏎ toggle · g merge into the workflow · esc cancel
+              a → arm form: src row (p) = pick LIVE tasks — starts on dst,
+              Tab cycles all command-capable hosts
+              ⏎ toggle · g merge into the workflow · esc cancel ·
               or type agent:task pairs free; malformed tokens (no ':') are
               dropped WITH a warning toast, never silently
 
@@ -242,9 +243,11 @@ pub(crate) enum Modal {
     },
     /// Arm a workflow (name, dst, prompt, verify, gate, src). The dst field
     /// has a hint from the roster (Fleet agents — press ↑↓ in it to pick);
-    /// the src row's `p` opens the dst host's live-task picker (P3 #10).
+    /// the src row's `p` opens the live-task picker — it starts on dst and
+    /// Tab cycles every command-capable host (P3 #10/37).
     ArmForm(ArmFormData),
-    /// P3 #10: pick the workflow's sources from the dst host's LIVE tasks
+    /// P3 #10/37: pick the workflow's sources from ANY command-capable host
+    /// (starts on dst; Tab cycles), the tasks'
     /// (`task_list` over the wire, same shape as DialogPicker). ⏎ toggles a
     /// task, `g` returns with the picks merged into the form, Esc returns
     /// unchanged — the form is carried, never dropped (a closed picker can
@@ -431,13 +434,15 @@ pub(crate) struct ArmFormData {
     pub verify: TextEditor,
     pub gate: bool,
     /// The src row (P3 #10-dobor): a free-typed `agent:task` buffer — the
-    /// same `--src a:t` text the CLI accepts. `p` opens the dst host's live
+    /// same `--src a:t` text the CLI accepts. `p` opens the live tasks —
+    /// dst first, `Tab` cycles every command-capable host (P3 #10/37). The
     /// task picker, which appends into this buffer on `g`. `parse_sources_text`
     /// turns it into `Workflow.sources` on submit.
     pub src: TextEditor,
 }
 
-/// The src-picker modal state (P3 #10): the dst host's live tasks, the
+/// The src-picker modal state (P3 #10/37): the browsed host's live tasks
+/// (Tab cycles all command-capable hosts), the
 /// toggled picks, and the form they are returned to.
 #[derive(Debug, Clone)]
 pub(crate) struct SrcPickerState {
@@ -2091,7 +2096,8 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
     });
 }
 
-/// P3 #10: the arm form's src row → open the dst host's LIVE autonomous tasks
+/// P3 #10/37: the arm form's src row → open live autonomous tasks (dst
+/// first; Tab cycles all command-capable hosts)
 /// (`task_list` over the wire — through `Ui::cmd`, the UiRequest channel, with
 /// the send-only guard; never a private connection). The form is carried in
 /// the picker, so g/Esc return to it. An empty task list falls back to the
@@ -3297,7 +3303,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 KeyCode::Char(' ') if fld == 5 => {
                     g = !g;
                 }
-                // P3 #10: the src row opens the dst host's LIVE tasks.
+                // P3 #10/37: the src row opens live tasks; Tab cycles hosts.
                 KeyCode::Char('p') if fld == 4 => {
                     let dst = ds.trim().to_string();
                     if dst.is_empty() {
@@ -5068,7 +5074,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             )
         }
         Modal::SrcPicker(p) => {
-            // The dst host's live tasks: ⏎ toggles a source, `g` returns with
+            // The browsed host's live tasks: ⏎ toggles a source, `g` returns with
             // the picks merged into the form, Esc returns unchanged.
             let n = p.tasks.len();
             let start = p.cursor.saturating_sub(8);
@@ -8254,7 +8260,8 @@ mod journal_tests {
 
 #[cfg(test)]
 mod src_picker_tests {
-    //! P3 #10: the arm form's src row → the dst host's LIVE tasks. `p` opens
+    //! P3 #10/37: the arm form's src row → live tasks on any command-capable
+    //! host (starts on dst, Tab cycles). `p` opens
     //! the picker (task_list over the wire), ⏎ toggles, `g` merges into the
     //! form, Esc returns unchanged. The form is CARRIED — a closed picker can
     //! never eat keys (the invisible-modal bug class).
