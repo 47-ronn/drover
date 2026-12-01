@@ -43,6 +43,11 @@ const ENV_COLS: &str =
 /// envelopes (queued/delivered) are never pruned.
 pub const ENVELOPE_CAP: usize = 200;
 
+/// How many ENDED workflows the board keeps (the newest). Active
+/// workflows are never pruned; the evidence of pruned runs survives in
+/// the events journal (`drover log <id>` reads it by id).
+pub const WORKFLOW_HISTORY_CAP: usize = 100;
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -107,6 +112,7 @@ impl Store {
                 ],
             )
             .context("insert workflow")?;
+        self.prune_ended_workflows_locked(&conn);
         if n == 1 {
             self.record_locked(
                 &conn,
@@ -467,6 +473,22 @@ impl Store {
         Ok(env)
     }
 
+    /// Cap the ENDED workflows on the board (the newest
+    /// [`WORKFLOW_HISTORY_CAP`] kept). Active states are never pruned.
+    /// The evidence of pruned runs survives in the events journal —
+    /// `drover log <id>` reads it (audit: the table grew unbounded and
+    /// publish copied every row every tick).
+    fn prune_ended_workflows_locked(&self, conn: &Connection) {
+        if let Err(e) = conn.execute(
+            "DELETE FROM workflows WHERE state LIKE 'ended:%' AND id NOT IN \
+             (SELECT id FROM workflows WHERE state LIKE 'ended:%' \
+              ORDER BY created_at DESC LIMIT ?1)",
+            rusqlite::params![WORKFLOW_HISTORY_CAP],
+        ) {
+            tracing::warn!("workflow prune: {e}");
+        }
+    }
+
     /// Cap the envelopes table: terminal envelopes (replied/failed) beyond
     /// the newest [`ENVELOPE_CAP`] are deleted. QUEUED/DELIVERED rows are
     /// live state — never pruned, however old (audit: the table grew
@@ -786,6 +808,51 @@ mod tests {
     /// Audit: the envelopes table grew unbounded. The prune caps TERMINAL
     /// envelopes at ENVELOPE_CAP (the newest kept) and never touches
     /// queued/delivered rows — live state survives however old.
+    /// Audit #2: the workflows table grew unbounded (every arm forever).
+    /// The prune caps ENDED rows at WORKFLOW_HISTORY_CAP (the newest kept)
+    /// and never touches active states. The evidence of pruned runs
+    /// survives in the events journal.
+    #[test]
+    fn workflow_prune_caps_ended_and_spares_active() {
+        let s = tmp_store("wfprune");
+        // 110 ended workflows…
+        for i in 0..110 {
+            let mut w = wf(&format!("old-{i}"));
+            w.state = "ended:done".into();
+            w.created_at = i as u64;
+            assert!(s.insert(&w).unwrap());
+        }
+        // …plus 2 actives (a gate park and a fired loop).
+        let mut g = wf("gated-1");
+        g.state = "needs_human:gate".into();
+        g.created_at = 500;
+        assert!(s.insert(&g).unwrap());
+        let mut f = wf("fired-1");
+        f.state = "fired".into();
+        f.created_at = 501;
+        assert!(s.insert(&f).unwrap());
+        // One more arm triggers the prune.
+        let trigger = wf("trigger");
+        assert!(s.insert(&trigger).unwrap());
+        let all = s.list().unwrap();
+        let ended = all.iter().filter(|w| w.state.starts_with("ended:")).count();
+        let active = all
+            .iter()
+            .filter(|w| !w.state.starts_with("ended:"))
+            .count();
+        assert_eq!(ended, super::WORKFLOW_HISTORY_CAP, "ended capped at 100");
+        assert_eq!(active, 3, "actives never pruned (gated + fired + trigger)");
+        // The kept ended rows are the NEWEST (old-0..old-9 dropped).
+        assert!(s.get("old-109").unwrap().is_some(), "newest kept");
+        assert!(s.get("old-0").unwrap().is_none(), "the oldest dropped");
+        // The evidence of a pruned run survives in the events journal.
+        let events = s.events("old-0").unwrap();
+        assert!(
+            events.iter().any(|e| e.kind == "armed"),
+            "drover log <id> still works after the prune"
+        );
+    }
+
     #[test]
     fn envelope_prune_caps_terminal_and_spares_live() {
         let s = tmp_store("prune");
