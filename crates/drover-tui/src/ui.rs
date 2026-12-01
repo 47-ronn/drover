@@ -2302,6 +2302,18 @@ pub(crate) fn build_tree(
 /// minute; this is the impatient version.
 fn rescan_selected(ui: &mut Ui) {
     let Some(a) = ui.agent() else { return };
+    // SEND-ONLY gate (wave 28 lead): a send-only peer runs nothing, so a
+    // re-scan can never be answered — the request would park that agent's
+    // lane for up to the peer's command timeout while the console sits out
+    // its 10 s bound for nothing. Same instant-fail contract as cmd/cmd_bg.
+    if !a.accepts_commands {
+        toast(
+            ui,
+            format!("{} is send-only (it runs nothing)", a.name),
+            true,
+        );
+        return;
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     // BOUNDED send (BACKLOG #16): a full request queue means the engine is
     // stalled on a wire call — the old `blocking_send` here parked the whole
@@ -5638,6 +5650,46 @@ mod freeze_tests {
             ui.toasts.iter().any(|t| t.text.contains("engine is gone")),
             "says the engine is gone: {:?}",
             ui.toasts
+        );
+    }
+
+    /// SEND-ONLY gate (wave 28 lead): `d` on a send-only peer must say so
+    /// INSTANTLY — no request queued (the old path parked that agent's lane
+    /// on a wire call that can never be answered, and the console sat out
+    /// its 10 s bound for nothing).
+    #[test]
+    fn rescan_selected_fails_instantly_on_a_send_only_peer() {
+        let (mut ui, _, _) = ui_on_engine(Vec::new(), false);
+        {
+            let mut b = ui.board.blocking_write();
+            let mut drover = silent_host();
+            drover.id = "d1".into();
+            drover.name = "drover".into();
+            drover.accepts_commands = false;
+            drover.autonomous = false;
+            b.agents = vec![drover];
+        }
+        ui.agent_idx = 0;
+        ui.view = View::Hosts;
+        let (req, mut rx) = mpsc::channel::<UiRequest>(4);
+        ui.req = req;
+        let t0 = std::time::Instant::now();
+        rescan_selected(&mut ui);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(200),
+            "the gate must answer instantly, took {:?}",
+            t0.elapsed()
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("send-only") && t.text.contains("drover")),
+            "names the peer honestly: {:?}",
+            ui.toasts
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "no rescan request was queued for a send-only peer"
         );
     }
 

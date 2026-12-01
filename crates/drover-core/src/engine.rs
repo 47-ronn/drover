@@ -1274,6 +1274,18 @@ async fn scan_agent(
 }
 
 /// Answer one UI request through the live peer.
+/// SEND-ONLY gate for the manual re-scan (wave 28 lead): a peer that accepts
+/// no commands cannot be scanned — the scan's wire calls would ride that
+/// agent's lane for nothing (each up to the peer's command timeout). Hosts
+/// not in the roster keep the old path (the scan fails honestly on its own).
+/// `Ok` = scan it; `Err(text)` = fail the request with this text.
+fn rescan_gate(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> Result<(), String> {
+    match roster.iter().find(|a| a.id == agent || a.name == agent) {
+        Some(a) if !a.accepts_commands => Err(format!("{} is send-only (it runs nothing)", a.name)),
+        _ => Ok(()),
+    }
+}
+
 async fn serve(
     peer: &crate::peer::Peer,
     board: &crate::board::SharedBoard,
@@ -1287,6 +1299,10 @@ async fn serve(
         }
         UiRequest::Rescan { agent, reply } => {
             // Skip the dedup map deliberately: a manual scan is a manual scan.
+            if let Err(text) = rescan_gate(&peer.roster().await, &agent) {
+                let _ = reply.send(Err(text));
+                return;
+            }
             scan_agent(board.clone(), peer.clone(), store.clone(), agent).await;
             let _ = reply.send(Ok(()));
         }
@@ -1529,6 +1545,55 @@ mod tests {
             order.push(req.agent().to_string());
         }
         assert_eq!(order, vec!["a1"; 3], "same lane, arrival order kept");
+    }
+
+    /// SEND-ONLY gate for the manual re-scan (wave 28 lead): a send-only
+    /// roster entry fails the rescan instantly with an honest text; a
+    /// command-accepting host and an unknown host keep the old path.
+    #[test]
+    fn rescan_gate_fails_a_send_only_peer_and_passes_the_rest() {
+        let mut silent = silent_roster_agent("a1", "silent");
+        silent.accepts_commands = true;
+        let mut drover = silent_roster_agent("d1", "drover");
+        drover.accepts_commands = false;
+        let roster = vec![silent, drover];
+        assert!(rescan_gate(&roster, "a1").is_ok(), "command-capable scans");
+        // The gate matches by id AND by name — both hit the send-only entry.
+        let by_id = rescan_gate(&roster, "d1").unwrap_err();
+        assert!(
+            by_id.contains("send-only"),
+            "the id matches the send-only entry too: {by_id}"
+        );
+        let e = rescan_gate(&roster, "drover").unwrap_err();
+        assert!(
+            e.contains("send-only") && e.contains("drover"),
+            "names the peer honestly: {e}"
+        );
+        assert!(
+            rescan_gate(&roster, "ghost").is_ok(),
+            "unknown hosts keep the old scan path"
+        );
+    }
+
+    /// Minimal roster entry for gate tests.
+    fn silent_roster_agent(id: &str, name: &str) -> remote_agents_shared::AgentInfo {
+        remote_agents_shared::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: false,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
     }
 
     fn wf_all(srcs: &[(&str, &str)]) -> Workflow {
