@@ -1075,3 +1075,68 @@ mod tests {
         assert_eq!(mask_key("  \n"), "(unset)");
     }
 }
+
+#[cfg(test)]
+mod spine_tests {
+    use super::*;
+
+    /// A Cmd that PANICS if called — the empty-spine refusals must bail
+    /// BEFORE any wire round trip (the host must never see the request).
+    struct NeverCalled;
+    impl Cmd for NeverCalled {
+        fn run(&self, _agent: &str, _cmd: Command) -> Result<CommandResult> {
+            panic!("the refusal must happen before the wire call");
+        }
+    }
+
+    fn detected(kind: AgentKind) -> Detected {
+        Detected {
+            kind,
+            home: "/tmp/fake-home".into(),
+        }
+    }
+
+    #[test]
+    fn set_model_refuses_an_empty_model_without_the_wire() {
+        let cmd = NeverCalled;
+        let err = set_model(&cmd, "local", &detected(AgentKind::Opencode), "   ")
+            .expect_err("an empty model refuses");
+        assert!(
+            err.to_string().contains("model must not be empty"),
+            "the honest refusal: {err}"
+        );
+    }
+
+    #[test]
+    fn set_key_refuses_an_empty_key_without_the_wire() {
+        let cmd = NeverCalled;
+        let err = set_key(
+            &cmd,
+            "local",
+            &detected(AgentKind::Opencode),
+            "  ",
+            "openrouter",
+        )
+        .expect_err("an empty key refuses");
+        assert!(
+            err.to_string().contains("key must not be empty"),
+            "the honest refusal: {err}"
+        );
+    }
+
+    #[test]
+    fn mask_key_never_renders_the_full_secret() {
+        // The toast's privacy contract: a long key shows head+tail only.
+        let masked = mask_key("sk-1234567890abcdef");
+        assert!(
+            !masked.contains("1234567890abcdef"),
+            "the full key leaks: {masked}"
+        );
+        assert!(masked.len() < 20, "the mask is short: {masked}");
+        // A short key keeps its head (still not the whole thing if long
+        // enough to matter); empty is honest.
+        assert_eq!(mask_key("   "), "(unset)");
+        let short = mask_key("abc");
+        assert_eq!(short, "abc", "a 3-char key has nothing left to hide");
+    }
+}
