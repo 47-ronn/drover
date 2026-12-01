@@ -186,6 +186,7 @@ enum Cmd {
 }
 
 mod cli;
+mod geometry;
 mod help;
 
 /// The console-mode log file: next to the store (drover.log), so `drover.log`
