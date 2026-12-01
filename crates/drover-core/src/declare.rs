@@ -45,7 +45,11 @@ verify_on = "web-1"                    #   verify_on); exit 0 ends the workflow
 max_iter = 3                           # dispatch budget (default 1)
 wake_in  = 3600                        # optional: seconds after arming — fire
                                        #   even if the join is not met yet (a
-                                       #   pure timer when no sources are set)
+                                       #   pure timer when no sources are set).
+                                       #   The deadline escapes the JOIN, never
+                                       #   the HUMAN: a gated workflow parked
+                                       #   at NEEDS YOU holds past its wake
+                                       #   deadline until approved
 ```
 
 `[[sources]]` may be repeated:
