@@ -89,7 +89,7 @@ fn is_quit(e: &anyhow::Error) -> bool {
 /// the relay; a host that went silent (roster entry alive, host gone) costs
 /// the console thread THIS much per call — never the full 30 s reply bound
 /// serially per pane (the wave-21 console freeze).
-const BG_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const BG_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long the manual re-scan (`d`) waits before toasting "still running".
 /// The engine runs the scan at its own pace (two wire commands, up to a
 /// minute each on a dead host) and writes the board directly — the console
@@ -657,7 +657,7 @@ impl Ui {
     pub(crate) fn agents(&self) -> Vec<drover_core::AgentInfo> {
         self.board.blocking_read().agents.clone()
     }
-    fn agent(&self) -> Option<drover_core::AgentInfo> {
+    pub(crate) fn agent(&self) -> Option<drover_core::AgentInfo> {
         self.agents().get(self.agent_idx).cloned()
     }
     pub(crate) fn agent_name(&self) -> String {
@@ -1505,7 +1505,7 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     match ui.view {
         View::Screen => screen_keys(ui, board, key),
         View::Workflows => crate::workflows::workflow_keys(ui, board, key),
-        View::Hosts => host_keys(ui, board, key),
+        View::Hosts => crate::hosts::host_keys(ui, board, key),
     }
 }
 
@@ -2008,7 +2008,7 @@ pub(crate) fn build_tree(
 
 /// Manual "go look again": the engine auto-scans at startup and once a
 /// minute; this is the impatient version.
-fn rescan_selected(ui: &mut Ui) {
+pub(crate) fn rescan_selected(ui: &mut Ui) {
     let Some(a) = ui.agent() else { return };
     // SEND-ONLY gate (wave 28 lead): a send-only peer runs nothing, so a
     // re-scan can never be answered — the request would park that agent's
@@ -2059,7 +2059,10 @@ fn rescan_selected(ui: &mut Ui) {
 
 /// The detected CLIs of `agent` from the board's auto-scan. None = the scan
 /// hasn't landed yet (host joined a moment ago).
-fn board_detected<'b>(board: &'b Board, agent: &str) -> Option<&'b Vec<models::Detected>> {
+pub(crate) fn board_detected<'b>(
+    board: &'b Board,
+    agent: &str,
+) -> Option<&'b Vec<models::Detected>> {
     board.detected.get(agent)
 }
 
@@ -2070,7 +2073,12 @@ fn board_detected<'b>(board: &'b Board, agent: &str) -> Option<&'b Vec<models::D
 /// host) park a detached worker, not the console thread. `drain_jobs` fills
 /// the list, swaps to the free-text form when the host has none, or toasts
 /// and closes when the host never answered.
-fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, kind: AgentKind, home: &str) {
+pub(crate) fn model_picker_for(
+    ui: &mut Ui,
+    agent: &drover_core::AgentInfo,
+    kind: AgentKind,
+    home: &str,
+) {
     // Send-only guard first (local roster check, no wire): never spawn a job
     // for a peer that runs nothing.
     if let Err(e) = ui.send_only_check(&agent.id) {
@@ -2110,222 +2118,6 @@ fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, kind: AgentKind
         cursor: 0,
         job: Some(job),
     });
-}
-
-fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
-    let rows = hosts_tree(board, ui);
-    let n = rows.len();
-    if n == 0 {
-        return Ok(());
-    }
-    let idx = ui.tree_idx.min(n - 1);
-    // Keep the card and the wire data on the host under the cursor.
-    let focus_host = |ui: &mut Ui, ai: usize| {
-        if ai != ui.agent_idx {
-            let a = ui.agents();
-            if let Some(a) = a.get(ai) {
-                if a.accepts_commands {
-                    ui.select_agent(ai);
-                } else {
-                    ui.agent_idx = ai;
-                    ui.panes.clear();
-                    ui.screen.clear();
-                    ui.scroll = 0;
-                }
-            }
-        }
-    };
-    let row = rows[idx].clone();
-    let row_key = tree_key(&row, board);
-    let toggle = |ui: &mut Ui, key: String| {
-        if !ui.expanded.remove(&key) {
-            ui.expanded.insert(key);
-        }
-    };
-    match key.code {
-        KeyCode::Down | KeyCode::Char('j') => {
-            ui.tree_idx = (idx + 1).min(n - 1);
-            if let Some(r) = rows.get(ui.tree_idx) {
-                focus_host(ui, r.agent_idx);
-            }
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            ui.tree_idx = idx.saturating_sub(1);
-            if let Some(r) = rows.get(ui.tree_idx) {
-                focus_host(ui, r.agent_idx);
-            }
-        }
-        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
-            // Open (or, if already open, step into the first child).
-            if row.caret.trim() == "▸" {
-                focus_host(ui, row.agent_idx);
-                toggle(ui, row_key.clone());
-            } else if row.caret.trim() == "▾" {
-                ui.tree_idx = (idx + 1).min(n - 1);
-                if let Some(r) = rows.get(ui.tree_idx) {
-                    focus_host(ui, r.agent_idx);
-                }
-            }
-        }
-        KeyCode::Left | KeyCode::Char('h') => {
-            if row.caret.trim() == "▾" {
-                toggle(ui, row_key.clone());
-            } else if row.prefix.len() > 3 {
-                // Jump to the parent row (the nearest shallower one above).
-                let depth = row.prefix.chars().count();
-                for i in (0..idx).rev() {
-                    if rows[i].prefix.chars().count() < depth {
-                        ui.tree_idx = i;
-                        focus_host(ui, rows[i].agent_idx);
-                        break;
-                    }
-                }
-            }
-        }
-        KeyCode::Char('d') => rescan_selected(ui),
-        KeyCode::Char('m') | KeyCode::Enter if row.kind == TreeKind::Cli => {
-            // On a CLI row both ⏎ and m edit THAT CLI's model — the row you
-            // point at is the thing you mean.
-            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
-                return Ok(());
-            };
-            let Some(kind) = row.cli else {
-                toast(ui, "shell panes have no model".into(), true);
-                return Ok(());
-            };
-            let home = board_detected(board, &a.id)
-                .and_then(|d| d.iter().find(|x| x.kind == kind).map(|x| x.home.clone()))
-                .unwrap_or_default();
-            model_picker_for(ui, &a, kind, &home);
-        }
-        KeyCode::Char('m') => {
-            let Some(a) = ui.agent() else { return Ok(()) };
-            let Some(dets) = board_detected(board, &a.id) else {
-                toast(
-                    ui,
-                    "still scanning this host… (auto at startup)".into(),
-                    true,
-                );
-                return Ok(());
-            };
-            let Some(d) = dets.iter().find(|d| d.kind.editable()) else {
-                toast(ui, format!("no editable CLI on {}", a.name), true);
-                return Ok(());
-            };
-            model_picker_for(ui, &a, d.kind, &d.home);
-        }
-        KeyCode::Char('K') => {
-            let Some(a) = ui.agent() else { return Ok(()) };
-            let Some(dets) = board_detected(board, &a.id) else {
-                toast(
-                    ui,
-                    "still scanning this host… (auto at startup)".into(),
-                    true,
-                );
-                return Ok(());
-            };
-            let kind = row
-                .cli
-                .or_else(|| dets.iter().find(|d| d.kind.editable()).map(|d| d.kind));
-            let Some(kind) = kind else {
-                toast(ui, format!("no editable CLI on {}", a.name), true);
-                return Ok(());
-            };
-            let d = dets.iter().find(|d| d.kind == kind).cloned();
-            let Some(d) = d else {
-                toast(ui, format!("{} not detected here", kind.as_str()), true);
-                return Ok(());
-            };
-            // Providers from the host's auth slots; default = openrouter,
-            // or the first existing slot if openrouter is absent.
-            // BOUNDED (BACKLOG #15): this sync verb opens the form NOW — a
-            // silent host costs the 2 s bg budget + a toast, not 30 s of
-            // parked console before the form appears.
-            let mut providers = match models::list_providers(
-                &models::BoundedCmd(&ui.req, BG_CMD_TIMEOUT),
-                &a.id,
-                &d,
-            ) {
-                Ok(v) => v,
-                Err(e) => {
-                    toast(ui, format!("providers: {e}"), true);
-                    Vec::new()
-                }
-            };
-            if !providers.contains(&models::DEFAULT_KEY_PROVIDER.to_string()) {
-                providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
-            }
-            ui.modal = Some(Modal::KeyForm {
-                agent: a.id.clone(),
-                kind,
-                provider: providers
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| models::DEFAULT_KEY_PROVIDER.into()),
-                value: TextEditor::new("", true),
-            });
-        }
-        KeyCode::Char('/') => {
-            // Search the host's whole dialog history (the agent's own BM25
-            // index — "search all the bases on the host", from drover).
-            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
-                return Ok(());
-            };
-            ui.modal = Some(Modal::SearchForm {
-                agent: a.id.clone(),
-                query: TextEditor::new("", true),
-            });
-        }
-        KeyCode::Enter => match row.kind {
-            TreeKind::More => {
-                // Reveal the hidden panes of this CLI.
-                if let Some(k) = row.more_key {
-                    ui.expanded.insert(k);
-                }
-            }
-            TreeKind::Pane => {
-                // A pane row is a door into the screen view on that pane.
-                ui.agent_idx = row.agent_idx;
-                if let Some(pi) = row.pane_idx {
-                    ui.view = View::Screen;
-                    ui.select_pane(pi);
-                }
-            }
-            _ => {
-                // The host's indexed dialogs: pick one → resume it in place.
-                let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
-                    return Ok(());
-                };
-                focus_host(ui, row.agent_idx);
-                match board.sessions.get(&a.id) {
-                    Some(hs) if !hs.list.is_empty() => {
-                        ui.modal = Some(Modal::DialogPicker {
-                            agent: a.id.clone(),
-                            sessions: hs.list.clone(),
-                            active: hs.active.clone(),
-                            cursor: 0,
-                        });
-                    }
-                    Some(_) => toast(ui, "no dialogs indexed on this host".into(), true),
-                    None => toast(ui, "still indexing this host's dialogs…".into(), true),
-                }
-            }
-        },
-        KeyCode::Char('?') => {
-            ui.modal = Some(Modal::Info {
-                title: " help ".into(),
-                body: crate::help::HELP.into(),
-                scroll: 0,
-            });
-        }
-        KeyCode::Esc => {
-            ui.view = View::Screen;
-            ui.refresh_panes();
-            ui.refresh_screen();
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 // === modal handling ======================================================
@@ -6937,7 +6729,7 @@ mod key_close_tests {
             .position(|r| r.kind == TreeKind::More)
             .expect("over-cap shows a More row");
         ui.tree_idx = idx;
-        host_keys(&mut ui, &b, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        crate::hosts::host_keys(&mut ui, &b, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
             ui.expanded.contains("more:a1:opencode"),
             "Enter on the More row must reveal all: {:?}",

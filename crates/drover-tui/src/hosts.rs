@@ -4,7 +4,14 @@
 use crate::agent_state::AgentState;
 use crate::board::Board;
 use crate::detail::agent_detail_lines;
-use crate::ui::{hosts_tree, simple_block, state_color, TreeKind, Ui, PAL};
+use crate::text_editor::TextEditor;
+use crate::ui::{
+    board_detected, hosts_tree, model_picker_for, rescan_selected, simple_block, state_color,
+    toast, tree_key, Modal, TreeKind, Ui, View, BG_CMD_TIMEOUT, PAL,
+};
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent};
+use drover_core::models;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -130,4 +137,220 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
             .wrap(Wrap { trim: false }),
         detail,
     );
+}
+
+pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
+    let rows = hosts_tree(board, ui);
+    let n = rows.len();
+    if n == 0 {
+        return Ok(());
+    }
+    let idx = ui.tree_idx.min(n - 1);
+    // Keep the card and the wire data on the host under the cursor.
+    let focus_host = |ui: &mut Ui, ai: usize| {
+        if ai != ui.agent_idx {
+            let a = ui.agents();
+            if let Some(a) = a.get(ai) {
+                if a.accepts_commands {
+                    ui.select_agent(ai);
+                } else {
+                    ui.agent_idx = ai;
+                    ui.panes.clear();
+                    ui.screen.clear();
+                    ui.scroll = 0;
+                }
+            }
+        }
+    };
+    let row = rows[idx].clone();
+    let row_key = tree_key(&row, board);
+    let toggle = |ui: &mut Ui, key: String| {
+        if !ui.expanded.remove(&key) {
+            ui.expanded.insert(key);
+        }
+    };
+    match key.code {
+        KeyCode::Down | KeyCode::Char('j') => {
+            ui.tree_idx = (idx + 1).min(n - 1);
+            if let Some(r) = rows.get(ui.tree_idx) {
+                focus_host(ui, r.agent_idx);
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            ui.tree_idx = idx.saturating_sub(1);
+            if let Some(r) = rows.get(ui.tree_idx) {
+                focus_host(ui, r.agent_idx);
+            }
+        }
+        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+            // Open (or, if already open, step into the first child).
+            if row.caret.trim() == "▸" {
+                focus_host(ui, row.agent_idx);
+                toggle(ui, row_key.clone());
+            } else if row.caret.trim() == "▾" {
+                ui.tree_idx = (idx + 1).min(n - 1);
+                if let Some(r) = rows.get(ui.tree_idx) {
+                    focus_host(ui, r.agent_idx);
+                }
+            }
+        }
+        KeyCode::Left | KeyCode::Char('h') => {
+            if row.caret.trim() == "▾" {
+                toggle(ui, row_key.clone());
+            } else if row.prefix.len() > 3 {
+                // Jump to the parent row (the nearest shallower one above).
+                let depth = row.prefix.chars().count();
+                for i in (0..idx).rev() {
+                    if rows[i].prefix.chars().count() < depth {
+                        ui.tree_idx = i;
+                        focus_host(ui, rows[i].agent_idx);
+                        break;
+                    }
+                }
+            }
+        }
+        KeyCode::Char('d') => rescan_selected(ui),
+        KeyCode::Char('m') | KeyCode::Enter if row.kind == TreeKind::Cli => {
+            // On a CLI row both ⏎ and m edit THAT CLI's model — the row you
+            // point at is the thing you mean.
+            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                return Ok(());
+            };
+            let Some(kind) = row.cli else {
+                toast(ui, "shell panes have no model".into(), true);
+                return Ok(());
+            };
+            let home = board_detected(board, &a.id)
+                .and_then(|d| d.iter().find(|x| x.kind == kind).map(|x| x.home.clone()))
+                .unwrap_or_default();
+            model_picker_for(ui, &a, kind, &home);
+        }
+        KeyCode::Char('m') => {
+            let Some(a) = ui.agent() else { return Ok(()) };
+            let Some(dets) = board_detected(board, &a.id) else {
+                toast(
+                    ui,
+                    "still scanning this host… (auto at startup)".into(),
+                    true,
+                );
+                return Ok(());
+            };
+            let Some(d) = dets.iter().find(|d| d.kind.editable()) else {
+                toast(ui, format!("no editable CLI on {}", a.name), true);
+                return Ok(());
+            };
+            model_picker_for(ui, &a, d.kind, &d.home);
+        }
+        KeyCode::Char('K') => {
+            let Some(a) = ui.agent() else { return Ok(()) };
+            let Some(dets) = board_detected(board, &a.id) else {
+                toast(
+                    ui,
+                    "still scanning this host… (auto at startup)".into(),
+                    true,
+                );
+                return Ok(());
+            };
+            let kind = row
+                .cli
+                .or_else(|| dets.iter().find(|d| d.kind.editable()).map(|d| d.kind));
+            let Some(kind) = kind else {
+                toast(ui, format!("no editable CLI on {}", a.name), true);
+                return Ok(());
+            };
+            let d = dets.iter().find(|d| d.kind == kind).cloned();
+            let Some(d) = d else {
+                toast(ui, format!("{} not detected here", kind.as_str()), true);
+                return Ok(());
+            };
+            // Providers from the host's auth slots; default = openrouter,
+            // or the first existing slot if openrouter is absent.
+            // BOUNDED (BACKLOG #15): this sync verb opens the form NOW — a
+            // silent host costs the 2 s bg budget + a toast, not 30 s of
+            // parked console before the form appears.
+            let mut providers = match models::list_providers(
+                &models::BoundedCmd(&ui.req, BG_CMD_TIMEOUT),
+                &a.id,
+                &d,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    toast(ui, format!("providers: {e}"), true);
+                    Vec::new()
+                }
+            };
+            if !providers.contains(&models::DEFAULT_KEY_PROVIDER.to_string()) {
+                providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
+            }
+            ui.modal = Some(Modal::KeyForm {
+                agent: a.id.clone(),
+                kind,
+                provider: providers
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| models::DEFAULT_KEY_PROVIDER.into()),
+                value: TextEditor::new("", true),
+            });
+        }
+        KeyCode::Char('/') => {
+            // Search the host's whole dialog history (the agent's own BM25
+            // index — "search all the bases on the host", from drover).
+            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                return Ok(());
+            };
+            ui.modal = Some(Modal::SearchForm {
+                agent: a.id.clone(),
+                query: TextEditor::new("", true),
+            });
+        }
+        KeyCode::Enter => match row.kind {
+            TreeKind::More => {
+                // Reveal the hidden panes of this CLI.
+                if let Some(k) = row.more_key {
+                    ui.expanded.insert(k);
+                }
+            }
+            TreeKind::Pane => {
+                // A pane row is a door into the screen view on that pane.
+                ui.agent_idx = row.agent_idx;
+                if let Some(pi) = row.pane_idx {
+                    ui.view = View::Screen;
+                    ui.select_pane(pi);
+                }
+            }
+            _ => {
+                // The host's indexed dialogs: pick one → resume it in place.
+                let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                    return Ok(());
+                };
+                focus_host(ui, row.agent_idx);
+                match board.sessions.get(&a.id) {
+                    Some(hs) if !hs.list.is_empty() => {
+                        ui.modal = Some(Modal::DialogPicker {
+                            agent: a.id.clone(),
+                            sessions: hs.list.clone(),
+                            active: hs.active.clone(),
+                            cursor: 0,
+                        });
+                    }
+                    Some(_) => toast(ui, "no dialogs indexed on this host".into(), true),
+                    None => toast(ui, "still indexing this host's dialogs…".into(), true),
+                }
+            }
+        },
+        KeyCode::Char('?') => {
+            ui.modal = Some(Modal::Info {
+                title: " help ".into(),
+                body: crate::help::HELP.into(),
+                scroll: 0,
+            });
+        }
+        KeyCode::Esc => {
+            ui.view = View::Screen;
+            ui.refresh_panes();
+            ui.refresh_screen();
+        }
+        _ => {}
+    }
+    Ok(())
 }
