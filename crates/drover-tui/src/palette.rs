@@ -45,6 +45,11 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             key: k(KeyCode::Char('R')),
         },
         Cmd {
+            label: "inbox — messages and replies",
+            hint: "M",
+            key: k(KeyCode::Char('M')),
+        },
+        Cmd {
             label: "send message",
             hint: "s",
             key: k(KeyCode::Char('s')),

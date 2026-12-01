@@ -1,0 +1,148 @@
+//! The console's inbox (P2-class console parity): `s` sends a message to a
+//! WORKING agent and the reply comes back — `drover inbox` printed it, the
+//! console showed nothing. The board already carries the envelopes (publish
+//! copies the store); this pure layer renders them. No wire involved.
+
+use drover_core::envelope::Envelope;
+
+/// The one-letter state mark (the board's language): queued ◐ waiting for
+/// delivery, delivered → in the agent's context, replied ✓ answered,
+/// failed ✗ (delivery or collection broke).
+pub fn state_mark(state: &str) -> &'static str {
+    match state {
+        "queued" => "◐",
+        "delivered" => "→",
+        "replied" => "✓",
+        "failed" => "✗",
+        _ => "?",
+    }
+}
+
+/// The envelopes newest-first (queued last? No — newest FIRST: the mail you
+/// just sent is the mail you want to see).
+pub fn sorted_newest_first(envelopes: &[Envelope]) -> Vec<Envelope> {
+    let mut out: Vec<Envelope> = envelopes.to_vec();
+    out.sort_by_key(|e| std::cmp::Reverse(e.created_at));
+    out
+}
+
+/// One list row: `mark to·topic — preview` (the reply when it exists, else
+/// the payload's head). Char-safe truncation.
+fn inbox_line(e: &Envelope, now: u64) -> String {
+    let age_s = now.saturating_sub(e.created_at) / 1000;
+    let age = if age_s < 60 {
+        format!("{age_s}s")
+    } else {
+        format!("{}m", age_s / 60)
+    };
+    let preview = match e.reply.as_deref() {
+        Some(r) if !r.trim().is_empty() => drover_core::workflow::truncate(r.trim(), 42),
+        _ => drover_core::workflow::truncate(e.payload.trim(), 42),
+    };
+    format!(
+        "{} {} · {} · {} · {}",
+        state_mark(&e.state),
+        e.to_agent,
+        e.topic,
+        age,
+        preview.replace('\n', " ")
+    )
+}
+
+/// The rendered list (newest first).
+pub fn inbox_lines(envelopes: &[Envelope], now: u64) -> Vec<String> {
+    sorted_newest_first(envelopes)
+        .iter()
+        .map(|e| inbox_line(e, now))
+        .collect()
+}
+
+/// The full detail of one envelope: every field the operator could need —
+/// to/from, state with age, topic, the payload, and the reply.
+pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
+    let mut out = vec![
+        format!("to     {}", e.to_agent),
+        format!("from   {}", e.from),
+        format!(
+            "state  {} {}",
+            state_mark(&e.state),
+            match e.state.as_str() {
+                "queued" => "waiting for delivery".into(),
+                "delivered" => "in the agent's context".into(),
+                "replied" => "answered".into(),
+                "failed" => "delivery or collection failed".into(),
+                other => format!("unknown: {other}"),
+            }
+        ),
+        format!("topic  {}", e.topic),
+        String::new(),
+        "── payload ──".into(),
+    ];
+    out.extend(crate::transcript::clean_lines(e.payload.trim()));
+    if !out.last().is_some_and(|l| l.is_empty()) {
+        out.push(String::new());
+    }
+    out.push("── reply ──".into());
+    match e.reply.as_deref() {
+        Some(r) if !r.trim().is_empty() => out.extend(crate::transcript::clean_lines(r.trim())),
+        _ => out.push("(no reply yet)".into()),
+    }
+    let _ = now;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(state: &str, reply: Option<&str>, at: u64) -> Envelope {
+        Envelope {
+            id: format!("e-{at}"),
+            to_agent: "local".into(),
+            topic: "review".into(),
+            payload: "take another look".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(|s| s.into()),
+            created_at: at,
+            delivered_at: None,
+        }
+    }
+
+    #[test]
+    fn marks_cover_the_states_and_rows_sort_newest_first() {
+        assert_eq!(state_mark("queued"), "◐");
+        assert_eq!(state_mark("delivered"), "→");
+        assert_eq!(state_mark("replied"), "✓");
+        assert_eq!(state_mark("failed"), "✗");
+        assert_eq!(state_mark("weird"), "?");
+        let mail = vec![
+            env("replied", Some("the answer"), 100),
+            env("queued", None, 500),
+        ];
+        let lines = inbox_lines(&mail, 550);
+        assert!(
+            lines[0].starts_with("◐ local · review · 0s ·"),
+            "newest first: {lines:?}"
+        );
+        assert!(lines[1].starts_with("✓ local · review"), "older second");
+        assert!(lines[1].contains("the answer"), "the reply is the preview");
+    }
+
+    #[test]
+    fn detail_carries_every_field_and_the_reply() {
+        let e = env("replied", Some("INBOXPROOF"), 1000);
+        let d = inbox_detail(&e, 1500);
+        assert!(d.contains(&"to     local".to_string()));
+        assert!(d.contains(&"from   drover-kkk".to_string()));
+        assert!(d.iter().any(|l| l.contains("answered")));
+        assert!(d.contains(&"── payload ──".to_string()));
+        assert!(d.contains(&"take another look".to_string()));
+        assert!(d.contains(&"── reply ──".to_string()));
+        assert!(d.contains(&"INBOXPROOF".to_string()));
+        // No reply yet: honest, not blank.
+        let pending = inbox_detail(&env("delivered", None, 1000), 1500);
+        assert!(pending.contains(&"(no reply yet)".to_string()));
+    }
+}

@@ -42,6 +42,8 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 
 **Command palette (`ctrl+k`)** in the management views (`[2] workflows`, `[3] hosts`): a type-to-filter menu of that view's commands — type to narrow, `↑↓`/`j/k` to pick, `⏎` to run, `esc` to close. The agent's own terminal (`[1] screen`) keeps its keys: there `ctrl+k` is still **kill pane**, not a menu.
 
+**Inbox (`M`)** on the board: the envelopes `s` sent — state marks (◐ queued · → delivered · ✓ replied · ✗ failed), the reply preview per row, `⏎`-free detail of the selected one below (payload + the full reply). The console side of `drover inbox`.
+
 **Event journal (`F3`)** from any view: the tail of what the engine and peer observed — the connection, hosts joining/leaving, task transitions, auto-scans, and each workflow's lifecycle (`fired → task on the host`, `ended <ending>`, `stalled`). Type to filter by host or text, `j/k`/`↑↓` move, `←/→` on long lines, `PgUp/PgDn` page, `g/G` top/end, `esc` close. The orchestrator's own log, at your fingertips — no separate `drover log` round trip.
 
 **UI settings (`F4`)** from any view: the effective `[ui]` values — the config file (or that there is none), `notify` (osc9|bell|off), `scrollback` and `poll` (agent-screen refresh cadence) — plus the flags that override them. Read-only, `esc` closes. The file is `<config-dir>/config.toml` (default `~/.config/drover/config.toml`):
@@ -59,7 +61,7 @@ poll_ms 250–60000); unknown keys are tolerated so an older file keeps working.
 
 **Agent state per pane** (P1.2): read off the pane's own screen at ~1 Hz, nothing on the hosts. `●` working · `◐` waiting (the agent asks you: question / confirmation / permission) · `✓` idle · `✝` dead. Shown on the pane strip, on tree pane rows, and in the screen title. Works for opencode / claude / codex and plain shells (busy-spinner, `esc to interrupt`, unanswered question, output streaming, not-at-prompt). Unknown = no marker.
 
-Everywhere: `Tab` cycles views; `1`/`2`/`3` jump in the list views (in the screen view digits type into the pane — it *is* the agent's keyboard); `F1` help · `F3` event journal · `F4` ui settings; `ctrl+q` quits from anywhere, even mid-form. Forms are real text inputs (cursor, arrows, kill/yank — the TextEditor ported from Herdr). Keys are masked; the API key editor never renders the full secret.
+Everywhere: `Tab` cycles views; `M` opens the inbox on the board; `1`/`2`/`3` jump in the list views (in the screen view digits type into the pane — it *is* the agent's keyboard); `F1` help · `F3` event journal · `F4` ui settings; `ctrl+q` quits from anywhere, even mid-form. Forms are real text inputs (cursor, arrows, kill/yank — the TextEditor ported from Herdr). Keys are masked; the API key editor never renders the full secret.
 
 **Direct mode (`ctrl+t`) hands the keyboard to the agent.** The compose line is right for "send a prompt", but it cannot drive a terminal program: bash completion needs `Tab`, the shell needs `↑`/`↓` for history and `ctrl+c` to interrupt, opencode/claude need `Esc` to cancel. In direct mode drover stops interpreting keys and forwards each one to the pane as a tmux key (`PaneSend{keys}`); the screen refreshes at 4 Hz and the title says `[DIRECT]`. `ctrl+t` returns to compose, `ctrl+q` quits from anywhere, and `ctrl+c` in direct mode goes to the agent (not to drover).
 
