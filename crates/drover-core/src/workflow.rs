@@ -368,6 +368,25 @@ pub fn rearmable(state: &str) -> bool {
     WfState::parse(state).map(|s| s.is_ended()).unwrap_or(false)
 }
 
+/// The contract's SPINE: name, destination and prompt must exist — a
+/// workflow without them is a zombie the operator can only cancel
+/// (wave 143's live find: the store carried a nameless parked row).
+/// Every arm path (CLI flag, workflows.d TOML, console form) funnels
+/// through `Store::insert`, which calls this last — the form refuses
+/// earlier (UX), the boundary refuses ALWAYS (the invariant).
+pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
+    for (label, text) in [
+        ("name", &wf.name),
+        ("dst", &wf.dst_agent),
+        ("prompt", &wf.prompt),
+    ] {
+        if text.trim().is_empty() {
+            anyhow::bail!("workflow {label} is empty — the contract needs it");
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

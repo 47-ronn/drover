@@ -94,6 +94,10 @@ impl Store {
     /// safe. Uses `ON CONFLICT DO NOTHING` (plain INSERT would raise).
     /// Records an `armed` event.
     pub fn insert(&self, wf: &Workflow) -> Result<bool> {
+        // The boundary guard: the contract's spine must exist (every arm
+        // path — CLI flag, TOML file, console form — funnels here; the
+        // form refuses earlier, the boundary refuses always).
+        crate::workflow::validate_spine(wf)?;
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
@@ -851,6 +855,41 @@ mod tests {
                 .unwrap_or(0)
         ));
         Store::load(dir.join("w.db"))
+    }
+
+    #[test]
+    fn insert_refuses_an_empty_spine() {
+        // The boundary guard (wave 143→144): every arm path funnels here.
+        // A nameless/dst-less/prompt-less workflow is a zombie the operator
+        // can only cancel — it never reaches the store.
+        let store = tmp_store("spine");
+        let mut w = wf("spine-ok");
+        assert!(store.insert(&w).is_ok(), "a full contract inserts");
+        // Round-robin: blank one spine field at a time — each refusal
+        // names the field, nothing reaches the table.
+        w.name = "   ".into();
+        assert!(store
+            .insert(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("name is empty"));
+        w.name = "test".into();
+        w.dst_agent = "   ".into();
+        assert!(store
+            .insert(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("dst is empty"));
+        w.dst_agent = "web-2".into();
+        w.prompt = "   ".into();
+        assert!(store
+            .insert(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("prompt is empty"));
+        // The restored contract inserts again (nothing stuck).
+        let w2 = wf("spine-ok-2");
+        assert!(store.insert(&w2).is_ok());
     }
 
     fn wf(id: &str) -> Workflow {
