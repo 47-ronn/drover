@@ -600,7 +600,7 @@ pub(crate) fn pane_form_rows(
     agent: &TextEditor,
     name: &TextEditor,
     cli_idx: usize,
-) -> (&'static str, Vec<Line<'static>>) {
+) -> (&'static str, Vec<Line<'static>>, usize) {
     let all: Vec<String> = CLI_TEMPLATES
         .iter()
         .enumerate()
@@ -635,12 +635,13 @@ pub(crate) fn pane_form_rows(
                 Style::new().fg(PAL.subtext),
             )),
         ],
+        field,
     )
 }
 
 /// The arm form's rows: nine fields (name, dst, prompt, verify, verify-on,
 /// max-iter, wake-in, join, src, gate) with the focused one accented.
-pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>>) {
+pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>>, usize) {
     let ArmFormData {
         field,
         name,
@@ -811,6 +812,7 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
                 Style::new().fg(PAL.subtext),
             )),
         ],
+        *field,
     )
 }
 
@@ -820,7 +822,7 @@ pub(crate) fn send_form_rows(
     to: &TextEditor,
     topic: &TextEditor,
     payload: &TextEditor,
-) -> (&'static str, Vec<Line<'static>>) {
+) -> (&'static str, Vec<Line<'static>>, usize) {
     (
         " message a working agent ",
         vec![
@@ -833,6 +835,7 @@ pub(crate) fn send_form_rows(
                 Style::new().fg(PAL.subtext),
             )),
         ],
+        field,
     )
 }
 
@@ -841,7 +844,7 @@ pub(crate) fn send_form_rows(
 pub(crate) fn model_form_rows(
     kind: &AgentKind,
     value: &TextEditor,
-) -> (&'static str, Vec<Line<'static>>) {
+) -> (&'static str, Vec<Line<'static>>, usize) {
     (
         " set model ",
         vec![
@@ -851,6 +854,7 @@ pub(crate) fn model_form_rows(
             Line::from(""),
             Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
         ],
+        2, // the editor row
     )
 }
 
@@ -860,7 +864,7 @@ pub(crate) fn key_form_rows(
     kind: &AgentKind,
     provider: &str,
     value: &TextEditor,
-) -> (&'static str, Vec<Line<'static>>) {
+) -> (&'static str, Vec<Line<'static>>, usize) {
     (
         " set api key ",
         vec![
@@ -882,6 +886,7 @@ pub(crate) fn key_form_rows(
             Line::from(""),
             Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
         ],
+        3, // the editor row
     )
 }
 
@@ -890,7 +895,7 @@ pub(crate) fn key_form_rows(
 pub(crate) fn resume_form_rows(
     title: &str,
     prompt: &TextEditor,
-) -> (&'static str, Vec<Line<'static>>) {
+) -> (&'static str, Vec<Line<'static>>, usize) {
     (
         " resume this dialog ",
         vec![
@@ -910,11 +915,12 @@ pub(crate) fn resume_form_rows(
                 Style::new().fg(PAL.subtext),
             )),
         ],
+        3, // the editor row
     )
 }
 
 /// The search form's rows: the BM25 header and the focused query editor.
-pub(crate) fn search_form_rows(query: &TextEditor) -> (&'static str, Vec<Line<'static>>) {
+pub(crate) fn search_form_rows(query: &TextEditor) -> (&'static str, Vec<Line<'static>>, usize) {
     (
         " search this host's history ",
         vec![
@@ -930,5 +936,121 @@ pub(crate) fn search_form_rows(query: &TextEditor) -> (&'static str, Vec<Line<'s
                 Style::new().fg(PAL.subtext),
             )),
         ],
+        2, // the editor row
     )
+}
+
+// === the fold: windowing around the focused line (BACKLOG #18) ============
+
+/// Window the rows around the FOCUSED line (BACKLOG #18): on a short
+/// terminal the focus must stay visible, not sink below the fold. The
+/// window is LAYOUT-AWARE: every line's display height is its wrap math
+/// (`ceil(width / inner_width)`, min 1) — the rows are packed BACKWARD
+/// from the focus until the budget is spent, then the rest goes forward.
+/// `None` focus (pickers, info — they window themselves) passes through.
+pub(crate) fn form_window<'a>(
+    lines: Vec<Line<'a>>,
+    scroll_to: Option<usize>,
+    avail_rows: usize,
+    inner_width: usize,
+) -> Vec<Line<'a>> {
+    let Some(focus) = scroll_to else {
+        return lines;
+    };
+    if avail_rows == 0 || lines.is_empty() {
+        return lines;
+    }
+    let rows_of =
+        |l: &Line<'a>| -> usize { (l.width()).max(1).div_ceil(inner_width.max(1)).max(1) };
+    let focus = focus.min(lines.len() - 1);
+    // The focus row itself, then as many preceding as still fit.
+    let mut used = rows_of(&lines[focus]);
+    let mut first = focus;
+    while first > 0 {
+        let r = rows_of(&lines[first - 1]);
+        if used + r > avail_rows {
+            break;
+        }
+        used += r;
+        first -= 1;
+    }
+    // The remaining budget goes to the lines AFTER the focus.
+    let mut last = focus;
+    while last + 1 < lines.len() {
+        let r = rows_of(&lines[last + 1]);
+        if used + r > avail_rows {
+            break;
+        }
+        used += r;
+        last += 1;
+    }
+    lines[first..=last].to_vec()
+}
+
+#[cfg(test)]
+mod form_window_tests {
+    use super::*;
+
+    fn line(s: &str) -> Line<'static> {
+        Line::from(s.to_string())
+    }
+
+    fn texts(lines: &[Line<'static>]) -> Vec<String> {
+        lines.iter().map(|l| l.to_string()).collect()
+    }
+
+    const WIDE: usize = 100; // no wrapping — one display row per line
+
+    #[test]
+    fn short_form_and_no_focus_pass_through() {
+        let lines = vec![line("a"), line("b")];
+        assert_eq!(form_window(lines.clone(), Some(0), 10, WIDE).len(), 2);
+        assert_eq!(form_window(lines.clone(), None, 1, WIDE).len(), 2);
+        // avail 0 (degenerate popup) — untouched.
+        assert_eq!(form_window(lines, Some(1), 0, WIDE).len(), 2);
+    }
+
+    #[test]
+    fn focus_within_the_fold_stays_at_the_top() {
+        let lines: Vec<_> = (0..11).map(|i| line(&format!("row{i}"))).collect();
+        let w = form_window(lines, Some(2), 6, WIDE);
+        assert_eq!(texts(&w)[0], "row0", "no skip while everything fits");
+        assert_eq!(w.len(), 6, "the budget caps the window");
+    }
+
+    #[test]
+    fn focus_below_the_fold_is_always_visible() {
+        // The arm form: 12 rows. avail 5, wide (no wrap): focus 9 (gate)
+        // keeps the gate and the 4 rows above it — never blind.
+        let lines: Vec<_> = (0..12).map(|i| line(&format!("row{i}"))).collect();
+        let w = form_window(lines, Some(9), 5, WIDE);
+        let t = texts(&w);
+        assert_eq!(t.len(), 5);
+        assert!(t.contains(&"row9".to_string()), "the gate row is visible");
+        assert_eq!(t.last().unwrap(), "row9");
+    }
+
+    #[test]
+    fn wrapping_lines_spend_more_budget() {
+        // A 120-char line in a 60-wide popup wraps to 2 display rows.
+        let long = "x".repeat(120);
+        let lines = vec![line("header"), line(&long), line("tail")];
+        // avail 3 rows: header(1) + long(2) = 3 → the tail does NOT fit.
+        let w = form_window(lines, Some(0), 3, 60);
+        let t = texts(&w);
+        assert_eq!(t.len(), 2, "the wrapped line spent the tail's budget");
+        assert_eq!(t[0], "header");
+    }
+
+    #[test]
+    fn walking_down_keeps_the_focus_visible_monotonically() {
+        let lines: Vec<_> = (0..12).map(|i| line(&format!("row{i}"))).collect();
+        for focus in 0..12 {
+            let w = form_window(lines.clone(), Some(focus), 5, WIDE);
+            assert!(
+                texts(&w).contains(&format!("row{focus}")),
+                "focus {focus} visible"
+            );
+        }
+    }
 }
