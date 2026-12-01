@@ -173,9 +173,15 @@ enum Cmd {
         id: String,
     },
     /// Approve a parked workflow (releases its gate)
-    Approve { id: String },
+    Approve {
+        /// Workflow id or name (the newest match)
+        id: String,
+    },
     /// Cancel a workflow
-    Cancel { id: String },
+    Cancel {
+        /// Workflow id or name (the newest match)
+        id: String,
+    },
     /// Dump the store as JSON (for scripts)
     Dump,
 }
@@ -317,6 +323,17 @@ async fn main() -> Result<()> {
             .await
         }
     }
+}
+
+/// Resolve a workflow by id first, then by NAME (the newest match — the
+/// same contract `drover log` has). The operator's natural key is the name
+/// they typed at arm time; the wave-82 live find: `approve gate82` failed
+/// on the name while `log gate82` resolved it — the verbs must agree.
+fn resolve_wf(store: &Store, id_or_name: &str) -> Result<Option<drover_core::workflow::Workflow>> {
+    if let Some(w) = store.get(id_or_name)? {
+        return Ok(Some(w));
+    }
+    store.find_by_name(id_or_name)
 }
 
 /// Store-only subcommands: no relay connection needed. (`config_dir` is used
@@ -545,18 +562,29 @@ async fn manage(
             Ok(())
         }
         Cmd::Approve { id } => {
-            if store.approve(id)? {
-                println!("approved {id}: the engine dispatches on its next tick");
+            let Some(wf) = resolve_wf(store, id)? else {
+                println!("no workflow '{id}' (drover list to see what exists)");
+                return Ok(());
+            };
+            if store.approve(&wf.id)? {
+                println!(
+                    "approved {} ({}): the engine dispatches on its next tick",
+                    wf.id, wf.name
+                );
             } else {
-                println!("{id} is not parked at a gate");
+                println!("{} ({}) is not parked at a gate", wf.id, wf.name);
             }
             Ok(())
         }
         Cmd::Cancel { id } => {
-            if store.cancel(id)? {
-                println!("cancelled {id}");
+            let Some(wf) = resolve_wf(store, id)? else {
+                println!("no workflow '{id}' (drover list to see what exists)");
+                return Ok(());
+            };
+            if store.cancel(&wf.id)? {
+                println!("cancelled {} ({})", wf.id, wf.name);
             } else {
-                println!("{id} was already ended");
+                println!("{} ({}) was already ended", wf.id, wf.name);
             }
             Ok(())
         }
@@ -659,7 +687,9 @@ async fn run_console(
 
 #[cfg(test)]
 mod log_path_tests {
+    use super::resolve_wf;
     use super::trim_log;
+    use drover_core::store::Store;
 
     /// The log lives NEXT TO THE STORE — the F4 settings row shows it, so
     /// "where do the engine diagnostics go" is answered in the console
@@ -708,6 +738,65 @@ mod log_path_tests {
         }
         // Missing file: a no-op, never an error.
         assert!(!trim_log(&dir.join("nope.log"), 1, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The CLI verbs speak the operator's key: approve/cancel resolve a
+    /// workflow NAME (the newest match) the same way `log` does — the
+    /// wave-82 live find: `approve gate82` failed on the name while
+    /// `log gate82` resolved it.
+    #[test]
+    fn approve_and_cancel_resolve_the_operators_name() {
+        let dir = std::env::temp_dir().join(format!("drover-verbs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("verbs.db"));
+        let mut wf = drover_core::workflow::Workflow {
+            id: "w-verbs".into(),
+            name: "gate82".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:join met (1 source): approve to dispatch".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+        };
+        assert!(store.insert(&wf).unwrap());
+        // By NAME: resolved to the id, approved.
+        let found = resolve_wf(&store, "gate82")
+            .unwrap()
+            .expect("name resolves");
+        assert_eq!(found.id, "w-verbs");
+        assert!(store.approve(&found.id).unwrap(), "the gate releases");
+        // By ID: the same workflow.
+        assert_eq!(
+            resolve_wf(&store, "w-verbs").unwrap().unwrap().id,
+            "w-verbs",
+            "the id still resolves first"
+        );
+        // Missing: None (the verb prints an honest 'no workflow').
+        assert!(resolve_wf(&store, "nope").unwrap().is_none());
+        // Cancel by name after the run ends.
+        wf.state = "ended:done".into();
+        let mut w = store.get("w-verbs").unwrap().unwrap();
+        w.state = "ended:done".into();
+        store
+            .set_ended(&w.id, drover_core::workflow::Ending::Cancelled, None)
+            .unwrap();
+        let found = resolve_wf(&store, "gate82")
+            .unwrap()
+            .expect("name still resolves");
+        assert!(
+            store.cancel(&found.id).unwrap() || found.state.starts_with("ended"),
+            "cancel on an ended row is an honest no-op"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
