@@ -631,9 +631,13 @@ async fn step_approved<F: Fleet>(
         let woken = wf.wake_at.is_some_and(|t| now >= t);
         if !woken {
             // A source changed shape while we sat at the gate (task vanished,
-            // host dropped). Don't fire blind — park back at the gate.
-            let reason = "sources changed while gated — re-check and re-approve";
-            let _ = store.set_note(&wf.id, reason);
+            // host dropped). Don't fire blind — park back at the gate FOR
+            // REAL: the state returns to needs_human and the approval is
+            // void (the old note-only stand-in left the row approved, and
+            // it would fire without re-approval the moment its vanished
+            // sources came back).
+            let reason = "sources changed while gated — re-check and re-approve".to_string();
+            store.set_needs_human(&wf.id, &reason)?;
             tracing::warn!("drover: workflow {}: {reason}", wf.id);
             return Ok(());
         }
@@ -2071,6 +2075,36 @@ mod tests {
         tick(&s, &fleet, "drover").await; // approved → fired
         assert_eq!(state(&s, "w1").await, WfState::Fired);
         assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn approving_with_changed_sources_re_parks_never_fires_blind() {
+        // The park freezes the picture; the world moves on. If a source
+        // changed shape (vanished, host dropped) while we sat at the
+        // gate, the approval must NOT fire blind — the workflow re-parks
+        // with the honest note for the human to re-check.
+        let s = tmp_store("repark");
+        let mut wf = wf_all(&[("ghost", "t9")]);
+        wf.require_gate = true;
+        // Park directly: the state as the operator left it.
+        wf.state = "needs_human:join met (1 source): approve to dispatch".into();
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default(); // the source is GONE (Missing)
+
+        assert!(s.approve("w1").unwrap()); // the human approves
+        tick(&s, &fleet, "drover").await;
+        assert!(
+            matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }),
+            "re-parked, never fired blind"
+        );
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 0);
+        let row = s.get("w1").unwrap().expect("the row exists");
+        assert!(
+            row.state
+                .contains("sources changed while gated — re-check and re-approve"),
+            "the gate holds with the honest reason: {}",
+            row.state
+        );
     }
 
     #[tokio::test]

@@ -295,7 +295,10 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE workflows SET state = ?2, note = ?3, state_changed_at = ?4 WHERE id = ?1 AND state = 'armed'",
+                // Park from `armed` (the join met) AND from `approved` (the
+                // sources changed shape while gated — the re-park contract,
+                // wave 161: the approval is void when the world moved).
+                "UPDATE workflows SET state = ?2, note = ?3, state_changed_at = ?4 WHERE id = ?1 AND state IN ('armed', 'approved')",
                 rusqlite::params![id, format!("needs_human:{reason}"), reason, now_ms() as i64],
             )
             .context("set needs_human")?;
