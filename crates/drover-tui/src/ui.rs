@@ -611,6 +611,9 @@ struct Ui {
     /// Last seen workflow states — the console turns transitions into
     /// toasts (a workflow that needs you or ends must not go unnoticed).
     seen_wf: std::collections::HashMap<String, String>,
+    /// The envelope states already toasted (the mail lifecycle, once per
+    /// transition — the needs-you pattern).
+    seen_env: std::collections::HashMap<String, String>,
     /// Rectangles of the last frame, for the mouse hit-testing.
     hit: Hit,
     /// Map from workflow index to board item index (group headers are items).
@@ -1067,6 +1070,17 @@ impl Ui {
         self.seen_wf = now;
     }
 
+    /// The mail lifecycle (queued → delivered → replied | failed) toasts
+    /// once per transition — the FAILED one is loud (audit: envelope
+    /// failures were silent; the operator's message could vanish unheard).
+    fn note_envelopes(&mut self, b: &Board) {
+        let (events, seen) = crate::notify::envelope_transitions(&self.seen_env, &b.envelopes);
+        self.seen_env = seen;
+        for (text, err) in events {
+            toast(self, text, err);
+        }
+    }
+
     /// Refresh the pane list for the selected agent.
     fn refresh_panes(&mut self) {
         let name = self.agent_name();
@@ -1342,6 +1356,7 @@ fn app(
         wf_filter: crate::wf_filter::WfFilter::default(),
         model_idx: 0,
         seen_wf: std::collections::HashMap::new(),
+        seen_env: std::collections::HashMap::new(),
         hit: Hit::default(),
         wf_item_of: Vec::new(),
         tree_idx: 0,
@@ -1374,6 +1389,9 @@ fn app(
         // Transitions (needs you / ended) become toasts, whatever view you
         // are in — the compozy lesson: NEEDS YOU is the one loud thing.
         ui.note_changes(&snapshot);
+        // The mail lifecycle toasts too — a FAILED delivery is loud
+        // (audit: the operator's message could vanish unheard).
+        ui.note_envelopes(&snapshot);
         terminal.draw(|f| render(f, &snapshot, &mut ui))?;
 
         let deadline = std::time::Duration::from_millis(250);
@@ -6242,6 +6260,7 @@ mod freeze_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -6599,6 +6618,7 @@ mod job_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -7033,6 +7053,7 @@ mod key_close_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -7754,6 +7775,7 @@ mod key_close_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -7873,6 +7895,7 @@ mod key_close_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -8218,6 +8241,7 @@ mod direct_mode_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -8386,6 +8410,7 @@ mod workflow_filter_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -8603,6 +8628,7 @@ mod journal_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -8738,6 +8764,7 @@ mod journal_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,

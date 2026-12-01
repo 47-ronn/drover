@@ -215,6 +215,39 @@ pub fn needs_you_edge(prev: Option<&str>, cur: &str) -> bool {
 
 /// Needs-you transitions between `prev` (`None` = first snapshot: seed only,
 /// history is not news) and `cur`, in `cur` order. Once per transition.
+/// The envelope lifecycle toasts (once per transition — the needs-you
+/// pattern): delivered/replied are informational ("M to read"), FAILED is
+/// loud. First-seen envelopes seed silently (history is not news — the
+/// operator who sent them knows). Returns the toasts and the updated
+/// seen-map.
+pub fn envelope_transitions(
+    prev: &std::collections::HashMap<String, String>,
+    cur: &[drover_core::envelope::Envelope],
+) -> (
+    Vec<(String, bool)>,
+    std::collections::HashMap<String, String>,
+) {
+    let mut now = prev.clone();
+    let mut events = Vec::new();
+    for e in cur {
+        let Some(p) = prev.get(&e.id) else {
+            now.insert(e.id.clone(), e.state.clone());
+            continue;
+        };
+        if *p == e.state {
+            continue;
+        }
+        now.insert(e.id.clone(), e.state.clone());
+        match e.state.as_str() {
+            "delivered" => events.push((format!("mail → {} delivered", e.to_agent), false)),
+            "replied" => events.push((format!("mail → {} replied — M to read", e.to_agent), false)),
+            "failed" => events.push((format!("mail → {} FAILED", e.to_agent), true)),
+            _ => {}
+        }
+    }
+    (events, now)
+}
+
 pub fn needs_you_transitions(prev: Option<&SeenStates>, cur: &[WfSnapshot]) -> Vec<NeedsYou> {
     let Some(prev) = prev else {
         return Vec::new();
@@ -482,5 +515,39 @@ mod tests {
     fn vanished_workflows_are_not_edges() {
         let prev = seen(&[("a", "needs_human")]);
         assert!(needs_you_transitions(Some(&prev), &[]).is_empty());
+    }
+    #[test]
+    fn envelope_transitions_toast_once_per_state() {
+        use drover_core::envelope::Envelope;
+        let mk = |id: &str, state: &str| Envelope {
+            id: id.into(),
+            to_agent: "local".into(),
+            topic: "proof".into(),
+            payload: "p".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: None,
+            created_at: 1,
+            delivered_at: None,
+        };
+        let prev = std::collections::HashMap::new();
+        // First sight: seeds silently (history is not news).
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "queued")]);
+        assert!(events.is_empty(), "the seed is silent: {events:?}");
+        // queued → delivered: informational.
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "delivered")]);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].0.contains("delivered") && !events[0].1);
+        // delivered → replied: "M to read".
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")]);
+        assert!(events[0].0.contains("M to read"));
+        // No change: silent.
+        let (events, _) = envelope_transitions(&prev, &[mk("e1", "replied")]);
+        assert!(events.is_empty());
+        // → FAILED: loud.
+        let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")]);
+        assert!(events[0].1, "the failure is loud: {:?}", events);
+        assert!(events[0].0.contains("FAILED"));
     }
 }
