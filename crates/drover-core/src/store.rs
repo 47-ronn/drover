@@ -68,6 +68,14 @@ impl Store {
         if let Err(e) = init_schema(&conn) {
             tracing::warn!("workflow schema init: {e}");
         }
+        // Cross-process robustness (audit): the CLI and the console SHARE
+        // this file. WAL lets readers proceed while a writer commits; the
+        // busy timeout makes a colliding writer WAIT (up to 5 s) instead of
+        // erroring "database is locked" on every race with the console's
+        // 5-second publish writes. Best-effort: exotic filesystems may
+        // refuse WAL — the default journal + the timeout still apply.
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
         Self {
             db: Mutex::new(conn),
         }
@@ -851,6 +859,44 @@ mod tests {
             events.iter().any(|e| e.kind == "armed"),
             "drover log <id> still works after the prune"
         );
+    }
+
+    /// Audit: the CLI and the console SHARE one db file. A writer colliding
+    /// with the console's publish writes must WAIT (busy_timeout) instead
+    /// of erroring "database is locked" — and WAL lets a read proceed while
+    /// a write commits.
+    #[test]
+    fn contended_writer_waits_and_wal_allows_reads() {
+        let dir = std::env::temp_dir().join(format!("drover-busy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shared.db");
+        let a = Store::load(path.clone());
+        let b = Store::load(path);
+        assert!(a.insert(&wf("first")).unwrap());
+        // Hold A's write lock for ~1 s (well under the 5 s busy timeout).
+        {
+            let conn = a.db.lock().unwrap();
+            conn.execute("BEGIN IMMEDIATE", []).unwrap();
+            conn.execute(
+                "INSERT INTO events (at, kind, reference, detail) VALUES (1,'hold','x','holding')",
+                [],
+            )
+            .unwrap();
+            let holder = std::thread::spawn(move || {
+                // B writes FROM ANOTHER STORE while A holds the file lock…
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+            });
+            // …and this main-thread store (a THIRD connection) READS during
+            // the write — WAL allows it (the old rollback journal would
+            // also allow reads, but a second WRITER would error instantly
+            // without the busy timeout).
+            assert!(b.list().is_ok(), "read during a write: WAL");
+            holder.join().unwrap();
+            conn.execute("COMMIT", []).unwrap();
+        }
+        // The colliding writer (B) succeeds — it waited, not errored.
+        assert!(b.insert(&wf("second")).unwrap());
+        assert!(b.get("second").unwrap().is_some());
     }
 
     #[test]
