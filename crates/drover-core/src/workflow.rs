@@ -353,9 +353,38 @@ pub fn verify_detail(command: &str, exit_code: i32, stdout: &str, stderr: &str) 
     out.trim_end().to_string()
 }
 
+/// `R` (re-arm) is offered only for ENDED workflows — re-arming an active
+/// one would fight its own loop. Unknown/corrupt state strings are not
+/// re-armable either.
+pub fn rearmable(state: &str) -> bool {
+    WfState::parse(state).map(|s| s.is_ended()).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rearmable_only_for_ended_states() {
+        for ended in [
+            "ended:done",
+            "ended:exhausted",
+            "ended:stalled",
+            "ended:cancelled",
+        ] {
+            assert!(rearmable(ended), "{ended} is re-armable");
+        }
+        for active in [
+            "armed",
+            "fired",
+            "verifying",
+            "approved",
+            "needs_human:gate",
+            "garbage",
+        ] {
+            assert!(!rearmable(active), "{active} is NOT re-armable");
+        }
+    }
 
     #[test]
     fn verify_detail_carries_command_exit_and_clean_output() {
