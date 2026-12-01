@@ -313,6 +313,101 @@ impl Drop for LocalAgent {
 }
 
 #[cfg(test)]
+mod teardown_tests {
+    use super::*;
+
+    /// The orphan-prevention contract (the session's stray-companion
+    /// lesson: a killed console must not leave its companion running):
+    /// dropping the LocalAgent TERMs the whole process GROUP — the group
+    /// kill reaches the companion and its direct spawns. Constructed
+    /// DIRECTLY (spawn() returns immediately — no join wait), with the
+    /// same process-group setup the real spawn uses.
+    ///
+    /// NB: the fake must `exec` the sleeper — a bash that BACKGROUNDS a
+    /// child puts it in a separate process group (observed live), and the
+    /// group kill would then miss the grandchild. The production
+    /// companion spawns its runners directly (same group) — the contract
+    /// holds for it.
+    #[test]
+    fn drop_kills_the_whole_companion_process_group() {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-teardown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The sleep duration embeds THIS run's tag — the alive-check must
+        // never match older runs' stray sleeps.
+        let tag = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.split('-').next_back().map(|s| s.to_string()))
+            .unwrap_or_else(|| "0".into());
+        let fake = dir.join("fake-companion.sh");
+        std::fs::write(&fake, format!("#!/usr/bin/env bash\nexec sleep {tag}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let mut cmd = std::process::Command::new(&fake);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0); // the same setpgid the real spawn uses
+        }
+        cmd // NULL the stdio: the exec'd sleep would otherwise hold the
+            // test's stdout pipe open and cargo would wait forever.
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let child = cmd.spawn().expect("the fake companion spawns");
+        let child_pid = child.id().to_string();
+
+        let agent = LocalAgent {
+            child: Mutex::new(Some(child)),
+        };
+        let bash_alive = |pid: &str| -> bool {
+            std::process::Command::new("kill")
+                .args(["-0", pid])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        };
+        let sleep_alive = |tag: &str| -> bool {
+            std::process::Command::new("pgrep")
+                .args(["-f", &format!("sleep {tag}")])
+                .output()
+                .map(|o| !o.stdout.is_empty())
+                .unwrap_or(false)
+        };
+        assert!(bash_alive(&child_pid), "the companion spawned");
+
+        // The teardown: the Drop TERMs the whole group.
+        drop(agent);
+        let mut gone = false;
+        for i in 0..80 {
+            let a1 = bash_alive(&child_pid);
+            let a2 = sleep_alive(&tag);
+            if i % 10 == 0 {
+                eprintln!("DBG t={i} bash={a1} sleep={a2}");
+            }
+            if !a1 && !a2 {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(gone, "the whole process group died with the drop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::Config;
