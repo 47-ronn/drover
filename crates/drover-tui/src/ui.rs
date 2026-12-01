@@ -439,7 +439,7 @@ pub(crate) struct SrcPickerState {
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
 /// resolves on the host wins (checked per host at modal open).
-const CLI_TEMPLATES: &[(&str, &str)] = &[
+pub(crate) const CLI_TEMPLATES: &[(&str, &str)] = &[
     ("shell", ""), // plain bash — you type the rest
     ("opencode", "opencode"),
     ("claude", "claude"),
@@ -2396,89 +2396,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             agent,
             name,
             cli_idx,
-        } => {
-            let (mut f, mut a, mut n, mut ci) = (field, agent, name, cli_idx);
-            let clis = detect_cli_templates(&models::ReqCmd(&ui.req), a.trim());
-            let mut fields: [&mut TextEditor; 2] = [&mut a, &mut n];
-            let n_rows = 3usize; // agent, name, cli picker
-            let mut action = None;
-            match key.code {
-                KeyCode::Down | KeyCode::Tab => f = (f + 1) % n_rows,
-                KeyCode::Up | KeyCode::BackTab => f = f.saturating_sub(1),
-                KeyCode::Left if f == 2 => {
-                    // previous offered CLI
-                    let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
-                    ci = clis[pos.saturating_sub(1)];
-                }
-                KeyCode::Right if f == 2 => {
-                    let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
-                    ci = *clis.get((pos + 1).min(clis.len() - 1)).unwrap_or(&0);
-                }
-                KeyCode::Char(' ') if f == 2 => {
-                    let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
-                    ci = *clis.get((pos + 1) % clis.len().max(1)).unwrap_or(&0);
-                }
-                KeyCode::Esc => {
-                    ui.modal = None;
-                }
-                KeyCode::Enter => {
-                    ui.modal = None;
-                    action = Some((a.trim().to_string(), n.trim().to_string(), ci));
-                }
-                _ => {
-                    if let Some(b) = fields.get_mut(f) {
-                        b.handle_key(key);
-                    }
-                }
-            }
-            if let Some((agent_s, name_s, ci)) = action {
-                // Default name = the CLI's name (typing one is optional).
-                let name_s = if name_s.is_empty() {
-                    CLI_TEMPLATES
-                        .get(ci)
-                        .map(|(n, _)| n.to_string())
-                        .unwrap_or_else(|| "pane".into())
-                } else {
-                    name_s
-                };
-                let command = CLI_TEMPLATES
-                    .get(ci)
-                    .map(|(_, c)| c.to_string())
-                    .unwrap_or_default();
-                let cmd_opt = if command.is_empty() {
-                    None
-                } else {
-                    Some(command)
-                };
-                match ui.cmd(
-                    &agent_s,
-                    drover_core::remote_agents_shared::Command::PaneStart {
-                        name: name_s.clone(),
-                        command: cmd_opt,
-                        cwd: None,
-                    },
-                ) {
-                    Ok(_) => {
-                        toast(
-                            ui,
-                            format!("pane '{name_s}' ({}) on {agent_s}", cli_label(ci)),
-                            false,
-                        );
-                        ui.refresh_panes();
-                        ui.refresh_screen();
-                    }
-                    Err(e) => toast(ui, format!("start pane: {e}"), true),
-                }
-            } else if ui.modal.is_some() {
-                ui.modal = Some(Modal::PaneForm {
-                    field: f,
-                    agent: a,
-                    name: n,
-                    cli_idx: ci,
-                });
-            }
-            Ok(())
-        }
+        } => crate::forms::pane_form_key(ui, field, agent, name, cli_idx, key),
         Modal::ArmForm(mut f) => crate::forms::arm_form_key(ui, &mut f, key),
         Modal::SrcPicker(mut p) => {
             let n = p.tasks.len();
@@ -3960,7 +3878,7 @@ fn form_line(label: &str, value: &TextEditor, focused: bool) -> Line<'static> {
 }
 
 /// The template's label (shell / opencode / claude / codex).
-fn cli_label(i: usize) -> &'static str {
+pub(crate) fn cli_label(i: usize) -> &'static str {
     CLI_TEMPLATES.get(i).map(|(n, _)| *n).unwrap_or("shell")
 }
 
