@@ -226,6 +226,15 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
             skipped += 1;
             continue;
         }
+        // The spine is checked HERE with the same helper the boundary uses:
+        // a parsable file with an empty contract (a hand edit: `dst = ""`)
+        // is a skipped FILE with a warning, not a dead boot — one bad file
+        // must not take the whole fleet console down.
+        if let Err(e) = crate::workflow::validate_spine(&wf) {
+            tracing::warn!("drover: skip {}: {e}", path.display());
+            skipped += 1;
+            continue;
+        }
         store.insert(&wf).context("insert declared workflow")?;
         tracing::info!("drover: armed '{}' from {}", wf.name, path.display());
         armed += 1;
@@ -370,5 +379,48 @@ task = "t2"
         let (armed, skipped) = load_declared(&store, &dir).unwrap();
         assert_eq!((armed, skipped), (0, 1));
         assert_eq!(store.list().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod loader_tests {
+    use super::*;
+
+    /// The wave-146 contract: one hand-edited file with an empty spine
+    /// (`dst = ""`) is a SKIPPED file with a warning — the boot survives,
+    /// the good files still arm.
+    #[test]
+    fn load_declared_skips_an_empty_spine_and_arms_the_rest() {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-declare-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.toml");
+        std::fs::write(
+            &good,
+            "name = \"loader-good\"\ndst = \"local\"\nprompt = \"p\"\n",
+        )
+        .unwrap();
+        let bad = dir.join("broken.toml");
+        std::fs::write(
+            &bad,
+            "name = \"loader-broken\"\ndst = \"\"\nprompt = \"p\"\n",
+        )
+        .unwrap();
+        let db = dir.join("w.db");
+        let store = crate::store::Store::load(db);
+        let (armed, skipped) = load_declared(&store, &dir).expect("the boot survives");
+        assert_eq!(armed, 1, "the good file armed");
+        assert_eq!(skipped, 1, "the empty-spine file skipped");
+        assert!(
+            store.get("loader-broken").unwrap().is_none(),
+            "the zombie never reached the store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
