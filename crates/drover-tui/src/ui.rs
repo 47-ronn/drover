@@ -122,7 +122,9 @@ drover — the console
                 ←/→ hscroll long lines, esc)
               / live filter (type to narrow by name/agent/note, Enter keeps,
               esc clears) · N of M in the header
-              a → arm form: src row (p) = pick LIVE tasks — starts on dst,
+              a → arm form: ctrl+n jumps to the gate row
+              (after R re-arm: one press lands on the gate)
+              src row (p) = pick LIVE tasks — starts on dst,
               Tab cycles all command-capable hosts
               ⏎ toggle · g merge into the workflow · esc cancel ·
               or type agent:task pairs free; malformed tokens (no ':') are
@@ -2868,6 +2870,8 @@ fn form3(field: &mut usize, fields: &mut [&mut TextEditor], key: &KeyEvent) -> O
 }
 
 fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
+    let code = key.code;
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match modal {
         Modal::Inbox {
             mail,
@@ -3498,12 +3502,18 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 f.gate,
                 f.src,
             );
-            // name · dst · prompt · verify · verify-on · wake-in · src are
-            // TextEditors; gate (7) toggles.
+            // name · dst · prompt · verify · verify-on · max-iter · wake-in ·
+            // src are TextEditors; gate (8) toggles.
             let mut fields: [&mut TextEditor; 8] = [
                 &mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut mi, &mut wk, &mut sr,
             ];
             let n_fields = 9usize; // name · dst · prompt · verify · verify-on · max-iter · wake-in · src · gate
+                                   // ctrl+n: jump to the GATE row from anywhere — the submit-
+                                   // adjacent, always-actionable row. Wave 52's friction: counting
+                                   // Tabs across 9 fields.
+            if ctrl && code == KeyCode::Char('n') {
+                fld = 8;
+            }
             match key.code {
                 KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
                 KeyCode::Up | KeyCode::BackTab => fld = fld.saturating_sub(1),
@@ -5457,7 +5467,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                     ]),
                     src_line,
                     Line::from(format!(
-                        "gate    {}   (tab here, space toggles)",
+                        "gate    {}   (space toggles · ctrl+n jumps here)",
                         if *gate {
                             "YES — parked for a human"
                         } else {
@@ -8767,6 +8777,32 @@ mod src_picker_tests {
                 );
             }
             other => panic!("expected the pre-filled arm form, got {other:?}"),
+        }
+        // ctrl+n on a fully pre-filled form: every field is filled → the
+        // GATE row in one press (wave 52's counting friction, closed).
+        ui.detail = None;
+        ui.modal = None;
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf.clone()]; // ended:exhausted — re-armable
+        }
+        let board = ui.board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        )
+        .unwrap();
+        assert!(matches!(ui.modal, Some(Modal::ArmForm(_))), "R re-arms");
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('n'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ArmForm(f)) => assert_eq!(f.field, 8, "ctrl+n lands on the gate"),
+            other => panic!("expected the form, got {other:?}"),
         }
         ui.modal = None; // the first phase left the form open — close it
         wf.state = "fired".into(); // an ACTIVE workflow must refuse re-arm
