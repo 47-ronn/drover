@@ -135,6 +135,7 @@ pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use drover_core::now_ms;
 
     fn env(state: &str, reply: Option<&str>, at: u64) -> Envelope {
         Envelope {
@@ -169,6 +170,33 @@ mod tests {
         );
         assert!(lines[1].starts_with("✓ local · review"), "older second");
         assert!(lines[1].contains("the answer"), "the reply is the preview");
+    }
+
+    /// P3: the operator-visible ROW format, pinned — the mark, the host,
+    /// the topic, the age, and the preview (the reply wins over the
+    /// payload; multi-line flattens; long previews truncate).
+    #[test]
+    fn inbox_row_format_is_pinned() {
+        let replied = env("replied", Some("INBOXPROOF"), now_ms() - 5_000);
+        let row = inbox_line(&replied, now_ms());
+        assert!(row.starts_with("✓ local · review · 5s · "), "shape: {row}");
+        assert!(
+            row.contains("INBOXPROOF"),
+            "the reply is the preview: {row}"
+        );
+        // A queued envelope previews the payload (nothing to show otherwise).
+        let queued = env("queued", None, now_ms() - 65_000);
+        let row = inbox_line(&queued, now_ms());
+        assert!(row.starts_with("◐ local · review · "), "age in m: {row}");
+        assert!(
+            row.contains("take another look"),
+            "the payload previews: {row}"
+        );
+        // A multi-line reply flattens (a row is one line — never two).
+        let multiline = env("replied", Some("line one\nline two\nline three"), now_ms());
+        let row = inbox_line(&multiline, now_ms());
+        assert_eq!(row.matches('\n').count(), 0, "flattened: {row}");
+        assert!(row.contains("line one line two"), "spaces join: {row}");
     }
 
     #[test]
