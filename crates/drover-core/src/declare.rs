@@ -66,9 +66,11 @@ task  = "t2"
 ## Endings
 
 Every workflow ends in exactly one named ending:
-`done`, `no-op`, `blocked` (an ALL source failed), `failed` (the destination
+`done`, `blocked` (an ALL source failed), `failed` (the destination
 failed), `exhausted` (verify kept failing), `stalled` (no progress for 6 h —
 a gated workflow never stalls, a human holds it), `cancelled`.
+(`no-op` is reserved: the parser accepts it, no engine path ends with it
+today.)
 
 ## Operating
 
