@@ -2226,56 +2226,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             sessions,
             active,
             cursor,
-        } => {
-            let n = sessions.len();
-            let mut c = cursor;
-            // Whether the modal was REPLACED (resume form) or closed — in
-            // both cases the picker must not be re-created below.
-            let mut left = false;
-            match key.code {
-                KeyCode::Esc => {
-                    ui.modal = None;
-                    left = true;
-                }
-                KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
-                KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
-                KeyCode::Enter => {
-                    left = true;
-                    let Some(s) = sessions.get(c) else {
-                        ui.modal = None;
-                        return Ok(());
-                    };
-                    if !s.resumable {
-                        toast(
-                            ui,
-                            format!("{} history is view-only on this host", s.provider),
-                            true,
-                        );
-                    } else {
-                        ui.modal = Some(Modal::ResumeForm {
-                            agent: agent.clone(),
-                            provider: s.provider.clone(),
-                            id: s.id.clone(),
-                            title: s.title.clone(),
-                            prompt: TextEditor::new("", true),
-                        });
-                    }
-                }
-                _ => {}
-            }
-            if !left {
-                let a = agent.clone();
-                let s = sessions.clone();
-                let act = active.clone();
-                ui.modal = Some(Modal::DialogPicker {
-                    agent: a,
-                    sessions: s,
-                    active: act,
-                    cursor: c,
-                });
-            }
-            Ok(())
-        }
+        } => crate::dialogs::picker_key(ui, agent, sessions, active, cursor, key),
         Modal::ResumeForm {
             agent,
             provider,
@@ -3654,10 +3605,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             active,
             cursor,
             ..
-        } => (
-            " dialogs on this host ",
-            dialog_picker_rows(sessions, active, *cursor, drover_core::now_ms()),
-        ),
+        } => crate::dialogs::picker_rows(sessions, active, *cursor),
         Modal::ResumeForm { title, prompt, .. } => (
             " resume this dialog ",
             vec![
@@ -3841,7 +3789,7 @@ pub(crate) fn shorten(s: &str, n: usize) -> String {
 /// sessions rendered as 85 identical "(без названия)" rows — nothing to
 /// pick by. The age makes the rows distinguishable and speaks the SAME
 /// format as the host card's dialog rows.
-fn dialog_picker_rows(
+pub(crate) fn dialog_picker_rows(
     sessions: &[drover_core::remote_agents_shared::SessionMeta],
     active: &[String],
     cursor: usize,
