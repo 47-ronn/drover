@@ -273,6 +273,7 @@ fn sample_modal(name: &str) -> Modal {
         _ => Modal::Info {
             title: "t".into(),
             body: "b".into(),
+            scroll: 0,
         },
     }
 }

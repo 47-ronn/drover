@@ -96,6 +96,9 @@ const BG_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// parks at most this long, an unbounded wait is the same freeze class.
 const RESCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The Info modal's visible body lines (the help is longer — it scrolls).
+pub(crate) const INFO_VISIBLE: usize = 18;
+
 /// The F1 help text (an Info modal).
 const HELP: &str = "\
 drover — the console
@@ -117,7 +120,8 @@ drover — the console
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
               R re-arm an ENDED workflow (pre-fills the arm form) ·
-              s message · ⏎ details
+              s message — the form refuses an empty payload/to (an empty
+              prompt would waste an agent run) · ⏎ details
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc)
               / live filter (type to narrow by name/agent/note, Enter keeps,
@@ -169,8 +173,6 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
              y yanks the reply (or payload) via OSC52.
              / filters (host/topic/reply text), Enter keeps, esc closes.
-             `s` refuses an empty payload/to (an empty prompt would waste
-             an agent run).
   ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
              returns to YOUR row (the filter and the place ride along).
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
@@ -343,7 +345,12 @@ pub(crate) enum Modal {
         then_do: Box<Action>,
     },
     /// Info text (help, errors) — any key closes.
-    Info { title: String, body: String },
+    Info {
+        title: String,
+        body: String,
+        /// First visible body line (j/k/PgUp/PgDn scroll; esc closes).
+        scroll: usize,
+    },
     /// P1.4 transcript of a workflow's FIRED task (`t` on the board): the
     /// full `TaskGet` answer — status/exit/error + complete output, not the
     /// 500-char board note. Scrollable; esc closes.
@@ -1562,6 +1569,7 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
                 body: HELP.into(),
+                scroll: 0,
             });
             return Ok(());
         }
@@ -2126,6 +2134,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
                 body: HELP.into(),
+                scroll: 0,
             });
         }
         KeyCode::Esc => {
@@ -2880,6 +2889,7 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
                 body: HELP.into(),
+                scroll: 0,
             });
         }
         KeyCode::Esc => {
@@ -3377,6 +3387,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         ui.modal = Some(Modal::Info {
                             title: " history search ".into(),
                             body: format!("no hits for {:?} on {agent}", q.trim()),
+                            scroll: 0,
                         });
                     } else {
                         ui.modal = Some(Modal::SearchHits {
@@ -3520,8 +3531,37 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             }
             Ok(())
         }
-        Modal::Info { .. } => {
-            ui.modal = None;
+        Modal::Info {
+            title,
+            body,
+            mut scroll,
+        } => {
+            // The help is LONGER than the modal: j/k/PgUp/PgDn/g/G scroll
+            // it (the transcript's pattern); esc still closes for real —
+            // the close arms RETURN (the invisible-modal class: a closed
+            // modal must never be re-created).
+            let max = body.lines().count().saturating_sub(INFO_VISIBLE);
+            match key.code {
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    return Ok(());
+                }
+                KeyCode::Down | KeyCode::Char('j') => scroll = (scroll + 1).min(max),
+                KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
+                KeyCode::PageDown => scroll = (scroll + 10).min(max),
+                KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                KeyCode::Home | KeyCode::Char('g') => scroll = 0,
+                KeyCode::End | KeyCode::Char('G') => scroll = max,
+                _ => {
+                    ui.modal = None;
+                    return Ok(());
+                }
+            }
+            ui.modal = Some(Modal::Info {
+                title: title.clone(),
+                body: body.clone(),
+                scroll,
+            });
             Ok(())
         }
         Modal::Settings { .. } => {
@@ -5474,7 +5514,24 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         Modal::EnvelopeDetail { .. } => centered(area, 92, 88),
         Modal::Palette { .. } => centered(area, 44, 50),
         Modal::Journal { .. } => centered(area, 92, 70),
-        Modal::Settings { .. } => centered(area, 62, 18),
+        // FIXED-CONTENT modals take ABSOLUTE geometry: their rows don't
+        // scale, and percents silently overflow (wave-86 live find: the
+        // settings at 18% of a 44-row pane = 8 rows for 11 content rows —
+        // notify/scrollback/poll drew OUTSIDE the border; wave 13 shipped
+        // it, wave 72 grew the content, nobody saw the spill until now).
+        Modal::Settings { .. } => centered_abs(
+            area,
+            62.min(area.width.saturating_sub(2)),
+            ((INFO_VISIBLE + 5) as u16).min(area.height.saturating_sub(2)),
+        ),
+        // The help: wide enough for its hand-wrapped 72-char lines (no
+        // re-wrap — the scroll window counts LOGICAL lines, so display
+        // wrapping would push the tail below the fold again).
+        Modal::Info { .. } => centered_abs(
+            area,
+            78.min(area.width.saturating_sub(2)),
+            ((INFO_VISIBLE + 2) as u16).min(area.height.saturating_sub(2)),
+        ),
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
@@ -5550,7 +5607,18 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 )),
             ],
         ),
-        Modal::Info { title, body } => (title.as_str(), body.lines().map(Line::from).collect()),
+        Modal::Info {
+            title,
+            body,
+            scroll,
+        } => {
+            let lines: Vec<Line> = body.lines().map(Line::from).collect();
+            let s = (*scroll).min(lines.len().saturating_sub(INFO_VISIBLE));
+            (
+                title.as_str(),
+                lines.into_iter().skip(s).take(INFO_VISIBLE).collect(),
+            )
+        }
         Modal::PaneForm {
             field,
             agent,
@@ -6180,6 +6248,19 @@ fn dialog_picker_rows(
         )));
     }
     rows
+}
+
+/// Like [`centered`], but the SIZE is absolute (content-fixed popups):
+/// centered in the area, clamped to fit.
+fn centered_abs(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width).max(6);
+    let h = h.min(area.height).max(4);
+    Rect {
+        x: area.x + area.width.saturating_sub(w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 2,
+        width: w,
+        height: h,
+    }
 }
 
 /// Herdr's popup geometry: centered, ≥6×4.
@@ -7454,6 +7535,7 @@ mod key_close_tests {
                 Modal::Info {
                     title: "t".into(),
                     body: "b".into(),
+                    scroll: 0,
                 },
             ),
             (
@@ -8598,6 +8680,7 @@ mod direct_mode_tests {
         ui.modal = Some(Modal::Info {
             title: "h".into(),
             body: "b".into(),
+            scroll: 0,
         });
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, esc_key()).unwrap();
@@ -10002,6 +10085,42 @@ mod src_picker_tests {
                 .any(|s| s.content.contains("… 17 of 20")),
             "the tail counter names the position"
         );
+    }
+
+    /// The help is longer than its modal: F1 opens it, j/End scroll the
+    /// body (the transcript's windowing), esc still closes for real. The
+    /// scroll clamps at the render (the tail is reachable, the head at 0).
+    #[test]
+    fn the_help_scrolls_and_esc_still_closes() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+        let Some(Modal::Info { scroll, body, .. }) = &ui.modal else {
+            panic!("F1 opens the help: {:?}", ui.modal)
+        };
+        assert_eq!(*scroll, 0);
+        let lines = body.lines().count();
+        assert!(lines > 20, "the help is long enough to need scrolling");
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 1, "j scrolls"),
+            other => panic!("expected the help, got {other:?}"),
+        }
+        handle_key(&mut ui, &board, key(KeyCode::End, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Info { scroll, body, .. }) => {
+                let max = body.lines().count().saturating_sub(18);
+                assert_eq!(*scroll, max, "End reaches the tail");
+            }
+            other => panic!("expected the help, got {other:?}"),
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 0, "g is the top"),
+            other => panic!("expected the help, got {other:?}"),
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "Esc closes the scrolled help");
     }
 
     #[test]
