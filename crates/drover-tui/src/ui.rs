@@ -544,7 +544,7 @@ impl Toast {
 
 // === UI state =============================================================
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Detail {
     Workflow(String),
 }
@@ -1444,6 +1444,34 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                     }
                     _ => toast(ui, "not parked at a gate".into(), true),
                 },
+                // `t`: the fired task's transcript, right from the detail.
+                KeyCode::Char('t') => {
+                    let wf = ui
+                        .board
+                        .blocking_read()
+                        .workflows
+                        .iter()
+                        .find(|w| w.id == *id)
+                        .cloned();
+                    if let Some(wf) = wf {
+                        open_task_transcript(ui, &wf);
+                    }
+                    return Ok(());
+                }
+                // `R`: re-arm (ended only) — the form replaces the detail.
+                KeyCode::Char('R') => {
+                    let wf = ui
+                        .board
+                        .blocking_read()
+                        .workflows
+                        .iter()
+                        .find(|w| w.id == *id)
+                        .cloned();
+                    if let Some(wf) = wf {
+                        open_rearm_form(ui, &wf);
+                    }
+                    return Ok(());
+                }
                 KeyCode::Char('x') => {
                     let name = ui
                         .board
@@ -1987,6 +2015,14 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 }
             }
         }
+        // `M` (mail): the console's inbox — the envelopes `s` sent, with
+        // their states and replies. Data rides the board; no wire.
+        KeyCode::Char('M') => {
+            ui.modal = Some(Modal::Inbox {
+                mail: crate::inbox::sorted_newest_first(&board.envelopes),
+                cursor: 0,
+            });
+        }
         KeyCode::Char('x') => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 let id = wf.id.clone();
@@ -2023,45 +2059,8 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         // gets a fresh id).
         KeyCode::Char('R') => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
-                if drover_core::workflow::rearmable(&wf.state) {
-                    let src = crate::src_picker::append_sources_to_text("", &wf.sources);
-                    ui.modal = Some(Modal::ArmForm(ArmFormData {
-                        field: 0,
-                        name: TextEditor::from(wf.name.as_str()),
-                        dst: TextEditor::from(wf.dst_agent.as_str()),
-                        prompt: TextEditor::from(wf.prompt.as_str()),
-                        verify: TextEditor::from(
-                            wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or(""),
-                        ),
-                        verify_on: TextEditor::from(
-                            wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or(""),
-                        ),
-                        max_iter: TextEditor::from(wf.max_iterations.to_string().as_str()),
-                        // The wake carries the REMAINING seconds — a stale
-                        // absolute deadline would fire instantly.
-                        wake_in: TextEditor::from(
-                            wf.wake_at
-                                .map(|t| {
-                                    (t.saturating_sub(drover_core::now_ms()) / 1000).to_string()
-                                })
-                                .unwrap_or_default()
-                                .as_str(),
-                        ),
-                        gate: wf.require_gate,
-                        src: TextEditor::from(src.as_str()),
-                    }));
-                } else {
-                    toast(ui, "re-arm (R) works on ended workflows only".into(), true);
-                }
+                open_rearm_form(ui, wf);
             }
-        }
-        // `M` (mail): the console's inbox — the envelopes `s` sent, with
-        // their states and replies. Data rides the board; no wire.
-        KeyCode::Char('M') => {
-            ui.modal = Some(Modal::Inbox {
-                mail: crate::inbox::sorted_newest_first(&board.envelopes),
-                cursor: 0,
-            });
         }
         KeyCode::Char('s') => {
             let to = TextEditor::from(ui.agent_name().as_str());
@@ -2200,6 +2199,37 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         verify,
         job: Some(job),
     });
+}
+
+/// `R` (re-arm): open the arm form pre-filled from an ENDED workflow's
+/// contract. Shared by the board row and the workflow detail. An active
+/// workflow refuses (it would fight its own loop).
+fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
+    if !drover_core::workflow::rearmable(&wf.state) {
+        toast(ui, "re-arm (R) works on ended workflows only".into(), true);
+        return;
+    }
+    let src = crate::src_picker::append_sources_to_text("", &wf.sources);
+    ui.detail = None;
+    ui.modal = Some(Modal::ArmForm(ArmFormData {
+        field: 0,
+        name: TextEditor::from(wf.name.as_str()),
+        dst: TextEditor::from(wf.dst_agent.as_str()),
+        prompt: TextEditor::from(wf.prompt.as_str()),
+        verify: TextEditor::from(wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or("")),
+        verify_on: TextEditor::from(wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or("")),
+        max_iter: TextEditor::from(wf.max_iterations.to_string().as_str()),
+        // The wake carries the REMAINING seconds — a stale absolute
+        // deadline would fire instantly.
+        wake_in: TextEditor::from(
+            wf.wake_at
+                .map(|t| (t.saturating_sub(drover_core::now_ms()) / 1000).to_string())
+                .unwrap_or_default()
+                .as_str(),
+        ),
+        gate: wf.require_gate,
+        src: TextEditor::from(src.as_str()),
+    }));
 }
 
 /// P3 #10/37: the arm form's src row → open live autonomous tasks (dst
@@ -5780,7 +5810,9 @@ fn render_detail(f: &mut ratatui::Frame, board: &Board, area: Rect, detail: &Det
     };
     f.render_widget(Clear, area);
     let title = match detail {
-        Detail::Workflow(_) => " workflow · y approve · x cancel · esc back ",
+        Detail::Workflow(_) => {
+            " workflow · y approve · x cancel · t transcript · R re-arm · esc back "
+        }
     };
     f.render_widget(
         Paragraph::new(text)
@@ -9040,7 +9072,7 @@ mod src_picker_tests {
             require_gate: true,
             state: "needs_human:join met (1 source): approve to dispatch".into(),
             iterations: 0,
-            fired_task: None,
+            fired_task: Some("t-9".into()),
             note: None,
             created_at: 0,
             state_changed_at: 0,
@@ -9076,6 +9108,36 @@ mod src_picker_tests {
             "the cancel confirm carries the workflow name: {:?}",
             ui.modal
         );
+        // `t` opens the fired task's transcript from the detail.
+        ui.modal = None; // the x-phase's confirm is closed first
+        ui.detail = Some(Detail::Workflow("w-detail".into()));
+        handle_key(&mut ui, &board, key(KeyCode::Char('t'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(&ui.modal, Some(Modal::TaskTranscript { .. })),
+            "t opens the transcript from the detail: {:?}",
+            ui.modal
+        );
+        ui.modal = None;
+        // `R` on an ENDED detail re-arms (the form replaces the detail).
+        {
+            let mut b = ui.board.blocking_write();
+            if let Some(w) = b.workflows.first_mut() {
+                w.state = "ended:done".into();
+            }
+        }
+        ui.detail = Some(Detail::Workflow("w-detail".into()));
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        )
+        .unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "R re-arms from the detail: {:?}",
+            ui.modal
+        );
+        assert!(ui.detail.is_none(), "the form replaces the detail");
         // Esc/⏎ still go back.
         ui.modal = None;
         ui.detail = Some(Detail::Workflow("w-detail".into()));
