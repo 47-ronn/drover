@@ -2983,218 +2983,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             agent,
             name,
             cli_idx,
-        } => {
-            // Labels for ALL templates with the current one marked — the
-            // ←/→ picker cycles the DETECTED subset (rendered dim if absent).
-            let all: Vec<String> = CLI_TEMPLATES
-                .iter()
-                .enumerate()
-                .map(|(i, (n, _))| {
-                    let mark = if i == *cli_idx { "◀" } else { " " };
-                    format!("{mark}{n}")
-                })
-                .collect();
-            (
-                " start a pane (wrap an agent) ",
-                vec![
-                    form_line("on agent", agent, *field == 0),
-                    form_line("name", name, *field == 1),
-                    Line::from(vec![
-                        Span::styled(
-                            format!("{:<10}", "cli"),
-                            if *field == 2 {
-                                Style::new().fg(PAL.accent).bold()
-                            } else {
-                                Style::new().fg(PAL.subtext)
-                            },
-                        ),
-                        Span::styled(cli_label(*cli_idx), Style::new().fg(PAL.accent)),
-                        Span::styled(
-                            format!("   {} ←/→ pick (detected on this host)", all.join(" ")),
-                            Style::new().fg(PAL.subtext),
-                        ),
-                    ]),
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        "tab next · ⏎ start · esc cancel · name optional (defaults to the cli)",
-                        Style::new().fg(PAL.subtext),
-                    )),
-                ],
-            )
-        }
-        Modal::ArmForm(f) => {
-            let ArmFormData {
-                field,
-                name,
-                dst,
-                prompt,
-                verify,
-                verify_on,
-                max_iter,
-                wake_in,
-                join_any,
-                src,
-                gate,
-            } = f;
-            let src_focused = *field == 8;
-            let src_style = if src_focused {
-                Style::new().fg(PAL.accent).bold()
-            } else {
-                Style::new().fg(PAL.subtext)
-            };
-            let (src_vis, _) = src.viewport(26);
-            let src_line = Line::from(vec![
-                Span::styled("src     ", src_style),
-                Span::styled(
-                    if src_vis.is_empty() {
-                        "none".to_string()
-                    } else {
-                        src_vis
-                    },
-                    Style::new().fg(PAL.text),
-                ),
-                cursor_mark(src_focused),
-                Span::styled("  (p pick · type agent:task)", Style::new().fg(PAL.subtext)),
-            ]);
-            (
-                " arm a workflow ",
-                vec![
-                    form_line("name", name, *field == 0),
-                    form_line("dst", dst, *field == 1),
-                    form_line("prompt", prompt, *field == 2),
-                    form_line("verify", verify, *field == 3),
-                    Line::from(vec![
-                        Span::styled(
-                            format!("{:<10}", "verify on"),
-                            if *field == 4 {
-                                Style::new().fg(PAL.accent).bold()
-                            } else {
-                                Style::new().fg(PAL.subtext)
-                            },
-                        ),
-                        Span::styled(
-                            if verify_on.to_string().trim().is_empty() {
-                                "dst (default)".to_string()
-                            } else {
-                                verify_on.to_string()
-                            },
-                            Style::new().fg(PAL.text),
-                        ),
-                        cursor_mark(*field == 4),
-                        Span::styled(
-                            "  host the verify command runs on",
-                            Style::new().fg(PAL.subtext),
-                        ),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(
-                            format!("{:<10}", "max iter"),
-                            if *field == 5 {
-                                Style::new().fg(PAL.accent).bold()
-                            } else {
-                                Style::new().fg(PAL.subtext)
-                            },
-                        ),
-                        Span::styled(
-                            if max_iter.to_string().trim().is_empty() {
-                                "1 (single pass)".to_string()
-                            } else {
-                                max_iter.to_string().trim().to_string()
-                            },
-                            Style::new().fg(PAL.text),
-                        ),
-                        cursor_mark(*field == 5),
-                        Span::styled(
-                            "  verify-fail loop budget (CLI --max-iter)",
-                            Style::new().fg(PAL.subtext),
-                        ),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(
-                            format!("{:<10}", "wake in"),
-                            if *field == 6 {
-                                Style::new().fg(PAL.accent).bold()
-                            } else {
-                                Style::new().fg(PAL.subtext)
-                            },
-                        ),
-                        Span::styled(
-                            if wake_in.to_string().trim().is_empty() {
-                                "no timer".to_string()
-                            } else {
-                                format!("{}s", wake_in.to_string().trim())
-                            },
-                            Style::new().fg(PAL.text),
-                        ),
-                        cursor_mark(*field == 6),
-                        Span::styled(
-                            "  fire at the deadline even unmet (CLI --wake-in)",
-                            Style::new().fg(PAL.subtext),
-                        ),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(
-                            format!("{:<10}", "join"),
-                            if *field == 7 {
-                                Style::new().fg(PAL.accent).bold()
-                            } else {
-                                Style::new().fg(PAL.subtext)
-                            },
-                        ),
-                        Span::styled(
-                            if *join_any {
-                                "any — fire when the FIRST source completes"
-                            } else {
-                                "all — fire when EVERY source completes"
-                            },
-                            if *join_any {
-                                Style::new().fg(PAL.accent)
-                            } else {
-                                Style::new().fg(PAL.text)
-                            },
-                        ),
-                        cursor_mark(*field == 7),
-                        Span::styled(
-                            "  over the sources (space/←→ toggle)",
-                            Style::new().fg(PAL.subtext),
-                        ),
-                    ]),
-                    src_line,
-                    Line::from(vec![
-                        Span::styled(
-                            "gate    ",
-                            if *field == 9 {
-                                Style::new().fg(PAL.accent).bold()
-                            } else {
-                                Style::new().fg(PAL.subtext)
-                            },
-                        ),
-                        Span::styled(
-                            if *gate {
-                                "YES — parked for a human"
-                            } else {
-                                "no"
-                            },
-                            if *gate {
-                                Style::new().fg(PAL.accent)
-                            } else {
-                                Style::new().fg(PAL.text)
-                            },
-                        ),
-                        cursor_mark(*field == 9),
-                        Span::styled(
-                            "   (space toggles · ctrl+n jumps here)",
-                            Style::new().fg(PAL.subtext),
-                        ),
-                    ]),
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        "tab next · ⏎ arm · esc cancel",
-                        Style::new().fg(PAL.subtext),
-                    )),
-                ],
-            )
-        }
+        } => crate::forms::pane_form_rows(*field, agent, name, *cli_idx),
+        Modal::ArmForm(f) => crate::forms::arm_form_rows(f),
         Modal::SrcPicker(p) => {
             // The browsed host's live tasks: ⏎ toggles a source, `g` returns with
             // the picks merged into the form, Esc returns unchanged.
@@ -3252,29 +3042,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             to,
             topic,
             payload,
-        } => (
-            " message a working agent ",
-            vec![
-                form_line("to", to, *field == 0),
-                form_line("topic", topic, *field == 1),
-                form_line("payload", payload, *field == 2),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "tab next · ⏎ send · esc cancel",
-                    Style::new().fg(PAL.subtext),
-                )),
-            ],
-        ),
-        Modal::ModelForm { kind, value, .. } => (
-            " set model ",
-            vec![
-                Line::from(format!("{} model — ⏎ writes the config:", kind.as_str())),
-                Line::from(""),
-                form_line("", value, true),
-                Line::from(""),
-                Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
-            ],
-        ),
+        } => crate::forms::send_form_rows(*field, to, topic, payload),
+        Modal::ModelForm { kind, value, .. } => crate::forms::model_form_rows(kind, value),
         Modal::ModelPicker {
             kind,
             models: list,
@@ -3288,70 +3057,15 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             provider,
             value,
             ..
-        } => (
-            " set api key ",
-            vec![
-                Line::from(format!(
-                    "{} · provider {} — ⏎ writes:",
-                    kind.as_str(),
-                    provider
-                )),
-                Line::from(Span::styled(
-                    "providers on this host: openrouter / anthropic / … (auth.json slots)",
-                    Style::new().fg(PAL.subtext),
-                )),
-                Line::from(""),
-                form_line("", value, true),
-                Line::from(Span::styled(
-                    "   (shown masked: the key never renders in full)",
-                    Style::new().fg(PAL.subtext),
-                )),
-                Line::from(""),
-                Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
-            ],
-        ),
+        } => crate::forms::key_form_rows(kind, provider, value),
         Modal::DialogPicker {
             sessions,
             active,
             cursor,
             ..
         } => crate::dialogs::picker_rows(sessions, active, *cursor),
-        Modal::ResumeForm { title, prompt, .. } => (
-            " resume this dialog ",
-            vec![
-                Line::from(Span::styled(
-                    "continue in place, with full context:",
-                    Style::new().fg(PAL.subtext),
-                )),
-                Line::from(Span::styled(
-                    format!("  {}", shorten(title, 60)),
-                    Style::new().fg(PAL.text),
-                )),
-                Line::from(""),
-                form_line("prompt", prompt, true),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "⏎ resumes on the host (an autonomous task) · esc cancel",
-                    Style::new().fg(PAL.subtext),
-                )),
-            ],
-        ),
-        Modal::SearchForm { query, .. } => (
-            " search this host's history ",
-            vec![
-                Line::from(Span::styled(
-                    "BM25 over every dialog the host ever ran (its own index):",
-                    Style::new().fg(PAL.subtext),
-                )),
-                Line::from(""),
-                form_line("query", query, true),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "⏎ searches · esc cancel",
-                    Style::new().fg(PAL.subtext),
-                )),
-            ],
-        ),
+        Modal::ResumeForm { title, prompt, .. } => crate::forms::resume_form_rows(title, prompt),
+        Modal::SearchForm { query, .. } => crate::forms::search_form_rows(query),
         Modal::SearchHits { hits, cursor, .. } => {
             let height = 12usize.min(hits.len());
             let start = cursor.saturating_sub(height / 2);
@@ -3458,7 +3172,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
 /// row — placeholder or not. Label styling alone lost the driver twice
 /// (wave 73: `wake in no timer …` looked identical focused and not, and
 /// the typing went into the wrong field).
-fn cursor_mark(focused: bool) -> Span<'static> {
+pub(crate) fn cursor_mark(focused: bool) -> Span<'static> {
     if focused {
         Span::styled("▏", Style::new().fg(PAL.accent))
     } else {
@@ -3466,7 +3180,7 @@ fn cursor_mark(focused: bool) -> Span<'static> {
     }
 }
 
-fn form_line(label: &str, value: &TextEditor, focused: bool) -> Line<'static> {
+pub(crate) fn form_line(label: &str, value: &TextEditor, focused: bool) -> Line<'static> {
     let style = if focused {
         Style::new().fg(PAL.accent).bold()
     } else {
