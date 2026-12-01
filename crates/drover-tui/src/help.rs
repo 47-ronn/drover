@@ -1,0 +1,141 @@
+//! The F1 help and the Info modal: the text (it is longer than the
+//! popup — it scrolls) and the modal's key/render handling. The P5
+//! second slice: a self-contained concern out of the ui.rs monolith.
+
+use crate::ui::Modal;
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::text::Line;
+
+pub(crate) const INFO_VISIBLE: usize = 18;
+
+/// The F1 help text (an Info modal).
+pub(crate) const HELP: &str = "\
+drover — the console
+
+[1] screen    the agent wrapper: live terminal, type + ⏎ sends into it
+              ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k kill
+              agent state per pane (read off its screen, 1 Hz):
+                ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
+              PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
+              ctrl+e (or End) snap to live · typing while scrolled returns
+              ctrl+t DIRECT: every key goes to the agent — Tab completion,
+                arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
+              ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
+                ends · v select · V whole lines · shift+arrows extend ·
+                PgUp/PgDn · g/G · / search (type, ⏎ jump, n/N repeat, ⌕ i/n
+                in the footer, every match underlined on screen) ·
+                y yank (OSC52) · esc exit
+
+[2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
+              j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
+              R re-arm an ENDED workflow (pre-fills the arm form) ·
+              s message — the form refuses an empty payload/to (an empty
+              prompt would waste an agent run) · ⏎ details
+              t transcript of the fired task (full output, scroll,
+                ←/→ hscroll long lines, esc)
+              / live filter (type to narrow by name/agent/note, Enter keeps,
+              esc clears) · N of M in the header
+              a → arm form: ctrl+n jumps to the gate row
+              (after R re-arm: one press lands on the gate)
+              src row (p) = pick LIVE tasks — starts on dst,
+              Tab cycles all command-capable hosts
+              ⏎ toggle · g merge into the workflow · esc cancel ·
+              or type agent:task pairs free; malformed tokens (no ':') are
+              dropped WITH a warning toast, never silently
+              verify on = the host the verify command runs on
+              (empty = dst — the CLI's --verify-on)
+              wake in = seconds to the fire deadline even unmet
+              (empty = no timer — the CLI's --wake-in)
+
+[3] hosts     the fleet as a tree — auto-scanned at startup:
+              ▸ host → its CLIs → the panes running each CLI
+              (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
+              j/k move · ←/→ (or space) fold/unfold · click opens a branch
+              ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
+              ⏎ on a pane = jump to it · / search history · K key · d re-scan
+              a CLI with many panes caps them (8) + … N more · ⏎ show all row
+
+ctrl+k        command palette (workflows & hosts — the management views):
+              type to filter · ↑↓/j/k pick · ⏎ run · esc close. The agent's
+              own terminal ([1] screen) keeps its keys — ctrl+k is still
+              kill-pane there.
+
+F3 event journal (from any view): what the engine/peer observed — the
+              connection, hosts joining/leaving, task transitions, auto-scans,
+              and each workflow's lifecycle (fired → task on the host, ended
+              <ending>, stalled). Live: follows events while the modal is open.
+              Type to filter by host or text · j/k move · ←/→ hscroll ·
+              PgUp/PgDn page · g/G top/end · esc close.
+
+views:       Tab cycles from anywhere · 1/2/3 jump in the list views
+             (in [1] screen digits type into the pane — it's a keyboard)
+mouse:       click a host / a workflow / needs-you · wheel scrolls
+notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
+             fallback, once per transition); [ui] notify = osc9|bell|off
+             in <config-dir>/config.toml
+F4 ui settings (from any view): the resolved [ui] values — config file,
+             the log file (engine diagnostics live there), notify /
+             scrollback / poll rate, and the flags that override.
+             [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
+             and --poll-ms win over the file.
+M inbox (any list view): the envelopes `s` sent — state marks, reply
+             previews, the selected envelope's payload + reply below.
+             y yanks the reply (or payload) via OSC52.
+             / filters (host/topic/reply text), Enter keeps, esc closes.
+  ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
+             returns to YOUR row (the filter and the place ride along).
+forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
+             ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
+ctrl+q quits from anywhere; esc backs out of anything.";
+
+/// One key on an open Info modal: the scroll arms move (clamped to the
+/// body), esc and any other key close for real — the close arms RETURN
+/// (the invisible-modal class: a closed modal is never re-created).
+pub(crate) fn info_key(
+    modal_slot: &mut Option<Modal>,
+    title: String,
+    body: String,
+    mut scroll: usize,
+    key: &KeyEvent,
+) -> Result<()> {
+    let max = body.lines().count().saturating_sub(INFO_VISIBLE);
+    match key.code {
+        KeyCode::Esc => {
+            *modal_slot = None;
+            return Ok(());
+        }
+        KeyCode::Down | KeyCode::Char('j') => scroll = (scroll + 1).min(max),
+        KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
+        KeyCode::PageDown => scroll = (scroll + 10).min(max),
+        KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+        KeyCode::Home | KeyCode::Char('g') => scroll = 0,
+        KeyCode::End | KeyCode::Char('G') => scroll = max,
+        _ => {
+            *modal_slot = None;
+            return Ok(());
+        }
+    }
+    *modal_slot = Some(Modal::Info {
+        title,
+        body,
+        scroll,
+    });
+    Ok(())
+}
+
+/// The Info modal's visible rows: the body windowed to INFO_VISIBLE
+/// logical lines at the scroll offset (the hand-wrapped text needs no
+/// display re-wrap — the popup is sized for its lines).
+pub(crate) fn info_rows<'a>(
+    title: &'a str,
+    body: &'a str,
+    scroll: usize,
+) -> (&'a str, Vec<Line<'a>>) {
+    let lines: Vec<Line> = body.lines().map(Line::from).collect();
+    let s = scroll.min(lines.len().saturating_sub(INFO_VISIBLE));
+    (
+        title,
+        lines.into_iter().skip(s).take(INFO_VISIBLE).collect(),
+    )
+}

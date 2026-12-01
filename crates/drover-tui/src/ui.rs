@@ -96,89 +96,6 @@ const BG_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// parks at most this long, an unbounded wait is the same freeze class.
 const RESCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The Info modal's visible body lines (the help is longer — it scrolls).
-pub(crate) const INFO_VISIBLE: usize = 18;
-
-/// The F1 help text (an Info modal).
-const HELP: &str = "\
-drover — the console
-
-[1] screen    the agent wrapper: live terminal, type + ⏎ sends into it
-              ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k kill
-              agent state per pane (read off its screen, 1 Hz):
-                ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
-              PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
-              ctrl+e (or End) snap to live · typing while scrolled returns
-              ctrl+t DIRECT: every key goes to the agent — Tab completion,
-                arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
-              ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
-                ends · v select · V whole lines · shift+arrows extend ·
-                PgUp/PgDn · g/G · / search (type, ⏎ jump, n/N repeat, ⌕ i/n
-                in the footer, every match underlined on screen) ·
-                y yank (OSC52) · esc exit
-
-[2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
-              j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
-              R re-arm an ENDED workflow (pre-fills the arm form) ·
-              s message — the form refuses an empty payload/to (an empty
-              prompt would waste an agent run) · ⏎ details
-              t transcript of the fired task (full output, scroll,
-                ←/→ hscroll long lines, esc)
-              / live filter (type to narrow by name/agent/note, Enter keeps,
-              esc clears) · N of M in the header
-              a → arm form: ctrl+n jumps to the gate row
-              (after R re-arm: one press lands on the gate)
-              src row (p) = pick LIVE tasks — starts on dst,
-              Tab cycles all command-capable hosts
-              ⏎ toggle · g merge into the workflow · esc cancel ·
-              or type agent:task pairs free; malformed tokens (no ':') are
-              dropped WITH a warning toast, never silently
-              verify on = the host the verify command runs on
-              (empty = dst — the CLI's --verify-on)
-              wake in = seconds to the fire deadline even unmet
-              (empty = no timer — the CLI's --wake-in)
-
-[3] hosts     the fleet as a tree — auto-scanned at startup:
-              ▸ host → its CLIs → the panes running each CLI
-              (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
-              j/k move · ←/→ (or space) fold/unfold · click opens a branch
-              ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
-              ⏎ on a pane = jump to it · / search history · K key · d re-scan
-              a CLI with many panes caps them (8) + … N more · ⏎ show all row
-
-ctrl+k        command palette (workflows & hosts — the management views):
-              type to filter · ↑↓/j/k pick · ⏎ run · esc close. The agent's
-              own terminal ([1] screen) keeps its keys — ctrl+k is still
-              kill-pane there.
-
-F3 event journal (from any view): what the engine/peer observed — the
-              connection, hosts joining/leaving, task transitions, auto-scans,
-              and each workflow's lifecycle (fired → task on the host, ended
-              <ending>, stalled). Live: follows events while the modal is open.
-              Type to filter by host or text · j/k move · ←/→ hscroll ·
-              PgUp/PgDn page · g/G top/end · esc close.
-
-views:       Tab cycles from anywhere · 1/2/3 jump in the list views
-             (in [1] screen digits type into the pane — it's a keyboard)
-mouse:       click a host / a workflow / needs-you · wheel scrolls
-notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
-             fallback, once per transition); [ui] notify = osc9|bell|off
-             in <config-dir>/config.toml
-F4 ui settings (from any view): the resolved [ui] values — config file,
-             the log file (engine diagnostics live there), notify /
-             scrollback / poll rate, and the flags that override.
-             [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
-             and --poll-ms win over the file.
-M inbox (any list view): the envelopes `s` sent — state marks, reply
-             previews, the selected envelope's payload + reply below.
-             y yanks the reply (or payload) via OSC52.
-             / filters (host/topic/reply text), Enter keeps, esc closes.
-  ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
-             returns to YOUR row (the filter and the place ride along).
-forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
-             ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
-ctrl+q quits from anywhere; esc backs out of anything.";
-
 // === palette: one meaning per color (herdr/compozy lesson) ==============
 
 pub struct Palette {
@@ -1568,7 +1485,7 @@ fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::F(1) => {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
-                body: HELP.into(),
+                body: crate::help::HELP.into(),
                 scroll: 0,
             });
             return Ok(());
@@ -2133,7 +2050,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Char('?') => {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
-                body: HELP.into(),
+                body: crate::help::HELP.into(),
                 scroll: 0,
             });
         }
@@ -2888,7 +2805,7 @@ fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Char('?') => {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
-                body: HELP.into(),
+                body: crate::help::HELP.into(),
                 scroll: 0,
             });
         }
@@ -3534,36 +3451,8 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
         Modal::Info {
             title,
             body,
-            mut scroll,
-        } => {
-            // The help is LONGER than the modal: j/k/PgUp/PgDn/g/G scroll
-            // it (the transcript's pattern); esc still closes for real —
-            // the close arms RETURN (the invisible-modal class: a closed
-            // modal must never be re-created).
-            let max = body.lines().count().saturating_sub(INFO_VISIBLE);
-            match key.code {
-                KeyCode::Esc => {
-                    ui.modal = None;
-                    return Ok(());
-                }
-                KeyCode::Down | KeyCode::Char('j') => scroll = (scroll + 1).min(max),
-                KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
-                KeyCode::PageDown => scroll = (scroll + 10).min(max),
-                KeyCode::PageUp => scroll = scroll.saturating_sub(10),
-                KeyCode::Home | KeyCode::Char('g') => scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => scroll = max,
-                _ => {
-                    ui.modal = None;
-                    return Ok(());
-                }
-            }
-            ui.modal = Some(Modal::Info {
-                title: title.clone(),
-                body: body.clone(),
-                scroll,
-            });
-            Ok(())
-        }
+            scroll,
+        } => crate::help::info_key(&mut ui.modal, title, body, scroll, key),
         Modal::Settings { .. } => {
             // Read-only: any key (esc, enter, an arrow — anything) closes,
             // and never re-creates the modal (guard: key_close_tests).
@@ -5522,7 +5411,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         Modal::Settings { .. } => centered_abs(
             area,
             62.min(area.width.saturating_sub(2)),
-            ((INFO_VISIBLE + 5) as u16).min(area.height.saturating_sub(2)),
+            ((crate::help::INFO_VISIBLE + 5) as u16).min(area.height.saturating_sub(2)),
         ),
         // The help: wide enough for its hand-wrapped 72-char lines (no
         // re-wrap — the scroll window counts LOGICAL lines, so display
@@ -5530,7 +5419,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         Modal::Info { .. } => centered_abs(
             area,
             78.min(area.width.saturating_sub(2)),
-            ((INFO_VISIBLE + 2) as u16).min(area.height.saturating_sub(2)),
+            ((crate::help::INFO_VISIBLE + 2) as u16).min(area.height.saturating_sub(2)),
         ),
         _ => centered(area, 60, 50),
     };
@@ -5611,14 +5500,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             title,
             body,
             scroll,
-        } => {
-            let lines: Vec<Line> = body.lines().map(Line::from).collect();
-            let s = (*scroll).min(lines.len().saturating_sub(INFO_VISIBLE));
-            (
-                title.as_str(),
-                lines.into_iter().skip(s).take(INFO_VISIBLE).collect(),
-            )
-        }
+        } => crate::help::info_rows(title, body, *scroll),
         Modal::PaneForm {
             field,
             agent,
