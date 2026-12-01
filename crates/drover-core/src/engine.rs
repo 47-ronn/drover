@@ -2442,6 +2442,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_restarted_store_drives_the_tick() {
+        // The restart-continues claim, engine-side: the workflow is armed
+        // by process ONE, the process dies, process TWO loads the same db
+        // and the very first tick carries the workflow forward (the store
+        // is the source of truth, not memory).
+        let dir = std::env::temp_dir().join(format!(
+            "drover-restart-tick-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let path = dir.join("w.db");
+        {
+            let s = crate::store::Store::load(path.clone());
+            let mut wf = wf_all(&[("a", "t1")]);
+            wf.state = "armed".into();
+            s.insert(&wf).unwrap();
+        } // process ONE dies
+          // Process TWO: a fresh Store on the same path, the first tick.
+        let s = crate::store::Store::load(path);
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Fired,
+            "the restart continues"
+        );
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn pure_timer_holds_until_the_deadline() {
         // The AGENTS.md promise: empty sources + wake_in = a PURE TIMER —
         // arm now, dispatch AT the deadline. The pre-fix code dispatched

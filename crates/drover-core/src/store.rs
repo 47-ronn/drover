@@ -869,6 +869,48 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_reopens_the_same_workflows() {
+        // The README's persistence paragraph: "restart drover and running
+        // workflows continue, parked ones stay parked" — TWO Store
+        // instances on one path: the second IS the restart.
+        let dir = std::env::temp_dir().join(format!(
+            "drover-reopen-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let path = dir.join("w.db");
+        {
+            let s = Store::load(path.clone());
+            let mut running = wf("running-1");
+            running.state = "fired:waiting for the host".into();
+            running.fired_task = Some("t-9".into());
+            s.insert(&running).unwrap();
+            let mut parked = wf("parked-1");
+            parked.name = "parked".into();
+            parked.require_gate = true;
+            s.insert(&parked).unwrap();
+            s.set_needs_human("parked-1", "join met: approve to dispatch")
+                .unwrap();
+        } // the "process" exits
+        {
+            // The restart: a FRESH Store on the same path.
+            let s = Store::load(path.clone());
+            let running = s.get("running-1").unwrap().expect("running survives");
+            assert_eq!(running.state, "fired:waiting for the host");
+            let parked = s.get("parked-1").unwrap().expect("parked survives");
+            assert!(
+                parked.state.starts_with("needs_human"),
+                "parked stays parked"
+            );
+            assert_eq!(s.list().unwrap().len(), 2, "nothing lost");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn insert_refuses_an_empty_spine() {
         // The boundary guard (wave 143→144): every arm path funnels here.
         // A nameless/dst-less/prompt-less workflow is a zombie the operator
