@@ -49,12 +49,13 @@ fn inbox_line(e: &Envelope, now: u64) -> String {
     )
 }
 
-/// The rendered list (newest first).
-pub fn inbox_lines(envelopes: &[Envelope], now: u64) -> Vec<String> {
-    sorted_newest_first(envelopes)
-        .iter()
-        .map(|e| inbox_line(e, now))
-        .collect()
+/// The rendered list (newest first). Accepts a borrowed slice of
+/// references so renderers can window without cloning.
+pub fn inbox_lines_ref<'a, I>(envelopes: I, now: u64) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a Envelope>,
+{
+    envelopes.into_iter().map(|e| inbox_line(e, now)).collect()
 }
 
 /// PgUp/PgDn page size (the journal's `JOURNAL_PAGE`).
@@ -149,7 +150,7 @@ mod tests {
             env("replied", Some("the answer"), 100),
             env("queued", None, 500),
         ];
-        let lines = inbox_lines(&mail, 550);
+        let lines = inbox_lines_ref(&sorted_newest_first(&mail), 550);
         assert!(
             lines[0].starts_with("◐ local · review · 0s ·"),
             "newest first: {lines:?}"

@@ -39,6 +39,10 @@ const WF_COLS: &str = "id, name, sources, join_mode, dst_agent, prompt, verify, 
 const ENV_COLS: &str =
     "id, to_agent, topic, payload, from_agent, state, task_id, reply, created_at, delivered_at";
 
+/// How many terminal envelopes (replied/failed) the store keeps. Live
+/// envelopes (queued/delivered) are never pruned.
+pub const ENVELOPE_CAP: usize = 200;
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -458,8 +462,24 @@ impl Store {
                 &env.id,
                 &format!("queued for {} — topic '{}'", env.to_agent, env.topic),
             )?;
+            self.prune_envelopes_locked(&conn);
         }
         Ok(env)
+    }
+
+    /// Cap the envelopes table: terminal envelopes (replied/failed) beyond
+    /// the newest [`ENVELOPE_CAP`] are deleted. QUEUED/DELIVERED rows are
+    /// live state — never pruned, however old (audit: the table grew
+    /// unbounded and publish copied every row on every tick).
+    fn prune_envelopes_locked(&self, conn: &Connection) {
+        if let Err(e) = conn.execute(
+            "DELETE FROM envelopes WHERE state IN ('replied','failed') AND id NOT IN \
+             (SELECT id FROM envelopes WHERE state IN ('replied','failed') \
+              ORDER BY created_at DESC LIMIT ?1)",
+            rusqlite::params![ENVELOPE_CAP],
+        ) {
+            tracing::warn!("envelope prune: {e}");
+        }
     }
 
     /// All envelopes, newest first.
@@ -763,6 +783,60 @@ mod tests {
     /// wake_at / state_changed_at — the v0.1 shape) must load, accept new
     /// workflows, and carry the migrated columns. This is exactly what the
     /// owner's production store hits on every upgrade.
+    /// Audit: the envelopes table grew unbounded. The prune caps TERMINAL
+    /// envelopes at ENVELOPE_CAP (the newest kept) and never touches
+    /// queued/delivered rows — live state survives however old.
+    #[test]
+    fn envelope_prune_caps_terminal_and_spares_live() {
+        let s = tmp_store("prune");
+        // 220 terminal envelopes…
+        for i in 0..220 {
+            let e = s
+                .queue_envelope("local", &format!("t{i}"), "p", "drover-kkk")
+                .unwrap();
+            if i % 2 == 0 {
+                s.set_envelope_replied(&e.id, "done").unwrap();
+            } else {
+                s.set_envelope_failed(&e.id, "boom").unwrap();
+            }
+        }
+        // …plus 2 live ones (delivered — the engine is collecting).
+        let live1 = s
+            .queue_envelope("local", "live1", "p", "drover-kkk")
+            .unwrap();
+        let _ = s
+            .queue_envelope("local", "live2", "p", "drover-kkk")
+            .unwrap();
+        s.set_envelope_delivered(&live1.id, "task-1").unwrap();
+        // One more send triggers the prune (its envelope is queued = live).
+        let _ = s
+            .queue_envelope("local", "trigger", "p", "drover-kkk")
+            .unwrap();
+        let all = s.envelopes().unwrap();
+        let terminal = all
+            .iter()
+            .filter(|e| e.state == "replied" || e.state == "failed")
+            .count();
+        let live = all
+            .iter()
+            .filter(|e| e.state == "queued" || e.state == "delivered")
+            .count();
+        assert_eq!(terminal, super::ENVELOPE_CAP, "terminal capped at 200");
+        assert_eq!(live, 3, "live envelopes never pruned (2 + the trigger)");
+        assert_eq!(all.len(), super::ENVELOPE_CAP + 3);
+        // The kept terminal ones are the NEWEST.
+        let oldest_kept = all
+            .iter()
+            .filter(|e| e.state != "queued" && e.state != "delivered")
+            .map(|e| e.created_at)
+            .min()
+            .unwrap();
+        assert!(
+            oldest_kept >= 100,
+            "the oldest terminal was dropped, not the newest"
+        );
+    }
+
     #[test]
     fn old_schema_db_migrates_and_keeps_working() {
         let dir = std::env::temp_dir().join(format!("drover-oldschema-{}", uuid::Uuid::new_v4()));
