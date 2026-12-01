@@ -668,6 +668,14 @@ async fn step_verify<F: Fleet>(
     let out = fleet
         .exec(&verify.agent, &verify.command, VERIFY_TIMEOUT_MS)
         .await?;
+    // Record the evidence in the run journal (P1.4 dobór): the transcript
+    // (`t`) reads these `verify` events — the WHY behind the verdict that
+    // the fired task's own output can't show.
+    let _ = store.record(
+        "verify",
+        &wf.id,
+        &crate::workflow::verify_detail(&verify.command, out.exit_code, &out.stdout, &out.stderr),
+    );
     if out.ok() {
         let stdout = crate::workflow::strip_ansi(out.stdout.trim());
         let note = format!(

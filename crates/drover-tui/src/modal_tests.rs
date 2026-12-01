@@ -211,6 +211,7 @@ fn sample_modal(name: &str) -> Modal {
             messages: Vec::new(),
         },
         "TaskTranscript" => Modal::TaskTranscript {
+            verify: Vec::new(),
             wf_name: "w".into(),
             agent: "local".into(),
             task: Some(drover_core::remote_agents_shared::AutonomousTask {

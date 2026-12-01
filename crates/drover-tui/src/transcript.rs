@@ -94,6 +94,24 @@ pub fn transcript_lines(task: &AutonomousTask, now_ms: u64) -> Vec<String> {
     lines
 }
 
+/// The verify section appended below the task body (P1.4 dobór): every
+/// recorded verify pass from the workflow's run journal — command, exit
+/// code, output tail. This is the WHY behind the board verdict; the fired
+/// task's own output can't show it. No verify events → no section.
+pub fn verify_journal_lines(events: &[drover_core::store::Event]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in events.iter().filter(|e| e.kind == "verify") {
+        if out.is_empty() {
+            out.push(String::new());
+            out.push("── verify journal ──".into());
+        } else {
+            out.push(String::new());
+        }
+        out.extend(e.detail.lines().map(str::to_string));
+    }
+    out
+}
+
 /// Clamp a scroll offset: can't scroll past the last full page; an empty
 /// body scrolls nowhere.
 pub fn clamp_scroll(scroll: usize, total: usize, visible: usize) -> usize {
@@ -103,6 +121,46 @@ pub fn clamp_scroll(scroll: usize, total: usize, visible: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P1.4 dobór: the verify journal renders as its own section; other
+    /// event kinds are filtered; no events → no section at all.
+    #[test]
+    fn verify_journal_lines_render_the_recorded_passes() {
+        let ev = |kind: &str, detail: &str, at: u64| drover_core::store::Event {
+            at,
+            kind: kind.into(),
+            reference: "w1".into(),
+            detail: detail.into(),
+        };
+        // No verify events → no section.
+        let none = vec![ev("fired", "task t-1", 1)];
+        assert!(verify_journal_lines(&none).is_empty());
+        // One failed verify: command + exit + stderr tail.
+        let one = vec![
+            ev("fired", "task t-1", 1),
+            ev("verify", "$ test -f /nope\nexit 1\nstderr: missing", 2),
+        ];
+        let lines = verify_journal_lines(&one);
+        assert_eq!(lines[0], "");
+        assert_eq!(lines[1], "── verify journal ──");
+        assert!(lines.contains(&"$ test -f /nope".to_string()));
+        assert!(lines.contains(&"exit 1".to_string()));
+        assert!(lines.contains(&"stderr: missing".to_string()));
+        // Two passes → separated by a blank line.
+        let two = vec![
+            ev("verify", "$ ls\nexit 0\nout", 1),
+            ev("verify", "$ ls /nope\nexit 2", 2),
+        ];
+        let lines2 = verify_journal_lines(&two);
+        assert_eq!(lines2[1], "── verify journal ──");
+        let blank_positions: Vec<usize> = lines2
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.is_empty())
+            .map(|(i, _)| i)
+            .collect();
+        assert!(blank_positions.len() >= 2, "events separated: {lines2:?}");
+    }
 
     fn task() -> AutonomousTask {
         AutonomousTask {

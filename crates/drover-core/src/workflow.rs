@@ -335,9 +335,43 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{cut}\n…(truncated)")
 }
 
+/// What the store journal gets for one verify pass (the run journal's
+/// `verify` event): the command, its exit code and an ANSI-clean output
+/// tail — stdout first, then stderr. This is the WHY behind the verdict
+/// that the fired task's own transcript can't show (P1.4 dobór).
+pub fn verify_detail(command: &str, exit_code: i32, stdout: &str, stderr: &str) -> String {
+    let mut out = format!("$ {command}\nexit {exit_code}\n");
+    let so = strip_ansi(stdout.trim());
+    let se = strip_ansi(stderr.trim());
+    if !so.is_empty() {
+        out.push_str(&truncate(&so, 800));
+        out.push('\n');
+    }
+    if !se.is_empty() {
+        out.push_str(&truncate(&format!("stderr: {se}"), 300));
+    }
+    out.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify_detail_carries_command_exit_and_clean_output() {
+        let d = verify_detail("test -f /tmp/nope", 1, "", "\x1b[31mNo such file\x1b[0m\n");
+        assert!(d.starts_with("$ test -f /tmp/nope\nexit 1\n"), "shape: {d}");
+        assert!(d.contains("stderr: No such file"), "ansi stripped: {d}");
+        assert!(!d.contains("\x1b"), "no ansi codes survive");
+        // stdout goes first, before stderr.
+        let d2 = verify_detail("ls", 0, "out line\n", "");
+        assert!(d2.contains("out line"));
+        assert!(!d2.contains("stderr:"), "empty stderr is omitted");
+        // A huge stdout is truncated, tail marker present.
+        let big = "x".repeat(2000);
+        let d3 = verify_detail("cat", 0, &big, "");
+        assert!(d3.contains("…(truncated)"));
+    }
 
     #[test]
     fn state_string_roundtrips() {

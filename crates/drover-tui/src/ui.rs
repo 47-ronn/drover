@@ -342,6 +342,9 @@ pub(crate) enum Modal {
         /// Horizontal offset (P1.4 dobór): long output lines scroll ←/→;
         /// clamped at render so a short transcript can't drift sidewise.
         hx: usize,
+        /// The workflow's recorded verify passes (P1.4 dobór): the run
+        /// journal's `verify` events — the WHY behind the verdict.
+        verify: Vec<String>,
         /// The loading job this modal waits on, if any.
         job: Option<u64>,
     },
@@ -887,6 +890,7 @@ impl Ui {
             agent,
             scroll,
             hx,
+            verify,
             ..
         }) = self.modal.clone()
         else {
@@ -903,6 +907,7 @@ impl Ui {
                     task: Some(t),
                     scroll,
                     hx,
+                    verify,
                     job: None,
                 });
             }
@@ -2047,6 +2052,12 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         toast(ui, format!("transcript: {e}"), true);
         return;
     }
+    // The verify journal rides at open time (store read, no wire): the
+    // WHY behind the verdict, below the task's own output.
+    let verify = match ui.store.events(&wf.id) {
+        Ok(events) => crate::transcript::verify_journal_lines(&events),
+        Err(_) => Vec::new(),
+    };
     let job = next_job_id();
     let tx = ui.job_tx.clone();
     let req = ui.req.clone();
@@ -2072,6 +2083,7 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         task: None,
         scroll: 0,
         hx: 0,
+        verify,
         job: Some(job),
     });
 }
@@ -3125,6 +3137,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             task,
             scroll,
             hx,
+            verify,
             job,
         } => {
             let mut sc = scroll;
@@ -3155,6 +3168,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     task,
                     scroll: sc,
                     hx: hh,
+                    verify,
                     job,
                 });
             }
@@ -4543,6 +4557,7 @@ fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> Vec<Line<'st
 /// tells you the keys. Pure line source: `crate::transcript`. Long lines
 /// scroll horizontally with ←/→ (hx clamped to the widest line, so a short
 /// transcript can never drift sidewise into empty space).
+#[allow(clippy::too_many_arguments)] // a renderer needs its inputs
 fn render_task_transcript(
     f: &mut ratatui::Frame,
     area: Rect,
@@ -4551,6 +4566,7 @@ fn render_task_transcript(
     task: Option<&drover_core::remote_agents_shared::AutonomousTask>,
     scroll: &mut usize,
     hx: &mut usize,
+    verify: &[String],
 ) {
     let Some(task) = task else {
         // BACKLOG #15: the wire read runs on a detached worker — this frame
@@ -4573,6 +4589,10 @@ fn render_task_transcript(
         return;
     };
     let lines = crate::transcript::transcript_lines(task, drover_core::now_ms());
+    // P1.4 dobór: the verify journal rides below the task's own output —
+    // the WHY behind the verdict (command, exit code, output tail).
+    let mut lines = lines;
+    lines.extend(verify.iter().cloned());
     let total = lines.len();
     // Inside the border: a head line + a hint line + the windowed body.
     let inner_h = area.height.saturating_sub(2) as usize;
@@ -4860,6 +4880,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     // `task: None` = the loading job is still in flight — a loading row,
     // not a frozen empty frame.
     if let Modal::TaskTranscript {
+        verify,
         wf_name,
         agent,
         task,
@@ -4868,7 +4889,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         ..
     } = modal
     {
-        render_task_transcript(f, popup, wf_name, agent, task.as_ref(), scroll, hx);
+        render_task_transcript(f, popup, wf_name, agent, task.as_ref(), scroll, hx, verify);
         return;
     }
     // P2 #5 palette: its own renderer (query line + highlighted rows).
@@ -6065,6 +6086,7 @@ mod job_tests {
 
     fn loading_transcript(job: u64) -> Modal {
         Modal::TaskTranscript {
+            verify: Vec::new(),
             wf_name: "w".into(),
             agent: "a1".into(),
             task: None,
@@ -6258,6 +6280,7 @@ mod job_tests {
     fn fill_task_delivers_the_task_and_keeps_the_scroll_position() {
         let mut ui = bare();
         ui.modal = Some(Modal::TaskTranscript {
+            verify: Vec::new(),
             wf_name: "w".into(),
             agent: "a1".into(),
             task: None,
@@ -6274,6 +6297,7 @@ mod job_tests {
         ui.drain_jobs();
         match &ui.modal {
             Some(Modal::TaskTranscript {
+                verify: _,
                 task,
                 job,
                 scroll,
@@ -6596,6 +6620,7 @@ mod key_close_tests {
             (
                 "TaskTranscript",
                 Modal::TaskTranscript {
+                    verify: Vec::new(),
                     wf_name: "w".into(),
                     agent: "local".into(),
                     task: Some(sample_task()),
@@ -6607,6 +6632,7 @@ mod key_close_tests {
             (
                 "TaskTranscript (loading)",
                 Modal::TaskTranscript {
+                    verify: Vec::new(),
                     wf_name: "w".into(),
                     agent: "local".into(),
                     task: None,
