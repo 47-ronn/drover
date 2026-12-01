@@ -447,7 +447,7 @@ const CLI_TEMPLATES: &[(&str, &str)] = &[
 ];
 
 /// Which templates actually exist on `agent` (by PATH probe through the wire).
-fn detect_cli_templates(cmd: &models::ReqCmd<'_>, agent: &str) -> Vec<usize> {
+pub(crate) fn detect_cli_templates(cmd: &models::ReqCmd<'_>, agent: &str) -> Vec<usize> {
     use drover_core::models::Cmd;
     let probe = CLI_TEMPLATES
         .iter()
@@ -1725,7 +1725,7 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
 /// the send-only guard; never a private connection). The form is carried in
 /// the picker, so g/Esc return to it. An empty task list falls back to the
 /// CLI's `--src a:t` text form.
-fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
+pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
     use drover_core::remote_agents_shared::{Command, CommandResult};
     // P3 #10-добор: the picker cycles ALL command-capable hosts, not just
     // dst — sources may live anywhere in the room.
@@ -2144,8 +2144,6 @@ pub(crate) fn form3(
 }
 
 fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
-    let code = key.code;
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match modal {
         Modal::EnvelopeDetail {
             env,
@@ -2682,230 +2680,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             }
             Ok(())
         }
-        Modal::ArmForm(f) => {
-            let (
-                mut fld,
-                mut nm,
-                mut ds,
-                mut pr,
-                mut vf,
-                mut vo,
-                mut mi,
-                mut wk,
-                mut ja,
-                mut g,
-                mut sr,
-            ) = (
-                f.field,
-                f.name,
-                f.dst,
-                f.prompt,
-                f.verify,
-                f.verify_on,
-                f.max_iter,
-                f.wake_in,
-                f.join_any,
-                f.gate,
-                f.src,
-            );
-            // name · dst · prompt · verify · verify-on · max-iter · wake-in ·
-            // src are TextEditors; join (7) and gate (9) toggle.
-            let mut fields: [&mut TextEditor; 8] = [
-                &mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut mi, &mut wk, &mut sr,
-            ];
-            let n_fields = 10usize; // name · dst · prompt · verify · verify-on · max-iter · wake-in · join · src · gate
-                                    // ctrl+n: jump to the GATE row from anywhere — the submit-
-                                    // adjacent, always-actionable row. Wave 52's friction: counting
-                                    // Tabs across 9 fields.
-            if ctrl && code == KeyCode::Char('n') {
-                fld = 9;
-            }
-            match key.code {
-                KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
-                KeyCode::Up | KeyCode::BackTab => fld = fld.saturating_sub(1),
-                KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right if fld == 7 => {
-                    ja = !ja;
-                }
-                KeyCode::Char(' ') if fld == 9 => {
-                    g = !g;
-                }
-                // P3 #10/37: the src row opens live tasks; Tab cycles hosts.
-                KeyCode::Char('p') if fld == 8 => {
-                    let dst = ds.trim().to_string();
-                    if dst.is_empty() {
-                        toast(
-                            ui,
-                            "set dst first — pick sources from its tasks".into(),
-                            true,
-                        );
-                    } else {
-                        open_src_picker(
-                            ui,
-                            ArmFormData {
-                                field: fld,
-                                name: nm,
-                                dst: ds,
-                                prompt: pr,
-                                verify: vf,
-                                verify_on: vo,
-                                max_iter: mi,
-                                wake_in: wk,
-                                join_any: ja,
-                                gate: g,
-                                src: sr,
-                            },
-                            &dst,
-                        );
-                    }
-                    return Ok(());
-                }
-                KeyCode::Esc => {
-                    ui.modal = None;
-                    return Ok(());
-                }
-                KeyCode::Enter => {
-                    // CLI parity (`--max-iter`): the verify-loop budget;
-                    // empty = 1 (single pass). Garbage stays in the form.
-                    let mi_text = mi.to_string().trim().to_string();
-                    let max_iter = if mi_text.is_empty() {
-                        Some(1u32)
-                    } else {
-                        match mi_text.parse::<u32>() {
-                            Ok(n) if n >= 1 => Some(n),
-                            _ => {
-                                toast(
-                                    ui,
-                                    "max iter: a number ≥ 1 (empty = single pass)".into(),
-                                    true,
-                                );
-                                return Ok(());
-                            }
-                        }
-                    };
-                    // CLI parity (`--wake-in`): seconds until the deadline;
-                    // empty = no timer. Garbage stays in the form, honestly.
-                    let wake_secs = wk.to_string().trim().to_string();
-                    let wake_in = if wake_secs.is_empty() {
-                        Some(0u64)
-                    } else {
-                        match wake_secs.parse::<u64>() {
-                            Ok(s) => Some(s),
-                            Err(_) => {
-                                toast(ui, "wake in: seconds (empty = no timer)".into(), true);
-                                return Ok(());
-                            }
-                        }
-                    };
-                    // submit — the src buffer becomes Workflow.sources.
-                    ui.modal = None;
-                    let src_text = sr.to_string();
-                    // P3 #10-dobor: don't drop malformed src tokens silently.
-                    let skipped = crate::src_picker::skipped_tokens(&src_text);
-                    let sources = crate::src_picker::parse_sources_text(&src_text);
-                    let wf = Workflow {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        name: nm.trim().to_string(),
-                        sources,
-                        join: if ja {
-                            drover_core::Join::Any
-                        } else {
-                            drover_core::Join::All
-                        },
-                        dst_agent: ds.trim().to_string(),
-                        prompt: pr.trim().to_string(),
-                        verify: if vf.trim().is_empty() {
-                            None
-                        } else {
-                            Some(drover_core::VerifyStep {
-                                // Empty verify-on = the dst host (the CLI's
-                                // default too).
-                                agent: if vo.trim().is_empty() {
-                                    ds.trim().to_string()
-                                } else {
-                                    vo.trim().to_string()
-                                },
-                                command: vf.trim().to_string(),
-                            })
-                        },
-                        max_iterations: max_iter.unwrap_or(1),
-                        require_gate: g,
-                        state: "armed".into(),
-                        iterations: 0,
-                        fired_task: None,
-                        note: None,
-                        created_at: drover_core::now_ms(),
-                        state_changed_at: drover_core::now_ms(),
-                        // The CLI's `--wake-in`: fire at now + seconds even
-                        // with the join unmet (0 → the next tick).
-                        wake_at: wake_in.map(|s| {
-                            drover_core::workflow::wake_deadline(drover_core::now_ms(), s)
-                        }),
-                    };
-                    match ui.store.insert(&wf) {
-                        Ok(true) => {
-                            toast(ui, format!("armed '{}'", wf.name), false);
-                            if !skipped.is_empty() {
-                                toast(
-                                    ui,
-                                    format!(
-                                        "skipped malformed sources: {} — use agent:task",
-                                        skipped.join(" ")
-                                    ),
-                                    true,
-                                );
-                            }
-                            let _ = ui.wake.try_send(());
-                        }
-                        Ok(false) => toast(ui, "workflow id exists".into(), true),
-                        Err(e) => toast(ui, format!("arm: {e}"), true),
-                    }
-                    return Ok(());
-                }
-                KeyCode::Char(' ') => {
-                    // The join (7) and gate (9) rows have no editor: map
-                    // the field index onto the 8-slot editor array. The
-                    // unmapped rows (ctrl+n's gate jump) skip the editor
-                    // but still reconstruct below — the field change (the
-                    // jump itself) must survive the key.
-                    let ai = match fld {
-                        0..=6 => Some(fld),
-                        8 => Some(7),
-                        _ => None,
-                    };
-                    if let Some(ai) = ai {
-                        if let Some(b) = fields.get_mut(ai) {
-                            b.insert(" ");
-                        }
-                    }
-                }
-                _ => {
-                    let ai = match fld {
-                        0..=6 => Some(fld),
-                        8 => Some(7),
-                        _ => None,
-                    };
-                    if let Some(ai) = ai {
-                        if let Some(b) = fields.get_mut(ai) {
-                            b.handle_key(key);
-                        }
-                    }
-                }
-            }
-            ui.modal = Some(Modal::ArmForm(ArmFormData {
-                field: fld,
-                name: nm,
-                dst: ds,
-                prompt: pr,
-                verify: vf,
-                verify_on: vo,
-                max_iter: mi,
-                wake_in: wk,
-                join_any: ja,
-                gate: g,
-                src: sr,
-            }));
-            Ok(())
-        }
+        Modal::ArmForm(mut f) => crate::forms::arm_form_key(ui, &mut f, key),
         Modal::SrcPicker(mut p) => {
             let n = p.tasks.len();
             // Return path: Some(form) = back to the arm form (which is VISIBLE
