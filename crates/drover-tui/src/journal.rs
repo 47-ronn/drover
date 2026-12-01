@@ -8,6 +8,9 @@
 //! case-insensitive across the host and the line, so `kkk` narrows to one
 //! host and `fail` to failed transitions. Empty query = everything.
 
+use crate::ui::{Modal, Ui};
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use drover_core::board::JournalLine;
 
 /// Default page size for `PgUp/PgDn` inside the journal.
@@ -101,6 +104,138 @@ pub fn age(ms: u64) -> String {
         format!("{m}m {s}s")
     } else {
         format!("{s}s")
+    }
+}
+
+/// The journal modal's keys — the interactive layer over the pure
+/// filtering: j/k move, PgUp/PgDn page, g/G ends, ←/→ hscroll long
+/// lines, type-to-filter (letters feed, Enter keeps), esc closes.
+pub(crate) fn journal_key(
+    ui: &mut Ui,
+    entries: Vec<drover_core::board::JournalLine>,
+    mut query: String,
+    mut cursor: usize,
+    hx: usize,
+    key: &KeyEvent,
+) -> Result<()> {
+    let n = visible(&entries, &query).len();
+    cursor = clamp_cursor(cursor, n);
+
+    let n = crate::journal::visible(&entries, &query).len();
+    cursor = crate::journal::clamp_cursor(cursor, n);
+    // Write the mutated state back after every edit; the Esc/Enter
+    // arms close outright and never re-create the modal. Navigation
+    // (j/k, PgUp/PgDn, g/G) is dispatched BEFORE the printable arm —
+    // same order as the workflows-board filter, so j/k stay moves
+    // while a query is being typed. ←/→ scroll long lines
+    // horizontally (P2 #9 dobór).
+    let reopen = |ui: &mut Ui,
+                  entries: Vec<drover_core::board::JournalLine>,
+                  query: String,
+                  cursor: usize,
+                  hx: usize| {
+        ui.modal = Some(Modal::Journal {
+            entries,
+            query,
+            cursor,
+            hx,
+        });
+    };
+    match key.code {
+        KeyCode::Left => {
+            reopen(ui, entries, query, cursor, hx.saturating_sub(1));
+            Ok(())
+        }
+        KeyCode::Right => {
+            reopen(ui, entries, query, cursor, hx.saturating_add(1));
+            Ok(())
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::move_cursor(cursor, n, 1),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::move_cursor(cursor, n, -1),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::PageDown => {
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::move_cursor(cursor, n, crate::journal::JOURNAL_PAGE as i64),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::PageUp => {
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::move_cursor(cursor, n, -(crate::journal::JOURNAL_PAGE as i64)),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            reopen(ui, entries, query, 0, hx);
+            Ok(())
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            reopen(ui, entries, query, n.saturating_sub(1), hx);
+            Ok(())
+        }
+        KeyCode::Backspace => {
+            query.pop();
+            let n = crate::journal::visible(&entries, &query).len();
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::clamp_cursor(cursor, n),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            query.push(c);
+            let n = crate::journal::visible(&entries, &query).len();
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::clamp_cursor(cursor, n),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::Enter => {
+            // Read-only: Enter is just another way to close.
+            ui.modal = None;
+            Ok(())
+        }
+        KeyCode::Esc => {
+            ui.modal = None;
+            Ok(())
+        }
+        _ => {
+            // Unknown key: modal stays open (unchanged).
+            reopen(ui, entries, query, cursor, hx);
+            Ok(())
+        }
     }
 }
 
