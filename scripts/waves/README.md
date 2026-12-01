@@ -9,6 +9,7 @@ scripts/waves/loop.sh &          # supervisor: wave → 10 s → wave → …
 scripts/waves/stop.sh            # current wave finishes, loop exits
 scripts/waves/view.sh            # what is happening right now
 scripts/waves/view.sh -a         # attach to the live window (ctrl-b d leaves)
+tmux -L wave attach -t wave      # same, manually (dedicated socket: survives E2E)
 cat /tmp/drover-waves.status     # #wave, rc, seconds, commit, dirty count
 tail -f /tmp/drover-wave.log     # full transcript
 ```
