@@ -2147,51 +2147,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
     match modal {
         Modal::EnvelopeDetail {
             env,
-            mut scroll,
+            scroll,
             row,
             query,
-        } => {
-            // Scroll keys, `y` yank; Esc returns to the INBOX at the row
-            // the reader came from (the mail list re-derives from the
-            // board, the filter and the place are preserved).
-            match key.code {
-                KeyCode::Esc => {
-                    ui.modal = Some(Modal::Inbox {
-                        mail: crate::inbox::sorted_newest_first(&board.envelopes),
-                        cursor: row,
-                        query,
-                        typing: false,
-                    });
-                    return Ok(());
-                }
-                KeyCode::Char('y') => match crate::inbox::yankable(&env) {
-                    Some(text) => {
-                        let n = text.chars().count();
-                        emit_osc52(&text, ui.term_caps.tmux);
-                        toast(ui, format!("copied {n} chars · OSC52"), false);
-                    }
-                    None => toast(ui, "nothing to copy".into(), true),
-                },
-                KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
-                KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
-                KeyCode::PageDown | KeyCode::Char(' ') => {
-                    scroll = scroll.saturating_add(crate::transcript::TRANSCRIPT_PAGE)
-                }
-                KeyCode::PageUp => {
-                    scroll = scroll.saturating_sub(crate::transcript::TRANSCRIPT_PAGE)
-                }
-                KeyCode::Home | KeyCode::Char('g') => scroll = 0,
-                KeyCode::End | KeyCode::Char('G') => scroll = usize::MAX,
-                _ => {}
-            }
-            ui.modal = Some(Modal::EnvelopeDetail {
-                env,
-                scroll,
-                row,
-                query,
-            });
-            Ok(())
-        }
+        } => crate::inbox::detail_key(ui, board, env, scroll, row, query, key),
         Modal::Inbox {
             mail,
             cursor,
