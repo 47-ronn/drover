@@ -412,6 +412,25 @@ mod loader_tests {
     /// (`dst = ""`) is a SKIPPED file with a warning — the boot survives,
     /// the good files still arm.
     #[test]
+    fn load_declared_without_the_dir_declares_nothing() {
+        // A fresh machine: no workflows.d yet — (0, 0, nothing broken),
+        // never an error, never a boot failure.
+        let dir = std::env::temp_dir().join(format!(
+            "drover-no-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let store = crate::Store::load(dir.join("w.db"));
+        let (armed, skipped, broken) =
+            load_declared(&store, &dir.join("missing")).expect("no dir is not an error");
+        assert_eq!((armed, skipped, broken.len()), (0, 0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn load_declared_skips_an_empty_spine_and_arms_the_rest() {
         let dir = std::env::temp_dir().join(format!(
             "drover-declare-{}-{}",

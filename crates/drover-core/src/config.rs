@@ -327,6 +327,21 @@ mod tests {
     }
 
     #[test]
+    fn ui_config_tolerates_unknown_keys_sections_and_garbage() {
+        // The README contract: "unknown keys are tolerated so an older
+        // file keeps working" — an unknown KEY rides along, an unknown
+        // SECTION rides along, and even an unparseable file falls back to
+        // the defaults instead of killing the console.
+        let cfg = UiConfig::from_toml("[ui]\nfrobnicate = 1\nnotify = \"bell\"");
+        assert_eq!(cfg.notify, "bell", "the known key still reads");
+        let cfg = UiConfig::from_toml("[whatever]\nx = 1\n\n[ui]\nscrollback = 1200");
+        assert_eq!(cfg.scrollback, 1200, "the unknown section rides along");
+        let cfg = UiConfig::from_toml("not [ valid toml {{{");
+        assert_eq!(cfg.notify, "osc9");
+        assert_eq!(cfg.scrollback, 400, "garbage falls back to the defaults");
+    }
+
+    #[test]
     fn ui_config_out_of_range_values_keep_defaults() {
         // scrollback bounded (0..=200k), poll_ms bounded (250ms..=60s)
         assert_eq!(
