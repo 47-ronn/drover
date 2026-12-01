@@ -83,6 +83,8 @@ F4 ui settings (from any view): the resolved [ui] values — config file,
              scrollback / poll rate, and the flags that override.
              [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
              and --poll-ms win over the file.
+             The file is re-read LIVE: an edit to config.toml applies
+             without a restart (F4 re-opens with the new values).
 M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
              y yanks the reply (or payload) via OSC52.
