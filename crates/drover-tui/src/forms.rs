@@ -1,11 +1,13 @@
-//! The form modals' keys: ArmForm / ResumeForm / SearchForm / SendForm —
-//! the field editors, the navigation, and the submits. The P5 slices:
-//! the forms' interactivity lives apart from the modal dispatch.
+//! The form modals' keys: ArmForm / ResumeForm / SearchForm / SendForm /
+//! PaneForm / ModelForm / KeyForm — the field editors, the navigation,
+//! and the submits. The P5 slices: the forms' interactivity lives apart
+//! from the modal dispatch.
 
 use crate::text_editor::TextEditor;
 use crate::ui::{form3, shorten, toast, ArmFormData, Modal, Ui};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use drover_core::models::{self, AgentKind};
 use drover_core::Workflow;
 
 /// The resume form: the prompt to continue with. Enter submits (an
@@ -491,6 +493,94 @@ pub(crate) fn pane_form_key(
             name: n,
             cli_idx: ci,
         });
+    }
+    Ok(())
+}
+
+/// The model form (no live list on the host — free text): Enter writes
+/// the model into the CLI's config, esc cancels, anything else types.
+pub(crate) fn model_form_key(
+    ui: &mut Ui,
+    agent: String,
+    kind: AgentKind,
+    value: TextEditor,
+    key: &KeyEvent,
+) -> Result<()> {
+    let mut v = value;
+    match key.code {
+        KeyCode::Esc => ui.modal = None,
+        KeyCode::Enter => {
+            ui.modal = None;
+            let det = models::detect(&models::ReqCmd(&ui.req), &agent)
+                .ok()
+                .and_then(|l| l.into_iter().find(|d| d.kind == kind))
+                .unwrap_or(models::Detected {
+                    kind,
+                    home: String::new(),
+                });
+            match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, v.trim()) {
+                Ok(()) => toast(ui, format!("{} model → {}", kind.as_str(), v.trim()), false),
+                Err(e) => toast(ui, format!("set model: {e}"), true),
+            }
+        }
+        _ => {
+            v.handle_key(key);
+            ui.modal = Some(Modal::ModelForm {
+                agent,
+                kind,
+                value: v,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The api-key form: Enter writes the key for (agent, kind, provider) —
+/// the toast shows the MASKED key, never the secret — esc cancels,
+/// anything else types.
+pub(crate) fn key_form_key(
+    ui: &mut Ui,
+    agent: String,
+    kind: AgentKind,
+    provider: String,
+    value: TextEditor,
+    key: &KeyEvent,
+) -> Result<()> {
+    let mut v = value;
+    match key.code {
+        KeyCode::Esc => ui.modal = None,
+        KeyCode::Enter => {
+            ui.modal = None;
+            let det = models::detect(&models::ReqCmd(&ui.req), &agent)
+                .ok()
+                .and_then(|l| l.into_iter().find(|d| d.kind == kind))
+                .unwrap_or(models::Detected {
+                    kind,
+                    home: String::new(),
+                });
+            match models::set_key(&models::ReqCmd(&ui.req), &agent, &det, v.trim(), &provider) {
+                Ok(()) => toast(
+                    ui,
+                    format!(
+                        "{} {} key → {}",
+                        kind.as_str(),
+                        provider,
+                        models::mask_key(v.trim())
+                    ),
+                    false,
+                ),
+                Err(e) => toast(ui, format!("set key: {e}"), true),
+            }
+        }
+        _ => {
+            v.handle_key(key);
+            ui.modal = Some(Modal::KeyForm {
+                agent,
+                kind,
+                provider,
+                value: v,
+            });
+        }
     }
     Ok(())
 }

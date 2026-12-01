@@ -2349,163 +2349,16 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             current,
             cursor,
             job,
-        } => {
-            let n = list.len();
-            // BACKLOG #15: while the list loads (or is somehow empty) there
-            // is nothing to move over or pick — j/k must not underflow on
-            // n == 0, and Enter must not write an empty model.
-            let loading = job.is_some();
-            let mut c = cursor;
-            // Esc/⏎ close the picker — the re-create at the bottom of this arm
-            // must not resurrect it (that made the picker unclosable: it kept
-            // swallowing every key while looking like a normal screen).
-            let mut closed = false;
-            match key.code {
-                KeyCode::Esc => {
-                    ui.modal = None;
-                    closed = true;
-                }
-                KeyCode::Down | KeyCode::Char('j') if !loading && n > 0 => c = (c + 1).min(n - 1),
-                KeyCode::Up | KeyCode::Char('k') if !loading && n > 0 => c = c.saturating_sub(1),
-                KeyCode::Enter => {
-                    ui.modal = None;
-                    closed = true;
-                    let pick = list.get(c).cloned();
-                    let Some(pick) = pick else {
-                        return Ok(());
-                    };
-                    let det = models::detect(&models::ReqCmd(&ui.req), &agent)
-                        .ok()
-                        .and_then(|l| l.into_iter().find(|d| d.kind == kind))
-                        .unwrap_or(models::Detected {
-                            kind,
-                            home: String::new(),
-                        });
-                    match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, &pick) {
-                        Ok(()) => toast(ui, format!("{} model → {}", kind.as_str(), pick), false),
-                        Err(e) => toast(ui, format!("set model: {e}"), true),
-                    }
-                }
-                _ => {
-                    // Filter-as-you-type? v0: keep the cursor model simple.
-                    // Any char jumps to the first prefix match.
-                    if let KeyCode::Char(ch) = key.code {
-                        if let Some(pos) = list
-                            .iter()
-                            .position(|m| m.starts_with(&ch.to_lowercase().to_string()))
-                            .or_else(|| {
-                                list.iter().position(|m| {
-                                    m.to_lowercase().starts_with(&ch.to_lowercase().to_string())
-                                })
-                            })
-                        {
-                            c = pos;
-                        }
-                    }
-                    ui.modal = Some(Modal::ModelPicker {
-                        agent,
-                        kind,
-                        models: list,
-                        current,
-                        cursor: c,
-                        job,
-                    });
-                    return Ok(());
-                }
-            }
-            if !closed {
-                ui.modal = Some(Modal::ModelPicker {
-                    agent,
-                    kind,
-                    models: list,
-                    current,
-                    cursor: c,
-                    job,
-                });
-            }
-            Ok(())
-        }
+        } => crate::model_picker::picker_key(ui, agent, kind, list, current, cursor, job, key),
         Modal::ModelForm { agent, kind, value } => {
-            let mut v = value;
-            match key.code {
-                KeyCode::Esc => ui.modal = None,
-                KeyCode::Enter => {
-                    ui.modal = None;
-                    let det = models::detect(&models::ReqCmd(&ui.req), &agent)
-                        .ok()
-                        .and_then(|l| l.into_iter().find(|d| d.kind == kind))
-                        .unwrap_or(models::Detected {
-                            kind,
-                            home: String::new(),
-                        });
-                    match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, v.trim()) {
-                        Ok(()) => {
-                            toast(ui, format!("{} model → {}", kind.as_str(), v.trim()), false)
-                        }
-                        Err(e) => toast(ui, format!("set model: {e}"), true),
-                    }
-                }
-                _ => {
-                    v.handle_key(key);
-                    ui.modal = Some(Modal::ModelForm {
-                        agent,
-                        kind,
-                        value: v,
-                    });
-                }
-            }
-            Ok(())
+            crate::forms::model_form_key(ui, agent, kind, value, key)
         }
         Modal::KeyForm {
             agent,
             kind,
             provider,
             value,
-        } => {
-            let mut v = value;
-            match key.code {
-                KeyCode::Esc => ui.modal = None,
-                KeyCode::Enter => {
-                    ui.modal = None;
-                    let det = models::detect(&models::ReqCmd(&ui.req), &agent)
-                        .ok()
-                        .and_then(|l| l.into_iter().find(|d| d.kind == kind))
-                        .unwrap_or(models::Detected {
-                            kind,
-                            home: String::new(),
-                        });
-                    match models::set_key(
-                        &models::ReqCmd(&ui.req),
-                        &agent,
-                        &det,
-                        v.trim(),
-                        &provider,
-                    ) {
-                        Ok(()) => toast(
-                            ui,
-                            format!(
-                                "{} {} key → {}",
-                                kind.as_str(),
-                                provider,
-                                models::mask_key(v.trim())
-                            ),
-                            false,
-                        ),
-                        Err(e) => toast(ui, format!("set key: {e}"), true),
-                    }
-                }
-                _ => {
-                    v.handle_key(key);
-                    ui.modal = Some(Modal::KeyForm {
-                        agent,
-                        kind,
-                        provider,
-                        value: v,
-                    });
-                }
-            }
-            Ok(())
-        }
+        } => crate::forms::key_form_key(ui, agent, kind, provider, value, key),
     }
 }
 
@@ -3470,69 +3323,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             cursor,
             job,
             ..
-        } => {
-            // BACKLOG #15: while the job is in flight the picker shows ONE
-            // honest loading row — not an empty list pretending to be the
-            // host's answer.
-            if job.is_some() {
-                (
-                    " pick a model ",
-                    vec![
-                        Line::from(format!(
-                            " {} models — loading from the host…",
-                            kind.as_str()
-                        )),
-                        Line::from(""),
-                        Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
-                    ],
-                )
-            } else {
-                // A scrollable list of the host's LIVE models (opencode models),
-                // the cursor row highlighted; the current model marked.
-                let height = 12usize.min(list.len());
-                let start = cursor.saturating_sub(height / 2);
-                let mut rows: Vec<Line> = vec![Line::from(format!(
-                    " {} models — j/k move · ⏎ set · esc cancel",
-                    kind.as_str()
-                ))];
-                if let Some(cur) = current {
-                    rows.push(Line::from(Span::styled(
-                        format!("current: {cur}"),
-                        Style::new().fg(PAL.subtext),
-                    )));
-                }
-                rows.push(Line::from(""));
-                for (i, m) in list.iter().enumerate().skip(start).take(height) {
-                    let sel = i == *cursor;
-                    let style = if sel {
-                        Style::new().fg(PAL.accent).bold()
-                    } else {
-                        Style::new().fg(PAL.text)
-                    };
-                    let mark = if Some(m) == current.as_ref() {
-                        " ●"
-                    } else {
-                        ""
-                    };
-                    rows.push(Line::from(vec![
-                        Span::styled(format!("{:>4} ", i + 1), Style::new().fg(PAL.subtext)),
-                        Span::styled(format!("{m}{mark}"), style),
-                    ]));
-                }
-                if list.len() > height {
-                    rows.push(Line::from(Span::styled(
-                        format!("… {} of {}", start + height, list.len()),
-                        Style::new().fg(PAL.subtext),
-                    )));
-                }
-                rows.push(Line::from(""));
-                rows.push(Line::from(Span::styled(
-                    "type a letter to jump to its first match",
-                    Style::new().fg(PAL.subtext),
-                )));
-                (" pick a model ", rows)
-            }
-        }
+        } => crate::model_picker::picker_rows(kind, list, current.as_ref(), *cursor, *job),
         Modal::KeyForm {
             kind,
             provider,

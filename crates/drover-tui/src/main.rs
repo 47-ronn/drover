@@ -12,6 +12,7 @@ mod inbox;
 mod journal;
 mod keys;
 mod modal_tests;
+mod model_picker;
 mod notify;
 mod palette;
 mod settings;
