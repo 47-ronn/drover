@@ -57,6 +57,9 @@ pub fn inbox_lines(envelopes: &[Envelope], now: u64) -> Vec<String> {
         .collect()
 }
 
+/// PgUp/PgDn page size (the journal's `JOURNAL_PAGE`).
+pub const INBOX_PAGE: usize = 10;
+
 /// Type-to-filter (the journal's pattern): case-insensitive substring over
 /// to_agent, topic, payload and reply. Empty query = everything.
 pub fn inbox_matches(e: &Envelope, query: &str) -> bool {
