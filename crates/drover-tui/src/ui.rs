@@ -127,6 +127,8 @@ drover — the console
               ⏎ toggle · g merge into the workflow · esc cancel ·
               or type agent:task pairs free; malformed tokens (no ':') are
               dropped WITH a warning toast, never silently
+              verify on = the host the verify command runs on
+              (empty = dst — the CLI's --verify-on)
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
@@ -433,6 +435,8 @@ pub(crate) struct ArmFormData {
     pub dst: TextEditor,
     pub prompt: TextEditor,
     pub verify: TextEditor,
+    /// Host the verify command runs on (empty = dst — CLI `--verify-on`).
+    pub verify_on: TextEditor,
     pub gate: bool,
     /// The src row (P3 #10-dobor): a free-typed `agent:task` buffer — the
     /// same `--src a:t` text the CLI accepts. `p` opens the live tasks —
@@ -1954,6 +1958,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 dst: TextEditor::new("", true),
                 prompt: TextEditor::new("", true),
                 verify: TextEditor::new("", true),
+                verify_on: TextEditor::new("", true),
                 gate: false,
                 src: TextEditor::new("", true),
             }));
@@ -1973,6 +1978,9 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                         prompt: TextEditor::from(wf.prompt.as_str()),
                         verify: TextEditor::from(
                             wf.verify.as_ref().map(|v| v.command.as_str()).unwrap_or(""),
+                        ),
+                        verify_on: TextEditor::from(
+                            wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or(""),
                         ),
                         gate: wf.require_gate,
                         src: TextEditor::from(src.as_str()),
@@ -3317,19 +3325,29 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         Modal::ArmForm(f) => {
-            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut g, mut sr) =
-                (f.field, f.name, f.dst, f.prompt, f.verify, f.gate, f.src);
-            // name · dst · prompt · verify · src are TextEditors; gate (5) toggles.
-            let mut fields: [&mut TextEditor; 5] = [&mut nm, &mut ds, &mut pr, &mut vf, &mut sr];
-            let n_fields = 6usize; // name · dst · prompt · verify · src · gate
+            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut vo, mut g, mut sr) = (
+                f.field,
+                f.name,
+                f.dst,
+                f.prompt,
+                f.verify,
+                f.verify_on,
+                f.gate,
+                f.src,
+            );
+            // name · dst · prompt · verify · verify-on · src are TextEditors;
+            // gate (6) toggles.
+            let mut fields: [&mut TextEditor; 6] =
+                [&mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut sr];
+            let n_fields = 7usize; // name · dst · prompt · verify · verify-on · src · gate
             match key.code {
                 KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
                 KeyCode::Up | KeyCode::BackTab => fld = fld.saturating_sub(1),
-                KeyCode::Char(' ') if fld == 5 => {
+                KeyCode::Char(' ') if fld == 6 => {
                     g = !g;
                 }
                 // P3 #10/37: the src row opens live tasks; Tab cycles hosts.
-                KeyCode::Char('p') if fld == 4 => {
+                KeyCode::Char('p') if fld == 5 => {
                     let dst = ds.trim().to_string();
                     if dst.is_empty() {
                         toast(
@@ -3346,6 +3364,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 dst: ds,
                                 prompt: pr,
                                 verify: vf,
+                                verify_on: vo,
                                 gate: g,
                                 src: sr,
                             },
@@ -3376,7 +3395,13 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                             None
                         } else {
                             Some(drover_core::VerifyStep {
-                                agent: ds.trim().to_string(),
+                                // Empty verify-on = the dst host (the CLI's
+                                // default too).
+                                agent: if vo.trim().is_empty() {
+                                    ds.trim().to_string()
+                                } else {
+                                    vo.trim().to_string()
+                                },
                                 command: vf.trim().to_string(),
                             })
                         },
@@ -3427,6 +3452,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 dst: ds,
                 prompt: pr,
                 verify: vf,
+                verify_on: vo,
                 gate: g,
                 src: sr,
             }));
@@ -5047,10 +5073,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 dst,
                 prompt,
                 verify,
+                verify_on,
                 src,
                 gate,
             } = f;
-            let src_focused = *field == 4;
+            let src_focused = *field == 5;
             let src_style = if src_focused {
                 Style::new().fg(PAL.accent).bold()
             } else {
@@ -5081,6 +5108,28 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                     form_line("dst", dst, *field == 1),
                     form_line("prompt", prompt, *field == 2),
                     form_line("verify", verify, *field == 3),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<10}", "verify on"),
+                            if *field == 4 {
+                                Style::new().fg(PAL.accent).bold()
+                            } else {
+                                Style::new().fg(PAL.subtext)
+                            },
+                        ),
+                        Span::styled(
+                            if verify_on.to_string().trim().is_empty() {
+                                "dst (default)".to_string()
+                            } else {
+                                verify_on.to_string()
+                            },
+                            Style::new().fg(PAL.text),
+                        ),
+                        Span::styled(
+                            "  host the verify command runs on",
+                            Style::new().fg(PAL.subtext),
+                        ),
+                    ]),
                     src_line,
                     Line::from(format!(
                         "gate    {}   (tab here, space toggles)",
@@ -6576,6 +6625,7 @@ mod key_close_tests {
                     dst: TextEditor::new("", true),
                     prompt: TextEditor::new("", true),
                     verify: TextEditor::new("", true),
+                    verify_on: TextEditor::new("", true),
                     gate: false,
                     src: TextEditor::new("", true),
                 }),
@@ -8301,11 +8351,12 @@ mod src_picker_tests {
 
     fn arm_form(dst: &str) -> Modal {
         Modal::ArmForm(ArmFormData {
-            field: 4,
+            field: 5,
             name: TextEditor::new("", true),
             dst: TextEditor::from(dst),
             prompt: TextEditor::new("", true),
             verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
             gate: false,
             src: TextEditor::new("", true),
         })
@@ -8365,6 +8416,7 @@ mod src_picker_tests {
                 assert_eq!(f.dst.to_string(), "local");
                 assert_eq!(f.prompt.to_string(), "run the nightly");
                 assert_eq!(f.verify.to_string(), "cargo test");
+                assert_eq!(f.verify_on.to_string(), "local", "the verify host carried");
                 assert!(f.gate, "gate carried");
                 assert_eq!(
                     f.src.to_string(),
@@ -8592,12 +8644,13 @@ mod src_picker_tests {
         for ch in ['h', 'e', 'l', 'l', 'o'] {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
-        // name → dst, type the host, then prompt → verify → src (3 more Tabs).
+        // name → dst, type the host, then prompt → verify → verify-on → src
+        // (4 more Tabs — the verify-on row joined the form).
         handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         for ch in ['l', 'o', 'c', 'a', 'l'] {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
-        for _ in 0..3 {
+        for _ in 0..4 {
             handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         }
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
@@ -8616,7 +8669,7 @@ mod src_picker_tests {
             "Esc cancels, does not merge into the src buffer"
         );
         // And the keyboard belongs to the form again — typing goes to name.
-        assert_eq!(back.field, 4, "returns to the src row you left");
+        assert_eq!(back.field, 5, "returns to the src row you left");
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
         let Modal::ArmForm(after) = ui.modal.clone().unwrap() else {
             unreachable!()
@@ -8638,7 +8691,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 4; // the src row
+        f.field = 5; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 web-2:a2".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
@@ -8669,6 +8722,37 @@ mod src_picker_tests {
         assert!(ui.modal.is_none(), "Enter submits the arm form");
     }
 
+    /// CLI parity: the `verify on` row names the host the verify command
+    /// runs on (empty = dst — the CLI's `--verify-on` default). Enter
+    /// submits from any row; the stored contract must carry the host.
+    #[test]
+    fn submit_carries_the_verify_host_into_the_contract() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut f = match arm_form("local") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 3; // the verify row
+        ui.modal = Some(Modal::ArmForm(f));
+        for ch in "test -f /tmp/marker".chars() {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        for ch in "kkk".chars() {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let wfs = ui.store.list().unwrap();
+        let wf = wfs
+            .first()
+            .unwrap_or_else(|| panic!("Enter must insert a workflow"));
+        let verify = wf.verify.clone().expect("the verify step recorded");
+        assert_eq!(verify.agent, "kkk", "the verify host came from the row");
+        assert_eq!(verify.command, "test -f /tmp/marker");
+        assert_eq!(wf.dst_agent, "local", "dst untouched by verify-on");
+    }
+
     #[test]
     fn submit_with_malformed_src_toasts_a_warning_and_drops_only_the_bad_tokens() {
         // P3 #10-dobor guard: typing `web-1:a1 foo g3` and Entering must not
@@ -8680,7 +8764,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 4; // the src row
+        f.field = 5; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 stale-ref g3".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
