@@ -330,31 +330,23 @@ mod teardown_tests {
     /// holds for it.
     #[test]
     fn drop_kills_the_whole_companion_process_group() {
-        let dir = std::env::temp_dir().join(format!(
-            "drover-teardown-{}-{}",
+        // The sleep duration embeds THIS run's tag — the alive-check must
+        // never match older runs' stray sleeps.
+        let tag = format!(
+            "{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        // The sleep duration embeds THIS run's tag — the alive-check must
-        // never match older runs' stray sleeps.
-        let tag = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.split('-').next_back().map(|s| s.to_string()))
-            .unwrap_or_else(|| "0".into());
-        let fake = dir.join("fake-companion.sh");
-        std::fs::write(&fake, format!("#!/usr/bin/env bash\nexec sleep {tag}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        let mut cmd = std::process::Command::new(&fake);
+        );
+        // The fake companion is `bash -c` (NOT a written script file):
+        // writing a file and exec'ing it right away races ETXTBSY under
+        // parallel test load — another test's forked child can still hold
+        // an inherited copy of the write-fd at the exec moment (waves
+        // 368/467: the flake that took two sightings to name).
+        let mut cmd = std::process::Command::new("bash");
+        cmd.args(["-c", &format!("exec sleep {tag}")]);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -403,7 +395,6 @@ mod teardown_tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(gone, "the whole process group died with the drop");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
