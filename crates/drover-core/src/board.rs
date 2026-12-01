@@ -82,6 +82,82 @@ impl Board {
 
 pub type SharedBoard = Arc<RwLock<Board>>;
 
+/// Merge the peer's fresh window into the board's accumulated journal:
+/// events already present (same time/agent/line) are skipped, new ones
+/// interleave newest-first, the tail beyond `cap` is dropped. This is what
+/// makes the F3 journal survive reconnects — a fresh peer starts empty,
+/// but the board remembers.
+pub fn merge_journal(
+    existing: &[JournalLine],
+    incoming: &[JournalLine],
+    cap: usize,
+) -> Vec<JournalLine> {
+    let mut seen: std::collections::HashSet<(u64, &str, &str)> = existing
+        .iter()
+        .map(|e| (e.t, e.agent.as_deref().unwrap_or(""), e.line.as_str()))
+        .collect();
+    let mut out: Vec<JournalLine> = existing.to_vec();
+    for e in incoming {
+        let id = (e.t, e.agent.as_deref().unwrap_or(""), e.line.as_str());
+        if seen.insert(id) {
+            out.push(e.clone());
+        }
+    }
+    out.sort_by_key(|e| std::cmp::Reverse(e.t));
+    out.truncate(cap);
+    out
+}
+
+/// How many journal lines the BOARD accumulates across reconnects (the
+/// peer keeps 200 per connection; the board keeps twice that, so history
+/// survives relay flaps).
+pub const JOURNAL_BOARD_CAP: usize = 400;
+
 pub fn shared() -> SharedBoard {
     Arc::new(RwLock::new(Board::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(t: u64, agent: Option<&str>, line: &str) -> JournalLine {
+        JournalLine {
+            t,
+            agent: agent.map(|s| s.to_string()),
+            line: line.to_string(),
+        }
+    }
+
+    /// P2 #9 dobór: the board ACCUMULATES the journal across reconnects —
+    /// a replayed event dedupes, new ones interleave newest-first, the cap
+    /// drops the oldest tail. A fresh peer's empty window no longer wipes
+    /// the F3 history.
+    #[test]
+    fn merge_journal_dedupes_interleaves_and_caps() {
+        // The board remembers the pre-reconnect history…
+        let existing = vec![
+            ev(300, Some("kkk"), "scanned · 1 clis"),
+            ev(100, None, "connected · s1"),
+        ];
+        // …the fresh peer replays part of it (dedupe) plus new events…
+        let incoming = vec![
+            ev(300, Some("kkk"), "scanned · 1 clis"), // duplicate
+            ev(500, None, "reconnected · s2"),        // new, newest
+            ev(400, Some("local"), "host joined"),    // new, middle
+        ];
+        let merged = merge_journal(&existing, &incoming, 400);
+        assert_eq!(merged.len(), 4, "duplicate dropped, 3 unique stay");
+        assert_eq!(merged[0].t, 500, "newest first");
+        assert_eq!(merged[3].t, 100);
+        // …and the cap drops the OLDEST tail.
+        let many: Vec<JournalLine> = (0..500usize)
+            .rev()
+            .map(|t| ev(t as u64, None, "e"))
+            .collect();
+        let merged2 = merge_journal(&many, &[], 400);
+        assert_eq!(merged2.len(), 400);
+        assert_eq!(merged2[0].t, 499);
+        assert_eq!(merged2[399].t, 100);
+    }
 }
