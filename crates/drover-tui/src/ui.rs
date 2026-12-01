@@ -2546,41 +2546,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             hx,
             verify,
             job,
-        } => {
-            let mut sc = scroll;
-            let mut hh = hx;
-            let mut left = false;
-            match key.code {
-                KeyCode::Esc => {
-                    ui.modal = None;
-                    left = true;
-                }
-                KeyCode::Down | KeyCode::Char('j') => sc = sc.saturating_add(1),
-                KeyCode::Up | KeyCode::Char('k') => sc = sc.saturating_sub(1),
-                KeyCode::PageDown | KeyCode::Char(' ') => {
-                    sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE)
-                }
-                KeyCode::PageUp => sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
-                KeyCode::Home | KeyCode::Char('g') => sc = 0,
-                // Render clamps against the real total; usize::MAX lands on the last page.
-                KeyCode::End | KeyCode::Char('G') => sc = usize::MAX,
-                KeyCode::Left => hh = hh.saturating_sub(1),
-                KeyCode::Right => hh = hh.saturating_add(1),
-                _ => {}
-            }
-            if !left {
-                ui.modal = Some(Modal::TaskTranscript {
-                    wf_name,
-                    agent,
-                    task,
-                    scroll: sc,
-                    hx: hh,
-                    verify,
-                    job,
-                });
-            }
-            Ok(())
-        }
+        } => crate::transcript::transcript_key(
+            ui, wf_name, agent, task, scroll, hx, verify, job, key,
+        ),
+
         Modal::Info {
             title,
             body,
