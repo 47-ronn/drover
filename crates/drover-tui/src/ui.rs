@@ -166,6 +166,7 @@ F4 ui settings (from any view): the resolved [ui] values — config file,
              and --poll-ms win over the file.
 M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
+             y yanks the reply (or payload) via OSC52.
              / filters (host/topic/reply text), Enter keeps, esc closes.
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
@@ -2903,6 +2904,20 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 KeyCode::Up | KeyCode::Char('k') if !typing => cursor = cursor.saturating_sub(1),
                 KeyCode::Home | KeyCode::Char('g') if !typing => cursor = 0,
                 KeyCode::End | KeyCode::Char('G') if !typing => cursor = n.saturating_sub(1),
+                // `y`: yank the selected envelope's reply (or payload) via
+                // OSC52 — copy the agent's answer into your editor.
+                KeyCode::Char('y') if !typing => {
+                    if let Some(e) = visible.get(cursor) {
+                        match crate::inbox::yankable(e) {
+                            Some(text) => {
+                                let n = text.chars().count();
+                                emit_osc52(&text, ui.term_caps.tmux);
+                                toast(ui, format!("copied {n} chars · OSC52"), false);
+                            }
+                            None => toast(ui, "nothing to copy on this line".into(), true),
+                        }
+                    }
+                }
                 KeyCode::PageDown if !typing => {
                     cursor =
                         crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, true);
