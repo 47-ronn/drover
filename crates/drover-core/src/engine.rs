@@ -194,7 +194,19 @@ pub(crate) async fn tick_at<F: Fleet>(
         };
         if let Err(e) = res {
             tracing::warn!("drover: workflow {}: {e}", wf.id);
-            let _ = store.set_note(&wf.id, &format!("tick error: {e}"));
+            // The reason travels: the journal hears the tick error ONCE
+            // per new reason (the tick re-errors every pass — a line per
+            // tick would flood the journal; a changed reason speaks
+            // again, and a success erases the note so the next failure
+            // speaks from scratch).
+            let note = format!("tick error: {e}");
+            if wf.note.as_deref() != Some(note.as_str()) {
+                events.push(WfNote {
+                    agent: Some(wf.dst_agent.clone()),
+                    line: tick_error_line(&wf.name, &e.to_string()),
+                });
+            }
+            let _ = store.set_note(&wf.id, &note);
         }
     }
 
@@ -863,6 +875,15 @@ pub fn stall_line(name: &str) -> String {
     format!("workflow {name} stalled")
 }
 
+/// Journal row for a tick error — the reason RIDES (the row's note
+/// column clips; the journal is where the operator reads WHY).
+pub fn tick_error_line(name: &str, err: &str) -> String {
+    format!(
+        "workflow {name} tick error — {}",
+        crate::workflow::truncate(err, 200)
+    )
+}
+
 /// Probe one task with a short deadline (one dead host must not stall a tick).
 async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
     match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fleet.task_get(agent, task_id)).await {
@@ -1370,6 +1391,22 @@ mod tests {
     }
 
     use std::collections::VecDeque;
+
+    /// A fleet whose dispatch always fails — the dead-dst scenario the
+    /// wave-71 dogfood found live (the companion left the room; the armed
+    /// workflow ticked into "No matching agents found" SILENTLY).
+    struct DeadDstFleet;
+    impl Fleet for DeadDstFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            Ok(None)
+        }
+        async fn dispatch(&self, agent: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Err(anyhow::anyhow!("{agent}: No matching agents found"))
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs on a dead host"))
+        }
+    }
 
     impl Fleet for FakeFleet {
         async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>> {
@@ -2121,6 +2158,49 @@ mod tests {
                 ending: Ending::Done
             }
         );
+    }
+
+    /// A tick error is not silent: the journal hears the reason ONCE per
+    /// new reason (the tick re-errors every pass — a line per tick would
+    /// flood it), and the row carries the full note. A success erases the
+    /// note (the store guard), so the next failure speaks from scratch.
+    #[tokio::test]
+    async fn a_tick_error_speaks_once_per_new_reason() {
+        let s = tmp_store("wf-tick-error");
+        let mut wf = wf_all(&[]); // no sources, no gate → dispatch at once
+        wf.name = "dead-dst".into();
+        wf.dst_agent = "ghost".into();
+        s.insert(&wf).unwrap();
+        let fleet = DeadDstFleet;
+
+        // First tick: the dispatch fails — the journal hears the reason.
+        let ev = tick(&s, &fleet, "drover").await;
+        assert_eq!(ev.len(), 1, "the tick error speaks: {ev:?}");
+        assert_eq!(ev[0].agent.as_deref(), Some("ghost"));
+        assert!(
+            ev[0].line.contains("tick error") && ev[0].line.contains("No matching agents"),
+            "the reason rides: {}",
+            ev[0].line
+        );
+        let w = s.get(wf.id.as_str()).unwrap().unwrap();
+        assert!(
+            w.note
+                .as_deref()
+                .unwrap_or("")
+                .contains("tick error: ghost"),
+            "the row carries the reason: {:?}",
+            w.note
+        );
+
+        // Second tick, same reason — deduped.
+        let ev = tick(&s, &fleet, "drover").await;
+        assert!(ev.is_empty(), "the same reason is not repeated: {ev:?}");
+
+        // The note changed (something wrote a different one) — the next
+        // failure speaks again.
+        s.set_note(wf.id.as_str(), "waiting: 0/1 sources").unwrap();
+        let ev = tick(&s, &fleet, "drover").await;
+        assert_eq!(ev.len(), 1, "a new reason speaks: {ev:?}");
     }
 
     #[tokio::test]
