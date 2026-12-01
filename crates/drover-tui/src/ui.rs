@@ -2819,9 +2819,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     }
                 }
                 KeyCode::Char('x') if !typing => {
-                    // The STOP half of `s`: a queued envelope can still be
-                    // withdrawn (a mistyped payload/address must not
-                    // deliver). Already-terminal rows refuse honestly.
+                    // The STOP half of `s`: a queued envelope is withdrawn
+                    // before it delivers; a DELIVERED one is withdrawn
+                    // harder — its running task gets TaskCancel on the
+                    // host (the wave-97 mechanism). Terminal rows refuse
+                    // honestly.
                     if let Some(e) = visible.get(cursor).cloned() {
                         if e.state == "queued" {
                             match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
@@ -2836,8 +2838,50 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 }
                                 Err(err) => toast(ui, format!("withdraw: {err}"), true),
                             }
+                        } else if e.state == "delivered" {
+                            let Some(task) = e.task_id.clone() else {
+                                toast(
+                                    ui,
+                                    "delivered without a task id — cannot cancel".into(),
+                                    true,
+                                );
+                                return Ok(());
+                            };
+                            match ui.store.set_envelope_failed(
+                                &e.id,
+                                "withdrawn — the task cancelled on the host",
+                            ) {
+                                Ok(()) => {
+                                    // Fire-and-forget: the flip already stopped
+                                    // reply collection; the host's kill rides
+                                    // the bounded background path.
+                                    let _ = ui.cmd_bg(
+                                        &e.to_agent,
+                                        drover_core::remote_agents_shared::Command::TaskCancel {
+                                            id: task.clone(),
+                                        },
+                                    );
+                                    let short = &task[..8.min(task.len())];
+                                    toast(
+                                        ui,
+                                        format!(
+                                            "withdrawn — task {short} cancelled on {}",
+                                            e.to_agent
+                                        ),
+                                        false,
+                                    );
+                                    if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
+                                        row.state = "failed".into();
+                                    }
+                                }
+                                Err(err) => toast(ui, format!("withdraw: {err}"), true),
+                            }
                         } else {
-                            toast(ui, "only queued messages can be withdrawn".into(), true);
+                            toast(
+                                ui,
+                                "only queued or delivered messages can be withdrawn".into(),
+                                true,
+                            );
                         }
                     }
                 }
@@ -9905,6 +9949,44 @@ mod src_picker_tests {
             }
             other => panic!("expected the inbox, got {other:?}"),
         }
+        // The DELIVERED row is withdrawn harder: the flip happens in the
+        // store and the toast names the cancelled task (the wire TaskCancel
+        // mechanics are the wave-97-proven path, fired via cmd_bg here).
+        let delivered = ui
+            .store
+            .queue_envelope("local", "t3", "p3", "me")
+            .expect("queued");
+        ui.store
+            .set_envelope_delivered(&delivered.id, "task-running-9")
+            .unwrap();
+        {
+            let mut b = ui.board.blocking_write();
+            let mut view = delivered.clone();
+            view.state = "delivered".into();
+            view.task_id = Some("task-running-9".into());
+            view.created_at = delivered.created_at + 5_000; // newest-first puts it at 0
+            b.envelopes.insert(0, view);
+        }
+        // Re-open with a FRESH snapshot: the open modal's mail predates
+        // the insert.
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
+        // The cursor sits at 0 — the delivered row (newest) is under it.
+        handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("withdrawn — task task-run")),
+            "the delivered withdraw names the task: {:?}",
+            ui.toasts
+        );
+        let all = ui.store.envelopes().unwrap();
+        let gone = all.iter().find(|e| e.id == delivered.id).expect("the row");
+        assert_eq!(
+            gone.state, "failed",
+            "the delivered row flipped — reply collection stops"
+        );
     }
 
     #[test]
