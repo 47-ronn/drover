@@ -2,7 +2,8 @@
 //! the config file, the log file, notify/scrollback/poll — read-only
 //! (the wave-13 design: it shows what you are actually running).
 
-use crate::ui::PAL;
+use crate::ui::{Ui, PAL};
+use anyhow::Result;
 use drover_core::config::UiConfig;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -101,4 +102,11 @@ pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
             },
         );
     }
+}
+
+/// The settings' keys: read-only — any key (esc, enter, an arrow — anything)
+/// closes, and never re-creates the modal (guard: key_close_tests).
+pub(crate) fn settings_key(ui: &mut Ui) -> Result<()> {
+    ui.modal = None;
+    Ok(())
 }

@@ -2211,16 +2211,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             hx,
         } => crate::journal::journal_key(ui, entries, query, cursor, hx, key),
 
-        Modal::Confirm { question, then_do } => {
-            if matches!(key.code, KeyCode::Char('y') | KeyCode::Enter) {
-                ui.modal = None;
-                do_action(ui, *then_do);
-            } else {
-                ui.modal = None;
-                let _ = question;
-            }
-            Ok(())
-        }
+        Modal::Confirm { then_do, .. } => crate::confirm::confirm_key(ui, *then_do, key),
         Modal::DialogPicker {
             agent,
             sessions,
@@ -2336,12 +2327,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             body,
             scroll,
         } => crate::help::info_key(&mut ui.modal, title, body, scroll, key),
-        Modal::Settings { .. } => {
-            // Read-only: any key (esc, enter, an arrow — anything) closes,
-            // and never re-creates the modal (guard: key_close_tests).
-            ui.modal = None;
-            Ok(())
-        }
+        Modal::Settings { .. } => crate::settings::settings_key(ui),
         Modal::PaneForm {
             field,
             agent,
@@ -2519,22 +2505,6 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
             }
             Ok(())
-        }
-    }
-}
-
-fn do_action(ui: &mut Ui, action: Action) {
-    match action {
-        Action::KillPane { agent, target } => {
-            let _ = target;
-            let _ = agent;
-            // kill by starting a fresh pane list (kill via modal already done)
-        }
-        Action::CancelWorkflow { id } => {
-            if ui.store.cancel(&id).unwrap_or(false) {
-                toast(ui, format!("cancelled {id}"), false);
-                let _ = ui.wake.try_send(());
-            }
         }
     }
 }
@@ -3190,17 +3160,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
     }
     let (title, lines): (&str, Vec<Line>) = match modal {
         Modal::Settings { .. } => unreachable!("broken out above — settings has its own renderer"),
-        Modal::Confirm { question, .. } => (
-            " confirm ",
-            vec![
-                Line::from(question.clone()),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "y yes · any other key no",
-                    Style::new().fg(PAL.subtext),
-                )),
-            ],
-        ),
+        Modal::Confirm { question, .. } => crate::confirm::confirm_rows(question),
         Modal::Info {
             title,
             body,
