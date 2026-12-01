@@ -161,7 +161,8 @@ notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
              fallback, once per transition); [ui] notify = osc9|bell|off
              in <config-dir>/config.toml
 F4 ui settings (from any view): the resolved [ui] values — config file,
-             notify / scrollback / poll rate, and the flags that override.
+             the log file (engine diagnostics live there), notify /
+             scrollback / poll rate, and the flags that override.
              [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
              and --poll-ms win over the file.
 M inbox (any list view): the envelopes `s` sent — state marks, reply
@@ -5380,6 +5381,17 @@ fn render_settings(f: &mut ratatui::Frame, area: Rect, cfg: &drover_core::config
             ),
         ]),
         Line::from(vec![
+            Span::styled(format!("{:<14}", "log file"), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                crate::drover_log_path().display().to_string(),
+                Style::new().fg(PAL.accent),
+            ),
+        ]),
+        Line::from(Span::styled(
+            "              engine + console diagnostics (RUST_LOG)",
+            Style::new().fg(PAL.subtext),
+        )),
+        Line::from(vec![
             Span::styled(format!("{:<14}", "notify"), Style::new().fg(PAL.subtext)),
             Span::styled(cfg.notify.clone(), Style::new().fg(PAL.text)),
             Span::styled(
@@ -5448,7 +5460,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         Modal::EnvelopeDetail { .. } => centered(area, 92, 88),
         Modal::Palette { .. } => centered(area, 44, 50),
         Modal::Journal { .. } => centered(area, 92, 70),
-        Modal::Settings { .. } => centered(area, 62, 16),
+        Modal::Settings { .. } => centered(area, 62, 18),
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
