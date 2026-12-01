@@ -150,6 +150,14 @@ pub const VERIFY_TIMEOUT_MS: u64 = 600_000;
 /// destination host died for good.
 pub const STALL_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
 
+/// The delivery pacing: after a failed dispatch the envelope waits this
+/// long before the next knock (the cooldown lives in the RUN LOOP so it
+/// survives across ticks — per-process pacing, not durability).
+pub const DELIVERY_RETRY_COOLDOWN_MS: u64 = 5_000;
+
+/// envelope id -> the earliest next delivery attempt (now_ms).
+pub type DeliveryCooldown = std::collections::HashMap<String, u64>;
+
 /// One engine pass over the active workflows. Each workflow moves at most one
 /// step (verify included — it runs inline, same tick). Errors are notes, not
 /// aborts: one unreachable host must not stall the other workflows.
@@ -158,7 +166,16 @@ pub const STALL_AFTER_MS: u64 = 6 * 60 * 60 * 1000;
 /// stalls) for the console journal; the caller publishes them via the peer's
 /// `note`, so the F3 journal records what the board shows transiently.
 pub async fn tick<F: Fleet>(store: &Store, fleet: &F, initiator: &str) -> Vec<WfNote> {
-    tick_at(store, fleet, initiator, crate::now_ms(), STALL_AFTER_MS).await
+    let mut cooldown = DeliveryCooldown::default();
+    tick_at(
+        store,
+        fleet,
+        initiator,
+        crate::now_ms(),
+        STALL_AFTER_MS,
+        &mut cooldown,
+    )
+    .await
 }
 
 /// [`tick`] with an injected clock and stall budget (tests; the board could
@@ -169,6 +186,7 @@ pub(crate) async fn tick_at<F: Fleet>(
     initiator: &str,
     now: u64,
     stall_after: u64,
+    cooldown: &mut DeliveryCooldown,
 ) -> Vec<WfNote> {
     let active = match store.list_active() {
         Ok(a) => a,
@@ -282,7 +300,7 @@ pub(crate) async fn tick_at<F: Fleet>(
     // ones. Same tick, after the workflows — delivery IS a TaskDispatch, so
     // a message reaches a WORKING agent mid-flight (Herdr's report-in-input),
     // and its answer comes back as the task result.
-    deliver_envelopes(store, fleet, initiator).await;
+    deliver_envelopes(store, fleet, initiator, cooldown).await;
     collect_replies(store, fleet).await;
     events
 }
@@ -290,7 +308,12 @@ pub(crate) async fn tick_at<F: Fleet>(
 /// Deliver every queued envelope: message-wrapped prompt → TaskDispatch on the
 /// destination. A dispatch failure keeps it queued (retry next tick); a
 /// success marks it delivered with its task id.
-async fn deliver_envelopes<F: Fleet>(store: &Store, fleet: &F, initiator: &str) {
+async fn deliver_envelopes<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    initiator: &str,
+    cooldown: &mut DeliveryCooldown,
+) {
     let queued = match store.queued_envelopes() {
         Ok(q) => q,
         Err(e) => {
@@ -299,12 +322,21 @@ async fn deliver_envelopes<F: Fleet>(store: &Store, fleet: &F, initiator: &str) 
         }
     };
     for env in queued {
+        // The pacing: a failed destination is not knocked every tick —
+        // the serial tick would starve behind each frozen wire call
+        // (the wave-24 residual, softened here).
+        let earliest = cooldown.get(&env.id).copied().unwrap_or(0);
+        if crate::now_ms() < earliest {
+            continue;
+        }
         let prompt = crate::envelope::envelope_prompt(&env);
-        match fleet
-            .dispatch(&env.to_agent, &prompt, Some(initiator.to_string()))
-            .await
-        {
-            Ok(task_id) => {
+        // BOUNDED: a frozen host cannot park the tick on the full wire
+        // timeout — the delivery fails in probe time and retries after
+        // the cooldown.
+        let attempt = fleet.dispatch(&env.to_agent, &prompt, Some(initiator.to_string()));
+        match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, attempt).await {
+            Ok(Ok(task_id)) => {
+                cooldown.remove(&env.id);
                 if let Err(e) = store.set_envelope_delivered(&env.id, &task_id) {
                     tracing::warn!("drover: envelope {}: mark delivered: {e}", env.id);
                 } else {
@@ -316,14 +348,18 @@ async fn deliver_envelopes<F: Fleet>(store: &Store, fleet: &F, initiator: &str) 
                     );
                 }
             }
-            Err(e) => {
-                // Destination down / rejects: keep queued, retry next tick.
-                // The retry is recorded ONLY when the reason differs from the
-                // newest event — identical knocks every tick would flood the
-                // events table, and the prune spares live references (the
-                // flood would be unbounded; the wave-71 dedup pattern).
+            Ok(Err(e)) => {
+                // Destination down / rejects: keep queued, retry after the
+                // cooldown. The retry is recorded ONLY when the reason
+                // differs from the newest event (the wave-81 dedup).
+                cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
                 let _ = store.record_new_only("message", &env.id, &format!("delivery retry: {e}"));
                 tracing::debug!("drover: envelope {}: {e}", env.id);
+            }
+            Err(_) => {
+                // Frozen host: the bounded attempt timed out — the same
+                // cooldown applies.
+                cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
             }
         }
     }
@@ -1190,7 +1226,17 @@ pub async fn run(
                     .await;
                 break;
             }
-            for ev in tick(&store, &peer, &cfg.id).await {
+            let mut cooldown: DeliveryCooldown = DeliveryCooldown::default();
+            for ev in tick_at(
+                &store,
+                &peer,
+                &cfg.id,
+                crate::now_ms(),
+                STALL_AFTER_MS,
+                &mut cooldown,
+            )
+            .await
+            {
                 // Workflow lifecycle (fires, ends, stalls) → the console
                 // journal, through the same `note` path as scans so the F3
                 // view shows the whole story of the fleet.
@@ -1474,12 +1520,27 @@ mod tests {
     /// A fleet whose dispatch always fails — the dead-dst scenario the
     /// wave-71 dogfood found live (the companion left the room; the armed
     /// workflow ticked into "No matching agents found" SILENTLY).
-    struct DeadDstFleet;
+    struct DeadDstFleet {
+        attempts: std::sync::Mutex<Vec<String>>,
+    }
+    impl DeadDstFleet {
+        fn new() -> Self {
+            Self {
+                attempts: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+    impl Default for DeadDstFleet {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
     impl Fleet for DeadDstFleet {
         async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
             Ok(None)
         }
         async fn dispatch(&self, agent: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            self.attempts.lock().unwrap().push(agent.into());
             Err(anyhow::anyhow!("{agent}: No matching agents found"))
         }
         async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
@@ -2023,11 +2084,27 @@ mod tests {
         let hour = 60 * 60 * 1000;
 
         // Fresh workflow ticks normally (age 0 < budget).
-        tick_at(&s, &fleet, "drover", now, 6 * hour).await;
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now,
+            6 * hour,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
         assert_eq!(state(&s, "w1").await, WfState::Armed);
 
         // Same state 7h later → ended:stalled, with the age in the note.
-        tick_at(&s, &fleet, "drover", now + 7 * hour, 6 * hour).await;
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now + 7 * hour,
+            6 * hour,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
         assert_eq!(
             state(&s, "w1").await,
             WfState::Ended {
@@ -2049,7 +2126,15 @@ mod tests {
         let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
         let now = crate::now_ms();
 
-        tick_at(&s, &fleet, "drover", now, 6 * 60 * 60 * 1000).await; // parks
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now,
+            6 * 60 * 60 * 1000,
+            &mut DeliveryCooldown::default(),
+        )
+        .await; // parks
         assert!(matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }));
 
         // A year at the gate: still parked — a HUMAN holds this state.
@@ -2059,6 +2144,7 @@ mod tests {
             "drover",
             now + 365 * 24 * 60 * 60 * 1000,
             6 * 60 * 60 * 1000,
+            &mut DeliveryCooldown::default(),
         )
         .await;
         assert!(
@@ -2091,12 +2177,28 @@ mod tests {
         let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src-a ok");
 
         // Before the deadline: one of two sources terminal → still armed.
-        tick_at(&s, &fleet, "drover", now, 6 * 60 * 60 * 1000).await;
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now,
+            6 * 60 * 60 * 1000,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
         assert_eq!(state(&s, "w1").await, WfState::Armed);
 
         // After the deadline: fires anyway; the pending source rides as a
         // `timeout` row, the done one keeps its output.
-        tick_at(&s, &fleet, "drover", now + 2000, 6 * 60 * 60 * 1000).await;
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now + 2000,
+            6 * 60 * 60 * 1000,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
         assert_eq!(state(&s, "w1").await, WfState::Fired);
         let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
         assert!(prompt.contains("a#t1 finished: done"));
@@ -2267,7 +2369,7 @@ mod tests {
     async fn delivery_retries_record_once_until_the_reason_changes() {
         let s = tmp_store("env-retry");
         let env = s.queue_envelope("ghost", "proof", "body", "me").unwrap();
-        let fleet = DeadDstFleet;
+        let fleet = DeadDstFleet::new();
         tick(&s, &fleet, "drover").await;
         tick(&s, &fleet, "drover").await;
         tick(&s, &fleet, "drover").await;
@@ -2288,6 +2390,68 @@ mod tests {
     /// the engine hands TaskCancel to the dst host exactly once (the
     /// journal records it — the pass's dedup), so an `x`/`drover cancel`
     /// never leaves an orphaned task burning the host's time.
+    /// The delivery cooldown: a failed destination is knocked ONCE, then
+    /// the envelope waits out the cooldown (the serial tick must not
+    /// starve behind frozen wire calls); the expiry lets the next knock
+    /// through.
+    #[tokio::test]
+    async fn delivery_retries_respect_the_cooldown() {
+        let s = tmp_store("env-cooldown");
+        let env = s.queue_envelope("ghost", "proof", "body", "me").unwrap();
+        let fleet = DeadDstFleet::new();
+        let mut cd: DeliveryCooldown = DeliveryCooldown::default();
+
+        // Tick 1: the knock happens, the failure sets the cooldown.
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            crate::now_ms(),
+            STALL_AFTER_MS,
+            &mut cd,
+        )
+        .await;
+        assert_eq!(fleet.attempts.lock().unwrap().len(), 1, "the first knock");
+        assert!(
+            cd.contains_key(&env.id),
+            "the failure arms the cooldown: {:?}",
+            cd
+        );
+
+        // Tick 2 within the cooldown: SKIPPED — no wire call at all.
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            crate::now_ms(),
+            STALL_AFTER_MS,
+            &mut cd,
+        )
+        .await;
+        assert_eq!(
+            fleet.attempts.lock().unwrap().len(),
+            1,
+            "the cooldown silences the knock"
+        );
+
+        // The cooldown expires (the past): the next knock goes through.
+        cd.insert(env.id.clone(), crate::now_ms() - 1_000);
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            crate::now_ms(),
+            STALL_AFTER_MS,
+            &mut cd,
+        )
+        .await;
+        assert_eq!(
+            fleet.attempts.lock().unwrap().len(),
+            2,
+            "the expiry lets the knock through"
+        );
+    }
+
     #[tokio::test]
     async fn a_cancelled_workflow_cancels_its_running_task_once() {
         let s = tmp_store("wf-task-cancel");
@@ -2334,7 +2498,7 @@ mod tests {
         wf.name = "dead-dst".into();
         wf.dst_agent = "ghost".into();
         s.insert(&wf).unwrap();
-        let fleet = DeadDstFleet;
+        let fleet = DeadDstFleet::new();
 
         // First tick: the dispatch fails — the journal hears the reason.
         let ev = tick(&s, &fleet, "drover").await;
@@ -2376,7 +2540,15 @@ mod tests {
         let fleet = FakeFleet::default(); // no task → stays armed
 
         // A tick that is well past the stall budget ends it stalled.
-        let ev = tick_at(&s, &fleet, "drover", 100_000_000, 100).await;
+        let ev = tick_at(
+            &s,
+            &fleet,
+            "drover",
+            100_000_000,
+            100,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
         assert!(ev.iter().any(|n| n.line == "workflow staller stalled"));
         assert_eq!(
             state(&s, "w1").await,
