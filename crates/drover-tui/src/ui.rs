@@ -5950,38 +5950,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             active,
             cursor,
             ..
-        } => {
-            let height = 14usize.min(sessions.len());
-            let start = cursor.saturating_sub(height / 2);
-            let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-                " indexed dialogs — j/k move · ⏎ resume · esc cancel ",
-                Style::new().fg(PAL.subtext),
-            ))];
-            for (i, s) in sessions.iter().enumerate().skip(start).take(height) {
-                let sel = i == *cursor;
-                let live = active.contains(&s.id);
-                let style = if sel {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.text)
-                };
-                rows.push(Line::from(vec![
-                    Span::styled(
-                        if live { " ● " } else { "   " },
-                        Style::new().fg(if live { PAL.green } else { PAL.subtext }),
-                    ),
-                    Span::styled(format!("{:<9}", s.provider), Style::new().fg(PAL.subtext)),
-                    Span::styled(shorten(&s.title, 48), style),
-                ]));
-            }
-            if sessions.len() > height {
-                rows.push(Line::from(Span::styled(
-                    format!("… {} of {}", start + height, sessions.len()),
-                    Style::new().fg(PAL.subtext),
-                )));
-            }
-            (" dialogs on this host ", rows)
-        }
+        } => (
+            " dialogs on this host ",
+            dialog_picker_rows(sessions, active, *cursor, drover_core::now_ms()),
+        ),
         Modal::ResumeForm { title, prompt, .. } => (
             " resume this dialog ",
             vec![
@@ -6158,6 +6130,56 @@ fn shorten(s: &str, n: usize) -> String {
     } else {
         s.chars().take(n.max(1) - 1).collect::<String>() + "…"
     }
+}
+
+/// The dialogs picker's rows (pure — guarded by tests): `● live mark ·
+/// provider · AGE · title`. The age is the wave-78 live find: 85 untitled
+/// sessions rendered as 85 identical "(без названия)" rows — nothing to
+/// pick by. The age makes the rows distinguishable and speaks the SAME
+/// format as the host card's dialog rows.
+fn dialog_picker_rows(
+    sessions: &[drover_core::remote_agents_shared::SessionMeta],
+    active: &[String],
+    cursor: usize,
+    now: u64,
+) -> Vec<Line<'static>> {
+    let height = 14usize.min(sessions.len());
+    let start = cursor.saturating_sub(height / 2);
+    let mut rows: Vec<Line> = vec![Line::from(Span::styled(
+        " indexed dialogs — j/k move · ⏎ resume · esc cancel ",
+        Style::new().fg(PAL.subtext),
+    ))];
+    for (i, s) in sessions.iter().enumerate().skip(start).take(height) {
+        let sel = i == cursor;
+        let live = active.contains(&s.id);
+        let style = if sel {
+            Style::new().fg(PAL.accent).bold()
+        } else {
+            Style::new().fg(PAL.text)
+        };
+        rows.push(Line::from(vec![
+            Span::styled(
+                if live { " ● " } else { "   " },
+                Style::new().fg(if live { PAL.green } else { PAL.subtext }),
+            ),
+            Span::styled(format!("{:<9}", s.provider), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                format!(
+                    "{:>7} ",
+                    drover_core::engine::fmt_age(now.saturating_sub(s.updated))
+                ),
+                Style::new().fg(PAL.subtext),
+            ),
+            Span::styled(shorten(&s.title, 44), style),
+        ]));
+    }
+    if sessions.len() > height {
+        rows.push(Line::from(Span::styled(
+            format!("… {} of {}", start + height, sessions.len()),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    rows
 }
 
 /// Herdr's popup geometry: centered, ≥6×4.
@@ -9932,6 +9954,56 @@ mod src_picker_tests {
     /// An empty resume prompt must not silently no-op: the confirm modal
     /// eats Enter and the operator waits forever (the wave-68 class —
     /// honest toasts, the form stays). Live find of the dialogs dogfood.
+    /// The picker's rows are distinguishable: the AGE rides between the
+    /// provider and the title (the wave-78 live find — 85 untitled
+    /// sessions rendered as 85 identical "(без названия)" rows, nothing
+    /// to pick by). The live mark and the card's age format are one
+    /// language.
+    #[test]
+    fn dialog_picker_rows_carry_the_age() {
+        use drover_core::remote_agents_shared::SessionMeta;
+        let now = drover_core::now_ms();
+        let mk = |id: &str, updated: u64| SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: "(без названия)".into(),
+            updated,
+            cwd: Some("/tmp".into()),
+            resumable: true,
+        };
+        let sessions = vec![mk("s-fresh", now - 60_000), mk("s-old", now - 3_600_000)];
+        let active = vec!["s-fresh".to_string()];
+        let rows = dialog_picker_rows(&sessions, &active, 0, now);
+        assert_eq!(rows.len(), 3, "header + 2 sessions");
+        let fresh = rows[1]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>();
+        let old = rows[2]
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>();
+        assert!(fresh.contains(" ● "), "the live session is marked: {fresh}");
+        assert!(fresh.contains("1m"), "the fresh age rides: {fresh}");
+        assert!(old.contains("1h"), "the old age differs: {old}");
+        assert!(fresh.contains("(без названия)"), "the title rides");
+        assert!(!old.contains(" ● "), "a non-live row is unmarked: {old}");
+        // The window: 20 sessions, cursor 10 → rows around the cursor.
+        let many: Vec<SessionMeta> = (0..20).map(|i| mk(&format!("s-{i}"), now)).collect();
+        let rows = dialog_picker_rows(&many, &[], 10, now);
+        assert_eq!(rows.len(), 16, "header + the 14-row window + the counter");
+        assert!(
+            rows.last()
+                .unwrap()
+                .spans
+                .iter()
+                .any(|s| s.content.contains("… 17 of 20")),
+            "the tail counter names the position"
+        );
+    }
+
     #[test]
     fn resume_form_refuses_an_empty_prompt_honestly() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
