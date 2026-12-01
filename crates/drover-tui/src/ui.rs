@@ -109,8 +109,9 @@ drover — the console
               ctrl+t DIRECT: every key goes to the agent — Tab completion,
                 arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
               ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
-                ends · v select · shift+arrows extend · PgUp/PgDn · g/G ·
-                / search (type, ⏎ jump, n/N repeat, ⌕ i/n in the footer) ·
+                ends · v select · V whole lines · shift+arrows extend ·
+                PgUp/PgDn · g/G · / search (type, ⏎ jump, n/N repeat, ⌕ i/n
+                in the footer, every match underlined on screen) ·
                 y yank (OSC52) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
@@ -1093,6 +1094,7 @@ impl Ui {
         let start = end.saturating_sub(inner_h);
         let row = end.saturating_sub(1).max(start).min(total - 1);
         self.copy = Some(CopyState {
+            linewise: false,
             cursor: Pos { row, col: 0 },
             anchor: None,
         });
@@ -1623,6 +1625,7 @@ fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
         CopyKey::Ignore => {}
         CopyKey::Exit => exit_copy(ui),
         CopyKey::ToggleAnchor => ui.copy = Some(copy_mode::toggle_anchor(&cp)),
+        CopyKey::Linewise => ui.copy = Some(copy_mode::toggle_linewise(&cp)),
         CopyKey::Move(m) => {
             ui.copy = Some(copy_mode::apply_motion(&cp, &lines, m, page));
             sync_copy_scroll(ui, lines.len());
@@ -3945,7 +3948,7 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
         let pane_target = ui.pane().map(|p| p.target.clone()).unwrap_or_default();
         let inner_h = screen_area.height.saturating_sub(2) as usize; // borders
         ui.screen_h = inner_h as u16;
-        let all: Vec<&str> = ui.screen.lines().collect();
+        let all: Vec<String> = ui.screen.lines().map(str::to_string).collect();
         let total = all.len();
         let max_scroll = total.saturating_sub(inner_h) as u16;
         if ui.scroll > max_scroll {
@@ -3953,16 +3956,27 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
         }
         let end = total.saturating_sub(ui.scroll as usize);
         let start = end.saturating_sub(inner_h);
-        // Copy mode: paint selection + cursor over the captured text.
-        let copy_sel = ui.copy.as_ref().and_then(copy_mode::selection_range);
+        // Copy mode: paint selection + cursor over the captured text; the
+        // last search query highlights EVERY match on screen (wave 30),
+        // not just the one under the cursor.
+        let copy_sel = ui
+            .copy
+            .as_ref()
+            .and_then(|c| copy_mode::visual_range(c, &all));
         let copy_cursor = ui.copy.as_ref().map(|c| c.cursor);
         let in_copy = ui.copy.is_some();
+        let (needle_chars, hits) = match ui.copy_last.as_ref() {
+            Some(q) if !q.is_empty() => (q.chars().count(), copy_mode::all_matches(&all, q)),
+            _ => (0, Vec::new()),
+        };
         let lines: Vec<Line> = all[start..end]
             .iter()
             .enumerate()
             .map(|(i, l)| {
                 if in_copy {
-                    styled_copy_line(l, start + i, copy_cursor, copy_sel)
+                    let row = start + i;
+                    let ranges = copy_mode::match_ranges_for_row(&hits, needle_chars, row);
+                    styled_copy_line(l, row, copy_cursor, copy_sel, &ranges)
                 } else {
                     Line::from(Span::raw((*l).to_string()))
                 }
@@ -4071,7 +4085,7 @@ fn render_screen(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui, area: Rect)
                     Line::from(vec![
                         Span::styled("copy ▏ ", Style::new().fg(PAL.accent).bold()),
                         Span::styled(
-                            "hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · shift+arrows extend · y yank · esc exit",
+                            "hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · esc exit",
                             Style::new().fg(PAL.subtext),
                         ),
                         Span::styled(hit, Style::new().fg(PAL.accent)),
@@ -5407,6 +5421,7 @@ fn styled_copy_line(
     row: usize,
     cursor: Option<Pos>,
     sel: Option<(Pos, Pos)>,
+    hits: &[(usize, usize)],
 ) -> Line<'static> {
     use ratatui::style::Modifier;
     let len = text.chars().count();
@@ -5427,6 +5442,11 @@ fn styled_copy_line(
         .filter(|c| c.row == row)
         .map(|c| c.col.min(len.saturating_sub(1)));
     let sel_style = Style::new().bg(PAL.accent).fg(PAL.on_accent);
+    // Every match of the live query, not just the one under the cursor:
+    // underlined accent — distinct from the selection's solid bg.
+    let hit_style = Style::new()
+        .fg(PAL.accent)
+        .add_modifier(Modifier::UNDERLINED);
     let cur_style = Style::new().add_modifier(Modifier::REVERSED);
     let mut spans: Vec<Span<'static>> = Vec::with_capacity(len + 1);
     let mut col = 0usize;
@@ -5434,6 +5454,8 @@ fn styled_copy_line(
         let mut style = Style::new();
         if col >= sel_from && col < sel_to {
             style = sel_style;
+        } else if hits.iter().any(|(f, t)| col >= *f && col < *t) {
+            style = hit_style;
         }
         if cursor_col == Some(col) {
             style = style.add_modifier(Modifier::REVERSED);
@@ -6732,6 +6754,65 @@ mod key_close_tests {
             ui.toasts.iter().any(|t| t.text.contains("copied")),
             "toast says what happened"
         );
+    }
+
+    /// Wave 30: `V` starts a whole-line selection — the yank carries WHOLE
+    /// lines (with the trailing newline), and `v` inside drops to char-wise
+    /// while `V` again leaves selection. On the real handler.
+    #[test]
+    fn capital_v_selects_whole_lines_and_yanks_them() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = "first row here\nsecond row\nthird".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('V'), KeyModifiers::SHIFT),
+        )
+        .unwrap();
+        let cp = ui.copy.as_ref().expect("still in copy mode");
+        assert!(cp.linewise, "V enters linewise");
+        assert_eq!(cp.anchor, Some(Pos { row: 0, col: 0 }));
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        // y: the whole first two lines, trailing newline kept.
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_none(), "y exits");
+        let toast = ui
+            .toasts
+            .iter()
+            .find(|t| t.text.contains("copied"))
+            .expect("yank toast");
+        // "first row here\nsecond row\n" = 14 + 1 + 10 + 1 = 26 chars.
+        assert!(
+            toast.text.contains("26"),
+            "whole lines yanked, got: {}",
+            toast.text
+        );
+        // Fresh session: v inside a linewise selection drops to char-wise.
+        handle_key(&mut ui, &board, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('V'), KeyModifiers::SHIFT),
+        )
+        .unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('v'), KeyModifiers::NONE)).unwrap();
+        let cp = ui.copy.as_ref().expect("still in copy mode");
+        assert!(!cp.linewise, "v drops to char-wise");
+        assert!(cp.anchor.is_some(), "anchor kept");
     }
 
     #[test]
