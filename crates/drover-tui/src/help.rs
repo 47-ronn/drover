@@ -82,6 +82,8 @@ F4 ui settings (from any view): the resolved [ui] values — config file,
 M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
              y yanks the reply (or payload) via OSC52.
+             x withdraws a QUEUED envelope (the delivery stops; a
+             mistyped payload must not reach the agent).
              / filters (host/topic/reply text), Enter keeps, esc closes.
   ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
              returns to YOUR row (the filter and the place ride along).
