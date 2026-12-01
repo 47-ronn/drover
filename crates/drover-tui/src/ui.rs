@@ -164,6 +164,8 @@ F4 ui settings (from any view): the resolved [ui] values — config file,
              and --poll-ms win over the file.
 M inbox (on the board): the envelopes `s` sent — state marks, the reply
              previews, the selected envelope's payload + reply below.
+forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
+             ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 // === palette: one meaning per color (herdr/compozy lesson) ==============
