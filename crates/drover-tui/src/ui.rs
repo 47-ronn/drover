@@ -443,8 +443,11 @@ pub(crate) struct ArmFormData {
 pub(crate) struct SrcPickerState {
     /// The form this picker was opened from — returned to on g/Esc.
     pub form: ArmFormData,
-    /// Host whose live tasks we list (the form's dst).
+    /// Host whose live tasks we list (starts at dst; Tab cycles).
     pub agent: String,
+    /// Command-capable hosts to cycle through (P3 #10-добор).
+    pub hosts: Vec<String>,
+    pub host_idx: usize,
     pub tasks: Vec<drover_core::remote_agents_shared::AutonomousTask>,
     /// Tasks toggled on with ⏎ (SourceRef{agent, task} pairs).
     pub picked: Vec<drover_core::SourceRef>,
@@ -2095,18 +2098,28 @@ fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
 /// CLI's `--src a:t` text form.
 fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
     use drover_core::remote_agents_shared::{Command, CommandResult};
-    match ui.cmd(dst, Command::TaskList) {
+    // P3 #10-добор: the picker cycles ALL command-capable hosts, not just
+    // dst — sources may live anywhere in the room.
+    let hosts = crate::src_picker::src_hosts(&ui.agents());
+    let host_idx = hosts.iter().position(|h| h == dst).unwrap_or(0);
+    let start = hosts
+        .get(host_idx)
+        .cloned()
+        .unwrap_or_else(|| dst.to_string());
+    match ui.cmd(&start, Command::TaskList) {
         Ok(CommandResult::TaskList { tasks }) => {
             if tasks.is_empty() {
                 toast(
                     ui,
-                    format!("no tasks on {dst} yet — arm via --src a:t"),
+                    format!("no tasks on {start} yet — arm via --src a:t"),
                     true,
                 );
             } else {
                 ui.modal = Some(Modal::SrcPicker(SrcPickerState {
                     form,
-                    agent: dst.to_string(),
+                    agent: start,
+                    hosts,
+                    host_idx,
                     tasks,
                     picked: Vec::new(),
                     cursor: 0,
@@ -3415,6 +3428,26 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         crate::src_picker::append_sources_to_text(&f.src.to_string(), &p.picked);
                     f.src = TextEditor::from(merged.as_str());
                     back = Some(f);
+                }
+                // P3 #10-добор: cycle to the next command-capable host and
+                // list ITS live tasks. Same sync wire call as the open path.
+                KeyCode::Tab => {
+                    if let Some(next) = crate::src_picker::next_host(&p.hosts, &p.agent) {
+                        match ui.cmd(&next, drover_core::remote_agents_shared::Command::TaskList) {
+                            Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
+                                tasks,
+                            }) => {
+                                if let Some(i) = p.hosts.iter().position(|h| *h == next) {
+                                    p.host_idx = i;
+                                }
+                                p.agent = next;
+                                p.tasks = tasks;
+                                p.cursor = 0;
+                            }
+                            Ok(_) => toast(ui, format!("{next}: no task list (old host?)"), true),
+                            Err(e) => toast(ui, format!("{next}: {e}"), true),
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -5040,8 +5073,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             let n = p.tasks.len();
             let start = p.cursor.saturating_sub(8);
             let mut rows: Vec<Line> = vec![Line::from(format!(
-                " pick sources from {} — j/k move · ⏎ toggle · g done · esc cancel",
-                p.agent
+                " pick sources from {} ({}/{}) — tab next host · ⏎ toggle · g done · esc cancel",
+                p.agent,
+                p.host_idx + 1,
+                p.hosts.len().max(1)
             ))];
             rows.push(Line::from(Span::styled(
                 format!("picked: {}", crate::src_picker::format_sources(&p.picked)),
@@ -8265,6 +8300,73 @@ mod src_picker_tests {
         assert_eq!(p.cursor, 0);
         // The form is carried, typed fields survive the round trip.
         assert_eq!(p.form.dst.trim(), "local");
+    }
+
+    /// P3 #10-добор: Tab cycles the picker to the next command-capable host
+    /// and lists ITS tasks; picks made on other hosts survive the switch
+    /// (agent:task pairs, so cross-host picks never collide).
+    #[test]
+    fn tab_in_the_picker_cycles_hosts_and_keeps_picks() {
+        use drover_core::remote_agents_shared::AgentInfo;
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        // The roster: kkk + local accept commands, drover is send-only.
+        {
+            let mut b = ui.board.blocking_write();
+            let mk = |id: &str, name: &str, cmds: bool| AgentInfo {
+                id: id.into(),
+                name: name.into(),
+                mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                hostname: "h".into(),
+                tags: Vec::new(),
+                platform: Default::default(),
+                version: "0.3.1".into(),
+                autonomous: false,
+                accepts_commands: cmds,
+                connected_at: 0,
+                connections: None,
+                session_id: None,
+                update_available: None,
+            };
+            b.agents = vec![
+                mk("d1", "drover", false),
+                mk("k1", "kkk", true),
+                mk("l1", "local", true),
+            ];
+        }
+        ui.modal = Some(arm_form("local"));
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        {
+            let p = picker(&mut ui);
+            assert_eq!(p.agent, "local");
+            assert_eq!(p.hosts, vec!["kkk", "local"], "send-only drover is out");
+        }
+        // Pick one local task, then Tab → kkk: picks survive, tasks refresh.
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        let p = picker(&mut ui);
+        assert_eq!(p.agent, "kkk", "Tab cycles to the next host");
+        assert_eq!(p.host_idx, 0, "kkk is index 0 in the sorted list");
+        assert_eq!(p.tasks.len(), 2, "kkk's tasks replaced local's list");
+        assert_eq!(p.cursor, 0);
+        assert_eq!(
+            p.picked,
+            vec![drover_core::SourceRef {
+                agent: "local".into(),
+                task: "t-1".into()
+            }],
+            "cross-host picks survive the switch"
+        );
+        // Tab again wraps back to local; g merges both into the form text.
+        handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        assert_eq!(picker(&mut ui).agent, "local", "wrap-around");
+        handle_key(&mut ui, &board, key(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "g returns to the form"
+        );
     }
 
     #[test]
