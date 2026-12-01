@@ -188,6 +188,7 @@ enum Cmd {
 
 mod cli;
 mod detail;
+mod forms;
 mod geometry;
 mod help;
 mod hosts;
