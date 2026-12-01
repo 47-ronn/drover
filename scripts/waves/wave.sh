@@ -36,6 +36,13 @@ MAX_SECONDS="${DROVER_WAVE_MAX_SECONDS:-840}"   # 14 min with a 15-min cadence
 # 3 seconds (seen live). Override with DROVER_WAVE_MODEL. The current pick is
 # the owner's opencode session model (glm-5.3-flash).
 MODEL="${DROVER_WAVE_MODEL:-zai-coding-plan/glm-5.3-flash}"
+# sqlite3 on this box is the ANDROID SDK build — /usr/bin/sqlite3 does not
+# exist. Resolve it with the INHERITED path BEFORE we narrow PATH for the
+# opencode binary, or the context check reports 0 forever (that was the
+# session=0tok bug: `command not found`, stderr swallowed by 2>/dev/null).
+SQLITE3_BIN="$(command -v sqlite3 2>/dev/null || true)"
+[ -n "$SQLITE3_BIN" ] || SQLITE3_BIN="$HOME/Android/Sdk/platform-tools/sqlite3"
+[ -x "$SQLITE3_BIN" ] || SQLITE3_BIN=""
 export PATH="$HOME/.opencode/bin:$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 
 cd "$REPO" || exit 1
@@ -85,13 +92,24 @@ fi
 # re-reading it from scratch — that was ~half the token spend of each wave.
 # Reset with DROVER_WAVE_FRESH=1 or by removing the session file.
 SESSION_FILE="${DROVER_WAVE_SESSION_FILE:-/tmp/drover-wave-session.id}"
+# Set by the compression block below when it rotates the session: the next
+# wave must get the FULL prompt (a "next wave" nudge into an empty session
+# loses every rule — commit format, gates, the works).
+FRESH_FLAG="${DROVER_WAVE_FRESH_FLAG:-/tmp/drover-wave-fresh.flag}"
+FRESH_SESSION=0
 if [ ! -f "$SESSION_FILE" ] || [ -n "${DROVER_WAVE_FRESH:-}" ]; then
   echo "ses_$(uuidgen | tr -d '-' | head -c 26)" >"$SESSION_FILE"
+  FRESH_SESSION=1
+fi
+if [ -f "$FRESH_FLAG" ]; then
+  FRESH_SESSION=1
+  rm -f "$FRESH_FLAG"
 fi
 SESSION_ID="$(cat "$SESSION_FILE")"
 
-# First wave (fresh session): the full instruction. Continuations: a nudge.
-if [ -n "${DROVER_WAVE_FRESH:-}" ]; then
+# First wave on a session (new file, DROVER_WAVE_FRESH, or rotation just
+# happened): the full instruction. Continuations: a nudge.
+if [ "$FRESH_SESSION" = "1" ]; then
   INSTRUCTION="Read $PROMPT and execute it as your task. That file is your full instructions: follow it exactly, starting from the plan and backlog it names."
 else
   INSTRUCTION="Next wave. Re-read the tail of docs/plan.md and docs/BACKLOG.md for anything that changed, then do the next open item. Same rules as always."
@@ -115,19 +133,29 @@ if [ "$rc" != "0" ] && [ "$rc" != "124" ]; then
   fi
 fi
 
-# Session compression: when the persistent session grows past the threshold,
-# tell the agent to write its state to plan.md (it should already be there),
-# then start a fresh session next wave. The "thread" lives in the FILES
-# (plan.md, BACKLOG.md, git), not in the conversation — the session is only a
-# cache to avoid re-reading them. Losing the conversation costs one re-read,
-# not the work.
-SESSION_TOKENS=$(sqlite3 -readonly "$HOME/.local/share/opencode/opencode.db" \
-  "SELECT tokens_input + tokens_cache_read FROM session_v2 WHERE id = '$SESSION_ID'" 2>/dev/null | head -1)
-SESSION_TOKENS=${SESSION_TOKENS:-0}
-CONTEXT_LIMIT="${DROVER_WAVE_CONTEXT_LIMIT:-80000}"   # ~80% of 100K window
-if [ "$SESSION_TOKENS" -gt "$CONTEXT_LIMIT" ] && [ "$rc" = "0" ]; then
+# Session compression: when the LIVE context — the input side of the session's
+# LAST model call — grows past the threshold, tell the agent to write its state
+# to plan.md (it should already be there), then start a fresh session next
+# wave. The "thread" lives in the FILES (plan.md, BACKLOG.md, git commits),
+# not in the conversation — the session is only a cache to avoid re-reading
+# them. Losing the conversation costs one re-read, not the work.
+#
+# Metric note: session_v2.tokens_* are LIFETIME totals for the whole session
+# (2.7B cache-read here after 600+ waves) — comparing those to a window would
+# trip every wave. The last assistant message's input+cache_read IS the
+# current request size, i.e. the live context.
+SESSION_CTX=0
+if [ -n "$SQLITE3_BIN" ]; then
+  SESSION_CTX=$("$SQLITE3_BIN" -readonly "$HOME/.local/share/opencode/opencode.db" \
+    "SELECT json_extract(data,'\$.tokens.input') + json_extract(data,'\$.tokens.cache.read') FROM session_message WHERE session_id = '$SESSION_ID' AND type = 'assistant' AND json_extract(data,'\$.tokens.input') IS NOT NULL ORDER BY seq DESC LIMIT 1" 2>/dev/null | head -1)
+  case "$SESSION_CTX" in ''|*[!0-9]*) SESSION_CTX=0 ;; esac
+else
+  echo "[$(date '+%F %T')] no sqlite3 found — context check skipped, compression disabled" >>"$LOG"
+fi
+CONTEXT_LIMIT="${DROVER_WAVE_CONTEXT_LIMIT:-200000}"   # ~80% of a 256K window
+if [ "$SESSION_CTX" -gt "$CONTEXT_LIMIT" ] && [ "$rc" = "0" ]; then
   {
-    echo "[$(date '+%F %T')] session at ${SESSION_TOKENS} tokens (limit $CONTEXT_LIMIT) — compressing"
+    echo "[$(date '+%F %T')] session at ${SESSION_CTX} tokens (limit $CONTEXT_LIMIT) — compressing"
   } >>"$LOG"
   # Ask the agent to make sure plan.md is current (it should be — the protocol
   # requires writing a wave entry — but this is the safety net).
@@ -136,13 +164,14 @@ if [ "$SESSION_TOKENS" -gt "$CONTEXT_LIMIT" ] && [ "$rc" = "0" ]; then
       --model "$MODEL" -- \
       "Before we start a fresh session: make sure docs/plan.md is fully up to date with your current state (the last wave entry, open topics, anything in-flight). Add a line 'SESSION HANDOFF — <date>: fresh session starts next, read plan.md tail first' if it is not already there. Reply with just: HANDOFF-WRITTEN." \
       >>"$LOG" 2>&1
-  # Fresh session next wave
+  # Fresh session next wave, and the full prompt for its first wave.
   echo "ses_$(uuidgen | tr -d '-' | head -c 26)" >"$SESSION_FILE"
+  touch "$FRESH_FLAG"
   echo "[$(date '+%F %T')] fresh session queued (new ID: $(cat "$SESSION_FILE"))" >>"$LOG"
 fi
 
 {
-  echo "-------------------- [$(date '+%F %T')] wave done (rc=$rc, model=$MODEL, session=${SESSION_TOKENS}tok) --------------------"
+  echo "-------------------- [$(date '+%F %T')] wave done (rc=$rc, model=$MODEL, session=${SESSION_CTX}tok) --------------------"
   case "$rc" in
     0) ;;
     124) echo "  !! WAVE KILLED BY TIMEOUT (${MAX_SECONDS}s)" ;;
