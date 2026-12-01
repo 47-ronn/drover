@@ -250,7 +250,11 @@ async fn deliver_envelopes<F: Fleet>(store: &Store, fleet: &F, initiator: &str) 
             }
             Err(e) => {
                 // Destination down / rejects: keep queued, retry next tick.
-                let _ = store.record("message", &env.id, &format!("delivery retry: {e}"));
+                // The retry is recorded ONLY when the reason differs from the
+                // newest event — identical knocks every tick would flood the
+                // events table, and the prune spares live references (the
+                // flood would be unbounded; the wave-71 dedup pattern).
+                let _ = store.record_new_only("message", &env.id, &format!("delivery retry: {e}"));
                 tracing::debug!("drover: envelope {}: {e}", env.id);
             }
         }
@@ -2175,6 +2179,30 @@ mod tests {
     /// new reason (the tick re-errors every pass — a line per tick would
     /// flood it), and the row carries the full note. A success erases the
     /// note (the store guard), so the next failure speaks from scratch.
+    /// A queued envelope to a dead destination retries every tick, but the
+    /// events journal records ONE retry (identical knocks dedupe — the
+    /// prune spares live references, so the flood would be unbounded).
+    #[tokio::test]
+    async fn delivery_retries_record_once_until_the_reason_changes() {
+        let s = tmp_store("env-retry");
+        let env = s.queue_envelope("ghost", "proof", "body", "me").unwrap();
+        let fleet = DeadDstFleet;
+        tick(&s, &fleet, "drover").await;
+        tick(&s, &fleet, "drover").await;
+        tick(&s, &fleet, "drover").await;
+        let ev = s.events(&env.id).unwrap();
+        assert_eq!(
+            ev.len(),
+            2,
+            "queued + ONE retry across three ticks: {:?}",
+            ev.iter().map(|e| e.detail.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            ev[1].detail.contains("delivery retry"),
+            "the retry recorded"
+        );
+    }
+
     #[tokio::test]
     async fn a_tick_error_speaks_once_per_new_reason() {
         let s = tmp_store("wf-tick-error");
