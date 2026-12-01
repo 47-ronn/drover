@@ -4,9 +4,14 @@
 
 use crate::board::Board;
 use crate::detail::wf_detail;
-use crate::ui::{shorten, simple_block, wf_rows, Ui, PAL};
-use drover_core::workflow::WfState;
-use drover_core::workflow::Workflow;
+use crate::text_editor::TextEditor;
+use crate::ui::{
+    board_rows, open_rearm_form, open_task_transcript, shorten, simple_block, toast, Action,
+    ArmFormData, Detail, Modal, Ui, View, PAL,
+};
+use anyhow::Result;
+use crossterm::event::{KeyCode, KeyEvent};
+use drover_core::workflow::{WfState, Workflow};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -151,3 +156,187 @@ fn wf_items(rows: &[(Workflow, &'static str)], sel: usize) -> (Vec<ListItem<'sta
 }
 
 // --- models view ---------------------------------------------------------
+
+pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
+    let code = key.code;
+
+    // P2 #6: while a filter is being typed, printable + Backspace edit the
+    // query and j/k still move within the SHOWN rows; every other board
+    // action is frozen until the user exits with Esc (clear) or Enter (keep).
+    if ui.wf_filter.typing {
+        return workflow_filter_keys(ui, board, key);
+    }
+    // Esc also clears an APPLIED (not typing) filter before it does anything
+    // else — BACKLOG #6 "esc сброс". Only when the board is narrowed.
+    if code == KeyCode::Esc && !ui.wf_filter.is_off() {
+        ui.wf_filter.query.clear();
+        ui.wf_idx = 0;
+        return Ok(());
+    }
+
+    let rows = wf_rows(board, ui);
+    let n = rows.len();
+    match code {
+        // P2 #6: `/` starts a board filter.
+        KeyCode::Char('/') => {
+            ui.wf_filter.typing = true;
+            ui.wf_filter.query.clear();
+            ui.wf_idx = 0;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if n > 0 {
+                ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            ui.wf_idx = ui.wf_idx.saturating_sub(1);
+        }
+        // P2 #6-добор: page a long (filtered) board instead of row-by-row.
+        // `screen_h` is the full console, the board list is shorter, so a
+        // fixed page keeps the jump predictable with the List's auto-scroll.
+        KeyCode::PageUp | KeyCode::PageDown => {
+            ui.wf_idx = crate::wf_filter::page_cursor(
+                ui.wf_idx,
+                n,
+                crate::wf_filter::WF_PAGE,
+                code == KeyCode::PageDown,
+            );
+        }
+        KeyCode::Enter => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                ui.detail = Some(Detail::Workflow(wf.id.clone()));
+            }
+        }
+        KeyCode::Char('y') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                if wf.is_needs_human() && ui.store.approve(&wf.id)? {
+                    toast(ui, format!("approved {}", wf.name), false);
+                    let _ = ui.wake.try_send(());
+                } else {
+                    toast(ui, "not parked at a gate".into(), true);
+                }
+            }
+        }
+        KeyCode::Char('x') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                let id = wf.id.clone();
+                let name = wf.name.clone();
+                ui.modal = Some(Modal::Confirm {
+                    question: format!("cancel workflow '{name}'?"),
+                    then_do: Box::new(Action::CancelWorkflow { id }),
+                });
+            }
+        }
+        // P1.4 transcript: `t` on a fired workflow → full TaskGet output.
+        KeyCode::Char('t') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                open_task_transcript(ui, wf);
+            }
+        }
+        KeyCode::Char('a') => {
+            ui.modal = Some(Modal::ArmForm(ArmFormData {
+                field: 0,
+                name: TextEditor::new("", true),
+                dst: TextEditor::new("", true),
+                prompt: TextEditor::new("", true),
+                verify: TextEditor::new("", true),
+                verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
+                wake_in: TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: TextEditor::new("", true),
+            }));
+        }
+        // `R` (re-arm): pre-fill the arm form from the selected ENDED
+        // workflow — name, dst, prompt, verify, gate and the sources as
+        // `agent:task` text. Nothing re-typed, history kept (the new run
+        // gets a fresh id).
+        KeyCode::Char('R') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                open_rearm_form(ui, wf);
+            }
+        }
+        KeyCode::Char('s') => {
+            let to = TextEditor::from(ui.agent_name().as_str());
+            ui.modal = Some(Modal::SendForm {
+                field: 0,
+                to,
+                topic: TextEditor::new("", true),
+                payload: TextEditor::new("", true),
+            });
+        }
+        KeyCode::Char('?') => {
+            ui.modal = Some(Modal::Info {
+                title: " help ".into(),
+                body: crate::help::HELP.into(),
+                scroll: 0,
+            });
+        }
+        KeyCode::Esc => {
+            ui.view = View::Screen;
+            ui.refresh_panes();
+            ui.refresh_screen();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// P2 #6: the board rows the user sees — the full board when the filter is
+/// off, else only the matches. Keeps selection/actions/tooltips on the same
+/// list the renderer paints (never the mismatch bug).
+pub(crate) fn wf_rows(board: &Board, ui: &Ui) -> Vec<(Workflow, &'static str)> {
+    crate::wf_filter::filter_rows(&board_rows(board), &ui.wf_filter.query)
+}
+
+/// Keys while a board filter is being typed (P2 #6): printable + Backspace
+/// edit the query, j/k/↑/↓ move within the live matches, Enter keeps the
+/// filter (closes typing), Esc clears and exits. Clamps the selection to the
+/// shrinking result set on every edit.
+pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Esc => {
+            ui.wf_filter.query.clear();
+            ui.wf_filter.typing = false;
+            ui.wf_idx = 0;
+        }
+        KeyCode::Enter => {
+            // Keep the filter applied; just stop typing.
+            ui.wf_filter.typing = false;
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            let n = wf_rows(board, ui).len();
+            if n > 0 {
+                ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            ui.wf_idx = ui.wf_idx.saturating_sub(1);
+        }
+        // P2 #6-добор: page the matches under an active filter too.
+        KeyCode::PageUp | KeyCode::PageDown => {
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::page_cursor(
+                ui.wf_idx,
+                n,
+                crate::wf_filter::WF_PAGE,
+                key.code == KeyCode::PageDown,
+            );
+        }
+        KeyCode::Backspace => {
+            ui.wf_filter.query.pop();
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+        }
+        KeyCode::Char(c) => {
+            ui.wf_filter.query.push(c);
+            let n = wf_rows(board, ui).len();
+            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+        }
+        _ => {}
+    }
+    Ok(())
+}
