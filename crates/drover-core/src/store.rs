@@ -215,9 +215,11 @@ impl Store {
     /// `fired_task` — one guarded UPDATE, so a crash can never split the three.
     pub fn set_fired(&self, id: &str, fired_task: &str, iterations: u32) -> Result<bool> {
         let conn = self.db.lock().unwrap();
+        // The note dies with the fire: a stale `tick error: …` must not
+        // ride a healthy fired row (audit: the note was never cleared).
         let n = conn
             .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4
+                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
                  WHERE id = ?1 AND state IN ('armed', 'approved')",
                 rusqlite::params![id, fired_task, iterations as i64, now_ms()],
             )
@@ -234,6 +236,8 @@ impl Store {
     }
 
     /// Re-dispatch a follow-up iteration: `fired|verifying → fired` with a new
+    /// (task id and iteration count. Like `set_fired`, erases the note — a
+    /// mid-flight row tells the truth about THIS flight, not the last).
     /// task id and iteration count. This is the verify-loop path (and the
     /// crash-recovery path for a `fired` row that lost its task id): the
     /// workflow is mid-flight, so only these two states may re-fire.
@@ -241,7 +245,7 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4
+                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
                  WHERE id = ?1 AND state IN ('fired', 'verifying')",
                 rusqlite::params![id, fired_task, iterations as i64, now_ms()],
             )
@@ -887,6 +891,32 @@ mod tests {
         assert!(
             events.iter().any(|e| e.kind == "armed"),
             "drover log <id> still works after the prune"
+        );
+    }
+
+    /// A fired row tells the truth about THIS flight: `set_fired` (and
+    /// `redispatch`) erase the note — a stale `tick error: …` must not
+    /// ride a healthy fired row (audit: the note was never cleared).
+    #[test]
+    fn firing_clears_a_stale_tick_error_note() {
+        let s = tmp_store("fire-note");
+        let mut w = wf("note-wf");
+        w.state = "armed".into();
+        assert!(s.insert(&w).unwrap());
+        s.set_note("note-wf", "tick error: ghost: No matching agents found")
+            .unwrap();
+        assert!(s.get("note-wf").unwrap().unwrap().note.is_some());
+        assert!(s.set_fired("note-wf", "task-1", 1).unwrap());
+        assert!(
+            s.get("note-wf").unwrap().unwrap().note.is_none(),
+            "the fire erased the stale error"
+        );
+        // The verify-loop transition has the same contract.
+        s.set_note("note-wf", "tick error: relay dropped").unwrap();
+        assert!(s.redispatch("note-wf", "task-2", 2).unwrap());
+        assert!(
+            s.get("note-wf").unwrap().unwrap().note.is_none(),
+            "the redispatch erased the stale error too"
         );
     }
 
