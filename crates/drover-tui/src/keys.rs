@@ -58,7 +58,7 @@ pub fn translate(key: &KeyEvent) -> Send {
                 ' ' => Some("C-Space".to_string()),
                 _ => None,
             };
-            name.map(Send::Key).unwrap_or(Send::Nothing)
+            name.map_or(Send::Nothing, Send::Key)
         }
         KeyCode::Char(c) if alt => Send::Key(format!("M-{c}")),
         KeyCode::Char(c) => Send::Text(c.to_string()),

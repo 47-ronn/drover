@@ -19,8 +19,8 @@ pub(crate) fn confirm_key(ui: &mut Ui, then_do: Action, key: &KeyEvent) -> Resul
     Ok(())
 }
 
-/// Execute the action the user just confirmed. KillPane needs nothing (the
-/// kill happened when the modal opened); CancelWorkflow cancels in the store
+/// Execute the action the user just confirmed. `KillPane` needs nothing (the
+/// kill happened when the modal opened); `CancelWorkflow` cancels in the store
 /// and wakes the tick loop so the board moves immediately.
 fn do_action(ui: &mut Ui, action: Action) {
     match action {

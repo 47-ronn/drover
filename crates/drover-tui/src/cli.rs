@@ -1,6 +1,6 @@
 //! The store-only CLI subcommands (`arm`/`send`/`list`/`approve`/`cancel`/
 //! `log`/`inbox`/`dump`) — the scripting surface. No relay, no terminal:
-//! everything here reads and writes the shared SQLite store and prints
+//! everything here reads and writes the shared `SQLite` store and prints
 //! plain text. The P5 first slice: the binary's two personalities
 //! (console bootstrap vs store verbs) live apart now.
 
@@ -233,14 +233,13 @@ pub(crate) async fn manage(
         Cmd::Log { id } => {
             // Workflow id, workflow name, or envelope id.
             let mut named_count = 0usize;
-            let reference = match store.get(id)? {
-                Some(_) => id.clone(),
-                None => {
-                    named_count = store.count_by_name(id)?;
-                    match store.find_by_name(id)? {
-                        Some(wf) => wf.id,
-                        None => id.clone(), // envelope ids live in the same journal
-                    }
+            let reference = if store.get(id)?.is_some() {
+                id.clone()
+            } else {
+                named_count = store.count_by_name(id)?;
+                match store.find_by_name(id)? {
+                    Some(wf) => wf.id,
+                    None => id.clone(), // envelope ids live in the same journal
                 }
             };
             if named_count > 1 {

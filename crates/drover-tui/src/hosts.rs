@@ -57,8 +57,7 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
                     let agent = board
                         .agents
                         .get(r.agent_idx)
-                        .map(|a| a.name.as_str())
-                        .unwrap_or("");
+                        .map_or("", |a| a.name.as_str());
                     let state = if p.dead {
                         Some(AgentState::Dead)
                     } else {
@@ -102,10 +101,7 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
     ui.hit.agents = side;
 
     // Right: the card of the host under the cursor (or of a pane's host).
-    let host_ai = rows
-        .get(ui.tree_idx)
-        .map(|r| r.agent_idx)
-        .unwrap_or(ui.agent_idx);
+    let host_ai = rows.get(ui.tree_idx).map_or(ui.agent_idx, |r| r.agent_idx);
     let mut card = board
         .agents
         .get(host_ai)
@@ -182,7 +178,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 focus_host(ui, r.agent_idx);
             }
         }
-        KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => {
+        KeyCode::Right | KeyCode::Char('l' | ' ') => {
             // Open (or, if already open, step into the first child).
             if row.caret.trim() == "▸" {
                 focus_host(ui, row.agent_idx);

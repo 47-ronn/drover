@@ -1,4 +1,4 @@
-//! TextEditor — the input widget (ported from Herdr's
+//! `TextEditor` — the input widget (ported from Herdr's
 //! `src/client/shell/text_editor.rs`, Apache-2.0; see the commit message).
 //!
 //! What a real TUI input needs that a `String` + push/pop does not:
@@ -44,6 +44,7 @@ impl From<&str> for TextEditor {
 }
 
 impl TextEditor {
+    #[must_use]
     pub fn new(text: &str, replace_on_type: bool) -> Self {
         let mut editor = Self::default();
         editor.insert(text);
@@ -51,10 +52,12 @@ impl TextEditor {
         editor
     }
 
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
     }
 
+    #[must_use]
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -136,9 +139,7 @@ impl TextEditor {
     fn next(&self) -> usize {
         let mut it = self.text[self.cursor..].char_indices();
         let _ = it.next();
-        it.next()
-            .map(|(i, _)| self.cursor + i)
-            .unwrap_or(self.text.len())
+        it.next().map_or(self.text.len(), |(i, _)| self.cursor + i)
     }
 
     fn remove(&mut self, start: usize, end: usize, kill: bool) {
@@ -227,8 +228,7 @@ impl TextEditor {
             self.text[..i]
                 .char_indices()
                 .next_back()
-                .map(|(_, c)| c)
-                .unwrap_or(' ')
+                .map_or(' ', |(_, c)| c)
         };
         if backward {
             let mut i = self.cursor;
@@ -236,15 +236,13 @@ impl TextEditor {
                 i = self.text[..i]
                     .char_indices()
                     .next_back()
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(0);
+                    .map_or(0, |(idx, _)| idx);
             }
             while i > 0 && is_word(prev_char(i)) {
                 i = self.text[..i]
                     .char_indices()
                     .next_back()
-                    .map(|(idx, _)| idx)
-                    .unwrap_or(0);
+                    .map_or(0, |(idx, _)| idx);
             }
             i
         } else {
@@ -269,6 +267,7 @@ impl TextEditor {
     }
 
     /// Visible window: (visible text, cursor offset within it) for `width`.
+    #[must_use]
     pub fn viewport(&self, width: u16) -> (String, u16) {
         let text = &self.text;
         let cursor = self.cursor;
@@ -287,10 +286,7 @@ impl TextEditor {
             s.push('…');
         }
         s.push_str(&text[start..end]);
-        (
-            s,
-            (cursor - start + if start > 0 { 1 } else { 0 }).min(w) as u16,
-        )
+        (s, (cursor - start + usize::from(start > 0)).min(w) as u16)
     }
 }
 

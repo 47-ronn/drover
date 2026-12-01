@@ -12,7 +12,7 @@
 //! - `[ui] notify = "osc9" | "bell" | "off"` in `<config-dir>/config.toml`,
 //!   default `osc9`; unknown/missing → `osc9`;
 //! - `osc9`: OSC 9 `\x1b]9;<msg>\x1b\\` when the terminal looks like it
-//!   supports it (ghostty / iTerm2 / WezTerm / kitty), otherwise **BEL**
+//!   supports it (ghostty / iTerm2 / `WezTerm` / kitty), otherwise **BEL**
 //!   (`\x07`) fallback; inside tmux the OSC 9 is wrapped in tmux passthrough;
 //! - `bell`: always BEL; `off`: nothing.
 
@@ -82,7 +82,7 @@ pub const BEL: u8 = 0x07;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TermCaps {
     /// Looks like OSC 9 notifications are understood
-    /// (ghostty / iTerm2 / WezTerm / kitty). Inside tmux alone this is NOT
+    /// (ghostty / iTerm2 / `WezTerm` / kitty). Inside tmux alone this is NOT
     /// set — the outer terminal is unknown → BEL fallback.
     pub osc9: bool,
     /// Inside tmux: wrap OSC 9 in tmux passthrough.
@@ -263,8 +263,7 @@ pub fn envelope_transitions(
                     .as_deref()
                     .map(str::trim)
                     .filter(|r| !r.is_empty())
-                    .map(|r| truncate_for_toast(r, 48))
-                    .unwrap_or_else(|| "M to read".into());
+                    .map_or_else(|| "M to read".into(), |r| truncate_for_toast(r, 48));
                 events.push((format!("mail → {} replied — {head}", e.to_agent), false));
             }
             "failed" => events.push((format!("mail → {} FAILED", e.to_agent), true)),
@@ -466,7 +465,7 @@ mod tests {
     fn seen(pairs: &[(&str, &str)]) -> SeenStates {
         pairs
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
     }
 
@@ -571,10 +570,9 @@ mod tests {
         let (events, prev) = envelope_transitions(&prev, &[with_reply]);
         assert!(
             events[0].0.contains("INBOXPROOF line two") || events[0].0.contains("INBOXPROOF"),
-            "the head rides: {:?}",
-            events
+            "the head rides: {events:?}"
         );
-        assert!(!events[0].0.contains('\n'), "one line: {:?}", events);
+        assert!(!events[0].0.contains('\n'), "one line: {events:?}");
         // No change: silent.
         let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")]);
         assert!(events.is_empty());
@@ -586,13 +584,13 @@ mod tests {
         long.reply = Some("x".repeat(80));
         let (events, prev) = envelope_transitions(&prev, &[long]);
         assert_eq!(events.len(), 1);
-        assert!(events[0].0.contains("…"), "truncated: {:?}", events);
+        assert!(events[0].0.contains("…"), "truncated: {events:?}");
         // The empty-reply fallback (e2 again: replied → FAILED keeps prev).
         let (events, _) = envelope_transitions(&prev, &[mk("e2", "failed")]);
-        assert!(events[0].1, "the failure stays loud: {:?}", events);
+        assert!(events[0].1, "the failure stays loud: {events:?}");
         // → FAILED: loud.
         let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")]);
-        assert!(events[0].1, "the failure is loud: {:?}", events);
+        assert!(events[0].1, "the failure is loud: {events:?}");
         assert!(events[0].0.contains("FAILED"));
     }
 }

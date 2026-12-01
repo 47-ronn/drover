@@ -179,13 +179,13 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                     let ranges = copy_mode::match_ranges_for_row(&hits, needle_chars, row);
                     styled_copy_line(l, row, copy_cursor, copy_sel, &ranges)
                 } else {
-                    Line::from(Span::raw((*l).to_string()))
+                    Line::from(Span::raw((*l).clone()))
                 }
             })
             .collect();
         let tail = if total > inner_h {
             if ui.scroll == 0 {
-                format!(" [{}/{}] ", total, total)
+                format!(" [{total}/{total}] ")
             } else {
                 format!(" [-{} of {}] ", ui.scroll, max_scroll)
             }

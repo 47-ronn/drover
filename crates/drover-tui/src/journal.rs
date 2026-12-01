@@ -290,7 +290,7 @@ pub(crate) fn render_journal(
             Span::styled(if sel { "▸ " } else { "  " }, Style::new().fg(PAL.accent)),
             Span::styled(format!("{age:>8} "), Style::new().fg(PAL.subtext)),
             Span::styled(
-                format!("{:<16}", host),
+                format!("{host:<16}"),
                 if sel {
                     Style::new().fg(PAL.accent).bold()
                 } else {

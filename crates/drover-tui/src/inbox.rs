@@ -69,7 +69,7 @@ where
 pub const INBOX_PAGE: usize = 10;
 
 /// Type-to-filter (the journal's pattern): case-insensitive substring over
-/// to_agent, topic, payload and reply. Empty query = everything.
+/// `to_agent`, topic, payload and reply. Empty query = everything.
 pub fn inbox_matches(e: &Envelope, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -140,7 +140,7 @@ pub(crate) fn detail_key(
         KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
         KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
         KeyCode::PageDown | KeyCode::Char(' ') => {
-            scroll = scroll.saturating_add(crate::transcript::TRANSCRIPT_PAGE)
+            scroll = scroll.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
         }
         KeyCode::PageUp => scroll = scroll.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
         KeyCode::Home | KeyCode::Char('g') => scroll = 0,
@@ -178,7 +178,7 @@ pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
         "── payload ──".into(),
     ];
     out.extend(crate::transcript::clean_lines(e.payload.trim()));
-    if !out.last().is_some_and(|l| l.is_empty()) {
+    if !out.last().is_some_and(std::string::String::is_empty) {
         out.push(String::new());
     }
     out.push("── reply ──".into());
@@ -352,7 +352,7 @@ pub(crate) fn render_envelope_detail(
     let mut lines: Vec<Line> = Vec::new();
     for l in crate::inbox::inbox_detail(env, now) {
         lines.push(Line::from(Span::styled(
-            format!(" {}", l),
+            format!(" {l}"),
             Style::new().fg(PAL.text),
         )));
     }
@@ -409,7 +409,7 @@ pub(crate) fn render_inbox(
     {
         let sel = row_start + i == cursor;
         lines.push(Line::from(Span::styled(
-            format!(" {} ", l),
+            format!(" {l} "),
             if sel {
                 Style::new().fg(PAL.accent).bold()
             } else {
@@ -421,7 +421,7 @@ pub(crate) fn render_inbox(
         lines.push(Line::from(""));
         for l in crate::inbox::inbox_detail(e, now) {
             lines.push(Line::from(Span::styled(
-                format!(" {}", l),
+                format!(" {l}"),
                 Style::new().fg(PAL.text),
             )));
         }
@@ -505,7 +505,7 @@ mod tests {
             from: "drover-kkk".into(),
             state: state.into(),
             task_id: None,
-            reply: reply.map(|s| s.into()),
+            reply: reply.map(std::convert::Into::into),
             created_at: at,
             delivered_at: None,
         }

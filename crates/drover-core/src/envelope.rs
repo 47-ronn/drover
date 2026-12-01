@@ -53,10 +53,12 @@ pub struct Envelope {
 
 impl Envelope {
     /// Still waiting to be handed to the destination?
+    #[must_use]
     pub fn is_queued(&self) -> bool {
         self.state == "queued"
     }
     /// Delivered, answer not collected yet?
+    #[must_use]
     pub fn is_delivered(&self) -> bool {
         self.state == "delivered"
     }
@@ -65,6 +67,7 @@ impl Envelope {
 /// The prompt actually dispatched to the destination: the message with a
 /// header naming sender and topic, and an instruction to reply — the reply is
 /// the envelope's answer (it returns via the task result).
+#[must_use]
 pub fn envelope_prompt(env: &Envelope) -> String {
     format!(
         "[message {id} | topic: {topic} | from: {from} | delivered by drover]\n\n{payload}\n\n---\n\

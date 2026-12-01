@@ -24,10 +24,10 @@ pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
                 Style::new().fg(PAL.subtext),
             ),
             Span::styled(
-                cfg.path
-                    .as_deref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "(none — defaults)".to_string()),
+                cfg.path.as_deref().map_or_else(
+                    || "(none — defaults)".to_string(),
+                    |p| p.display().to_string(),
+                ),
                 Style::new().fg(PAL.accent),
             ),
         ]),
@@ -105,7 +105,7 @@ pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
 }
 
 /// The settings' keys: read-only — any key (esc, enter, an arrow — anything)
-/// closes, and never re-creates the modal (guard: key_close_tests).
+/// closes, and never re-creates the modal (guard: `key_close_tests`).
 pub(crate) fn settings_key(ui: &mut Ui) -> Result<()> {
     ui.modal = None;
     Ok(())
