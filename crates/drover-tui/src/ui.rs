@@ -1730,18 +1730,34 @@ fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
         return;
     };
     let n = text.chars().count();
-    emit_osc52(&text);
+    emit_osc52(&text, ui.term_caps.tmux);
     exit_copy(ui);
     toast(ui, format!("copied {n} chars · OSC52"), false);
 }
 
 /// Write an OSC 52 set-clipboard sequence to the terminal (best-effort;
 /// terminals without OSC52 ignore it). No external clipboard tool needed.
-fn emit_osc52(text: &str) {
-    use std::io::Write;
+/// `y` → clipboard. Outside tmux: the raw OSC52. Inside tmux: the raw
+/// sequence PLUS the tmux passthrough wrapper — modern tmux (`set-clipboard
+/// external`, the default) forwards the raw one to the outer terminal
+/// itself, older/locked-down tmuxes drop it but forward the wrapped copy
+/// when `allow-passthrough` is on. The payload is identical, so a terminal
+/// that sees both applies the same clipboard twice — harmless.
+pub(crate) fn osc52_bytes(text: &str, in_tmux: bool) -> Vec<u8> {
     let seq = copy_mode::osc52_sequence(text);
+    if !in_tmux {
+        return seq.into_bytes();
+    }
+    let mut bytes = seq.clone().into_bytes();
+    bytes.extend_from_slice(&crate::notify::wrap_tmux_passthrough(seq.as_bytes()));
+    bytes
+}
+
+fn emit_osc52(text: &str, in_tmux: bool) {
+    use std::io::Write;
+    let bytes = osc52_bytes(text, in_tmux);
     let mut out = std::io::stdout().lock();
-    let _ = out.write_all(seq.as_bytes());
+    let _ = out.write_all(&bytes);
     let _ = out.flush();
 }
 
@@ -6320,12 +6336,45 @@ mod job_tests {
 
 #[cfg(test)]
 mod key_close_tests {
+
     //! Escape must CLOSE every modal, on the real handler — not just in the
     //! routing sketch. Two live bugs came from forms that re-created
     //! themselves after the Esc arm had set `ui.modal = None`, so the console
     //! looked normal while the invisible modal ate every key.
 
     use super::*;
+    /// Wave 32-добор: yank inside tmux rides BOTH transports — the raw
+    /// OSC52 (modern tmux forwards it with `set-clipboard external`) AND
+    /// the tmux-passthrough wrapper (old/locked-down tmuxes forward it when
+    /// `allow-passthrough` is on). Outside tmux: raw only, byte-identical
+    /// to the plain sequence.
+
+    #[test]
+    fn osc52_bytes_wraps_the_sequence_when_in_tmux() {
+        use crate::notify;
+        let raw = copy_mode::osc52_sequence("hi");
+        // Outside tmux: raw only.
+        assert_eq!(osc52_bytes("hi", false), raw.as_bytes());
+        // Inside tmux: raw first, then the wrapped copy.
+        let both = osc52_bytes("hi", true);
+        let raw_bytes = raw.clone().into_bytes();
+        assert!(
+            both.starts_with(&raw_bytes),
+            "the raw sequence goes first: {:?}",
+            String::from_utf8_lossy(&both)
+        );
+        let wrapped = notify::wrap_tmux_passthrough(raw.as_bytes());
+        assert!(
+            both.ends_with(&wrapped),
+            "then the passthrough copy: {:?}",
+            String::from_utf8_lossy(&both)
+        );
+        // The wrapped copy carries the same payload between the DCS wrapper.
+        let inner = String::from_utf8_lossy(&both[raw_bytes.len()..]).to_string();
+        assert!(inner.starts_with("\x1bPtmux;"));
+        assert!(inner.contains(&raw));
+        assert!(inner.ends_with("\x1b\\"));
+    }
 
     fn bare_ui() -> Ui {
         let (wake, _wr) = mpsc::channel::<()>(1);
