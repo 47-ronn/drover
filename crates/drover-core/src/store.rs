@@ -584,6 +584,20 @@ fn row_to_env(row: &rusqlite::Row) -> rusqlite::Result<Envelope> {
     })
 }
 
+/// Does `table` carry `column`? (PRAGMA table_info — no error-string
+/// matching for migrations.)
+fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    let mut stmt = match conn.prepare(&format!("PRAGMA table_info({table})")) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let rows = stmt.query_map([], |r| r.get::<_, String>(1));
+    match rows {
+        Ok(rows) => rows.filter_map(|r| r.ok()).any(|name| name == column),
+        Err(_) => false,
+    }
+}
+
 fn init_schema(conn: &Connection) -> Result<()> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS workflows (
@@ -635,27 +649,19 @@ fn init_schema(conn: &Connection) -> Result<()> {
     .context("create host_sessions index")?;
 
     // === v0.2 migrations ================================================
-    // wake_at: nullable deadline column. Plain ALTER (the table above only
-    // creates it for FRESH stores).
-    let wake = conn.execute("ALTER TABLE workflows ADD COLUMN wake_at INTEGER", []);
-    if let Err(e) = wake {
-        // "duplicate column name" = an existing v0.2 store; anything else is real.
-        let msg = e.to_string();
-        if !msg.contains("duplicate column") {
-            return Err(anyhow::anyhow!("migrate workflows.wake_at: {msg}"));
-        }
+    // wake_at + state_changed_at: deadline/timestamp columns added after
+    // v0.1 — the CREATE above only makes them for FRESH stores. ALTER the
+    // rest, guarded by a PRAGMA check (never by error-string matching).
+    if !has_column(conn, "workflows", "wake_at") {
+        conn.execute("ALTER TABLE workflows ADD COLUMN wake_at INTEGER", [])
+            .context("migrate workflows.wake_at")?;
     }
-    // state_changed_at: v0.1.1 column — same pattern (fresh CREATE TABLE above
-    // lacks it; ALTER both for old and new stores).
-    let sca = conn.execute(
-        "ALTER TABLE workflows ADD COLUMN state_changed_at INTEGER NOT NULL DEFAULT 0",
-        [],
-    );
-    if let Err(e) = sca {
-        let msg = e.to_string();
-        if !msg.contains("duplicate column") {
-            return Err(anyhow::anyhow!("migrate workflows.state_changed_at: {msg}"));
-        }
+    if !has_column(conn, "workflows", "state_changed_at") {
+        conn.execute(
+            "ALTER TABLE workflows ADD COLUMN state_changed_at INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .context("migrate workflows.state_changed_at")?;
     }
 
     conn.execute(
@@ -749,6 +755,71 @@ mod tests {
             state_changed_at: crate::now_ms(),
             wake_at: None,
         }
+    }
+
+    /// The upgrade path: a db created by the PRE-migration schema (no
+    /// wake_at / state_changed_at — the v0.1 shape) must load, accept new
+    /// workflows, and carry the migrated columns. This is exactly what the
+    /// owner's production store hits on every upgrade.
+    #[test]
+    fn old_schema_db_migrates_and_keeps_working() {
+        let dir = std::env::temp_dir().join(format!("drover-oldschema-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "CREATE TABLE workflows (
+                    id             TEXT PRIMARY KEY,
+                    name           TEXT NOT NULL,
+                    sources        TEXT NOT NULL,
+                    join_mode      TEXT NOT NULL,
+                    dst_agent      TEXT NOT NULL,
+                    prompt         TEXT NOT NULL,
+                    verify         TEXT,
+                    max_iterations INTEGER NOT NULL,
+                    require_gate   INTEGER NOT NULL,
+                    state          TEXT NOT NULL,
+                    iterations     INTEGER NOT NULL,
+                    fired_task     TEXT,
+                    note           TEXT,
+                    created_at     INTEGER NOT NULL
+                )",
+                [],
+            )
+            .unwrap();
+            // One workflow from the old world: armed, waiting.
+            conn.execute(
+                "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, \
+                 verify, max_iterations, require_gate, state, iterations, fired_task, note, \
+                 created_at) VALUES ('old-1', 'legacy', '[]', 'all', 'local', 'p', NULL, 1, 0, \
+                 'armed', 0, NULL, NULL, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        // The CURRENT store opens it: migrations run, history survives.
+        let s = Store::load(path);
+        assert!(
+            has_column(&s.db.lock().unwrap(), "workflows", "wake_at"),
+            "the migration added wake_at"
+        );
+        let legacy = s.get("old-1").unwrap().unwrap();
+        assert_eq!(legacy.name, "legacy");
+        assert_eq!(legacy.state, "armed");
+        // A NEW workflow arms fine on the migrated table — with a wake
+        // deadline, proving the migrated column round-trips.
+        let mut fresh = wf("fresh-1");
+        fresh.wake_at = Some(42);
+        assert!(s.insert(&fresh).unwrap());
+        // …and transitions — the migrated state_changed_at stamps them.
+        assert!(s.set_fired("fresh-1", "ft-1", 1).unwrap());
+        let got = s.get("fresh-1").unwrap().unwrap();
+        assert_eq!(got.wake_at, Some(42), "the migrated column round-trips");
+        assert!(
+            got.state_changed_at >= 1,
+            "the migrated timestamp column works"
+        );
     }
 
     #[test]
