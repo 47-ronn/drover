@@ -884,6 +884,14 @@ pub enum UiRequest {
 }
 
 impl UiRequest {
+    /// The host this request rides to (per-agent lane routing).
+    fn agent(&self) -> &str {
+        match self {
+            UiRequest::Cmd { agent, .. } => agent,
+            UiRequest::Rescan { agent, .. } => agent,
+        }
+    }
+
     /// Fail the request as "offline" (used when the relay link is down).
     fn fail_offline(self) {
         match self {
@@ -892,6 +900,79 @@ impl UiRequest {
             }
             UiRequest::Rescan { reply, .. } => {
                 let _ = reply.send(Err("drover is offline (reconnecting)".into()));
+            }
+        }
+    }
+
+    /// Fail the request as "that agent's lane is full" (wave 24 leftover:
+    /// one zombie host's stalled wire call must drop THAT host's overflow at
+    /// the door, never park the router — and never starve OTHER hosts).
+    /// Starts with "engine busy" so `models::is_transport_err` keeps it
+    /// unglued from host-path context and the console toasts it honestly.
+    fn fail_busy(self) {
+        let agent = self.agent().to_string();
+        let text = format!(
+            "engine busy (agent {agent}'s request lane is full — stalled on a wire call), command dropped"
+        );
+        match self {
+            UiRequest::Cmd { reply, .. } => {
+                let _ = reply.send(Err(text));
+            }
+            UiRequest::Rescan { reply, .. } => {
+                let _ = reply.send(Err(text));
+            }
+        }
+    }
+}
+
+/// Per-agent serial lanes (wave 24 leftover): requests for different agents
+/// ride DIFFERENT lanes, so one zombie host's 60 s wire stall cannot starve
+/// another (healthy) host's reads; within one agent the order is preserved
+/// (direct-mode keys must not overtake each other on the wire). The router
+/// NEVER parks: a lane is joined with `try_send`, and a FULL lane means that
+/// agent's wire calls are stuck — its overflow drops at the door with an
+/// honest "engine busy", exactly like the console's own bounded send.
+struct LaneRouter {
+    lanes: std::collections::HashMap<String, mpsc::Sender<UiRequest>>,
+}
+
+impl LaneRouter {
+    fn new() -> Self {
+        Self {
+            lanes: Default::default(),
+        }
+    }
+
+    /// Get the agent's lane (spawning it via `new_lane` on first use) and
+    /// enqueue `req`. `true` = queued in the agent's order; `false` = that
+    /// agent's lane is full (or dead) — `req` was failed with an honest
+    /// "engine busy" and nothing was queued behind the stall.
+    fn route(
+        &mut self,
+        req: UiRequest,
+        new_lane: impl FnOnce() -> mpsc::Sender<UiRequest>,
+    ) -> bool {
+        let agent = req.agent().to_string();
+        let lane = match self.lanes.get(&agent) {
+            Some(lane) => lane.clone(),
+            None => {
+                let lane = new_lane();
+                self.lanes.insert(agent.clone(), lane.clone());
+                lane
+            }
+        };
+        match lane.try_send(req) {
+            Ok(()) => true,
+            Err(tokio::sync::mpsc::error::TrySendError::Full(req)) => {
+                req.fail_busy();
+                false
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(req)) => {
+                // The lane task died (a panic, presumably): evict it so the
+                // next request for this agent respawns a fresh lane.
+                self.lanes.remove(&agent);
+                req.fail_busy();
+                false
             }
         }
     }
@@ -1020,24 +1101,57 @@ pub async fn run(
     }
 }
 
-/// Serial UI-request server: one request at a time, in arrival order
-/// (direct-mode keys must not overtake each other on the wire). It owns the
-/// request channel so the tick/publish loop above NEVER stands on a
-/// request's wire call — the board heartbeat keeps beating while a slow
-/// request rides here (BACKLOG #16). The console bounds its own waits, and
-/// a full queue is dropped at the console's door (`models::send_bounded`).
+/// Serial UI-request server, one lane PER AGENT (wave 24 leftover): requests
+/// for different hosts ride different lanes, so one zombie host's 60 s wire
+/// stall cannot starve another (healthy) host's reads — the wave-24 live run
+/// showed exactly that: a re-scan at a SIGSTOPped companion froze the screen
+/// of the OTHER host for the whole stall. Within one agent the order is
+/// preserved (direct-mode keys must not overtake each other on the wire).
+/// It owns the request channel so the tick/publish loop NEVER stands on a
+/// request's wire call — the board heartbeat keeps beating. The console
+/// bounds its own waits, a full outer channel drops at the console's door
+/// (`models::send_bounded`), and a full per-agent lane drops at the lane's
+/// door with an honest "engine busy" (`UiRequest::fail_busy`).
 async fn serve_forever(
     board: crate::board::SharedBoard,
     store: std::sync::Arc<Store>,
     mut req_rx: mpsc::Receiver<UiRequest>,
     mut peer_rx: tokio::sync::watch::Receiver<Option<crate::peer::Peer>>,
 ) {
+    let mut router = LaneRouter::new();
     while let Some(req) = req_rx.recv().await {
-        let peer = peer_rx.borrow_and_update().clone();
-        match peer {
-            Some(peer) if peer.alive() => serve(&peer, &board, &store, req).await,
-            _ => req.fail_offline(),
+        // Link down (or not up yet): fail offline here, no lane is spawned
+        // — the fast-fail contract is unchanged from the single-lane days.
+        if !peer_rx
+            .borrow_and_update()
+            .as_ref()
+            .is_some_and(|p| p.alive())
+        {
+            req.fail_offline();
+            continue;
         }
+        let peer_for_lanes = peer_rx.clone();
+        let spawn_lane = {
+            let board = board.clone();
+            let store = store.clone();
+            move || {
+                let (tx, mut rx) = mpsc::channel::<UiRequest>(64);
+                let board = board.clone();
+                let store = store.clone();
+                let mut peer_rx = peer_for_lanes.clone();
+                tokio::spawn(async move {
+                    while let Some(req) = rx.recv().await {
+                        let peer = peer_rx.borrow_and_update().clone();
+                        match peer {
+                            Some(peer) if peer.alive() => serve(&peer, &board, &store, req).await,
+                            _ => req.fail_offline(),
+                        }
+                    }
+                });
+                tx
+            }
+        };
+        router.route(req, spawn_lane);
     }
 }
 
@@ -1341,6 +1455,80 @@ mod tests {
             .expect("oneshot reply arrived");
         let e2 = r2.expect_err("a dropped link must fail the request");
         assert!(e2.contains("offline"), "names offline, got {e2}");
+    }
+
+    /// Wave-24 leftover: lanes are PER AGENT — one agent's stalled/full lane
+    /// drops that agent's overflow at the door (`Err` back, instant) and
+    /// must NEVER park the router or starve another agent's lane.
+    #[test]
+    fn lane_router_a_full_lane_drops_without_starving_other_agents() {
+        let mut router = LaneRouter::new();
+        // Lanes are plain channels with a receiver nobody drains — the
+        // stand-in for a lane parked on a stalled wire call (cap 1: the
+        // first request occupies the only slot).
+        let parked = std::cell::RefCell::new(Vec::new());
+        let new_lane = || {
+            let (tx, rx) = mpsc::channel::<UiRequest>(1);
+            parked.borrow_mut().push(rx);
+            tx
+        };
+        let (a1, _a1rx) = UiRequest::cmd("a1", Command::PaneList);
+        assert!(router.route(a1, new_lane), "first call queues");
+        let (a2, mut a2reply) = UiRequest::cmd("a1", Command::PaneList);
+        let t0 = std::time::Instant::now();
+        assert!(!router.route(a2, new_lane), "a full lane drops, not queues");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(200),
+            "route parked {:?} on a full lane",
+            t0.elapsed()
+        );
+        match a2reply.try_recv().expect("the drop answered the caller") {
+            Err(text) => assert!(text.contains("busy"), "names the stall: {text}"),
+            Ok(_) => panic!("a dropped call must not succeed"),
+        }
+        // THE point: a different agent's request is NOT stuck behind a1's
+        // stall — it lands in its own fresh lane immediately.
+        let (b1, _b1reply) = UiRequest::cmd("b1", Command::PaneList);
+        assert!(
+            router.route(b1, new_lane),
+            "the other agent's lane is fresh — it queues"
+        );
+        // THE point: b1 landed in its OWN lane while a1's lane is parked full.
+        let mut lanes = parked.borrow_mut();
+        let got = lanes[1].try_recv().expect("b1 queued in its own lane");
+        assert_eq!(got.agent(), "b1");
+        // And the dropped a2 was never queued behind the stall: lane a1
+        // still holds exactly a1.
+        let held = lanes[0].blocking_recv().expect("a1 is in lane a1");
+        assert_eq!(held.agent(), "a1");
+        assert!(
+            lanes[0].try_recv().is_err(),
+            "the dropped call was never queued"
+        );
+    }
+
+    #[test]
+    fn lane_router_preserves_per_agent_order() {
+        // Direct-mode keys ride one lane per agent: first in, first served.
+        let mut router = LaneRouter::new();
+        let parked = std::cell::RefCell::new(Vec::new());
+        let new_lane = || {
+            let (tx, rx) = mpsc::channel::<UiRequest>(8);
+            parked.borrow_mut().push(rx);
+            tx
+        };
+        let (r1, _) = UiRequest::cmd("a1", Command::PaneList);
+        let (r2, _) = UiRequest::cmd("a1", Command::PaneList);
+        let (r3, _) = UiRequest::cmd("a1", Command::PaneList);
+        for r in [r1, r2, r3] {
+            assert!(router.route(r, new_lane), "queued");
+        }
+        let mut lanes = parked.borrow_mut();
+        let mut order = Vec::new();
+        while let Ok(req) = lanes[0].try_recv() {
+            order.push(req.agent().to_string());
+        }
+        assert_eq!(order, vec!["a1"; 3], "same lane, arrival order kept");
     }
 
     fn wf_all(srcs: &[(&str, &str)]) -> Workflow {
