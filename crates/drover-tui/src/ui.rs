@@ -129,6 +129,8 @@ drover — the console
               dropped WITH a warning toast, never silently
               verify on = the host the verify command runs on
               (empty = dst — the CLI's --verify-on)
+              wake in = seconds to the fire deadline even unmet
+              (empty = no timer — the CLI's --wake-in)
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
@@ -437,6 +439,9 @@ pub(crate) struct ArmFormData {
     pub verify: TextEditor,
     /// Host the verify command runs on (empty = dst — CLI `--verify-on`).
     pub verify_on: TextEditor,
+    /// Seconds to wait before firing even with the join unmet (CLI
+    /// `--wake-in`; empty = no timer).
+    pub wake_in: TextEditor,
     pub gate: bool,
     /// The src row (P3 #10-dobor): a free-typed `agent:task` buffer — the
     /// same `--src a:t` text the CLI accepts. `p` opens the live tasks —
@@ -1959,6 +1964,7 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                 prompt: TextEditor::new("", true),
                 verify: TextEditor::new("", true),
                 verify_on: TextEditor::new("", true),
+                wake_in: TextEditor::new("", true),
                 gate: false,
                 src: TextEditor::new("", true),
             }));
@@ -1981,6 +1987,16 @@ fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
                         ),
                         verify_on: TextEditor::from(
                             wf.verify.as_ref().map(|v| v.agent.as_str()).unwrap_or(""),
+                        ),
+                        // The wake carries the REMAINING seconds — a stale
+                        // absolute deadline would fire instantly.
+                        wake_in: TextEditor::from(
+                            wf.wake_at
+                                .map(|t| {
+                                    (t.saturating_sub(drover_core::now_ms()) / 1000).to_string()
+                                })
+                                .unwrap_or_default()
+                                .as_str(),
                         ),
                         gate: wf.require_gate,
                         src: TextEditor::from(src.as_str()),
@@ -3325,29 +3341,31 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         Modal::ArmForm(f) => {
-            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut vo, mut g, mut sr) = (
+            let (mut fld, mut nm, mut ds, mut pr, mut vf, mut vo, mut wk, mut g, mut sr) = (
                 f.field,
                 f.name,
                 f.dst,
                 f.prompt,
                 f.verify,
                 f.verify_on,
+                f.wake_in,
                 f.gate,
                 f.src,
             );
-            // name · dst · prompt · verify · verify-on · src are TextEditors;
-            // gate (6) toggles.
-            let mut fields: [&mut TextEditor; 6] =
-                [&mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut sr];
-            let n_fields = 7usize; // name · dst · prompt · verify · verify-on · src · gate
+            // name · dst · prompt · verify · verify-on · wake-in · src are
+            // TextEditors; gate (7) toggles.
+            let mut fields: [&mut TextEditor; 7] = [
+                &mut nm, &mut ds, &mut pr, &mut vf, &mut vo, &mut wk, &mut sr,
+            ];
+            let n_fields = 8usize; // name · dst · prompt · verify · verify-on · wake-in · src · gate
             match key.code {
                 KeyCode::Down | KeyCode::Tab => fld = (fld + 1) % n_fields,
                 KeyCode::Up | KeyCode::BackTab => fld = fld.saturating_sub(1),
-                KeyCode::Char(' ') if fld == 6 => {
+                KeyCode::Char(' ') if fld == 7 => {
                     g = !g;
                 }
                 // P3 #10/37: the src row opens live tasks; Tab cycles hosts.
-                KeyCode::Char('p') if fld == 5 => {
+                KeyCode::Char('p') if fld == 6 => {
                     let dst = ds.trim().to_string();
                     if dst.is_empty() {
                         toast(
@@ -3365,6 +3383,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                                 prompt: pr,
                                 verify: vf,
                                 verify_on: vo,
+                                wake_in: wk,
                                 gate: g,
                                 src: sr,
                             },
@@ -3378,6 +3397,20 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     return Ok(());
                 }
                 KeyCode::Enter => {
+                    // CLI parity (`--wake-in`): seconds until the deadline;
+                    // empty = no timer. Garbage stays in the form, honestly.
+                    let wake_secs = wk.to_string().trim().to_string();
+                    let wake_in = if wake_secs.is_empty() {
+                        Some(0u64)
+                    } else {
+                        match wake_secs.parse::<u64>() {
+                            Ok(s) => Some(s),
+                            Err(_) => {
+                                toast(ui, "wake in: seconds (empty = no timer)".into(), true);
+                                return Ok(());
+                            }
+                        }
+                    };
                     // submit — the src buffer becomes Workflow.sources.
                     ui.modal = None;
                     let src_text = sr.to_string();
@@ -3413,7 +3446,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         note: None,
                         created_at: drover_core::now_ms(),
                         state_changed_at: drover_core::now_ms(),
-                        wake_at: None,
+                        // The CLI's `--wake-in`: fire at now + seconds even
+                        // with the join unmet (0 → the next tick).
+                        wake_at: wake_in.map(|s| drover_core::now_ms() + s * 1000),
                     };
                     match ui.store.insert(&wf) {
                         Ok(true) => {
@@ -3453,6 +3488,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 prompt: pr,
                 verify: vf,
                 verify_on: vo,
+                wake_in: wk,
                 gate: g,
                 src: sr,
             }));
@@ -5074,6 +5110,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 prompt,
                 verify,
                 verify_on,
+                wake_in,
                 src,
                 gate,
             } = f;
@@ -5127,6 +5164,28 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                         ),
                         Span::styled(
                             "  host the verify command runs on",
+                            Style::new().fg(PAL.subtext),
+                        ),
+                    ]),
+                    Line::from(vec![
+                        Span::styled(
+                            format!("{:<10}", "wake in"),
+                            if *field == 5 {
+                                Style::new().fg(PAL.accent).bold()
+                            } else {
+                                Style::new().fg(PAL.subtext)
+                            },
+                        ),
+                        Span::styled(
+                            if wake_in.to_string().trim().is_empty() {
+                                "no timer".to_string()
+                            } else {
+                                format!("{}s", wake_in.to_string().trim())
+                            },
+                            Style::new().fg(PAL.text),
+                        ),
+                        Span::styled(
+                            "  fire at the deadline even unmet (CLI --wake-in)",
                             Style::new().fg(PAL.subtext),
                         ),
                     ]),
@@ -6626,6 +6685,7 @@ mod key_close_tests {
                     prompt: TextEditor::new("", true),
                     verify: TextEditor::new("", true),
                     verify_on: TextEditor::new("", true),
+                    wake_in: TextEditor::new("", true),
                     gate: false,
                     src: TextEditor::new("", true),
                 }),
@@ -8351,12 +8411,13 @@ mod src_picker_tests {
 
     fn arm_form(dst: &str) -> Modal {
         Modal::ArmForm(ArmFormData {
-            field: 5,
+            field: 6,
             name: TextEditor::new("", true),
             dst: TextEditor::from(dst),
             prompt: TextEditor::new("", true),
             verify: TextEditor::new("", true),
             verify_on: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
             gate: false,
             src: TextEditor::new("", true),
         })
@@ -8644,13 +8705,13 @@ mod src_picker_tests {
         for ch in ['h', 'e', 'l', 'l', 'o'] {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
-        // name → dst, type the host, then prompt → verify → verify-on → src
-        // (4 more Tabs — the verify-on row joined the form).
+        // name → dst, type the host, then prompt → verify → verify-on →
+        // wake-in → src (5 more Tabs — verify-on and wake-in joined).
         handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         for ch in ['l', 'o', 'c', 'a', 'l'] {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
         }
-        for _ in 0..4 {
+        for _ in 0..5 {
             handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         }
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
@@ -8669,7 +8730,7 @@ mod src_picker_tests {
             "Esc cancels, does not merge into the src buffer"
         );
         // And the keyboard belongs to the form again — typing goes to name.
-        assert_eq!(back.field, 5, "returns to the src row you left");
+        assert_eq!(back.field, 6, "returns to the src row you left");
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
         let Modal::ArmForm(after) = ui.modal.clone().unwrap() else {
             unreachable!()
@@ -8691,7 +8752,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 5; // the src row
+        f.field = 6; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 web-2:a2".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
@@ -8720,6 +8781,61 @@ mod src_picker_tests {
             "typed --src text becomes the submitted Workflow.sources"
         );
         assert!(ui.modal.is_none(), "Enter submits the arm form");
+    }
+
+    /// CLI parity (`--wake-in`): a numeric wake-in lands in the stored
+    /// `wake_at` (now + seconds); garbage stays in the form with an honest
+    /// toast — the arm must not silently drop the timer.
+    #[test]
+    fn wake_in_becomes_wake_at_and_garbage_stays_in_the_form() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut f = match arm_form("local") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 5; // the wake-in row
+        ui.modal = Some(Modal::ArmForm(f));
+        for ch in "120".chars() {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        let before = drover_core::now_ms();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let wfs = ui.store.list().unwrap();
+        let wf = wfs
+            .first()
+            .unwrap_or_else(|| panic!("Enter must insert a workflow"));
+        let wake_at = wf.wake_at.expect("the deadline recorded");
+        assert!(
+            wake_at >= before + 120_000 && wake_at <= before + 125_000,
+            "wake_at = now + ~120s, got {wake_at} (before {before})"
+        );
+        // Garbage: the form stays open, the store untouched.
+        let mut f = match arm_form("local") {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        f.field = 5;
+        ui.modal = Some(Modal::ArmForm(f));
+        for ch in "soon".chars() {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "garbage wake-in keeps the form open"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("wake in: seconds")),
+            "says what the row wants: {:?}",
+            ui.toasts
+        );
+        assert!(
+            ui.store.list().unwrap().len() == 1,
+            "the garbage arm was not inserted"
+        );
     }
 
     /// CLI parity: the `verify on` row names the host the verify command
@@ -8764,7 +8880,7 @@ mod src_picker_tests {
             Modal::ArmForm(f) => f,
             _ => unreachable!(),
         };
-        f.field = 5; // the src row
+        f.field = 6; // the src row
         ui.modal = Some(Modal::ArmForm(f));
         for ch in "web-1:a1 stale-ref g3".chars() {
             handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();

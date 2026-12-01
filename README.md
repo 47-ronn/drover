@@ -110,6 +110,7 @@ drover arm \
   --dst web-1 \
   --prompt "bump the version and commit" \
   --verify-on web-1 --verify "cargo test --workspace" \   # verify can run on another host (the arm form has a `verify on` row)
+  --wake-in 3600            # optional: fire in 1 h even if the join isn't met (the arm form has a `wake in` row)
   --max-iter 3 \
   --gate \
   --wake-in 3600            # optional: fire in 1 h even if the join isn't met
