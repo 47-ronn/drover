@@ -86,6 +86,18 @@ pub fn inbox_filtered(envelopes: &[Envelope], query: &str) -> Vec<Envelope> {
         .collect()
 }
 
+/// What `y` yanks from an envelope: the REPLY when it exists (the agent's
+/// answer — the thing you'd paste into your editor), else the payload.
+/// `None` when both are empty (an empty OSC52 would CLEAR the clipboard).
+pub fn yankable(e: &Envelope) -> Option<String> {
+    let reply = e.reply.as_deref().unwrap_or("").trim();
+    if !reply.is_empty() {
+        return Some(reply.to_string());
+    }
+    let payload = e.payload.trim();
+    (!payload.is_empty()).then(|| payload.to_string())
+}
+
 /// The full detail of one envelope: every field the operator could need —
 /// to/from, state with age, topic, the payload, and the reply.
 pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
@@ -176,6 +188,20 @@ mod tests {
             "queued env has no reply; the query misses its fields"
         );
         assert_eq!(inbox_filtered(&mail, "zzz").len(), 0);
+    }
+
+    #[test]
+    fn yankable_prefers_the_reply_then_the_payload() {
+        // The reply is the thing you paste — it wins.
+        let replied = env("replied", Some("INBOXPROOF"), 100);
+        assert_eq!(yankable(&replied).as_deref(), Some("INBOXPROOF"));
+        // No reply: the payload is still useful text.
+        let delivered = env("delivered", None, 200);
+        assert_eq!(yankable(&delivered).as_deref(), Some("take another look"));
+        // Both empty: nothing (an empty OSC52 would CLEAR the clipboard).
+        let mut blank = env("queued", None, 300);
+        blank.payload = String::new();
+        assert_eq!(yankable(&blank), None);
     }
 
     #[test]
