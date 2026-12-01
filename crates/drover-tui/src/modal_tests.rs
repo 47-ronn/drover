@@ -131,6 +131,7 @@ fn sample_modal(name: &str) -> Modal {
             cli_idx: 0,
         },
         "ArmForm" => Modal::ArmForm(crate::ui::ArmFormData {
+            verify_on: TextEditor::new("", true),
             field: 0,
             name: TextEditor::new("", true),
             dst: TextEditor::new("", true),
@@ -234,6 +235,7 @@ fn sample_modal(name: &str) -> Modal {
             hosts: vec!["local".into()],
             host_idx: 0,
             form: crate::ui::ArmFormData {
+                verify_on: TextEditor::new("", true),
                 field: 4,
                 name: TextEditor::new("", true),
                 dst: TextEditor::from("local"),
