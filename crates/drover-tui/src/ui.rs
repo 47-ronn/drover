@@ -783,7 +783,7 @@ impl Ui {
     /// BACKLOG #15: pane SENDS (direct-mode typing, compose ⏎) take the same
     /// short bound — a send is fire-and-ack, and its failure toast is the
     /// honest "host not answering".
-    fn cmd_bg(
+    pub(crate) fn cmd_bg(
         &self,
         agent: &str,
         cmd: drover_core::remote_agents_shared::Command,
@@ -1703,7 +1703,7 @@ pub(crate) fn osc52_bytes(text: &str, in_tmux: bool) -> Vec<u8> {
     bytes
 }
 
-fn emit_osc52(text: &str, in_tmux: bool) {
+pub(crate) fn emit_osc52(text: &str, in_tmux: bool) {
     use std::io::Write;
     let bytes = osc52_bytes(text, in_tmux);
     let mut out = std::io::stdout().lock();
@@ -2759,152 +2759,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             Ok(())
         }
         Modal::Inbox {
-            mut mail,
-            mut cursor,
-            mut query,
-            mut typing,
-        } => {
-            // While typing, letters feed the filter (the journal's pattern);
-            // Enter keeps it. Otherwise: j/k move, g/G ends, Esc closes
-            // (Inbox is in modals()). The render draws the filtered rows and
-            // the selected envelope's detail below.
-            let visible = crate::inbox::inbox_filtered(&mail, &query);
-            let n = visible.len();
-            match key.code {
-                KeyCode::Esc => {
-                    ui.modal = None;
-                    return Ok(());
-                }
-                KeyCode::Enter => {
-                    if typing {
-                        typing = false;
-                    } else {
-                        // ⏎ on a row: the full-screen detail (long replies
-                        // read whole, scrollable — the transcript pattern).
-                        if let Some(e) = visible.get(cursor) {
-                            ui.modal = Some(Modal::EnvelopeDetail {
-                                env: e.clone(),
-                                scroll: 0,
-                                row: cursor,
-                                query: query.clone(),
-                            });
-                            return Ok(());
-                        }
-                    }
-                }
-                KeyCode::Backspace if typing => {
-                    query.pop();
-                }
-                KeyCode::Char(c) if typing && !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    query.push(c);
-                }
-                KeyCode::Down | KeyCode::Char('j') if !typing => {
-                    cursor = (cursor + 1).min(n.saturating_sub(1));
-                }
-                KeyCode::Up | KeyCode::Char('k') if !typing => cursor = cursor.saturating_sub(1),
-                KeyCode::Home | KeyCode::Char('g') if !typing => cursor = 0,
-                KeyCode::End | KeyCode::Char('G') if !typing => cursor = n.saturating_sub(1),
-                // `y`: yank the selected envelope's reply (or payload) via
-                // OSC52 — copy the agent's answer into your editor.
-                KeyCode::Char('y') if !typing => {
-                    if let Some(e) = visible.get(cursor) {
-                        match crate::inbox::yankable(e) {
-                            Some(text) => {
-                                let n = text.chars().count();
-                                emit_osc52(&text, ui.term_caps.tmux);
-                                toast(ui, format!("copied {n} chars · OSC52"), false);
-                            }
-                            None => toast(ui, "nothing to copy on this line".into(), true),
-                        }
-                    }
-                }
-                KeyCode::Char('x') if !typing => {
-                    // The STOP half of `s`: a queued envelope is withdrawn
-                    // before it delivers; a DELIVERED one is withdrawn
-                    // harder — its running task gets TaskCancel on the
-                    // host (the wave-97 mechanism). Terminal rows refuse
-                    // honestly.
-                    if let Some(e) = visible.get(cursor).cloned() {
-                        if e.state == "queued" {
-                            match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
-                                Ok(()) => {
-                                    toast(ui, "withdrawn — the delivery stops".into(), false);
-                                    let _ = ui.wake.try_send(());
-                                    // Patch the snapshot row: the ✗ shows NOW,
-                                    // the next publish cycle agrees.
-                                    if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
-                                        row.state = "failed".into();
-                                    }
-                                }
-                                Err(err) => toast(ui, format!("withdraw: {err}"), true),
-                            }
-                        } else if e.state == "delivered" {
-                            let Some(task) = e.task_id.clone() else {
-                                toast(
-                                    ui,
-                                    "delivered without a task id — cannot cancel".into(),
-                                    true,
-                                );
-                                return Ok(());
-                            };
-                            match ui.store.set_envelope_failed(
-                                &e.id,
-                                "withdrawn — the task cancelled on the host",
-                            ) {
-                                Ok(()) => {
-                                    // Fire-and-forget: the flip already stopped
-                                    // reply collection; the host's kill rides
-                                    // the bounded background path.
-                                    let _ = ui.cmd_bg(
-                                        &e.to_agent,
-                                        drover_core::remote_agents_shared::Command::TaskCancel {
-                                            id: task.clone(),
-                                        },
-                                    );
-                                    let short = &task[..8.min(task.len())];
-                                    toast(
-                                        ui,
-                                        format!(
-                                            "withdrawn — task {short} cancelled on {}",
-                                            e.to_agent
-                                        ),
-                                        false,
-                                    );
-                                    if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
-                                        row.state = "failed".into();
-                                    }
-                                }
-                                Err(err) => toast(ui, format!("withdraw: {err}"), true),
-                            }
-                        } else {
-                            toast(
-                                ui,
-                                "only queued or delivered messages can be withdrawn".into(),
-                                true,
-                            );
-                        }
-                    }
-                }
-                KeyCode::PageDown if !typing => {
-                    cursor =
-                        crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, true);
-                }
-                KeyCode::PageUp if !typing => {
-                    cursor =
-                        crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, false);
-                }
-                KeyCode::Char('/') if !typing => typing = true,
-                _ => {}
-            }
-            let cursor = cursor.min(visible.len().saturating_sub(1));
-            ui.modal = Some(Modal::Inbox {
-                mail,
-                cursor,
-                query,
-                typing,
-            });
-            Ok(())
-        }
+            mail,
+            cursor,
+            query,
+            typing,
+        } => crate::inbox::modal_key(ui, mail, cursor, query, typing, key),
         Modal::Palette {
             items,
             mut query,
@@ -4019,7 +3878,7 @@ fn emit_terminal_notification(
     let _ = out.flush();
 }
 
-fn toast(ui: &mut Ui, text: String, err: bool) {
+pub(crate) fn toast(ui: &mut Ui, text: String, err: bool) {
     tracing::info!("drover console: {text}");
     ui.toasts.push(Toast {
         text,
