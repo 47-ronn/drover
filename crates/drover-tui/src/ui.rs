@@ -1737,6 +1737,17 @@ pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
     // P3 #10-добор: the picker cycles ALL command-capable hosts, not just
     // dst — sources may live anywhere in the room.
     let hosts = crate::src_picker::src_hosts(&ui.agents());
+    if hosts.is_empty() {
+        // Nothing cycles — an open picker with (0/0) in the header is a
+        // dead modal. Say it and keep the form (the src row still accepts
+        // typed agent:task pairs).
+        toast(
+            ui,
+            "no command-capable hosts — type agent:task in the src row".into(),
+            true,
+        );
+        return;
+    }
     let host_idx = hosts.iter().position(|h| h == dst).unwrap_or(0);
     let start = hosts
         .get(host_idx)

@@ -204,11 +204,14 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
 pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static>>) {
     let n = p.tasks.len();
     let start = p.cursor.saturating_sub(8);
+    // The host counter tells the truth: with zero command-capable hosts
+    // the header reads (0/0), not a clamped (1/1) pretending there is
+    // something to cycle (wave 153's honesty class).
+    let host_total = p.hosts.len();
+    let host_now = if host_total == 0 { 0 } else { p.host_idx + 1 };
     let mut rows: Vec<Line> = vec![Line::from(format!(
         " pick sources from {} ({}/{}) — tab next host · ⏎ toggle · g done · esc cancel",
-        p.agent,
-        p.host_idx + 1,
-        p.hosts.len().max(1)
+        p.agent, host_now, host_total
     ))];
     rows.push(Line::from(Span::styled(
         format!("picked: {}", format_sources(&p.picked)),
@@ -261,6 +264,50 @@ mod tests {
             agent: agent.into(),
             task: task.into(),
         }
+    }
+
+    #[test]
+    fn picker_rows_header_counts_hosts_honestly() {
+        // Wave 153's class: the `.max(1)` clamp claimed "(1/1)" even with
+        // zero command-capable hosts — a cycle that cannot happen. The
+        // header now reads (0/0), and a real host rides its own number.
+        let mut p = SrcPickerState {
+            form: crate::ui::ArmFormData {
+                field: 8,
+                name: crate::text_editor::TextEditor::new("", true),
+                dst: crate::text_editor::TextEditor::new("local", true),
+                prompt: crate::text_editor::TextEditor::new("", true),
+                verify: crate::text_editor::TextEditor::new("", true),
+                verify_on: crate::text_editor::TextEditor::new("", true),
+                max_iter: crate::text_editor::TextEditor::new("", true),
+                wake_in: crate::text_editor::TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: crate::text_editor::TextEditor::new("", true),
+            },
+            agent: "local".into(),
+            hosts: vec![],
+            host_idx: 0,
+            tasks: vec![],
+            picked: vec![],
+            cursor: 0,
+        };
+        let (title, rows) = picker_rows(&p);
+        assert_eq!(title, " pick sources ");
+        assert!(
+            rows[0].to_string().contains("(0/0)"),
+            "zero hosts reads (0/0): {}",
+            rows[0]
+        );
+        p.hosts = vec!["local".into(), "web-1".into()];
+        p.host_idx = 1;
+        let (title, rows) = picker_rows(&p);
+        assert_eq!(title, " pick sources ");
+        assert!(
+            rows[0].to_string().contains("(2/2)"),
+            "the second host reads its own number: {}",
+            rows[0]
+        );
     }
 
     #[test]
