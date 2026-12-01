@@ -227,7 +227,7 @@ impl Store {
         let n = conn
             .execute(
                 "UPDATE workflows SET state = ?2, state_changed_at = ?4 WHERE id = ?1 AND state = ?3",
-                rusqlite::params![id, to, cur, now_ms()],
+                rusqlite::params![id, to, cur, now_ms() as i64],
             )
             .context("transition workflow")?;
         if n == 1 {
@@ -246,7 +246,7 @@ impl Store {
             .execute(
                 "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
                  WHERE id = ?1 AND state IN ('armed', 'approved')",
-                rusqlite::params![id, fired_task, iterations as i64, now_ms()],
+                rusqlite::params![id, fired_task, iterations as i64, now_ms() as i64],
             )
             .context("set fired")?;
         if n == 1 {
@@ -272,7 +272,7 @@ impl Store {
             .execute(
                 "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
                  WHERE id = ?1 AND state IN ('fired', 'verifying')",
-                rusqlite::params![id, fired_task, iterations as i64, now_ms()],
+                rusqlite::params![id, fired_task, iterations as i64, now_ms() as i64],
             )
             .context("redispatch workflow")?;
         if n == 1 {
@@ -292,7 +292,7 @@ impl Store {
         let n = conn
             .execute(
                 "UPDATE workflows SET state = ?2, note = ?3, state_changed_at = ?4 WHERE id = ?1 AND state = 'armed'",
-                rusqlite::params![id, format!("needs_human:{reason}"), reason, now_ms()],
+                rusqlite::params![id, format!("needs_human:{reason}"), reason, now_ms() as i64],
             )
             .context("set needs_human")?;
         if n == 1 {
@@ -309,7 +309,7 @@ impl Store {
             .execute(
                 "UPDATE workflows SET state = 'approved', state_changed_at = ?2
                  WHERE id = ?1 AND state LIKE 'needs_human%'",
-                rusqlite::params![id, now_ms()],
+                rusqlite::params![id, now_ms() as i64],
             )
             .context("approve workflow")?;
         if n == 1 {
@@ -327,7 +327,7 @@ impl Store {
             .execute(
                 "UPDATE workflows SET state = ?2, note = COALESCE(?3, note), state_changed_at = ?4
                  WHERE id = ?1 AND state <> ?2",
-                rusqlite::params![id, to, note, now_ms()],
+                rusqlite::params![id, to, note, now_ms() as i64],
             )
             .context("set ended")?;
         if n == 1 {
@@ -375,7 +375,7 @@ impl Store {
     ) -> Result<()> {
         conn.execute(
             "INSERT INTO events (at, kind, reference, detail) VALUES (?1, ?2, ?3, ?4)",
-            rusqlite::params![now_ms(), kind, reference, detail],
+            rusqlite::params![now_ms() as i64, kind, reference, detail],
         )
         .context("record event")?;
         self.prune_events_locked(conn);
@@ -543,7 +543,7 @@ impl Store {
             "DELETE FROM workflows WHERE state LIKE 'ended:%' AND id NOT IN \
              (SELECT id FROM workflows WHERE state LIKE 'ended:%' \
               ORDER BY created_at DESC LIMIT ?1)",
-            rusqlite::params![WORKFLOW_HISTORY_CAP],
+            rusqlite::params![WORKFLOW_HISTORY_CAP as i64],
         ) {
             tracing::warn!("workflow prune: {e}");
         }
@@ -558,7 +558,7 @@ impl Store {
             "DELETE FROM envelopes WHERE state IN ('replied','failed') AND id NOT IN \
              (SELECT id FROM envelopes WHERE state IN ('replied','failed') \
               ORDER BY created_at DESC LIMIT ?1)",
-            rusqlite::params![ENVELOPE_CAP],
+            rusqlite::params![ENVELOPE_CAP as i64],
         ) {
             tracing::warn!("envelope prune: {e}");
         }
@@ -577,7 +577,7 @@ impl Store {
              (SELECT rowid FROM events ORDER BY at DESC, rowid DESC LIMIT ?1) \
              AND reference NOT IN (SELECT id FROM workflows WHERE state NOT LIKE 'ended:%') \
              AND reference NOT IN (SELECT id FROM envelopes WHERE state IN ('queued','delivered'))",
-            rusqlite::params![EVENT_CAP],
+            rusqlite::params![EVENT_CAP as i64],
         ) {
             tracing::warn!("events prune: {e}");
         }
@@ -620,7 +620,7 @@ impl Store {
         let conn = self.db.lock().unwrap();
         conn.execute(
             "UPDATE envelopes SET state = 'delivered', task_id = ?2, delivered_at = ?3 WHERE id = ?1",
-            rusqlite::params![id, task_id, now_ms()],
+            rusqlite::params![id, task_id, now_ms() as i64],
         )
         .context("mark envelope delivered")?;
         self.record_locked(&conn, "message", id, &format!("delivered → task {task_id}"))?;
