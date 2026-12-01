@@ -1,4 +1,4 @@
-//! The [3] hosts view — the fleet as a tree: host → its CLIs → the
+//! The \[3\] hosts view — the fleet as a tree: host → its CLIs → the
 //! panes running each CLI, with the agent-state dots and the fold rails.
 
 use crate::agent_state::AgentState;

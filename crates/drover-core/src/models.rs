@@ -54,7 +54,7 @@ impl Cmd for ReqCmd<'_> {
 /// (BACKLOG #15): a verb that opens a modal NOW (`K`'s provider list) takes
 /// the short background budget instead of the full 30 s user-path bound, so
 /// a silent host delays it by seconds, not half a minute. The long waits
-/// belong to OFF-thread jobs ([`Ui`]'s drain channel), not the console.
+/// belong to OFF-thread jobs (`Ui`'s drain channel), not the console.
 pub struct BoundedCmd<'a>(
     pub &'a tokio::sync::mpsc::Sender<crate::engine::UiRequest>,
     pub std::time::Duration,

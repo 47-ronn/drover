@@ -1,6 +1,6 @@
 //! The engine — drives every active workflow one state per tick.
 //!
-//! [`engine::tick`] is the unit of progress: load the active workflows, and
+//! `engine::tick` is the unit of progress: load the active workflows, and
 //! for each, move it ONE step along its state machine (source join → gate →
 //! dispatch → destination terminal → verify → loop-or-end). Every store move
 //! is guarded (see [`crate::store`]), so ticks are idempotent and a crash
@@ -33,7 +33,7 @@ impl ExecOut {
 }
 
 /// The fleet surface the engine needs. Production: [`crate::peer::Peer`].
-/// Tests: [`FakeFleet`].
+/// Tests: `FakeFleet`.
 #[allow(async_fn_in_trait)]
 pub trait Fleet {
     /// One task on one host, by id. `Ok(None)` = no such task.
@@ -1206,7 +1206,7 @@ impl UiRequest {
 /// The long-running engine: connect → tick loop → reconnect, forever.
 /// Publishes a [`crate::board::Board`] snapshot after every tick; console
 /// [`UiRequest`]s are served by a serial task that owns the channel (see
-/// [`serve_forever`]) — this loop never stands on a request's wire call.
+/// `serve_forever`) — this loop never stands on a request's wire call.
 pub async fn run(
     cfg: crate::config::Config,
     store: Arc<Store>,
