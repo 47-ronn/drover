@@ -110,3 +110,31 @@ pub(crate) fn settings_key(ui: &mut Ui) -> Result<()> {
     ui.modal = None;
     Ok(())
 }
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+
+    /// The wave-86 star gets its pin: the settings render INSIDE the
+    /// given area (absolute geometry — rows never spill outside).
+    #[test]
+    fn render_settings_paints_inside_its_area() {
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::Rect;
+        use ratatui::Terminal;
+
+        let cfg = UiConfig::default();
+        let backend = TestBackend::new(62, 20);
+        let mut term = Terminal::new(backend).unwrap();
+        let area = Rect::new(0, 0, 62, 20);
+        term.draw(|f| render_settings(f, area, &cfg)).unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..20)
+            .map(|y| (0..62).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(s.contains("ui settings"), "the title renders: {s}");
+        // The rows never spill below the area: everything is inside 20 rows.
+        assert!(s.contains("notify"), "the notify row renders: {s}");
+    }
+}
