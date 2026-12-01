@@ -353,6 +353,14 @@ pub fn verify_detail(command: &str, exit_code: i32, stdout: &str, stderr: &str) 
     out.trim_end().to_string()
 }
 
+/// `--wake-in` seconds → the absolute deadline (Unix ms), SATURATING: a
+/// huge input means "effectively never" — never a wrapped past time, which
+/// would fire instantly (found by audit: three call sites multiplied
+/// unchecked).
+pub fn wake_deadline(now: u64, seconds: u64) -> u64 {
+    now.saturating_add(seconds.saturating_mul(1000))
+}
+
 /// `R` (re-arm) is offered only for ENDED workflows — re-arming an active
 /// one would fight its own loop. Unknown/corrupt state strings are not
 /// re-armable either.
@@ -363,6 +371,16 @@ pub fn rearmable(state: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_deadline_saturates_never_wraps() {
+        let now = 1_700_000_000_000u64;
+        assert_eq!(wake_deadline(now, 120), now + 120_000, "normal case");
+        // The boundary that wrapped before: u64::MAX seconds must mean
+        // "effectively never", not a wrapped past time firing instantly.
+        assert_eq!(wake_deadline(now, u64::MAX), u64::MAX);
+        assert_eq!(wake_deadline(u64::MAX - 1, 100), u64::MAX);
+    }
 
     #[test]
     fn rearmable_only_for_ended_states() {
