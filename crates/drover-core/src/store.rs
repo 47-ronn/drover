@@ -357,6 +357,19 @@ impl Store {
         Ok(())
     }
 
+    /// Record an event only when it differs from the reference's NEWEST
+    /// event. Identical consecutive retries — a queued envelope knocking
+    /// on a dead destination every tick — would flood the events table,
+    /// and the prune SPARES live references (wave 69): that flood would be
+    /// unbounded. A changed reason is news; the same reason is noise.
+    pub fn record_new_only(&self, kind: &str, reference: &str, detail: &str) -> Result<()> {
+        let newest = self.events(reference)?.pop();
+        if newest.as_ref().map(|e| e.detail.as_str()) == Some(detail) {
+            return Ok(());
+        }
+        self.record(kind, reference, detail)
+    }
+
     /// Recorded events for one workflow/envelope id, newest last.
     pub fn events(&self, reference: &str) -> Result<Vec<Event>> {
         let conn = self.db.lock().unwrap();
@@ -918,6 +931,41 @@ mod tests {
             s.get("note-wf").unwrap().unwrap().note.is_none(),
             "the redispatch erased the stale error too"
         );
+    }
+
+    /// Retry events dedupe: identical consecutive retries record ONCE (a
+    /// queued envelope knocking on a dead dst every tick would otherwise
+    /// flood the events table — the prune spares live references, so the
+    /// flood would be unbounded); a changed reason is news and records.
+    #[test]
+    fn retry_events_dedupe_identical_consecutive() {
+        let s = tmp_store("retry-dedupe");
+        let env = s.queue_envelope("local", "proof", "body", "me").unwrap();
+        assert_eq!(s.events(&env.id).unwrap().len(), 1, "queued recorded");
+        for _ in 0..3 {
+            s.record_new_only("message", &env.id, "delivery retry: no match")
+                .unwrap();
+        }
+        assert_eq!(
+            s.events(&env.id).unwrap().len(),
+            2,
+            "three identical knocks = ONE retry row"
+        );
+        // A changed reason is news.
+        s.record_new_only("message", &env.id, "delivery retry: host offline")
+            .unwrap();
+        assert_eq!(
+            s.events(&env.id).unwrap().len(),
+            3,
+            "the new reason records"
+        );
+        // And back to the old reason — a change again.
+        s.record_new_only("message", &env.id, "delivery retry: no match")
+            .unwrap();
+        assert_eq!(s.events(&env.id).unwrap().len(), 4);
+        // A different envelope is unaffected.
+        let env2 = s.queue_envelope("local", "t2", "b2", "me").unwrap();
+        assert_eq!(s.events(&env2.id).unwrap().len(), 1);
     }
 
     /// Audit: the events table grew unbounded — every transition inserts,
