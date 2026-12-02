@@ -140,9 +140,10 @@ pub fn next_host(hosts: &[String], current: &str) -> Option<String> {
 }
 
 /// The src picker's keys — the interactive layer: Esc returns to the arm
-/// form (VISIBLE — the picker can never eat keys), j/k move, Enter/space
-/// toggles a task, `g` merges the picks into the arm form's src text,
-/// Tab cycles to the next command-capable host (the wire `TaskList`).
+/// form (VISIBLE — the picker can never eat keys), j/k move, PgUp/PgDn
+/// page a long task list, Enter/space toggles a task, `g` merges the
+/// picks into the arm form's src text, Tab cycles to the next
+/// command-capable host (the wire `TaskList`).
 pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> Result<()> {
     let n = p.tasks.len();
     // Return path: Some(form) = back to the arm form (which is VISIBLE
@@ -155,6 +156,17 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
             p.cursor = (p.cursor + 1).min(n.saturating_sub(1));
         }
         KeyCode::Up | KeyCode::Char('k') => p.cursor = p.cursor.saturating_sub(1),
+        // A host can run dozens of tasks — page the list (the wave-10
+        // board pattern); `g` is taken by merge, so the ends stay on
+        // PgUp/PgDn only.
+        KeyCode::PageDown | KeyCode::PageUp => {
+            p.cursor = crate::wf_filter::page_cursor(
+                p.cursor,
+                n,
+                TASKS_VISIBLE,
+                key.code == KeyCode::PageDown,
+            );
+        }
         KeyCode::Enter | KeyCode::Char(' ') => {
             if let Some(t) = p.tasks.get(p.cursor) {
                 let src = drover_core::SourceRef {
@@ -201,6 +213,10 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
 /// host of how many), the picked-so-far line, the windowed task rows
 /// (the status mark, the ✓ on picked ones, the 40-char prompt clip) and
 /// the `… N of M` tail.
+/// How many task rows the window shows (`picker_rows` takes the same
+/// slice) — one PgUp/PgDn step moves the cursor by exactly this page.
+pub(crate) const TASKS_VISIBLE: usize = 18;
+
 pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static>>) {
     let n = p.tasks.len();
     let start = p.cursor.saturating_sub(8);
@@ -218,7 +234,7 @@ pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static
         Style::new().fg(PAL.subtext),
     )));
     rows.push(Line::from(""));
-    for (i, t) in p.tasks.iter().enumerate().skip(start).take(18) {
+    for (i, t) in p.tasks.iter().enumerate().skip(start).take(TASKS_VISIBLE) {
         let sel = i == p.cursor;
         let on = p.picked.iter().any(|s| s.task == t.id);
         let mark = task_mark(t.status);
@@ -241,15 +257,15 @@ pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static
             Span::styled(format!("{label}{tick}"), style),
         ]));
     }
-    if n > start + 18 {
+    if n > start + TASKS_VISIBLE {
         rows.push(Line::from(Span::styled(
-            format!("… {} of {}", start + 18, n),
+            format!("… {} of {}", start + TASKS_VISIBLE, n),
             Style::new().fg(PAL.subtext),
         )));
     }
     rows.push(Line::from(""));
     rows.push(Line::from(Span::styled(
-        "⏎ toggle a task · g merge into src · esc cancel",
+        "⏎ toggle a task · g merge into src · PgUp/PgDn page · esc cancel",
         Style::new().fg(PAL.subtext),
     )));
     (" pick sources ", rows)
@@ -258,12 +274,91 @@ pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyModifiers;
 
     fn src(agent: &str, task: &str) -> SourceRef {
         SourceRef {
             agent: agent.into(),
             task: task.into(),
         }
+    }
+
+    #[test]
+    fn pgdn_and_pgup_move_whole_pages_and_clamp() {
+        // Wave 641: a busy host lists dozens of tasks — the picker pages
+        // like the board does (the wave-10 pattern); `g` stays merge.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let form = crate::ui::ArmFormData {
+            field: 8,
+            name: crate::text_editor::TextEditor::new("", true),
+            dst: crate::text_editor::TextEditor::new("local", true),
+            prompt: crate::text_editor::TextEditor::new("", true),
+            verify: crate::text_editor::TextEditor::new("", true),
+            verify_on: crate::text_editor::TextEditor::new("", true),
+            max_iter: crate::text_editor::TextEditor::new("", true),
+            wake_in: crate::text_editor::TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: crate::text_editor::TextEditor::new("", true),
+        };
+        let p = SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks: (0..40)
+                .map(|i| drover_core::remote_agents_shared::AutonomousTask {
+                    id: format!("t{i}"),
+                    initiator: None,
+                    prompt: format!("task {i}"),
+                    status: drover_core::remote_agents_shared::TaskStatus::Done,
+                    result: None,
+                    error: None,
+                    created_at: 1,
+                    started_at: None,
+                    finished_at: None,
+                    exit_code: None,
+                })
+                .collect(),
+            picked: vec![],
+            cursor: 0,
+        };
+        ui.modal = Some(Modal::SrcPicker(p.clone()));
+        if let Some(Modal::SrcPicker(p)) = ui.modal.take() {
+            crate::src_picker::picker_key(&mut ui, p, &pg(KeyCode::PageDown)).unwrap();
+        }
+        match ui.modal {
+            Some(Modal::SrcPicker(ref pp)) => assert_eq!(pp.cursor, TASKS_VISIBLE, "one page down"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // Page down to the clamp, then back up.
+        if let Some(Modal::SrcPicker(mut pp)) = ui.modal.take() {
+            pp.cursor = 39;
+            crate::src_picker::picker_key(&mut ui, pp, &pg(KeyCode::PageDown)).unwrap();
+        }
+        match ui.modal {
+            Some(Modal::SrcPicker(ref pp)) => assert_eq!(pp.cursor, 39, "clamped at the last task"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        if let Some(Modal::SrcPicker(pp)) = ui.modal.take() {
+            crate::src_picker::picker_key(&mut ui, pp, &pg(KeyCode::PageUp)).unwrap();
+        }
+        match ui.modal {
+            Some(Modal::SrcPicker(ref pp)) => assert_eq!(pp.cursor, 39 - TASKS_VISIBLE),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // The merge key `g` still returns to the arm form.
+        if let Some(Modal::SrcPicker(pp)) = ui.modal.take() {
+            crate::src_picker::picker_key(&mut ui, pp, &pg(KeyCode::Char('g'))).unwrap();
+        }
+        match ui.modal {
+            Some(Modal::ArmForm(_)) => {}
+            other => panic!("g still merges back to the arm form, got {other:?}"),
+        }
+    }
+
+    fn pg(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
     }
 
     #[test]

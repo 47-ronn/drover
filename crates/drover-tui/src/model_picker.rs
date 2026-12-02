@@ -26,9 +26,15 @@ pub(crate) struct ModelPickerState {
     pub job: Option<u64>,
 }
 
-/// The picker's keys: j/k move (never on an empty/loading list),
-/// ⏎ sets the cursor model on the host, a letter jumps to its first
-/// prefix match, esc cancels.
+/// How many model rows the window shows (`picker_rows` windows around the
+/// cursor by the same number) — one PgUp/PgDn step moves the cursor by
+/// exactly this page. Letters stay the wave-129 letter-jump, so the ends
+/// ride paging alone here.
+pub(crate) const MODELS_VISIBLE: usize = 12;
+
+/// The picker's keys: j/k move (never on an empty/loading list), PgUp/PgDn
+/// page (same guards), ⏎ sets the cursor model on the host, a letter
+/// jumps to its first prefix match, esc cancels.
 pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Result<()> {
     let ModelPickerState {
         agent,
@@ -55,6 +61,12 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
         }
         KeyCode::Down | KeyCode::Char('j') if !loading && n > 0 => c = (c + 1).min(n - 1),
         KeyCode::Up | KeyCode::Char('k') if !loading && n > 0 => c = c.saturating_sub(1),
+        // A host can expose dozens of models — page the list (the wave-10
+        // board pattern; the window in `picker_rows` is MODELS_VISIBLE
+        // rows). NO g/G: the letters stay the wave-129 letter-jump.
+        KeyCode::PageDown | KeyCode::PageUp if !loading && n > 0 => {
+            c = crate::wf_filter::page_cursor(c, n, MODELS_VISIBLE, key.code == KeyCode::PageDown);
+        }
         KeyCode::Enter => {
             ui.modal = None;
             closed = true;
@@ -135,10 +147,10 @@ pub(crate) fn picker_rows(
     }
     // A scrollable list of the host's LIVE models (opencode models),
     // the cursor row highlighted; the current model marked.
-    let height = 12usize.min(list.len());
+    let height = MODELS_VISIBLE.min(list.len());
     let start = cursor.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(format!(
-        " {} models — j/k move · ⏎ set · esc cancel",
+        " {} models — j/k move · PgUp/PgDn page · ⏎ set · esc cancel",
         kind.as_str()
     ))];
     if let Some(cur) = current {
@@ -193,6 +205,69 @@ fn jump_to(list: &[String], ch: char) -> Option<usize> {
 #[cfg(test)]
 mod jump_tests {
     use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::KeyModifiers;
+
+    fn key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn state(models: Vec<String>, cursor: usize, job: Option<u64>) -> ModelPickerState {
+        ModelPickerState {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            models,
+            current: None,
+            cursor,
+            job,
+        }
+    }
+
+    fn cursor_of(ui: &Ui) -> usize {
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => p.cursor,
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pgdn_and_pgup_move_whole_pages_and_clamp() {
+        // Wave 641: a host can expose dozens of models — the picker pages
+        // like the board does (the wave-10 pattern). Letters stay the
+        // wave-129 letter-jump, so the ends ride paging alone.
+        let (mut ui, _cap) = ui_with_engine();
+        let models: Vec<String> = (0..30).map(|i| format!("opencode/model-{i:02}")).collect();
+        ui.modal = Some(Modal::ModelPicker(state(models.clone(), 0, None)));
+        picker_key(
+            &mut ui,
+            state(models.clone(), 0, None),
+            &key(KeyCode::PageDown),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), MODELS_VISIBLE, "one page down");
+        picker_key(
+            &mut ui,
+            state(models.clone(), 28, None),
+            &key(KeyCode::PageDown),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 29, "clamped at the last model");
+        picker_key(
+            &mut ui,
+            state(models.clone(), 29, None),
+            &key(KeyCode::PageUp),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 29 - MODELS_VISIBLE, "one page up");
+        // An empty list never moves (the same guard as j/k).
+        ui.modal = Some(Modal::ModelPicker(state(Vec::new(), 0, None)));
+        picker_key(&mut ui, state(Vec::new(), 0, None), &key(KeyCode::PageDown)).unwrap();
+        assert_eq!(cursor_of(&ui), 0, "no paging over an empty list");
+        // The loading job freezes paging like it freezes j/k.
+        ui.modal = Some(Modal::ModelPicker(state(models.clone(), 3, Some(7))));
+        picker_key(&mut ui, state(models, 3, Some(7)), &key(KeyCode::PageDown)).unwrap();
+        assert_eq!(cursor_of(&ui), 3, "loading freezes paging");
+    }
 
     #[test]
     fn a_letter_jumps_to_the_first_substring_match() {
