@@ -2610,6 +2610,17 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         f.render_widget(Line::from(spans), footer);
     }
 
+    // The DETAIL paints BEFORE modals: a modal must never live under the
+    // detail overlay. Wave 646 (live find): `t` on the full-screen contract
+    // opened the task transcript with the detail still up — the detail
+    // repainted the whole body OVER the modal, so the transcript was
+    // invisible while its key handler ate every key (t/R/Esc all dead: the
+    // historic "invisible modal eats keys" class, by paint order). The
+    // layering is views → detail → modal → toasts: whatever holds the
+    // keyboard is what you see (toasts stay last, wave 134).
+    if let Some(detail) = &ui.detail {
+        crate::detail::render_detail(f, board, body, detail);
+    }
     if ui.modal.is_some() {
         // render needs &mut to write back a clamped scroll offset.
         let mut modal = ui.modal.take().expect("checked");
@@ -2636,9 +2647,6 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         }
         render_modal(f, body, &mut modal);
         ui.modal = Some(modal);
-    }
-    if let Some(detail) = &ui.detail {
-        crate::detail::render_detail(f, board, body, detail);
     }
 
     // Toasts: bottom-right of the body, stacked. Height counts WRAPPED
@@ -5299,6 +5307,84 @@ mod key_close_tests {
         handle_key(&mut ui, &b, key(KeyCode::Char('t'), KeyModifiers::NONE)).unwrap();
         assert!(ui.modal.is_none(), "nothing fired → no modal");
         assert!(ui.toasts.iter().any(|t| t.text.contains("no fired task")));
+    }
+
+    /// Wave 646 (live find): `t` on the FULL-SCREEN contract opened the task
+    /// transcript with the detail overlay still up — and the detail painted
+    /// the whole body OVER the modal. The transcript was invisible while its
+    /// key handler ate every key: t/R/Esc all dead until a blind Esc closed
+    /// the hidden modal (the historic "invisible modal eats keys" class, by
+    /// paint order). The render now layers views → detail → modal → toasts;
+    /// this pin renders BOTH and requires the modal's title in the frame.
+    #[test]
+    fn the_transcript_modal_paints_over_the_detail_overlay() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(Some("t-1".into()))];
+        }
+        ui.detail = Some(Detail::Workflow("w1".into()));
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: Some(drover_core::remote_agents_shared::AutonomousTask {
+                id: "t-1".into(),
+                initiator: None,
+                prompt: "p".into(),
+                status: drover_core::remote_agents_shared::TaskStatus::Done,
+                result: Some("T646_OK".into()),
+                error: None,
+                created_at: 1,
+                started_at: None,
+                finished_at: None,
+                exit_code: Some(0),
+            }),
+            scroll: 0,
+            hx: 0,
+            verify: vec![],
+            job: None,
+        });
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains(" task transcript — w "),
+            "the modal renders OVER the detail (646: it painted under and ate the keys):\n{frame}"
+        );
+    }
+
+    /// The walk-out contract the live session proved by accident: Esc with
+    /// the transcript over the contract closes the MODAL and keeps the
+    /// detail (back to the contract), a second Esc closes the detail. On
+    /// the real `handle_key`.
+    #[test]
+    fn esc_over_detail_transcript_walks_modal_then_detail() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(Some("t-1".into()))];
+        }
+        ui.detail = Some(Detail::Workflow("w1".into()));
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: None,
+            scroll: 0,
+            hx: 0,
+            verify: vec![],
+            job: None,
+        });
+        let b = board.blocking_read().clone();
+        handle_key(&mut ui, &b, esc()).unwrap();
+        assert!(ui.modal.is_none(), "Esc closes the modal");
+        assert!(
+            ui.detail.is_some(),
+            "the detail survives (back to the contract)"
+        );
+        handle_key(&mut ui, &b, esc()).unwrap();
+        assert!(ui.detail.is_none(), "the second Esc closes the detail");
     }
 
     #[test]
