@@ -61,15 +61,14 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 Style::new().fg(PAL.subtext),
             )))]
         } else {
+            // The gloss rides only WHOLE (see needs_you_row): the box is 26
+            // columns and a clipped "(2: workflows," names the place while
+            // losing the action key — the wave-648 lesson, one box over,
+            // found live under load (four parked runs at once).
+            let budget = usize::from(needs_area.width.saturating_sub(2));
             needs
                 .iter()
-                .map(|w| {
-                    ListItem::new(Line::from(vec![
-                        Span::styled("!! ", Style::new().fg(PAL.red).bold()),
-                        Span::styled(w.name.clone(), Style::new().fg(PAL.red).bold()),
-                        Span::styled("  (2: workflows, y)", Style::new().fg(PAL.subtext)),
-                    ]))
-                })
+                .map(|w| ListItem::new(Line::from(needs_you_row(&w.name, budget))))
                 .collect()
         };
         let list = List::new(items).block(simple_block(" needs you "));
@@ -322,6 +321,28 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
     }
 }
 
+/// One row of the screen view's needs-you box: `!! <name>` plus the gloss
+/// "(2: workflows, y)" — WHERE to go and WHAT to press. The gloss rides only
+/// WHOLE within `budget` (the box's inner width): a clipped "(2: workflows,"
+/// names the place and loses the action key — the wave-648 lesson one box
+/// over, found live under load (four parked runs clipped their `y)`). The
+/// red name is the essential; the gloss is elastic.
+pub(crate) fn needs_you_row(name: &str, budget: usize) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled("!! ", Style::new().fg(PAL.red).bold()),
+        Span::styled(name.to_string(), Style::new().fg(PAL.red).bold()),
+    ];
+    let gloss = "  (2: workflows, y)";
+    let used: usize = spans.iter().map(|s| s.width()).sum();
+    if used + gloss.chars().count() <= budget {
+        spans.push(Span::styled(
+            gloss.to_string(),
+            Style::new().fg(PAL.subtext),
+        ));
+    }
+    spans
+}
+
 // --- workflows view ------------------------------------------------------
 
 #[cfg(test)]
@@ -329,6 +350,86 @@ mod render_tests {
     use super::*;
     use crate::copy_mode::CopyState;
     use crate::ui::direct_mode_tests::ui_with_engine;
+
+    /// Wave 650 (live find, NEEDS YOU under load): the box is 26 columns and
+    /// the constant gloss "(2: workflows, y)" clipped its tail — four parked
+    /// runs each showed "(2: workflows,", the action key gone. The gloss now
+    /// rides only whole; the pure layer pins both sides.
+    #[test]
+    fn needs_you_row_drops_the_gloss_rather_than_clipping_the_action_key() {
+        // The stand's box: 26 - 2 borders = 24; `!! w650m` is 8, the gloss 19.
+        let s: String = needs_you_row("w650m", 24)
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(s, "!! w650m", "the essential stays: {s}");
+        assert!(!s.contains("(2:"), "no clipped fragment: {s}");
+        // A generous budget carries the whole gloss: where to go, what to press.
+        let s: String = needs_you_row("w650m", 40)
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(s, "!! w650m  (2: workflows, y)", "the full gloss fits: {s}");
+        // Starving: the alarm name alone never drops, never panics.
+        let s: String = needs_you_row("w", 8)
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(s, "!! w", "the name survives any budget: {s}");
+    }
+
+    /// The load pin: four parked runs at once (the wave-650 stand) — the box
+    /// carries every red name and NOT ONE clipped gloss fragment.
+    #[test]
+    fn needs_you_box_rows_stay_whole_under_load() {
+        let (mut ui, _cap) = ui_with_engine();
+        let now = drover_core::now_ms();
+        let mk = |id: &str, name: &str| drover_core::workflow::Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![
+                mk("a", "w650a"),
+                mk("b", "w650b"),
+                mk("c", "w650c"),
+                mk("m", "w650m"),
+            ];
+        }
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for name in ["w650a", "w650b", "w650c", "w650m"] {
+            assert!(s.contains(&format!("!! {name}")), "{name} renders: {s}");
+        }
+        assert!(
+            !s.contains("(2: workflows,"),
+            "no clipped gloss fragment anywhere: {s}"
+        );
+        assert!(s.contains("needs you"), "the box title renders: {s}");
+    }
 
     /// The main view's renderer gets its pin (the coverage map's last
     /// zero): the sidebar, the honest no-pane placeholder and the input

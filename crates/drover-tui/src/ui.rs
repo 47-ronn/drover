@@ -2610,8 +2610,14 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ),
         ];
         if needs > 0 {
+            // The FIXED alarm phrase — the same words the toasts, the OSC9
+            // notification and the screen-view box use. The pluralization
+            // ("4 need you") read like a different alarm and broke every
+            // "needs you" match (greps, docs, the README contract) the moment
+            // more than one run parked. NEEDS YOU says itself, the same way,
+            // at any count.
             spans.push(Span::styled(
-                format!(" !! {needs} need{} you ", if needs == 1 { "s" } else { "" }),
+                format!(" !! {needs} needs you "),
                 Style::new().bg(PAL.red).fg(PAL.on_accent).bold(),
             ));
             spans.push(Span::raw(" "));
@@ -4323,6 +4329,57 @@ mod key_close_tests {
         assert!(
             !footer.contains("workflows"),
             "no counts in the keys footer: {footer}"
+        );
+    }
+
+    /// Wave 650 (live find, NEEDS YOU under load): four parked runs made the
+    /// badge "!! 4 need you" — a pluralized one-off while every other surface
+    /// (toasts, the OSC9 notification, the screen-view box, README) keeps the
+    /// fixed phrase. The badge is THE alarm: it says needs you, the same way,
+    /// at any count.
+    #[test]
+    fn the_badge_says_needs_you_at_any_count() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let now = drover_core::now_ms();
+        let mk = |id: &str, name: &str| drover_core::workflow::Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![
+                mk("a", "w650a"),
+                mk("b", "w650b"),
+                mk("c", "w650c"),
+                mk("m", "w650m"),
+            ];
+        }
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        term.draw(|f| render(f, &board, &mut ui)).unwrap();
+        let buf = term.backend().buffer();
+        let header: String = (0..150).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(
+            header.contains("!! 4 needs you"),
+            "the fixed phrase at any count: {header}"
+        );
+        assert!(
+            !header.contains("4 need you"),
+            "no pluralized one-off: {header}"
         );
     }
 
