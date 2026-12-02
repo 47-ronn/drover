@@ -716,6 +716,36 @@ fn status_word(s: TaskStatus) -> &'static str {
     }
 }
 
+/// The honest task output for board notes and the verify context: a
+/// NON-empty result wins; an empty result must not shadow a real error.
+/// Live wave 637/638: the runner printed nothing to stdout, the error said
+/// `Error: User not found.` — the board note used to read
+/// `(no output; exit 1)` while the transcript had the actual reason.
+/// `(no output; …)` stays only when BOTH sides are empty (then the exit
+/// code / status word is the only truth there is). ANSI never travels.
+fn task_output(task: &AutonomousTask) -> String {
+    let result = task
+        .result
+        .as_deref()
+        .map(crate::workflow::strip_ansi)
+        .unwrap_or_default();
+    let error = task
+        .error
+        .as_deref()
+        .map(crate::workflow::strip_ansi)
+        .unwrap_or_default();
+    if !result.trim().is_empty() {
+        result
+    } else if !error.trim().is_empty() {
+        error
+    } else {
+        match task.exit_code {
+            Some(code) => format!("(no output; exit {code})"),
+            None => format!("(no output; task {})", status_word(task.status)),
+        }
+    }
+}
+
 /// `fired`: poll the follow-up task; terminal → verify or end.
 async fn step_fired<F: Fleet>(
     store: &Store,
@@ -751,22 +781,10 @@ async fn step_fired<F: Fleet>(
     };
     match task.status {
         TaskStatus::Done | TaskStatus::Failed => {
-            let raw = match (&task.result, &task.error) {
-                (Some(r), _) => r.clone(),
-                (None, Some(e)) => e.clone(),
-                _ => String::new(),
-            };
             // Notes travel to the board and the TUI: no escape codes, and
-            // never a dangling "failed: " with nothing after it.
-            let raw = crate::workflow::strip_ansi(&raw);
-            let output = if raw.trim().is_empty() {
-                match task.exit_code {
-                    Some(code) => format!("(no output; exit {code})"),
-                    None => format!("(no output; task {})", status_word(task.status)),
-                }
-            } else {
-                raw
-            };
+            // never a dangling "failed: " with nothing after it — and an
+            // empty stdout must not shadow the error text (`task_output`).
+            let output = task_output(&task);
             if wf.verify.is_none() {
                 let (ending, note) = if task.status == TaskStatus::Done {
                     (
@@ -1710,6 +1728,56 @@ mod tests {
             finished_at: None,
             exit_code: None,
         }
+    }
+
+    /// The board note and the verify context speak the task's truth: a
+    /// non-empty result wins, but an EMPTY result must not shadow a real
+    /// error (live 637: `(no output; exit 1)` on the board while the
+    /// transcript carried `Error: User not found.`).
+    #[test]
+    fn task_output_prefers_a_nonempty_result() {
+        let mut t = task("", TaskStatus::Failed);
+        t.result = Some("stdout text".into());
+        t.error = Some("Error: boom".into());
+        assert_eq!(task_output(&t), "stdout text");
+    }
+
+    #[test]
+    fn task_output_empty_result_no_longer_shadows_the_error() {
+        let mut t = task("", TaskStatus::Failed);
+        t.result = Some(String::new());
+        t.error = Some("Error: User not found.".into());
+        t.exit_code = Some(1);
+        assert_eq!(task_output(&t), "Error: User not found.");
+    }
+
+    #[test]
+    fn task_output_whitespace_result_also_yields_the_error() {
+        let mut t = task("", TaskStatus::Failed);
+        t.result = Some("   \n".into());
+        t.error = Some("panic: nope".into());
+        assert_eq!(task_output(&t), "panic: nope");
+    }
+
+    #[test]
+    fn task_output_both_empty_falls_back_to_exit_or_status() {
+        let mut t = task("", TaskStatus::Failed);
+        t.result = Some(String::new());
+        t.error = None;
+        t.exit_code = Some(1);
+        assert_eq!(task_output(&t), "(no output; exit 1)");
+        t.exit_code = None;
+        assert_eq!(task_output(&t), "(no output; task failed)");
+    }
+
+    #[test]
+    fn task_output_strips_ansi_from_the_error_side_too() {
+        // §5: board notes carry no ANSI garbage — the error side now rides
+        // the same strip as the result side.
+        let mut t = task("", TaskStatus::Failed);
+        t.result = Some(String::new());
+        t.error = Some("\x1b[91mError:\x1b[0m dead".into());
+        assert_eq!(task_output(&t), "Error: dead");
     }
 
     fn tmp_store(tag: &str) -> Store {
