@@ -957,6 +957,27 @@ pub(crate) fn search_form_rows(query: &TextEditor) -> (&'static str, Vec<Line<'s
 
 // === the fold: windowing around the focused line (BACKLOG #18) ============
 
+/// One line's DISPLAY height: its wrap math at `inner_w` (the same model
+/// ratatui's `Wrap` applies and the popup budget counts). Single source of
+/// truth for both the fold window and the content-sized popup heights.
+pub(crate) fn wrap_rows(line: &Line<'_>, inner_w: usize) -> usize {
+    line.width().max(1).div_ceil(inner_w.max(1)).max(1)
+}
+
+/// A form popup's height for its OWN rows: every display row the content
+/// wraps into, plus the two border rows — clamped to the area (the wave-86
+/// lesson, completed for the forms: a static height starves the tail and
+/// the fold then hides real fields — the gate row of a gated re-arm was
+/// invisible at the STANDARD 150×44). On a terminal too short for the
+/// content the fold (BACKLOG #18) keeps the focus visible.
+pub(crate) fn form_height(rows: &[Line<'_>], inner_w: usize, area_h: u16) -> u16 {
+    let needed: usize = rows.iter().map(|l| wrap_rows(l, inner_w)).sum();
+    (needed as u16)
+        .saturating_add(2)
+        .min(area_h.saturating_sub(2))
+        .max(4)
+}
+
 /// Window the rows around the FOCUSED line (BACKLOG #18): on a short
 /// terminal the focus must stay visible, not sink below the fold. The
 /// window is LAYOUT-AWARE: every line's display height is its wrap math
@@ -975,8 +996,7 @@ pub(crate) fn form_window<'a>(
     if avail_rows == 0 || lines.is_empty() {
         return lines;
     }
-    let rows_of =
-        |l: &Line<'a>| -> usize { (l.width()).max(1).div_ceil(inner_width.max(1)).max(1) };
+    let rows_of = |l: &Line<'a>| -> usize { wrap_rows(l, inner_width) };
     let focus = focus.min(lines.len() - 1);
     // The focus row itself, then as many preceding as still fit.
     let mut used = rows_of(&lines[focus]);
@@ -1068,6 +1088,37 @@ mod form_window_tests {
     }
 
     const WIDE: usize = 100; // no wrapping — one display row per line
+
+    /// Wave 640: the shared wrap model — one source of truth for the fold
+    /// window and the content-sized popup heights.
+    #[test]
+    fn wrap_rows_counts_the_wrap_not_the_line() {
+        let long = line(&"x".repeat(67));
+        assert_eq!(wrap_rows(&long, 60), 2, "67 chars in a 60-wide inner");
+        assert_eq!(wrap_rows(&long, 100), 1, "wide inner — no wrap");
+        assert_eq!(
+            wrap_rows(&line(""), 60),
+            1,
+            "even an empty line takes a row"
+        );
+    }
+
+    /// Wave 640: the popup height covers the content's own wrap math. The
+    /// gated re-arm shape (gate wraps to 2) needs 15 display rows → 17 with
+    /// borders; the static 14 starved it.
+    #[test]
+    fn form_height_covers_the_wrapped_content_and_clamps_to_the_area() {
+        let rows = vec![
+            line("name      w640-base"),
+            line("wake in   no timer  fire at the deadline even unmet (CLI --wake-in)"),
+            line("gate    YES — parked for a human▏   (space toggles · ctrl+n jumps here)"),
+        ];
+        // 1 + 2 + 2 = 5 display rows → 7 with borders.
+        assert_eq!(form_height(&rows, 60, 44), 7);
+        // A tiny area clamps (the fold keeps the focus visible there).
+        assert_eq!(form_height(&rows, 60, 8), 6);
+        assert_eq!(form_height(&rows, 60, 3), 4, "never below the 6×4 minimum");
+    }
 
     #[test]
     fn short_form_and_no_focus_pass_through() {
