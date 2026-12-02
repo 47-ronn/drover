@@ -93,6 +93,30 @@ pub fn inbox_filtered(envelopes: &[Envelope], query: &str) -> Vec<Envelope> {
         .collect()
 }
 
+/// The live inbox (the journal's wave-14 lesson): while the modal is open it
+/// re-reads the board each frame — a `s` sent elsewhere lands IN the open
+/// list, and the state marks flip (queued → delivered → replied) as the
+/// engine works, no Esc+M reopen. Cursor identity is the SELECTED
+/// ENVELOPE's id: positions shift when a newer envelope lands on top, the
+/// selection must not. A selection that is gone (withdrawn out of the
+/// filter, envelope pruned) clamps honestly. `query`/`typing` belong to the
+/// modal and are not touched here — refresh only replaces `mail` and moves
+/// `cursor` inside the FILTERED view it indexes.
+pub fn refresh(mail: &mut Vec<Envelope>, cursor: &mut usize, query: &str, live: &[Envelope]) {
+    let selected = inbox_filtered(mail, query)
+        .get(*cursor)
+        .map(|e| e.id.clone());
+    *mail = sorted_newest_first(live);
+    let visible = inbox_filtered(mail, query);
+    // The selection rides its envelope's id; when that envelope is gone the
+    // cursor stays at the same SCREEN position (clamped) — no jump to the
+    // ends, the operator's eye keeps its row.
+    *cursor = selected
+        .and_then(|id| visible.iter().position(|e| e.id == id))
+        .unwrap_or(*cursor)
+        .min(visible.len().saturating_sub(1));
+}
+
 /// What `y` yanks from an envelope: the REPLY when it exists (the agent's
 /// answer — the thing you'd paste into your editor), else the payload.
 /// `None` when both are empty (an empty OSC52 would CLEAR the clipboard).
@@ -466,6 +490,87 @@ mod render_smoke_tests {
             created_at: 0,
             delivered_at: None,
         }
+    }
+
+    // --- the live inbox (wave 639, the journal's wave-14 pattern) ---------
+
+    fn with_id(mut e: Envelope, id: &str, at: u64, state: &str, reply: Option<&str>) -> Envelope {
+        e.id = id.into();
+        e.created_at = at;
+        e.state = state.into();
+        e.reply = reply.map(str::to_string);
+        e
+    }
+
+    #[test]
+    fn refresh_lands_new_envelopes_in_the_open_inbox() {
+        // The live find: an `s` sent while the inbox was open stayed
+        // invisible until Esc+M. The open modal must pick it up.
+        let a = env();
+        let b = with_id(env(), "e2", 5_000, "queued", None);
+        let mut mail = vec![a.clone()];
+        let mut cursor = 0;
+        refresh(&mut mail, &mut cursor, "", &[a, b]);
+        assert_eq!(mail.len(), 2, "the new envelope landed");
+        assert_eq!(mail[0].id, "e2", "newest first");
+        assert_eq!(mail[1].id, "e1");
+    }
+
+    #[test]
+    fn refresh_flips_the_state_mark_in_place() {
+        let queued = with_id(env(), "e1", 0, "queued", None);
+        let replied = with_id(env(), "e1", 0, "replied", Some("pong"));
+        let mut mail = vec![queued];
+        let mut cursor = 0;
+        refresh(&mut mail, &mut cursor, "", &[replied]);
+        assert_eq!(mail[0].state, "replied", "the mark flips without reopen");
+        assert_eq!(mail[0].reply.as_deref(), Some("pong"));
+    }
+
+    #[test]
+    fn refresh_cursor_rides_the_selected_envelope_id() {
+        // A newer envelope lands ON TOP: positions shift, the selection
+        // must stay on ITS envelope (not on whatever took its index).
+        let a = env();
+        let b = with_id(env(), "e2", 5_000, "queued", None);
+        let mut mail = vec![a.clone()];
+        let mut cursor = 0; // a is selected
+        refresh(&mut mail, &mut cursor, "", &[a, b]);
+        assert_eq!(mail[cursor].id, "e1", "the selection rode its id");
+    }
+
+    #[test]
+    fn refresh_clamps_when_the_selected_envelope_is_gone() {
+        let a = env();
+        let b = with_id(env(), "e2", 5_000, "queued", None);
+        let mut mail = vec![a];
+        let mut cursor = 0;
+        // a vanished from the board (e.g. withdrawn elsewhere): the cursor
+        // stays at the same screen position, clamped.
+        refresh(&mut mail, &mut cursor, "", &[b]);
+        assert_eq!(cursor, 0, "no jump to the ends");
+    }
+
+    #[test]
+    fn refresh_respects_the_filter_for_cursor_identity() {
+        // The cursor indexes the FILTERED view: with a query matching only
+        // a, a newer non-matching envelope must not move the selection.
+        let a = env(); // topic "wave156"
+        let b = with_id(env(), "e2", 5_000, "queued", None);
+        let mut mail = vec![a.clone()];
+        let mut cursor = 0;
+        refresh(&mut mail, &mut cursor, "wave156", &[a, b]);
+        assert_eq!(mail[cursor].id, "e1", "still on a inside the filter");
+    }
+
+    #[test]
+    fn refresh_empty_live_is_safe() {
+        let a = env();
+        let mut mail = vec![a];
+        let mut cursor = 0;
+        refresh(&mut mail, &mut cursor, "", &[]);
+        assert!(mail.is_empty());
+        assert_eq!(cursor, 0, "clamped, not underflowed");
     }
 
     #[test]
