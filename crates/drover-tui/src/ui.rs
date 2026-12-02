@@ -1671,6 +1671,9 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Char('u') if ctrl => ui.scroll_by(i32::from((ui.screen_h / 2).max(1))),
         KeyCode::Char('d') if ctrl => ui.scroll_by(-i32::from((ui.screen_h / 2).max(1))),
         KeyCode::Char('e') if ctrl => ui.scroll_by(-i32::from(ui.max_scroll())),
+        // End = the same snap-to-live (HELP documents "ctrl+e (or End)";
+        // the key used to fall into `_ => {}` — a documented dead key).
+        KeyCode::End => ui.scroll_by(-i32::from(ui.max_scroll())),
         KeyCode::Char(c) if !ctrl => {
             // Typing while scrolled = you want to write: snap to live first.
             if ui.scroll > 0 {
@@ -2562,7 +2565,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                     "PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
                     Style::new().fg(PAL.subtext),
                 ),
-                Span::raw("   2 workflows   "),
+                Span::raw("   "),
                 Span::styled("ctrl+q quit", Style::new().fg(PAL.peach)),
             ],
             View::Workflows => vec![
@@ -4033,6 +4036,72 @@ mod key_close_tests {
         let mut k = KeyEvent::new(code, mods);
         k.kind = KeyEventKind::Press;
         k
+    }
+
+    /// Wave 637 (live find 636): HELP documents "ctrl+e (or End) snap to
+    /// live", but `screen_keys` never handled `KeyCode::End` — a documented
+    /// key that did nothing. The frame must not lie: End snaps exactly like
+    /// ctrl+e and never leaks into the agent's input line.
+    #[test]
+    fn end_snaps_the_screen_to_live_and_never_leaks_into_the_input() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = (1..=30)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui.screen_h = 10;
+        ui.scroll_by(i32::from(ui.max_scroll()));
+        assert!(ui.scroll > 0, "precondition: scrolled back");
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::End, KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.scroll, 0, "End snaps to live");
+        assert!(ui.input.is_empty(), "End never types into the input line");
+        assert!(ui.modal.is_none(), "End opens nothing");
+        // ctrl+e stays the same snap (pair regression on the same arm).
+        ui.scroll_by(i32::from(ui.max_scroll()));
+        assert!(ui.scroll > 0, "scrolled back again");
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('e'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert_eq!(ui.scroll, 0, "ctrl+e unchanged");
+    }
+
+    /// Wave 637 (live find 636): the footer said "2 workflows" — a literal
+    /// from the first commit, never wired to the board (0 on the board, 2 in
+    /// the footer). The footer is the keys of the moment; the honest counts
+    /// live in the header (hosts · active · needs-you). The pin: keys render,
+    /// counts don't.
+    #[test]
+    fn the_screen_footer_carries_keys_not_counts() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let backend = ratatui::backend::TestBackend::new(150, 44);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| render(f, &board, &mut ui)).unwrap();
+        let buf = term.backend().buffer();
+        let footer: String = (0..150).map(|x| buf[(x, 43)].symbol()).collect();
+        assert!(
+            footer.contains("ctrl+q quit"),
+            "the keys footer renders: {footer}"
+        );
+        assert!(
+            !footer.contains("workflows"),
+            "no counts in the keys footer: {footer}"
+        );
+    }
+
+    /// Wave 637 (live find 636): README, the host card title and the [3]
+    /// footer document `m model`; HELP (F1) omitted it. The discoverability
+    /// surface must carry the same verb set as the surfaces it explains.
+    #[test]
+    fn help_documents_every_hosts_view_verb() {
+        for verb in ["m model", "K key", "d re-scan", "/ search"] {
+            assert!(crate::help::HELP.contains(verb), "HELP carries `{verb}`");
+        }
     }
 
     fn modals() -> Vec<(&'static str, Modal)> {

@@ -60,7 +60,8 @@ drover — the console
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
               j/k move · ←/→ (or space) fold/unfold · click opens a branch
               ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
-              ⏎ on a pane = jump to it · / search history · K key · d re-scan
+              ⏎ on a pane = jump to it · m model · K key · d re-scan
+              / search history
               a CLI with many panes caps them (8) + … N more · ⏎ show all row
 
 ctrl+k        command palette (workflows & hosts — the management views):
