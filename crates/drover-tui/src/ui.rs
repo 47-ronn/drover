@@ -2662,6 +2662,19 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
 
 // --- modal rendering ======================================================
 
+/// The pickers' popup: the width keeps the elastic percent (picker rows
+/// are short), the height comes from the rows' own wrap math — the
+/// wave-86 content-sized lesson applied to the percent bucket.
+fn picker_popup(area: Rect, rows: &[Line<'_>]) -> Rect {
+    let w = (u32::from(area.width) * 60 / 100).max(6) as u16;
+    let inner_w = usize::from(w.saturating_sub(2));
+    centered_abs(
+        area,
+        w,
+        crate::forms::form_height(rows, inner_w, area.height),
+    )
+}
+
 /// P3 #11 settings modal (`F4`): the resolved `[ui]` values — the config
 /// file they came from (or that there is none) and the effective notify /
 /// scrollback / poll rate. Read-only: shows what you are actually running,
@@ -2774,6 +2787,42 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 62,
                 crate::forms::form_height(&rows, inner_w, area.height),
             )
+        }
+        // The fixed-content PICKERS + confirm: content-sized heights (the
+        // wave-86 lesson, third application). A percent height works by
+        // coincidence at one terminal size and clips the modal's OWN rows
+        // at another — the src picker's keys line sat below the fold at
+        // the STANDARD 150×44 (live find, wave 641). Width stays the
+        // elastic percent (picker rows are short); the height is the
+        // rows' wrap math, clamped to the area. The elastic SCROLLERS
+        // (SearchHits, TranscriptView) keep the percent bucket — their
+        // height IS the scroll viewport.
+        Modal::Confirm { question, .. } => {
+            let (_, rows) = crate::confirm::confirm_rows(question);
+            picker_popup(area, &rows)
+        }
+        Modal::DialogPicker {
+            sessions,
+            active,
+            cursor,
+            ..
+        } => {
+            let (_, rows) = crate::dialogs::picker_rows(sessions, active, *cursor);
+            picker_popup(area, &rows)
+        }
+        Modal::SrcPicker(p) => {
+            let (_, rows) = crate::src_picker::picker_rows(p);
+            picker_popup(area, &rows)
+        }
+        Modal::ModelPicker(p) => {
+            let (_, rows) = crate::model_picker::picker_rows(
+                &p.kind,
+                &p.models,
+                p.current.as_ref(),
+                p.cursor,
+                p.job,
+            );
+            picker_popup(area, &rows)
         }
         _ => centered(area, 60, 50),
     };
@@ -4278,6 +4327,111 @@ mod key_close_tests {
         assert!(
             frame.contains("esc cancel"),
             "the key form's esc hint renders:\n{frame}"
+        );
+    }
+
+    /// Wave 642 (live find 641): the pickers sat in the PERCENT bucket
+    /// (`centered(60, 50)`) and a percent height clips the modal's OWN
+    /// rows when the content grows — the src picker's keys line was below
+    /// the fold at the STANDARD 150×44. Heights are now content-sized
+    /// (`picker_popup`); the elastic scrollers keep the percent bucket.
+    #[test]
+    fn the_src_picker_shows_its_keys_line_at_the_standard_size() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        let mut form = ArmFormData {
+            field: 8,
+            name: TextEditor::new("", true),
+            dst: TextEditor::from("local"),
+            prompt: TextEditor::new("", true),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: TextEditor::new("", true),
+        };
+        form.dst = TextEditor::from("local");
+        ui.modal = Some(Modal::SrcPicker(SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks: (0..40u16)
+                .map(|i| drover_core::remote_agents_shared::AutonomousTask {
+                    id: format!("t{i}"),
+                    initiator: None,
+                    prompt: format!("task {i}"),
+                    status: drover_core::remote_agents_shared::TaskStatus::Done,
+                    result: None,
+                    error: None,
+                    created_at: 1,
+                    started_at: None,
+                    finished_at: None,
+                    exit_code: None,
+                })
+                .collect(),
+            picked: vec![],
+            cursor: 0,
+        }));
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("PgUp/PgDn page"),
+            "the src picker's keys line renders (the 641 live find):\n{frame}"
+        );
+    }
+
+    /// Same class, the other three fixed-content modals: the dialogs tail
+    /// counter, the model hint and the confirm keys all fit their popup
+    /// now — and stay visible when the terminal is SHORTER than the old
+    /// percent would have cared about.
+    #[test]
+    fn the_dialogs_models_and_confirm_modals_fit_their_rows() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Hosts;
+        use drover_core::remote_agents_shared::SessionMeta;
+        let mk = |id: &str| SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: format!("dialog {id}"),
+            updated: 0,
+            cwd: Some("/tmp".into()),
+            resumable: true,
+        };
+        let sessions: Vec<SessionMeta> = (0..40).map(|i| mk(&format!("s{i}"))).collect();
+        ui.modal = Some(Modal::DialogPicker {
+            agent: "local".into(),
+            sessions,
+            active: vec![],
+            cursor: 0,
+        });
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("… 14 of 40"),
+            "the dialogs tail renders in the popup:\n{frame}"
+        );
+        ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            models: (0..30).map(|i| format!("opencode/model-{i:02}")).collect(),
+            current: None,
+            cursor: 0,
+            job: None,
+        }));
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("type a letter to jump to its first match"),
+            "the model picker's hint renders:\n{frame}"
+        );
+        ui.modal = Some(Modal::Confirm {
+            question: "cancel workflow 'w642'?".into(),
+            then_do: Box::new(Action::CancelWorkflow { id: "w642".into() }),
+        });
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("y yes · any other key no") && frame.contains("cancel workflow 'w642'?"),
+            "the confirm question and keys render:\n{frame}"
         );
     }
 
