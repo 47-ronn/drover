@@ -2494,6 +2494,78 @@ pub(crate) fn board_rows(board: &Board) -> Vec<(Workflow, &'static str)> {
 
 // === rendering ===========================================================
 
+/// The bottom footer's (keys, exit), sized to the width it paints on —
+/// the wave-647 tier lesson (the copy footer) reaching the bottom footers.
+/// Wave 648 (live find at the stand's real ~92×42): the FULL lists clipped
+/// their tails and the exit contracts (`ctrl+q quit` on the screen,
+/// `esc screen` on the board and fleet) were invisible. Every tier ends
+/// with its view's way out; tiers drop verbs (the middle filler glosses
+/// go first), never the exit. The full keys live in HELP (F1).
+fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'static str) {
+    const SEP: usize = 3; // the "   " between keys and exit
+    let (full, compact, min, exit): (&str, &str, &str, &str) = match (view, direct) {
+        (View::Screen, true) => (
+            "DIRECT · ctrl+t compose   type + ⏎ → send into the pane   PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
+            "DIRECT · ctrl+t compose · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
+            "DIRECT · ctrl+t compose",
+            "ctrl+q quit",
+        ),
+        (View::Screen, false) => (
+            "↑↓ agent · ←→ pane · ctrl+t direct   type + ⏎ → send into the pane   PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
+            "↑↓ agent · ←→ pane · ctrl+t direct · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
+            "⏎ send · ctrl+t direct",
+            "ctrl+q quit",
+        ),
+        (View::Workflows, _) => (
+            "j/k move · PgUp/PgDn page · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript",
+            "j/k · PgUp/PgDn · y approve · x cancel · a arm · s msg · ⏎ details",
+            "y approve · a arm",
+            "esc screen",
+        ),
+        (View::Hosts, _) => (
+            "j/k move · ←/→ fold · d re-scan   ⏎ open · / search · m model · K key",
+            "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan",
+            "j/k · ⏎ open",
+            "esc screen",
+        ),
+    };
+    let fits = |s: &str| s.chars().count() + SEP + exit.chars().count() <= budget;
+    if fits(full) {
+        (full, exit)
+    } else if fits(compact) {
+        (compact, exit)
+    } else {
+        (min, exit)
+    }
+}
+
+/// The header's hint tail, tiered to what still fits after the state
+/// (wave 648: at ~92 cols the fixed 32–49-col hint clipped mid-word —
+/// `…F1 help ·` — a fragment that names a key whose action is not there).
+/// Tiers drop hints, never paint a fragment; an empty string paints
+/// nothing.
+fn header_hints(view: View, used: usize, budget: usize) -> &'static str {
+    let tiers: &[&str] = if view == View::Screen {
+        &[
+            "tab views · F1 help · F3 journal",
+            "F1 help · F3 journal",
+            "F1 help",
+        ]
+    } else {
+        &[
+            "ctrl+k palette · tab views · F1 help · F3 journal",
+            "tab views · F1 help · F3 journal",
+            "F1 help · F3 journal",
+            "F1 help",
+        ]
+    };
+    tiers
+        .iter()
+        .find(|s| used + 1 + s.chars().count() <= budget)
+        .copied()
+        .unwrap_or("")
+}
+
 fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     let [header, body, footer] = Layout::vertical([
         Constraint::Length(1),
@@ -2543,16 +2615,16 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ));
             spans.push(Span::raw(" "));
         }
-        if ui.view != View::Screen {
-            spans.push(Span::styled(
-                "ctrl+k palette · ",
-                Style::new().fg(PAL.subtext),
-            ));
+        // The hints are the ELASTIC tail: the header's state (brand, room,
+        // link, counts, view, NEEDS YOU) must never clip, and a half-cut
+        // hint lies twice (the key is named, the action is not there —
+        // wave 648, the footer tier lesson one row up). Tier by what still
+        // fits; never paint a hint's fragment.
+        let used: usize = spans.iter().map(Span::width).sum();
+        let hint = header_hints(ui.view, used, header.width as usize);
+        if !hint.is_empty() {
+            spans.push(Span::styled(hint, Style::new().fg(PAL.subtext)));
         }
-        spans.push(Span::styled(
-            "tab views · F1 help · F3 journal",
-            Style::new().fg(PAL.subtext),
-        ));
         f.render_widget(Line::from(spans), header);
     }
 
@@ -2564,49 +2636,18 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
 
     // Footer: keys of the moment.
     {
-        let spans = match ui.view {
-            View::Screen => vec![
-                Span::styled(
-                    if ui.direct {
-                        "DIRECT · ctrl+t compose"
-                    } else {
-                        "↑↓ agent · ←→ pane · ctrl+t direct"
-                    },
-                    Style::new().fg(if ui.direct { PAL.peach } else { PAL.subtext }),
-                ),
-                Span::raw("   type + ⏎ → send into the pane   "),
-                Span::styled(
-                    "PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
-                    Style::new().fg(PAL.subtext),
-                ),
-                Span::raw("   "),
-                Span::styled("ctrl+q quit", Style::new().fg(PAL.peach)),
-            ],
-            View::Workflows => vec![
-                Span::styled(
-                    "j/k move · PgUp/PgDn page · y approve · x cancel · / filter",
-                    Style::new().fg(PAL.subtext),
-                ),
-                Span::raw("   "),
-                Span::styled(
-                    "a arm · R re-arm · s msg · ⏎ details · t transcript",
-                    Style::new().fg(PAL.accent),
-                ),
-                Span::raw("   esc screen"),
-            ],
-            View::Hosts => vec![
-                Span::styled(
-                    "j/k move · ←/→ fold · d re-scan",
-                    Style::new().fg(PAL.subtext),
-                ),
-                Span::raw("   "),
-                Span::styled(
-                    "⏎ open · / search · m model · K key",
-                    Style::new().fg(PAL.accent),
-                ),
-                Span::raw("   esc screen"),
-            ],
-        };
+        // The key list sizes to the width it paints on (wave 648, the
+        // wave-647 tier lesson reaching the bottom footers): at the stand's
+        // real ~92×42 the FULL lists clipped their tails — the exit
+        // contracts (`ctrl+q quit`, `esc screen`) were invisible. The exit
+        // rides last and is styled to stand out; a tier drops verbs, never
+        // the way out (the full list lives in HELP, F1).
+        let (keys, exit) = footer_keys(ui.view, ui.direct, footer.width as usize);
+        let spans = vec![
+            Span::styled(keys, Style::new().fg(PAL.subtext)),
+            Span::raw("   "),
+            Span::styled(exit, Style::new().fg(PAL.peach)),
+        ];
         f.render_widget(Line::from(spans), footer);
     }
 
@@ -5385,6 +5426,118 @@ mod key_close_tests {
         );
         handle_key(&mut ui, &b, esc()).unwrap();
         assert!(ui.detail.is_none(), "the second Esc closes the detail");
+    }
+
+    /// Wave 648 (the 647 tier lesson reaches the bottom footers): at the
+    /// stand's real ~92×42 the FULL key lists clipped their tails — the
+    /// exit contracts (`ctrl+q quit`, `esc screen`) were invisible. Every
+    /// tier must FIT its budget with the exit riding last, and the widest
+    /// budget earns the full list.
+    #[test]
+    fn bottom_footers_fit_their_budget_and_always_carry_the_exit() {
+        for budget in [92, 100, 150] {
+            for (view, direct) in [
+                (View::Screen, false),
+                (View::Screen, true),
+                (View::Workflows, false),
+                (View::Hosts, false),
+            ] {
+                let (keys, exit) = footer_keys(view, direct, budget);
+                assert!(
+                    keys.chars().count() + 3 + exit.chars().count() <= budget,
+                    "{budget} cols, {view:?} direct={direct}: `{keys}   {exit}` clips"
+                );
+                assert!(!keys.is_empty(), "a tier never vanishes: {budget} {view:?}");
+            }
+        }
+        // The wide budget earns the full glossed list.
+        let (keys, _) = footer_keys(View::Screen, false, 150);
+        assert!(
+            keys.contains("type + ⏎ → send into the pane"),
+            "150 cols keeps the full screen footer: {keys}"
+        );
+        // The exits are the contracts.
+        let (k1, e1) = footer_keys(View::Screen, false, 92);
+        assert_eq!(e1, "ctrl+q quit");
+        assert!(
+            k1.contains("ctrl+k"),
+            "the 92-col screen tier keeps kill: {k1}"
+        );
+        let (k2, e2) = footer_keys(View::Workflows, false, 92);
+        assert_eq!(e2, "esc screen");
+        assert!(
+            k2.contains("y approve"),
+            "the 92-col board tier keeps approve: {k2}"
+        );
+    }
+
+    /// The header's hints tier by the space the STATE left (wave 648):
+    /// a wide budget earns the full hint (with the palette on list views),
+    /// a narrow one drops hints whole — never a mid-hint fragment like the
+    /// old `…F1 help ·`.
+    #[test]
+    fn header_hints_tier_and_never_cut_a_fragment() {
+        // Wide: everything fits — palette on list views, not on screen.
+        assert_eq!(
+            header_hints(View::Screen, 40, 150),
+            "tab views · F1 help · F3 journal"
+        );
+        assert_eq!(
+            header_hints(View::Workflows, 40, 150),
+            "ctrl+k palette · tab views · F1 help · F3 journal"
+        );
+        // The stand's 92 cols with ~60 used: the full hint does not fit;
+        // the middle tier does — whole, not clipped.
+        assert_eq!(header_hints(View::Screen, 60, 92), "F1 help · F3 journal");
+        // Starving: nothing paints (no fragment, no dangling `·`).
+        assert_eq!(header_hints(View::Screen, 88, 92), "");
+    }
+
+    /// The live repro as a render pin: at 92×42 the header either carries
+    /// whole hints or none — the old code painted `…F1 help ·` and ate
+    /// `F3 journal` mid-word.
+    #[test]
+    fn the_header_paints_no_hint_fragments_at_the_stand_size() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        for view in [View::Screen, View::Workflows, View::Hosts] {
+            ui.view = view;
+            let frame = form_frame_at(&mut ui, 92, 42);
+            let head = frame.lines().next().unwrap().trim_end();
+            assert!(
+                !head.ends_with('·') && !head.ends_with("help"),
+                "no hint fragment at 92 cols ({view:?}): `{head}`"
+            );
+            assert!(
+                head.contains("F1 help") || !head.contains("help"),
+                "help is named whole or not at all ({view:?}): `{head}`"
+            );
+        }
+    }
+
+    /// The live repro as a render pin: at 92×42 (the stand's real size)
+    /// every view's footer carries its exit — the old constant lists
+    /// clipped them off the frame.
+    #[test]
+    fn the_bottom_footer_carries_the_exit_at_the_stand_size() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Screen;
+        let frame = form_frame_at(&mut ui, 92, 42);
+        assert!(
+            frame.contains("ctrl+q quit"),
+            "the screen footer carries its exit at 92 cols:\n{frame}"
+        );
+        ui.view = View::Workflows;
+        let frame = form_frame_at(&mut ui, 92, 42);
+        assert!(
+            frame.contains("esc screen"),
+            "the board footer carries its exit at 92 cols:\n{frame}"
+        );
+        ui.view = View::Hosts;
+        let frame = form_frame_at(&mut ui, 92, 42);
+        assert!(
+            frame.contains("esc screen"),
+            "the fleet footer carries its exit at 92 cols:\n{frame}"
+        );
     }
 
     #[test]
