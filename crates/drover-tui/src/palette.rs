@@ -182,6 +182,17 @@ pub fn clamp_cursor(cursor: usize, n: usize) -> usize {
     }
 }
 
+/// The popup's own height from the content it will paint: query line + up to
+/// [`PAL_PAGE`] items + the footer hint, plus the border. Wave 644 (the 642
+/// lesson, last straggler): the palette sat in the percent bucket
+/// (`centered(44, 50)`), which left ~8 dead rows under the hint at the
+/// STANDARD 150×44 — and on a short terminal `j` could move the cursor onto
+/// items the fold had clipped (blind Enter). Clamped to the area; an empty
+/// filter still shows the query and the hint.
+pub fn popup_height(n_filtered: usize, area_h: u16) -> u16 {
+    (n_filtered.min(PAL_PAGE) as u16 + 4).min(area_h)
+}
+
 /// The palette modal's keys — the interactive layer over the pure
 /// filtering: type-to-filter (a typed char NARROWS the list, it is not
 /// dispatched as a shortcut), backspace, ↑↓/j/k, and ⏎ running the
@@ -265,7 +276,11 @@ pub(crate) fn render_palette(
     *cursor = clamp_cursor(*cursor, n);
 
     let inner_h = area.height.saturating_sub(2) as usize;
-    let body_h = inner_h.saturating_sub(3).max(1);
+    // The popup is sized from the content (`popup_height` — wave 644), so
+    // paint every filtered item it was sized for; a clamped SHORT terminal
+    // keeps the query and the hint visible first and folds the tail of the
+    // list (the same trade the forms' fold window makes).
+    let body_h = n.min(PAL_PAGE).min(inner_h.saturating_sub(2)).max(1);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
     rows.push(Line::from(Span::styled(
         format!(" {query}▕  {n} of {}", cmd_filter(items, "").len()),
@@ -345,6 +360,67 @@ mod render_smoke_tests {
         assert!(s.contains(" 2 of 2"), "the counter: {s}");
         assert!(s.contains("arm"), "the row renders: {s}");
         assert!(s.contains("type to filter"), "the hint: {s}");
+    }
+
+    /// Wave 644 (the 642 lesson, last straggler): the popup hugs its
+    /// content — the hint sits on the LAST inner row with the bottom border
+    /// directly under it. Percent geometry carried ~8 dead rows under the
+    /// hint at the standard 150×44.
+    #[test]
+    fn the_popup_hugs_its_content_no_dead_rows_under_the_hint() {
+        let items = items();
+        let mut cursor = 0usize;
+        let h = popup_height(items.len(), 40);
+        let s = frame_string(46, h, |f, a| {
+            render_palette(f, a, &items, "", &mut cursor);
+        });
+        let lines: Vec<&str> = s.lines().collect();
+        let hint = lines
+            .iter()
+            .position(|l| l.contains("type to filter"))
+            .expect("the hint renders");
+        assert_eq!(
+            hint,
+            lines.len() - 2,
+            "the hint is the last inner row (no dead rows):\n{s}"
+        );
+        let border = lines[lines.len() - 1];
+        assert!(
+            border.trim().starts_with('└') && border.trim().ends_with('┘'),
+            "the bottom border hugs the hint:\n{s}"
+        );
+    }
+
+    /// The page cap holds at the popup too: 20 commands paint PAL_PAGE rows
+    /// and the hint still hugs (the popup never grows past its cap).
+    #[test]
+    fn twenty_commands_cap_at_the_page_and_the_hint_still_hugs() {
+        let labels = [
+            "cmd 00", "cmd 01", "cmd 02", "cmd 03", "cmd 04", "cmd 05", "cmd 06", "cmd 07",
+            "cmd 08", "cmd 09", "cmd 10", "cmd 11", "cmd 12", "cmd 13", "cmd 14", "cmd 15",
+            "cmd 16", "cmd 17", "cmd 18", "cmd 19",
+        ];
+        let many: Vec<Cmd> = labels
+            .iter()
+            .map(|l| Cmd {
+                label: l,
+                hint: "x",
+                key: items()[0].key,
+            })
+            .collect();
+        let mut cursor = 0usize;
+        assert_eq!(popup_height(many.len(), 40), PAL_PAGE as u16 + 4);
+        let s = frame_string(46, popup_height(many.len(), 40), |f, a| {
+            render_palette(f, a, &many, "", &mut cursor);
+        });
+        assert!(s.contains("cmd 11"), "the 12th item paints: {s}");
+        assert!(!s.contains("cmd 12"), "the page cap holds: {s}");
+        let lines: Vec<&str> = s.lines().collect();
+        let hint = lines
+            .iter()
+            .position(|l| l.contains("type to filter"))
+            .expect("the hint renders");
+        assert_eq!(hint, lines.len() - 2, "the hint still hugs:\n{s}");
     }
 }
 
@@ -428,5 +504,24 @@ mod tests {
     fn clamp_guards_the_cursor() {
         assert_eq!(clamp_cursor(99, 3), 2);
         assert_eq!(clamp_cursor(1, 0), 0);
+    }
+
+    /// Wave 644: the popup's height IS its content — query + ≤PAL_PAGE
+    /// items + hint + borders — clamped to the area; an empty filter still
+    /// keeps the query and the hint visible.
+    #[test]
+    fn popup_height_is_content_clamped_to_the_area() {
+        assert_eq!(popup_height(2, 40), 6, "2 items + query + hint + borders");
+        assert_eq!(
+            popup_height(0, 40),
+            4,
+            "empty filter: query + hint + borders"
+        );
+        assert_eq!(
+            popup_height(30, 40),
+            PAL_PAGE as u16 + 4,
+            "the page cap is the popup cap"
+        );
+        assert_eq!(popup_height(10, 10), 10, "clamped to a short area");
     }
 }

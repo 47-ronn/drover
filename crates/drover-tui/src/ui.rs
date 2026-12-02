@@ -2697,7 +2697,23 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         Modal::TaskTranscript { .. } => centered(area, 92, 88),
         Modal::Inbox { .. } => centered(area, 92, 70),
         Modal::EnvelopeDetail { .. } => centered(area, 92, 88),
-        Modal::Palette { .. } => centered(area, 44, 50),
+        // The palette: CONTENT-SIZED height (wave 644 — the 642 lesson
+        // reaches its last straggler): percent left ~8 dead rows under the
+        // hint at the standard size and could cursor onto folded items on a
+        // short terminal. The height is what its rows need (`popup_height`
+        // — one source with the render); the width keeps the elastic
+        // percent, like the pickers.
+        Modal::Palette { items, query, .. } => {
+            let w = (u32::from(area.width) * 44 / 100).max(6) as u16;
+            centered_abs(
+                area,
+                w,
+                crate::palette::popup_height(
+                    crate::palette::cmd_filter(items, query).len(),
+                    area.height,
+                ),
+            )
+        }
         Modal::Journal { .. } => centered(area, 92, 70),
         // FIXED-CONTENT modals take ABSOLUTE geometry: their rows don't
         // scale, and percents silently overflow (wave-86 live find: the
@@ -4446,6 +4462,46 @@ mod key_close_tests {
         assert!(
             frame.contains("y yes · any other key no") && frame.contains("cancel workflow 'w642'?"),
             "the confirm question and keys render:\n{frame}"
+        );
+    }
+
+    /// Wave 644 (live find): the palette was the LAST fixed-content modal in
+    /// the percent bucket (`centered(44, 50)`): at the STANDARD 150×44 the
+    /// popup carried ~8 dead rows under its hint, and on a short terminal
+    /// `j` could move the cursor onto items the fold had clipped (blind
+    /// Enter). The popup sizes from its own rows now (`popup_height`) — the
+    /// hint is the last inner row, the border hugs it.
+    #[test]
+    fn the_palette_popup_hugs_its_rows_at_the_standard_size() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        ui.modal = Some(Modal::Palette {
+            items: crate::palette::cmds_for(true),
+            query: String::new(),
+            cursor: 0,
+        });
+        let frame = form_frame(&mut ui);
+        let lines: Vec<&str> = frame.lines().collect();
+        let (hint_row, hint_col) = lines
+            .iter()
+            .enumerate()
+            .find_map(|(i, l)| {
+                l.find("type to filter")
+                    .map(|b| (i, l[..b].chars().count()))
+            })
+            .expect("the palette hint renders at 150x44");
+        // The width is the same elastic 44% the geometry arm computes; the
+        // hint is the popup's last inner row, so the row below is the
+        // popup's own bottom border (before the fix, percent rows sat
+        // between them).
+        let w = (150u32 * 44 / 100) as usize;
+        let chars: Vec<char> = lines[hint_row + 1].chars().collect();
+        let x = hint_col - 1; // the popup's left border (rows start one col in)
+        assert_eq!(chars[x], '└', "the border hugs the hint:\n{frame}");
+        assert_eq!(chars[x + w - 1], '┘', "the border hugs the hint:\n{frame}");
+        assert!(
+            chars[x + 1..x + w - 1].iter().all(|&c| c == '─'),
+            "the border hugs the hint (no dead rows below):\n{frame}"
         );
     }
 
