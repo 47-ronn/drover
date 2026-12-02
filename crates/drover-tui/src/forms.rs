@@ -964,11 +964,12 @@ pub(crate) fn wrap_rows(line: &Line<'_>, inner_w: usize) -> usize {
     line.width().max(1).div_ceil(inner_w.max(1)).max(1)
 }
 
-/// A form popup's height for its OWN rows: every display row the content
-/// wraps into, plus the two border rows — clamped to the area (the wave-86
-/// lesson, completed for the forms: a static height starves the tail and
-/// the fold then hides real fields — the gate row of a gated re-arm was
-/// invisible at the STANDARD 150×44). On a terminal too short for the
+/// A fixed-content popup's height for its OWN rows: every display row the
+/// content wraps into, plus the two border rows — clamped to the area (the
+/// wave-86 lesson, completed for the forms: a static height starves the
+/// tail and the fold then hides real fields — the gate row of a gated
+/// re-arm was invisible at the STANDARD 150×44). The pickers ride the same
+/// math (`picker_popup` in ui.rs). On a terminal too short for the
 /// content the fold (BACKLOG #18) keeps the focus visible.
 pub(crate) fn form_height(rows: &[Line<'_>], inner_w: usize, area_h: u16) -> u16 {
     let needed: usize = rows.iter().map(|l| wrap_rows(l, inner_w)).sum();
