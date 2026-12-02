@@ -34,6 +34,28 @@ pub struct CopyState {
     pub linewise: bool,
 }
 
+/// The copy-mode footer's key list, sized to the line it paints on. Wave
+/// 647 (live find): the full list is 125 columns + the `copy ▏` prefix =
+/// 137, while the STANDARD 150×44 input line is 125 — the tail clipped and
+/// the exit contract (`esc exit`) was invisible (`…y yank · e`); wave 75
+/// made the search STATE ride first but the keys still lost their tail.
+/// Three honest tiers — every key stays, the verb glosses go first. The
+/// full keys live in HELP (F1) whatever the tier; every tier ENDS with the
+/// way out.
+pub fn footer_keys(budget: usize) -> &'static str {
+    const FULL: &str = " hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · esc exit";
+    const COMPACT: &str =
+        " hjkl/arrows · PgUp/PgDn · g/G · / · n/N · v select · shift+arrows · y yank · esc exit";
+    const MIN: &str = " hjkl · v select · y yank · esc exit";
+    if budget >= FULL.chars().count() {
+        FULL
+    } else if budget >= COMPACT.chars().count() {
+        COMPACT
+    } else {
+        MIN
+    }
+}
+
 /// One cursor motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
@@ -681,6 +703,41 @@ mod tests {
     }
 
     // --- yankable (live bug: `y` on a blank line cleared the clipboard) ---
+
+    // --- footer_keys (wave 647: the keys tail clipped at the standard size,
+    // --- hiding `esc exit`) -----------------------------------------------
+
+    /// The STANDARD 150×44 input line is 125 wide minus the `copy ▏` prefix
+    /// = 119 for keys: the FULL list (125) does not fit — the tier picker
+    /// must give COMPACT, whose whole line (92) fits WITH the hit indicator
+    /// riding first (wave 75).
+    #[test]
+    fn the_standard_input_gets_the_compact_keys_whole() {
+        let keys = footer_keys(125 - 6);
+        assert_eq!(keys, footer_keys(119));
+        assert!(keys.contains("shift+arrows"), "every key stays: {keys}");
+        assert!(!keys.contains("V lines"), "the glosses go first: {keys}");
+        // prefix + keys + the widest hit indicator must fit 125
+        assert!(
+            6 + 7 + keys.chars().count() <= 125,
+            "fits at 150 cols: {keys}"
+        );
+        assert!(keys.ends_with("esc exit"), "the way out rides last: {keys}");
+    }
+
+    /// A wide terminal earns the full glosses; a narrow one keeps the exit
+    /// contract on ONE line whatever the budget (MIN always fits ≥ its own
+    /// width, and even a starving budget returns MIN, never a panic).
+    #[test]
+    fn tiers_by_budget_min_always_fits_and_exit_rides_last() {
+        assert_eq!(footer_keys(200), footer_keys(125), "FULL at wide");
+        let compact = footer_keys(100);
+        assert!(compact.contains("y yank") && compact.ends_with("esc exit"));
+        let min = footer_keys(40);
+        assert!(min.ends_with("esc exit"), "MIN keeps the exit: {min}");
+        assert_eq!(footer_keys(1), min, "a starving budget never panics");
+        assert_eq!(min, " hjkl · v select · y yank · esc exit");
+    }
 
     #[test]
     fn yankable_is_none_on_a_blank_line() {

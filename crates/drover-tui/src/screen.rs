@@ -286,16 +286,21 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 let hit = ui
                     .copy_hit
                     .map_or(String::new(), |(i, n)| format!("  ⌕ {}/{}", i + 1, n));
-                // The hit indicator rides FIRST: the key list is long (it
-                // grew with v/V/shift-arrows) and at a 150-col pane its
-                // tail clips — the state must not (wave-75 live find: the
-                // jump landed, the operator never saw where).
+                // The hit indicator rides FIRST: the state must not clip
+                // (wave-75 live find: the jump landed, the operator never
+                // saw where). The KEY LIST then sizes to what the line
+                // actually fits (wave-647 live find: the full list clipped
+                // its tail at the STANDARD 150×44 and `esc exit` — the way
+                // out — was invisible).
+                let budget = (input_area.width as usize)
+                    .saturating_sub(6) // the `copy ▏` prefix
+                    .saturating_sub(hit.chars().count());
                 f.render_widget(
                     Line::from(vec![
                         Span::styled("copy ▏", Style::new().fg(PAL.accent).bold()),
                         Span::styled(hit, Style::new().fg(PAL.accent)),
                         Span::styled(
-                            " hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · esc exit",
+                            crate::copy_mode::footer_keys(budget),
                             Style::new().fg(PAL.subtext),
                         ),
                     ]),
@@ -322,6 +327,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
 #[cfg(test)]
 mod render_tests {
     use super::*;
+    use crate::copy_mode::CopyState;
     use crate::ui::direct_mode_tests::ui_with_engine;
 
     /// The main view's renderer gets its pin (the coverage map's last
@@ -348,6 +354,55 @@ mod render_tests {
         // the live-only state).
         assert!(s.contains("ra:test.0"), "the pane box renders: {s}");
         assert!(s.contains("input ▏"), "the input line renders: {s}");
+    }
+
+    /// Wave 647 (live find): the copy-mode footer's full key list clipped
+    /// its tail AT THE STANDARD 150×44 — `…y yank · e`, the `esc exit`
+    /// contract invisible. The key list now sizes to the line (the tier
+    /// picker in copy_mode.rs): at the standard size the whole list with
+    /// the exit rides one line. This is the live repro's pin.
+    #[test]
+    fn the_copy_footer_shows_its_exit_at_the_standard_size() {
+        let backend = ratatui::backend::TestBackend::new(150, 44);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let (mut ui, _cap) = ui_with_engine();
+        ui.copy = Some(CopyState::default()); // the footer renders on copy
+        let board = ui.board.blocking_read().clone();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("copy ▏") && s.contains("y yank · esc exit"),
+            "the copy footer carries its exit at 150 cols:\n{s}"
+        );
+    }
+
+    /// Same at the narrow stand size: the exit contract survives (the tier
+    /// picker drops glosses, never the way out).
+    #[test]
+    fn the_copy_footer_shows_its_exit_when_narrow() {
+        let backend = ratatui::backend::TestBackend::new(100, 26);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let (mut ui, _cap) = ui_with_engine();
+        ui.copy = Some(CopyState::default());
+        let board = ui.board.blocking_read().clone();
+        let area = ratatui::layout::Rect::new(0, 0, 100, 26);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..26)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("y yank · esc exit"),
+            "the copy footer carries its exit at 100 cols:\n{s}"
+        );
     }
 
     /// The no-pane placeholder states WHERE panes come from: the host's
