@@ -3020,10 +3020,10 @@ pub(crate) fn dialog_picker_rows(
     cursor: usize,
     now: u64,
 ) -> Vec<Line<'static>> {
-    let height = 14usize.min(sessions.len());
+    let height = crate::dialogs::DIALOGS_VISIBLE.min(sessions.len());
     let start = cursor.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        " indexed dialogs — j/k move · ⏎ resume · esc cancel ",
+        " indexed dialogs — j/k move · PgUp/PgDn page · g/G ends · ⏎ resume · esc cancel ",
         Style::new().fg(PAL.subtext),
     ))];
     for (i, s) in sessions.iter().enumerate().skip(start).take(height) {
@@ -3051,8 +3051,12 @@ pub(crate) fn dialog_picker_rows(
         ]));
     }
     if sessions.len() > height {
+        // The tail counts what the window actually covers — clamped to the
+        // list (the wave-153 honesty class: at the end `start + height`
+        // overshot and read "… 131 of 125").
+        let seen = (start + height).min(sessions.len());
         rows.push(Line::from(Span::styled(
-            format!("… {} of {}", start + height, sessions.len()),
+            format!("… {seen} of {}", sessions.len()),
             Style::new().fg(PAL.subtext),
         )));
     }
@@ -7100,6 +7104,19 @@ mod src_picker_tests {
                 .iter()
                 .any(|s| s.content.contains("… 17 of 20")),
             "the tail counter names the position"
+        );
+        // Wave 641 (live find, G exposed it): at the END of the list the
+        // unclamped `start + height` overshot — "… 131 of 125". The tail
+        // counts what the window actually covers.
+        let rows = dialog_picker_rows(&many, &[], 19, now);
+        assert!(
+            rows.last()
+                .unwrap()
+                .spans
+                .iter()
+                .any(|s| s.content.contains("… 20 of 20")),
+            "the tail clamps at the end: {:?}",
+            rows.last().unwrap()
         );
     }
 

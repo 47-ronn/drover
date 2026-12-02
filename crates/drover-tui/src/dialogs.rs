@@ -12,7 +12,14 @@ use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::remote_agents_shared::SessionMeta;
 use ratatui::text::Line;
 
-/// The dialogs picker's keys: j/k move, ⏎ opens the `ResumeForm` for the
+/// How many dialog rows the window shows (the render side, `ui::
+/// dialog_picker_rows`, windows around the cursor by the same number) —
+/// one PgUp/PgDn step moves the cursor by exactly this page.
+pub(crate) const DIALOGS_VISIBLE: usize = 14;
+
+/// The dialogs picker's keys: j/k move, PgUp/PgDn page a long list (the
+/// wave-10 board pattern — on a 125-dialog host `j` alone was 100+
+/// presses), g/G jump to the ends, ⏎ opens the `ResumeForm` for the
 /// selected dialog, esc cancels.
 pub(crate) fn picker_key(
     ui: &mut Ui,
@@ -34,6 +41,11 @@ pub(crate) fn picker_key(
         }
         KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
         KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
+        KeyCode::PageDown | KeyCode::PageUp => {
+            c = crate::wf_filter::page_cursor(c, n, DIALOGS_VISIBLE, key.code == KeyCode::PageDown);
+        }
+        KeyCode::Char('g') => c = 0,
+        KeyCode::Char('G') => c = n.saturating_sub(1),
         KeyCode::Enter => {
             left = true;
             let Some(s) = sessions.get(c) else {
@@ -193,5 +205,143 @@ mod behavior_tests {
             Some(Modal::DialogPicker { cursor, .. }) => assert_eq!(cursor, 0, "clamped"),
             other => panic!("the picker stays, got {other:?}"),
         }
+    }
+
+    // --- paging a long list (wave 641: 125 dialogs, j alone = 100+
+    // --- presses; the wave-10 board pattern lands in the picker) --------
+
+    fn page(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn many(n: usize) -> Vec<SessionMeta> {
+        (0..n).map(|i| ses(&format!("s{i}"), true)).collect()
+    }
+
+    #[test]
+    fn pgdn_and_pgup_move_whole_pages_and_clamp() {
+        let (mut ui, _cap) = ui_with_engine();
+        let sessions = many(125);
+        picker_key(
+            &mut ui,
+            "local".into(),
+            sessions.clone(),
+            vec![],
+            0,
+            &page(KeyCode::PageDown),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::DialogPicker { cursor, .. }) => {
+                assert_eq!(cursor, DIALOGS_VISIBLE, "one page down");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // Two more pages then one past the end — clamped at n-1.
+        for _ in 0..9 {
+            let cur = match ui.modal {
+                Some(Modal::DialogPicker { cursor, .. }) => cursor,
+                _ => 0,
+            };
+            picker_key(
+                &mut ui,
+                "local".into(),
+                sessions.clone(),
+                vec![],
+                cur,
+                &page(KeyCode::PageDown),
+            )
+            .unwrap();
+        }
+        match ui.modal {
+            Some(Modal::DialogPicker { cursor, .. }) => {
+                assert_eq!(cursor, 124, "clamped at the last dialog");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        picker_key(
+            &mut ui,
+            "local".into(),
+            sessions,
+            vec![],
+            124,
+            &page(KeyCode::PageUp),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::DialogPicker { cursor, .. }) => {
+                assert_eq!(cursor, 124 - DIALOGS_VISIBLE, "one page up from the end");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn g_and_g_jump_to_the_ends() {
+        let (mut ui, _cap) = ui_with_engine();
+        let sessions = many(30);
+        picker_key(
+            &mut ui,
+            "local".into(),
+            sessions.clone(),
+            vec![],
+            5,
+            &key('G'),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::DialogPicker { cursor, .. }) => assert_eq!(cursor, 29, "G = last"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        picker_key(&mut ui, "local".into(), sessions, vec![], 29, &key('g')).unwrap();
+        match ui.modal {
+            Some(Modal::DialogPicker { cursor, .. }) => assert_eq!(cursor, 0, "g = first"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn paging_keeps_enter_and_esc_contracts() {
+        // ⏎ lands on the CURSOR dialog even after a page jump; esc closes.
+        let (mut ui, _cap) = ui_with_engine();
+        let sessions = many(40);
+        picker_key(
+            &mut ui,
+            "local".into(),
+            sessions.clone(),
+            vec![],
+            0,
+            &page(KeyCode::PageDown),
+        )
+        .unwrap();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            sessions,
+            vec![],
+            14,
+            &page(KeyCode::Enter),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::ResumeForm { id, .. }) => assert_eq!(id, "s14", "⏎ rides the paged cursor"),
+            other => panic!("⏎ opens the resume form, got {other:?}"),
+        }
+        ui.modal = Some(Modal::DialogPicker {
+            agent: "local".into(),
+            sessions: many(5),
+            active: vec![],
+            cursor: 0,
+        });
+        picker_key(
+            &mut ui,
+            "local".into(),
+            Vec::new(),
+            vec![],
+            0,
+            &page(KeyCode::Esc),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "esc still closes");
     }
 }
