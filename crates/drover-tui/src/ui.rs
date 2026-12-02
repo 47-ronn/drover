@@ -2608,6 +2608,18 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         {
             crate::journal::refresh(entries, &board.journal, cursor);
         }
+        // The inbox lives the same way (wave 639): an open inbox re-reads
+        // the board each frame — replies land and marks flip while you
+        // watch, no Esc+M reopen. Cursor rides the selected envelope's id.
+        if let Modal::Inbox {
+            mail,
+            cursor,
+            query,
+            ..
+        } = &mut modal
+        {
+            crate::inbox::refresh(mail, cursor, query, &board.envelopes);
+        }
         render_modal(f, body, &mut modal);
         ui.modal = Some(modal);
     }

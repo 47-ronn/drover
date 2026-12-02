@@ -91,6 +91,8 @@ F4 ui settings (from any view): the resolved [ui] values — config file,
              without a restart (F4 re-opens with the new values).
 M inbox (any list view): the envelopes `s` sent — state marks, reply
              previews, the selected envelope's payload + reply below.
+             Live: an open inbox follows the board — new messages land
+             and the marks flip while you watch (cursor rides your row).
              y yanks the reply (or payload) via OSC52.
              x withdraws a QUEUED envelope (the delivery stops; a
              mistyped payload must not reach the agent) — a DELIVERED
