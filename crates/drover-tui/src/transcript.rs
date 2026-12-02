@@ -182,14 +182,19 @@ pub(crate) fn transcript_key(
 /// The hits list's rows: the hint header, the windowed hit rows (provider,
 /// title, `[role]` tag — user in peach, else accent — and the highlighted
 /// snippet) and the `… N of M` tail.
+/// How many hit rows the window shows (`hits_rows` windows around the
+/// cursor by the same number) — one PgUp/PgDn step moves the cursor by
+/// exactly this page.
+pub(crate) const HITS_VISIBLE: usize = 12;
+
 pub(crate) fn hits_rows(
     hits: &[SessionSearchHit],
     cursor: usize,
 ) -> (&'static str, Vec<Line<'static>>) {
-    let height = 12usize.min(hits.len());
+    let height = HITS_VISIBLE.min(hits.len());
     let start = cursor.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        " hits — j/k move · ⏎ context · esc close ",
+        " hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · esc close ",
         Style::new().fg(PAL.subtext),
     ))];
     for (i, h) in hits.iter().enumerate().skip(start).take(height) {
@@ -214,8 +219,12 @@ pub(crate) fn hits_rows(
         ]));
     }
     if hits.len() > height {
+        // The tail counts what the window actually covers — clamped to the
+        // list (the wave-153 honesty class; the dialogs picker grew the
+        // same overshoot in wave 641: at the end it read "… N+6 of N").
+        let seen = (start + height).min(hits.len());
         rows.push(Line::from(Span::styled(
-            format!("… {} of {}", start + height, hits.len()),
+            format!("… {seen} of {}", hits.len()),
             Style::new().fg(PAL.subtext),
         )));
     }
@@ -348,6 +357,50 @@ pub(crate) fn render_task_transcript(
 #[cfg(test)]
 mod render_smoke_tests {
     use super::*;
+
+    /// Wave 643: the hits tail names the window honestly at BOTH ends —
+    /// the dialogs picker grew the same overshoot in 641 (`… N+6 of N`
+    /// at the end) and the hits shared the formula.
+    #[test]
+    fn hits_tail_names_the_window_and_clamps_at_the_end() {
+        use drover_core::remote_agents_shared::SessionSearchHit;
+        let mk = |i: usize| SessionSearchHit {
+            provider: "opencode".into(),
+            session_id: format!("s{i}"),
+            title: format!("dialog {i}"),
+            role: "user".into(),
+            snippet: format!("match {i}"),
+            ts: None,
+            seq: i as u32,
+            score: 1.0,
+            match_count: 1,
+            cwd: None,
+        };
+        let hits: Vec<SessionSearchHit> = (0..30).map(mk).collect();
+        // Mid-list: the window covers 3..17.
+        let (_, rows) = hits_rows(&hits, 10);
+        let tail = rows
+            .last()
+            .unwrap()
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>();
+        assert!(tail.contains("… 16 of 30"), "the mid tail: {tail}");
+        // The end: clamped, never past the list.
+        let (_, rows) = hits_rows(&hits, 29);
+        let tail = rows
+            .last()
+            .unwrap()
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect::<String>();
+        assert!(tail.contains("… 30 of 30"), "the end tail: {tail}");
+        // A short list shows no tail at all.
+        let (_, rows) = hits_rows(&hits[..3], 0);
+        assert_eq!(rows.len(), 4, "header + 3 hits, no tail");
+    }
 
     fn frame_string(w: u16, h: u16, draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> String {
         let backend = ratatui::backend::TestBackend::new(w, h);

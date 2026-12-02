@@ -2307,6 +2307,20 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
                 KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
                 KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
+                // A broad query returns dozens of hits over 100+ dialogs —
+                // page them like every other list (the wave-10 board
+                // pattern; the window in `hits_rows` is HITS_VISIBLE rows).
+                // Letters stay free: no letter-jump here.
+                KeyCode::PageDown | KeyCode::PageUp => {
+                    c = crate::wf_filter::page_cursor(
+                        c,
+                        n,
+                        crate::transcript::HITS_VISIBLE,
+                        key.code == KeyCode::PageDown,
+                    );
+                }
+                KeyCode::Char('g') => c = 0,
+                KeyCode::Char('G') => c = n.saturating_sub(1),
                 KeyCode::Enter => {
                     left = true;
                     // Jump to the cited context: a window around the hit.
@@ -4433,6 +4447,61 @@ mod key_close_tests {
             frame.contains("y yes · any other key no") && frame.contains("cancel workflow 'w642'?"),
             "the confirm question and keys render:\n{frame}"
         );
+    }
+
+    /// Wave 643: the history-search hits page like every other list (the
+    /// wave-10 pattern via `page_cursor`): PgUp/PgDn move HITS_VISIBLE rows
+    /// with a clamp, g/G jump the ends, ⏎/esc keep their contracts. On the
+    /// real `handle_key` routing.
+    #[test]
+    fn search_hits_page_jump_and_keep_their_contracts() {
+        use drover_core::remote_agents_shared::SessionSearchHit;
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        let mk = |i: usize| SessionSearchHit {
+            provider: "opencode".into(),
+            session_id: format!("s{i}"),
+            title: format!("dialog {i}"),
+            role: "user".into(),
+            snippet: format!("match {i}"),
+            ts: None,
+            seq: i as u32,
+            score: 1.0,
+            match_count: 1,
+            cwd: None,
+        };
+        let hits: Vec<SessionSearchHit> = (0..30).map(mk).collect();
+        let board = ui.board.blocking_read().clone();
+        let open = |ui: &mut Ui, cursor: usize| {
+            ui.modal = Some(Modal::SearchHits {
+                agent: "local".into(),
+                hits: hits.clone(),
+                cursor,
+            });
+        };
+        let cursor_of = |ui: &Ui| match &ui.modal {
+            Some(Modal::SearchHits { cursor, .. }) => *cursor,
+            other => panic!("the hits stay, got {other:?}"),
+        };
+        open(&mut ui, 0);
+        handle_key(&mut ui, &board, key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        assert_eq!(
+            cursor_of(&ui),
+            crate::transcript::HITS_VISIBLE,
+            "one page down"
+        );
+        open(&mut ui, 29);
+        handle_key(&mut ui, &board, key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        assert_eq!(cursor_of(&ui), 29, "clamped at the last hit");
+        open(&mut ui, 29);
+        handle_key(&mut ui, &board, key(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(cursor_of(&ui), 0, "g = first hit");
+        open(&mut ui, 0);
+        handle_key(&mut ui, &board, key(KeyCode::Char('G'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(cursor_of(&ui), 29, "G = last hit");
+        open(&mut ui, 5);
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "esc still closes the hits");
     }
 
     /// Full-frame text of the standard 150×44 stand with the current modal.
