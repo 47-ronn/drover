@@ -6,8 +6,8 @@ use crate::board::Board;
 use crate::detail::agent_detail_lines;
 use crate::text_editor::TextEditor;
 use crate::ui::{
-    board_detected, hosts_tree, model_picker_for, rescan_selected, simple_block, state_color,
-    toast, tree_key, Modal, TreeKind, Ui, View, BG_CMD_TIMEOUT, PAL,
+    board_detected, hosts_tree, model_picker_for, rescan, simple_block, state_color, toast,
+    tree_key, Modal, TreeKind, Ui, View, BG_CMD_TIMEOUT, PAL,
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -125,11 +125,16 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
             }
         }
     }
+    // The title must not advertise verbs the card's host refuses: on a
+    // send-only peer every one of them fails fast with a toast (same wave-7
+    // honesty as the card body — the frame tells the truth before the key).
+    let card_title = match board.agents.get(host_ai) {
+        Some(a) if !a.accepts_commands => " host card — send-only: it runs nothing ".to_string(),
+        _ => " host card — ⏎ dialogs · / search · m model · K key · d re-scan ".to_string(),
+    };
     f.render_widget(
         Paragraph::new(card)
-            .block(simple_block(
-                " host card — ⏎ dialogs · / search · m model · K key · d re-scan ",
-            ))
+            .block(simple_block(&card_title))
             .wrap(Wrap { trim: false }),
         detail,
     );
@@ -142,20 +147,34 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         return Ok(());
     }
     let idx = ui.tree_idx.min(n - 1);
-    // Keep the card and the wire data on the host under the cursor.
-    let focus_host = |ui: &mut Ui, ai: usize| {
-        if ai != ui.agent_idx {
-            let a = ui.agents();
-            if let Some(a) = a.get(ai) {
-                if a.accepts_commands {
-                    ui.select_agent(ai);
-                } else {
-                    ui.agent_idx = ai;
-                    ui.panes.clear();
-                    ui.screen.clear();
-                    ui.scroll = 0;
-                }
-            }
+    // Keep the card and the wire data on the host under the cursor. Returns
+    // true when the focus MOVED — that reshapes the tree (pane children
+    // attach to the focused host only), so the caller must re-seat the cursor.
+    let focus_host = |ui: &mut Ui, ai: usize| -> bool {
+        if ai == ui.agent_idx {
+            return false;
+        }
+        let a = ui.agents();
+        let Some(a) = a.get(ai) else { return false };
+        if a.accepts_commands {
+            ui.select_agent(ai);
+        } else {
+            ui.agent_idx = ai;
+            ui.panes.clear();
+            ui.screen.clear();
+            ui.scroll = 0;
+        }
+        true
+    };
+    // The cursor is a ROW index into a tree whose SHAPE follows the focus.
+    // After a focus move the row under tree_idx can be a different host —
+    // re-seat it on the focused host, or the card shows one host while the
+    // verbs act on another (live: the card said `drover` and `m` opened
+    // `local`'s model picker).
+    let reseat = |ui: &mut Ui, board: &Board| {
+        let rows = hosts_tree(board, ui);
+        if let Some(i) = rows.iter().position(|r| r.agent_idx == ui.agent_idx) {
+            ui.tree_idx = i;
         }
     };
     let row = rows[idx].clone();
@@ -169,13 +188,17 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         KeyCode::Down | KeyCode::Char('j') => {
             ui.tree_idx = (idx + 1).min(n - 1);
             if let Some(r) = rows.get(ui.tree_idx) {
-                focus_host(ui, r.agent_idx);
+                if focus_host(ui, r.agent_idx) {
+                    reseat(ui, board);
+                }
             }
         }
         KeyCode::Up | KeyCode::Char('k') => {
             ui.tree_idx = idx.saturating_sub(1);
             if let Some(r) = rows.get(ui.tree_idx) {
-                focus_host(ui, r.agent_idx);
+                if focus_host(ui, r.agent_idx) {
+                    reseat(ui, board);
+                }
             }
         }
         KeyCode::Right | KeyCode::Char('l' | ' ') => {
@@ -186,7 +209,9 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             } else if row.caret.trim() == "▾" {
                 ui.tree_idx = (idx + 1).min(n - 1);
                 if let Some(r) = rows.get(ui.tree_idx) {
-                    focus_host(ui, r.agent_idx);
+                    if focus_host(ui, r.agent_idx) {
+                        reseat(ui, board);
+                    }
                 }
             }
         }
@@ -199,13 +224,22 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 for i in (0..idx).rev() {
                     if rows[i].prefix.chars().count() < depth {
                         ui.tree_idx = i;
-                        focus_host(ui, rows[i].agent_idx);
+                        if focus_host(ui, rows[i].agent_idx) {
+                            reseat(ui, board);
+                        }
                         break;
                     }
                 }
             }
         }
-        KeyCode::Char('d') => rescan_selected(ui),
+        KeyCode::Char('d') => {
+            // The row is the source of truth — the same host the card shows.
+            // (Live: the card said `drover` while the focus was still on the
+            // host the cursor had left, and `d` would have re-scanned THAT.)
+            if let Some(a) = ui.agents().get(row.agent_idx).cloned() {
+                rescan(ui, &a);
+            }
+        }
         KeyCode::Char('m') | KeyCode::Enter if row.kind == TreeKind::Cli => {
             // On a CLI row both ⏎ and m edit THAT CLI's model — the row you
             // point at is the thing you mean.
@@ -222,7 +256,22 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             model_picker_for(ui, &a, kind, &home);
         }
         KeyCode::Char('m') => {
-            let Some(a) = ui.agent() else { return Ok(()) };
+            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                return Ok(());
+            };
+            // A send-only peer runs nothing and is never scanned — refuse
+            // HERE, on the host the card shows, instead of falling through to
+            // another host's CLIs (live: the card said `drover` and `m`
+            // opened `local`'s model picker) or promising a scan that can
+            // never come ("still scanning", wave-7 class, verb edition).
+            if !a.accepts_commands {
+                toast(
+                    ui,
+                    format!("{} is send-only (it runs nothing)", a.name),
+                    true,
+                );
+                return Ok(());
+            }
             let Some(dets) = board_detected(board, &a.id) else {
                 toast(
                     ui,
@@ -238,7 +287,19 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             model_picker_for(ui, &a, d.kind, &d.home);
         }
         KeyCode::Char('K') => {
-            let Some(a) = ui.agent() else { return Ok(()) };
+            let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
+                return Ok(());
+            };
+            // Same row-is-the-truth contract as `m`: refuse on the send-only
+            // host itself, never reach for another host's provider list.
+            if !a.accepts_commands {
+                toast(
+                    ui,
+                    format!("{} is send-only (it runs nothing)", a.name),
+                    true,
+                );
+                return Ok(());
+            }
             let Some(dets) = board_detected(board, &a.id) else {
                 toast(
                     ui,
@@ -294,6 +355,16 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
                 return Ok(());
             };
+            // A send-only peer maintains no index — refuse on the host the
+            // card shows instead of opening a form that can only fail.
+            if !a.accepts_commands {
+                toast(
+                    ui,
+                    format!("{} is send-only (it runs nothing)", a.name),
+                    true,
+                );
+                return Ok(());
+            }
             ui.modal = Some(Modal::SearchForm {
                 agent: a.id.clone(),
                 query: TextEditor::new("", true),
@@ -320,6 +391,16 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                     return Ok(());
                 };
                 focus_host(ui, row.agent_idx);
+                // Wave-7 honesty, verb edition: a send-only peer never
+                // indexes dialogs, so "still indexing" would be a forever-lie.
+                if !a.accepts_commands {
+                    toast(
+                        ui,
+                        format!("{} is send-only (it runs nothing)", a.name),
+                        true,
+                    );
+                    return Ok(());
+                }
                 match board.sessions.get(&a.id) {
                     Some(hs) if !hs.list.is_empty() => {
                         ui.modal = Some(Modal::DialogPicker {

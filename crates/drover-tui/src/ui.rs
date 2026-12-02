@@ -2114,8 +2114,9 @@ pub(crate) fn build_tree(
 
 /// Manual "go look again": the engine auto-scans at startup and once a
 /// minute; this is the impatient version.
-pub(crate) fn rescan_selected(ui: &mut Ui) {
-    let Some(a) = ui.agent() else { return };
+/// Re-scan `a`'s CLIs and dialogs. The host comes from the caller (the row
+/// under the cursor) — the verbs act on the host they show.
+pub(crate) fn rescan(ui: &mut Ui, a: &drover_core::AgentInfo) {
     // SEND-ONLY gate (wave 28 lead): a send-only peer runs nothing, so a
     // re-scan can never be answered — the request would park that agent's
     // lane for up to the peer's command timeout while the console sits out
@@ -3473,7 +3474,9 @@ mod freeze_tests {
         ui.req = req;
         ui.view = View::Hosts;
         let t0 = std::time::Instant::now();
-        rescan_selected(&mut ui);
+        // The focused host — rescan() takes the host from the caller now.
+        let host = ui.agent().expect("focused host");
+        rescan(&mut ui, &host);
         assert!(
             t0.elapsed() < std::time::Duration::from_secs(1),
             "a gone engine must fail instantly, not park the console"
@@ -3506,7 +3509,9 @@ mod freeze_tests {
         let (req, mut rx) = mpsc::channel::<UiRequest>(4);
         ui.req = req;
         let t0 = std::time::Instant::now();
-        rescan_selected(&mut ui);
+        // The focused host — rescan() takes the host from the caller now.
+        let host = ui.agent().expect("focused host");
+        rescan(&mut ui, &host);
         assert!(
             t0.elapsed() < std::time::Duration::from_millis(200),
             "the gate must answer instantly, took {:?}",
@@ -3574,7 +3579,9 @@ mod freeze_tests {
         ui.req = full_tx;
         ui.view = View::Hosts;
         let t0 = std::time::Instant::now();
-        rescan_selected(&mut ui);
+        // The focused host — rescan() takes the host from the caller now.
+        let host = ui.agent().expect("focused host");
+        rescan(&mut ui, &host);
         let took = t0.elapsed();
         assert!(
             took < std::time::Duration::from_millis(200),
@@ -4171,7 +4178,7 @@ mod key_close_tests {
         assert!(inner.ends_with("\x1b\\"));
     }
 
-    fn bare_ui() -> Ui {
+    pub(crate) fn bare_ui() -> Ui {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
@@ -8016,5 +8023,269 @@ mod hosts_card_tests {
         assert!(t.contains("scan failed"), "the error is shown: {t}");
         assert!(t.contains("no reply within 60s"), "and names it: {t}");
         assert!(t.contains("d re-scans"), "and says what to do: {t}");
+    }
+}
+
+#[cfg(test)]
+mod hosts_verb_tests {
+    //! Live find (wave 649 sweep): the hosts view had TWO sources of truth
+    //! about the host under the cursor — the card rendered `rows[tree_idx]`
+    //! while `m`/`K`/`d` acted on `ui.agent_idx`. The tree's SHAPE follows
+    //! the focus (pane children attach to the focused host only), so moving
+    //! onto a send-only host left the cursor on its row while the focus —
+    //! and therefore the verbs — stayed on the host the cursor had left:
+    //! the card said `drover` and `m` opened `local`'s model picker,
+    //! silently. The row is now the single source of truth, every verb
+    //! refuses honestly on a send-only host, and a focus move re-seats the
+    //! cursor (the historic "selection = row index" class, tree edition).
+
+    use super::key_close_tests::bare_ui;
+    use super::*;
+    use drover_core::models::Detected;
+    use drover_core::remote_agents_shared::PaneInfo;
+
+    fn host(id: &str, name: &str, accepts: bool) -> drover_core::AgentInfo {
+        drover_core::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: false,
+            accepts_commands: accepts,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
+    fn press(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+
+    /// kkk (drivable, opencode detected) + the send-only drover peer. The
+    /// ui.board gets the same roster: `focus_host` reads `ui.agents()`.
+    fn setup() -> (Ui, Board) {
+        let mut b = Board {
+            agents: vec![host("a1", "kkk", true), host("d1", "drover", false)],
+            ..Default::default()
+        };
+        b.detected.insert(
+            "a1".into(),
+            vec![Detected {
+                kind: AgentKind::Opencode,
+                home: "/home/kkk".into(),
+            }],
+        );
+        let mut ui = bare_ui();
+        *ui.board.blocking_write() = b.clone();
+        ui.view = View::Hosts;
+        (ui, b)
+    }
+
+    fn bash_pane() -> PaneInfo {
+        PaneInfo {
+            target: "ra:bash.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "bash".into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    /// THE LIVE BUG: the card showed `drover` (the row under the cursor)
+    /// while the focus was still on `kkk` (the host the cursor had left).
+    /// `m`/`K`/`⏎`/`/` must refuse ON THE SEND-ONLY ROW — never reach for
+    /// another host's CLIs, providers or index.
+    #[test]
+    fn every_verb_on_a_send_only_row_refuses_on_that_host() {
+        let (mut ui, b) = setup();
+        // The divergent state, as found live: cursor on the send-only row,
+        // focus left behind on kkk (which HAS an editable CLI).
+        ui.agent_idx = 0;
+        ui.tree_idx = 1;
+        let rows = hosts_tree(&b, &ui);
+        assert_eq!(rows[1].agent_idx, 1, "cursor sits on the drover row");
+
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "m must not open a model picker for another host: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("drover") && t.text.contains("send-only")),
+            "m names the send-only host: {:?}",
+            ui.toasts
+        );
+
+        handle_key(&mut ui, &b, press('K')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "K must not open a key form for another host: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("drover") && t.text.contains("send-only")),
+            "K names the send-only host: {:?}",
+            ui.toasts
+        );
+
+        ui.toasts.clear();
+        handle_key(&mut ui, &b, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "⏎ must not open the dialogs picker: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("send-only")),
+            "⏎ refuses honestly: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("indexing")),
+            "a send-only peer never indexes — no forever-loader: {:?}",
+            ui.toasts
+        );
+
+        handle_key(&mut ui, &b, press('/')).unwrap();
+        assert!(
+            !matches!(ui.modal, Some(Modal::SearchForm { .. })),
+            "/ must not open the history search: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("send-only")),
+            "/ refuses honestly: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// The root: a focus move RESHAPES the tree (pane children attach to the
+    /// focused host only), so after stepping onto a send-only host the row
+    /// under tree_idx is a different host. The cursor re-seats on the host
+    /// it now rests on — card, cursor and verbs agree again.
+    #[test]
+    fn stepping_onto_a_send_only_host_reseats_the_cursor_on_it() {
+        let (mut ui, b) = setup();
+        // Focused on kkk WITH a bash pane: its subtree carries opencode AND
+        // a shell row — the shape that mutates when the focus moves.
+        ui.agent_idx = 0;
+        ui.panes = vec![bash_pane()];
+        ui.expanded.insert("host:a1".into());
+        ui.tree_idx = 0;
+
+        handle_key(&mut ui, &b, press('j')).unwrap();
+        assert_eq!(ui.tree_idx, 1, "j reaches the opencode CLI row");
+        assert_eq!(ui.agent_idx, 0, "still on kkk — no focus change");
+
+        handle_key(&mut ui, &b, press('j')).unwrap();
+        assert_eq!(ui.tree_idx, 2, "j reaches the shell row");
+        assert_eq!(ui.agent_idx, 0, "still on kkk");
+
+        // Onto the send-only host: the focus moves, kkk's shell row
+        // disappears (its panes followed the focus), and the cursor must
+        // land on the row the card now shows.
+        handle_key(&mut ui, &b, press('j')).unwrap();
+        assert_eq!(ui.agent_idx, 1, "the focus is on drover now");
+        let rows = hosts_tree(&b, &ui);
+        assert_eq!(
+            ui.tree_idx,
+            rows.iter()
+                .position(|r| r.agent_idx == ui.agent_idx)
+                .expect("the cursor rests on the focused host"),
+            "cursor, focus and card agree on drover"
+        );
+        assert!(
+            rows.get(ui.tree_idx).is_some(),
+            "tree_idx is a real row (no out-of-bounds cursor)"
+        );
+
+        // And the verb on that row refuses on DROVER, not on kkk.
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        assert!(ui.modal.is_none(), "no picker rides in: {:?}", ui.modal);
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("drover") && t.text.contains("send-only")),
+            "m refuses on the host the card shows: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// Guard for the refactor: a CLI row keeps acting on ITS OWN host even
+    /// when the focus sits elsewhere — the row you point at is the thing
+    /// you mean (the pre-existing contract, now with a pin).
+    #[test]
+    fn m_on_a_cli_row_edits_that_rows_host_even_with_a_stale_focus() {
+        let (mut ui, b) = setup();
+        ui.expanded.insert("host:a1".into());
+        // The stale focus on the send-only peer; the cursor on kkk's CLI.
+        ui.agent_idx = 1;
+        ui.tree_idx = 1;
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        match ui.modal {
+            Some(Modal::ModelPicker(p)) => {
+                assert_eq!(p.agent, "a1", "the CLI row's host, not the focus");
+            }
+            other => panic!("m on a CLI row opens that CLI's picker: {other:?}"),
+        }
+    }
+
+    /// Wave-7 honesty reaches the FRAME: the card's title must not
+    /// advertise the verbs a send-only host refuses — the frame tells the
+    /// truth before any key is pressed.
+    #[test]
+    fn the_send_only_card_title_advertises_no_verbs() {
+        let (mut ui, b) = setup();
+        ui.agent_idx = 1;
+        ui.tree_idx = 1; // the drover row — the card the operator sees
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| crate::hosts::render_hosts(f, &b, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("send-only: it runs nothing"),
+            "the title says what the host is: {s}"
+        );
+        assert!(
+            !s.contains("m model"),
+            "no verb ad on a card whose verbs all refuse: {s}"
+        );
+
+        // The drivable host keeps its verb list.
+        ui.agent_idx = 0;
+        ui.tree_idx = 0;
+        term.draw(|f| crate::hosts::render_hosts(f, &b, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("m model"),
+            "a drivable host advertises its verbs: {s}"
+        );
     }
 }
