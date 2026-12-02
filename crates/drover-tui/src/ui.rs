@@ -2690,16 +2690,91 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             78.min(area.width.saturating_sub(2)),
             ((crate::help::INFO_VISIBLE + 2) as u16).min(area.height.saturating_sub(2)),
         ),
-        // The forms: CONTENT-sized absolute geometry (the wave-86 lesson —
-        // percentages silently starve the rows). The window (BACKLOG #18)
-        // then only scrolls what genuinely cannot fit.
-        Modal::ArmForm(_) => centered_abs(area, 62, 14),
-        Modal::KeyForm { .. } => centered_abs(area, 62, 9),
-        Modal::ResumeForm { .. } => centered_abs(area, 62, 8),
-        Modal::PaneForm { .. }
-        | Modal::SendForm { .. }
-        | Modal::ModelForm { .. }
-        | Modal::SearchForm { .. } => centered_abs(area, 62, 7),
+        // The forms: CONTENT-SIZED geometry (the wave-86 lesson, completed
+        // for the forms): the popup height comes from the rows' own wrap
+        // math (`form_height`), so a form never starves its tail — a static
+        // 14-row arm form hid the gate row of a gated re-arm at the
+        // STANDARD 150×44 (live find, wave 640). The fold window (BACKLOG
+        // #18) then only scrolls what a short terminal genuinely cannot fit.
+        Modal::ArmForm(f) => {
+            let (_, rows, _) = crate::forms::arm_form_rows(f);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
+        Modal::KeyForm {
+            kind,
+            provider,
+            value,
+            ..
+        } => {
+            let (_, rows, _) = crate::forms::key_form_rows(kind, provider, value);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
+        Modal::ResumeForm { title, prompt, .. } => {
+            let (_, rows, _) = crate::forms::resume_form_rows(title, prompt);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
+        Modal::PaneForm {
+            field,
+            agent,
+            name,
+            cli_idx,
+        } => {
+            let (_, rows, _) = crate::forms::pane_form_rows(*field, agent, name, *cli_idx);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
+        Modal::SendForm {
+            field,
+            to,
+            topic,
+            payload,
+            ..
+        } => {
+            let (_, rows, _) = crate::forms::send_form_rows(*field, to, topic, payload);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
+        Modal::ModelForm { kind, value, .. } => {
+            let (_, rows, _) = crate::forms::model_form_rows(kind, value);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
+        Modal::SearchForm { query, .. } => {
+            let (_, rows, _) = crate::forms::search_form_rows(query);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
@@ -4114,6 +4189,109 @@ mod key_close_tests {
         for verb in ["m model", "K key", "d re-scan", "/ search"] {
             assert!(crate::help::HELP.contains(verb), "HELP carries `{verb}`");
         }
+    }
+
+    /// Wave 640 (live find): the arm form's popup was a static 14 rows while
+    /// its content wraps to 15–17 — on the STANDARD 150×44 a gated re-arm
+    /// (`R` on an ended gated workflow) hid the gate row below the fold at
+    /// focus 0, the very field that says a human must approve. The popup
+    /// now sizes itself from its rows' wrap math (`form_height`).
+    #[test]
+    fn the_gated_rearm_form_shows_its_gate_row_at_the_standard_size() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        ui.modal = Some(Modal::ArmForm(ArmFormData {
+            field: 0,
+            name: TextEditor::from("w640-base"),
+            dst: TextEditor::from("local"),
+            prompt: TextEditor::from("reply with the single token BASE640_OK and nothing else"),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::from("1"),
+            wake_in: TextEditor::new("", true),
+            join_any: false,
+            gate: true,
+            src: TextEditor::new("", true),
+        }));
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("gate    YES — parked for a human"),
+            "the gate row renders without any scrolling:\n{frame}"
+        );
+    }
+
+    /// Same class: the fresh arm form (gate off) fits entirely too — the
+    /// submit hint used to be the budget's first casualty even at 150×44.
+    #[test]
+    fn the_fresh_arm_form_shows_its_submit_hint() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        ui.modal = Some(Modal::ArmForm(ArmFormData {
+            field: 0,
+            name: TextEditor::new("", true),
+            dst: TextEditor::new("", true),
+            prompt: TextEditor::new("", true),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: TextEditor::new("", true),
+        }));
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("tab next · ⏎ arm · esc cancel"),
+            "the submit hint renders at the standard size:\n{frame}"
+        );
+    }
+
+    /// The other stretched popups carry their tails too: the pane form's
+    /// "name optional (defaults to the cli)" and the key form's "esc
+    /// cancel" were the fold's regular victims at the static heights.
+    #[test]
+    fn the_pane_and_key_forms_show_their_tail_hints() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Screen;
+        ui.modal = Some(Modal::PaneForm {
+            field: 0,
+            agent: TextEditor::from("local"),
+            name: TextEditor::new("", true),
+            cli_idx: 0,
+        });
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("name optional (defaults to") && frame.contains("the cli)"),
+            "the pane form's name hint renders (wrapped):\n{frame}"
+        );
+        ui.modal = Some(Modal::KeyForm {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            provider: "openrouter".into(),
+            value: TextEditor::new("", true),
+        });
+        let frame = form_frame(&mut ui);
+        assert!(
+            frame.contains("esc cancel"),
+            "the key form's esc hint renders:\n{frame}"
+        );
+    }
+
+    /// Full-frame text of the standard 150×44 stand with the current modal.
+    fn form_frame(ui: &mut Ui) -> String {
+        let board = ui.board.blocking_read().clone();
+        let backend = ratatui::backend::TestBackend::new(150, 44);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| render(f, &board, ui)).unwrap();
+        let buf = term.backend().buffer();
+        (0..44u16)
+            .map(|y| {
+                (0..150u16)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn modals() -> Vec<(&'static str, Modal)> {
