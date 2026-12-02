@@ -2676,11 +2676,20 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
 
 // --- modal rendering ======================================================
 
-/// The pickers' popup: the width keeps the elastic percent (picker rows
-/// are short), the height comes from the rows' own wrap math — the
-/// wave-86 content-sized lesson applied to the percent bucket.
+/// The pickers' popup: the width fits the popup's OWN rows — the elastic
+/// percent (60%) is only the floor. Wave 645 (live find at 100×26): on a
+/// narrow terminal the percent width cut the pickers' header hints
+/// mid-phrase — the dialogs hint wrapped (`…g/G ends ·` / `⏎ resume · esc
+/// cancel`), the palette's lost its `close` — the wave-642 lesson on the
+/// WIDTH axis. The height comes from the rows' own wrap math
+/// (`form_height`), the wave-86 content-sized lesson applied to the
+/// percent bucket.
 fn picker_popup(area: Rect, rows: &[Line<'_>]) -> Rect {
-    let w = (u32::from(area.width) * 60 / 100).max(6) as u16;
+    let elastic = (u32::from(area.width) * 60 / 100).max(6) as u16;
+    let content = (rows.iter().map(|r| r.width()).max().unwrap_or(0) as u16)
+        .saturating_add(2) // + the border
+        .min(area.width);
+    let w = elastic.max(content);
     let inner_w = usize::from(w.saturating_sub(2));
     centered_abs(
         area,
@@ -2702,18 +2711,15 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         // hint at the standard size and could cursor onto folded items on a
         // short terminal. The height is what its rows need (`popup_height`
         // — one source with the render); the width keeps the elastic
-        // percent, like the pickers.
-        Modal::Palette { items, query, .. } => {
-            let w = (u32::from(area.width) * 44 / 100).max(6) as u16;
-            centered_abs(
-                area,
-                w,
-                crate::palette::popup_height(
-                    crate::palette::cmd_filter(items, query).len(),
-                    area.height,
-                ),
-            )
-        }
+        // percent as its floor but fits the hint (wave 645, `popup_width`).
+        Modal::Palette { items, query, .. } => centered_abs(
+            area,
+            crate::palette::popup_width(area.width),
+            crate::palette::popup_height(
+                crate::palette::cmd_filter(items, query).len(),
+                area.height,
+            ),
+        ),
         Modal::Journal { .. } => centered(area, 92, 70),
         // FIXED-CONTENT modals take ABSOLUTE geometry: their rows don't
         // scale, and percents silently overflow (wave-86 live find: the
@@ -4494,7 +4500,7 @@ mod key_close_tests {
         // hint is the popup's last inner row, so the row below is the
         // popup's own bottom border (before the fix, percent rows sat
         // between them).
-        let w = (150u32 * 44 / 100) as usize;
+        let w = crate::palette::popup_width(150) as usize;
         let chars: Vec<char> = lines[hint_row + 1].chars().collect();
         let x = hint_col - 1; // the popup's left border (rows start one col in)
         assert_eq!(chars[x], '└', "the border hugs the hint:\n{frame}");
@@ -4502,6 +4508,64 @@ mod key_close_tests {
         assert!(
             chars[x + 1..x + w - 1].iter().all(|&c| c == '─'),
             "the border hugs the hint (no dead rows below):\n{frame}"
+        );
+    }
+
+    /// Wave 645 (live find): on a NARROW terminal the pickers' elastic
+    /// percent width cut their own header hints mid-phrase — the palette
+    /// lost its `close` (`…⏎ run · esc`), the dialogs and model hints
+    /// wrapped onto a second line. The popup width now fits the popup's
+    /// own rows (the elastic percent is only the floor): at 100×26 every
+    /// hint renders whole, on one line.
+    #[test]
+    fn the_picker_hints_survive_a_narrow_terminal() {
+        use drover_core::remote_agents_shared::SessionMeta;
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Hosts;
+
+        ui.modal = Some(Modal::Palette {
+            items: crate::palette::cmds_for(true),
+            query: String::new(),
+            cursor: 0,
+        });
+        let frame = form_frame_at(&mut ui, 100, 26);
+        assert!(
+            frame.contains("⏎ run · esc close"),
+            "the palette hint renders whole at 100x26:\n{frame}"
+        );
+
+        let mk = |id: &str| SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: "(без названия)".into(),
+            updated: 1,
+            cwd: None,
+            resumable: true,
+        };
+        ui.modal = Some(Modal::DialogPicker {
+            agent: "local".into(),
+            sessions: (0..40).map(|i| mk(&format!("s{i}"))).collect(),
+            active: vec![],
+            cursor: 0,
+        });
+        let frame = form_frame_at(&mut ui, 100, 26);
+        assert!(
+            frame.contains("g/G ends · ⏎ resume · esc cancel"),
+            "the dialogs hint renders whole at 100x26:\n{frame}"
+        );
+
+        ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            models: (0..30).map(|i| format!("opencode/model-{i:02}")).collect(),
+            current: None,
+            cursor: 0,
+            job: None,
+        }));
+        let frame = form_frame_at(&mut ui, 100, 26);
+        assert!(
+            frame.contains("⏎ set · esc cancel"),
+            "the model hint renders whole at 100x26:\n{frame}"
         );
     }
 
@@ -4562,17 +4626,19 @@ mod key_close_tests {
 
     /// Full-frame text of the standard 150×44 stand with the current modal.
     fn form_frame(ui: &mut Ui) -> String {
+        form_frame_at(ui, 150, 44)
+    }
+
+    /// Full-frame text at an arbitrary size (the narrow-terminal pins of
+    /// wave 645 live at 100×26).
+    fn form_frame_at(ui: &mut Ui, w: u16, h: u16) -> String {
         let board = ui.board.blocking_read().clone();
-        let backend = ratatui::backend::TestBackend::new(150, 44);
+        let backend = ratatui::backend::TestBackend::new(w, h);
         let mut term = ratatui::Terminal::new(backend).unwrap();
         term.draw(|f| render(f, &board, ui)).unwrap();
         let buf = term.backend().buffer();
-        (0..44u16)
-            .map(|y| {
-                (0..150u16)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect::<String>()
-            })
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
     }

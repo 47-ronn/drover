@@ -182,6 +182,20 @@ pub fn clamp_cursor(cursor: usize, n: usize) -> usize {
     }
 }
 
+/// The footer hint — the palette's longest fixed row and the content side
+/// of the width floor (`popup_width`).
+pub const HINT: &str = "type to filter · ↑↓/j/k pick · ⏎ run · esc close";
+
+/// The popup's width: the elastic 44% is only the FLOOR — never narrower
+/// than its own longest fixed row. Wave 645 (live find at 100×26): the
+/// percent width cut the hint mid-phrase (`…⏎ run · esc`, `close` gone) —
+/// the wave-642 lesson on the width axis.
+pub fn popup_width(area_w: u16) -> u16 {
+    let elastic = (u32::from(area_w) * 44 / 100).max(6) as u16;
+    let content = (HINT.chars().count() as u16).saturating_add(2); // + borders
+    elastic.max(content).min(area_w)
+}
+
 /// The popup's own height from the content it will paint: query line + up to
 /// [`PAL_PAGE`] items + the footer hint, plus the border. Wave 644 (the 642
 /// lesson, last straggler): the palette sat in the percent bucket
@@ -305,10 +319,7 @@ pub(crate) fn render_palette(
             )));
         }
     }
-    rows.push(Line::from(Span::styled(
-        "type to filter · ↑↓/j/k pick · ⏎ run · esc close",
-        Style::new().fg(PAL.subtext),
-    )));
+    rows.push(Line::from(Span::styled(HINT, Style::new().fg(PAL.subtext))));
     let p = Paragraph::new(rows).block(
         Block::new()
             .borders(Borders::ALL)
@@ -523,5 +534,22 @@ mod tests {
             "the page cap is the popup cap"
         );
         assert_eq!(popup_height(10, 10), 10, "clamped to a short area");
+    }
+
+    /// Wave 645: the width fits the hint — the elastic percent is only the
+    /// floor. At 100 cols the 44% floor (44) is narrower than the hint and
+    /// the hint governs (before: `…⏎ run · esc` with `close` cut off); on
+    /// a wide terminal the percent wins (nothing grows); on a tiny one the
+    /// area clamps.
+    #[test]
+    fn popup_width_fits_the_hint_with_the_percent_as_floor() {
+        let hint = HINT.chars().count() as u16 + 2;
+        assert_eq!(popup_width(100), hint, "narrow: the hint governs");
+        assert_eq!(popup_width(150), 66, "wide: the elastic percent wins");
+        assert_eq!(
+            popup_width(40),
+            40,
+            "tiny: clamped to the area (the fold takes the rest)"
+        );
     }
 }
