@@ -70,6 +70,27 @@ import {
   wmHeartbeatFrame,
   DroverWindowManagerSocket,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
+// Their wm refusal enum (packages/client/src/generated/openapi/
+// compozy-openapi.d.ts → ContractWindowManagerErrorPayload.code): a word
+// outside this list is one their chrome cannot recognize.
+const THEIR_WM_ERROR_CODES = [
+  "window_manager_workspace_not_found",
+  "window_manager_revision_conflict",
+  "window_binding_invalid",
+  "window_manager_invalid_command",
+  "window_manager_invalid_topology",
+  "window_manager_desktop_not_found",
+  "window_manager_window_not_found",
+  "window_manager_not_stacked",
+  "window_manager_window_pinned",
+  "window_manager_client_not_found",
+  "window_manager_destination_required",
+  "window_manager_final_desktop",
+  "window_manager_history_boundary",
+  "window_manager_layout_not_found",
+  "window_manager_slow_consumer",
+  "window_manager_unavailable",
+];
 // THEIR OWN enabled rule (web/src/systems/providers): our rows must land
 // in the enabled partition their page derives, never the disabled group.
 import { isProviderEnabled } from "../compozy/web/src/systems/providers/lib/provider-enabled.ts";
@@ -3062,4 +3083,86 @@ test("the socket speaks open → snapshot → heartbeats, absorbs writes, closes
   const after = events.length;
   await new Promise(resolve => setTimeout(resolve, 30));
   assert.equal(events.length, after, "a closed socket stays silent");
+});
+
+// --- their chrome recognizes our refusal words (0.6 slice 22): the last
+// --- unmapped door of the real window speaks their own error enum --------
+
+test("the commands door refuses with their own word: window_manager_unavailable", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no"))),
+    },
+  };
+  // their commandBody shape (systems/os/adapters/window-manager-api.ts)
+  const res = await droverFetch(
+    "http://local/api/workspaces/global/window-manager/commands?profile=default",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        workspace_id: "global",
+        expected_revision: 0,
+        command_id: "window.open",
+        actor: { kind: "web", id: "client:web" },
+        client_id: "client:web",
+        origin: "web",
+        payload: null,
+      }),
+    },
+  );
+  assert.equal(res.status, 503, "the fleet's desk executes no window commands");
+  const body = await res.json();
+  // their windowManagerErrorSchema — strictObject, exact keys
+  assert.deepEqual(Object.keys(body).sort(), ["code", "error", "workspace_id"]);
+  assert.equal(body.code, "window_manager_unavailable",
+    "their pill's own word: 'The saved window layout is unavailable.'");
+  assert.equal(body.workspace_id, "global", "the workspace word echoes");
+  assert.equal(typeof body.error, "string");
+  assert.ok(body.error.length > 0, "their schema wants a human sentence in `error`");
+  delete globalThis.__TAURI__;
+});
+
+test("every wm refusal word we serve comes from their error enum", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no"))),
+    },
+  };
+  // the commands refusal
+  const commands = await (await droverFetch(
+    "http://local/api/workspaces/global/window-manager/commands", { method: "POST", body: "{}" }
+  )).json();
+  assert.equal(
+    THEIR_WM_ERROR_CODES.includes(commands.code), true,
+    `commands: '${commands.code}' is their word`,
+  );
+  // a clientless register
+  const register = await (await droverFetch(
+    "http://local/api/workspaces/global/window-manager/clients", { method: "POST", body: "{}" }
+  )).json();
+  assert.equal(register.code, "window_binding_invalid",
+    "their 400 'Invalid window workspace binding' word — not our invented client_id_required");
+  assert.equal(THEIR_WM_ERROR_CODES.includes(register.code), true);
+  // the layout conflict (the one refusal a real save can meet)
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        return Promise.reject(new Error("no"));
+      },
+    },
+  };
+  await droverFetch("http://local/api/workspaces/global/window-manager/layout", {
+    method: "PUT", body: JSON.stringify({ expected_revision: 0 }),
+  });
+  const stale = await (await droverFetch("http://local/api/workspaces/global/window-manager/layout", {
+    method: "PUT", body: JSON.stringify({ expected_revision: 0 }),
+  })).json();
+  // the first save advanced the revision; a stale replay meets the conflict word
+  assert.equal(stale.code, "window_manager_revision_conflict",
+    "their conflict word, their current_revision rider");
+  assert.equal(typeof stale.current_revision, "number");
+  assert.equal(THEIR_WM_ERROR_CODES.includes(stale.code), true);
+  delete globalThis.__TAURI__;
 });
