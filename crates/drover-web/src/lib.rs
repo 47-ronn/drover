@@ -46,6 +46,9 @@ pub struct AppState {
     /// server on loopback). Some(non-empty) → /api/* and /ws must present
     /// it; statics and /health stay open (no secrets ride in the bundle).
     pub token: Option<String>,
+    /// The shared stop flag: the WS handler exits when it flips — an open
+    /// browser tab must not hold a graceful shutdown hostage (wave 656).
+    pub stop: drover_core::signals::StopFlag,
 }
 
 /// The token check — pure, tested, constant-time (`subtle`): a wrong
@@ -220,8 +223,14 @@ async fn ws(ws: WebSocketUpgrade, State(st): State<AppState>) -> Response {
         let mut tx = socket;
         let mut prev: Option<String> = None;
         // A quiet fleet is honest: no change, no frame. The client's own
-        // fetch already primed it; this loop keeps it true.
+        // fetch already primed it; this loop keeps it true. When drover is
+        // asked to stop, the stream ENDS — an open tab must not hold the
+        // graceful shutdown hostage (wave 656).
         loop {
+            if st.stop.requested() {
+                let _ = tx.send(axum::extract::ws::Message::Close(None)).await;
+                break;
+            }
             let snap = api::snapshot(&st.board, &st.store).await;
             let json = serde_json::to_string(&snap).unwrap_or_default();
             if changed(prev.as_deref(), &json) {
@@ -286,12 +295,13 @@ pub async fn run(
         token: token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty()),
+        stop: drover_core::signals::install_stop_flag(),
     };
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!(%listen, "drover-web listening (stage 0.2 — state pipeline)");
-    let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+    // Ctrl-C OR SIGTERM — the same clean stop (wave 656: a bare SIGTERM
+    // used to murder the process and orphan its companion).
+    let shutdown = drover_core::signals::wait();
     let served = axum::serve(listener, router(st))
         .with_graceful_shutdown(shutdown)
         .await;
@@ -325,6 +335,7 @@ mod tests {
             board: drover_core::board::shared(),
             store,
             token: token.map(|t| t.to_string()),
+            stop: drover_core::signals::install_stop_flag(),
         })
     }
 

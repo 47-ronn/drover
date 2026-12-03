@@ -1277,10 +1277,13 @@ impl Ui {
 pub(crate) type ConfigReload = (std::path::PathBuf, Option<u32>, Option<u64>);
 
 /// What the console boot hands the loop: the preloaded toast notes and
-/// the config live-reload source.
+/// the config live-reload source, plus the installed stop flag — SIGTERM
+/// must quit the console the SAME way ctrl+q does (wave 656: a bare
+/// SIGTERM killed the process mid-flight and orphaned the companion).
 pub(crate) struct ConsoleBoot {
     pub boot_notes: Vec<String>,
     pub reload: Option<ConfigReload>,
+    pub stop: drover_core::signals::StopFlag,
 }
 
 /// Has config.toml changed since the last check? Updates the tracker.
@@ -1375,6 +1378,12 @@ fn app(
     ui.refresh_panes();
     ui.refresh_screen();
     loop {
+        // SIGTERM == ctrl+q: the same clean quit (terminal restored, mouse
+        // released, companion dropped by the caller) — never a mid-flight
+        // murder (wave 656).
+        if boot.stop.requested() {
+            return Err(anyhow!(QUIT));
+        }
         let snapshot: Board = ui.board.blocking_read().clone();
         // Deliver finished async user-verb jobs (model lists, transcripts)
         // into the modal that started them — BEFORE the draw, so a reply
