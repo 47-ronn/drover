@@ -16,7 +16,6 @@
 //!   (`\x07`) fallback; inside tmux the OSC 9 is wrapped in tmux passthrough;
 //! - `bell`: always BEL; `off`: nothing.
 
-use std::collections::HashMap;
 use std::path::Path;
 
 /// What to emit on a NEEDS YOU transition.
@@ -179,47 +178,13 @@ pub fn notification_bytes(mode: NotifyMode, caps: TermCaps, message: &str) -> Ve
 }
 
 // === NEEDS YOU transitions (pure decision) ===============================
+//
+// The decision itself (the edge, once-per-transition, re-park-is-news,
+// first-snapshot-seeds) moved to `drover_core::needs_you` — one
+// detector, two fronts: the console turns an edge into OSC 9/BEL
+// bytes, the app turns one into a desktop notification. What stays
+// here is the console's channel vocabulary and the envelope toasts.
 
-/// id → last seen state string.
-pub type SeenStates = HashMap<String, String>;
-
-/// A workflow snapshot for transition diffing.
-#[derive(Debug, Clone, Copy)]
-pub struct WfSnapshot<'a> {
-    pub id: &'a str,
-    pub name: &'a str,
-    pub state: &'a str,
-}
-
-/// A workflow that just entered `needs_human`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NeedsYou {
-    pub id: String,
-    pub name: String,
-}
-
-/// `state` is a parked-on-human `needs_human[...]` state.
-pub fn is_needs_human_state(state: &str) -> bool {
-    matches!(
-        drover_core::workflow::WfState::parse(state),
-        Some(drover_core::workflow::WfState::NeedsHuman { .. })
-    )
-}
-
-/// NEEDS YOU **edge**: `cur` is `needs_human` and `prev` was not
-/// (`None` = never seen). `needs_human` → `needs_human` is NOT an edge;
-/// leaving and re-entering IS.
-pub fn needs_you_edge(prev: Option<&str>, cur: &str) -> bool {
-    is_needs_human_state(cur) && !prev.is_some_and(is_needs_human_state)
-}
-
-/// Needs-you transitions between `prev` (`None` = first snapshot: seed only,
-/// history is not news) and `cur`, in `cur` order. Once per transition.
-/// The envelope lifecycle toasts (once per transition — the needs-you
-/// pattern): delivered/replied are informational ("M to read"), FAILED is
-/// loud. First-seen envelopes seed silently (history is not news — the
-/// operator who sent them knows). Returns the toasts and the updated
-/// seen-map.
 /// Char-safe truncation for a toast: one line (newlines flatten), the
 /// ellipsis marks the cut.
 fn truncate_for_toast(s: &str, max: usize) -> String {
@@ -230,6 +195,7 @@ fn truncate_for_toast(s: &str, max: usize) -> String {
     let cut: String = one_line.chars().take(max).collect();
     format!("{cut}…")
 }
+
 pub fn envelope_transitions(
     prev: &std::collections::HashMap<String, String>,
     cur: &[drover_core::envelope::Envelope],
@@ -271,19 +237,6 @@ pub fn envelope_transitions(
         }
     }
     (events, now)
-}
-
-pub fn needs_you_transitions(prev: Option<&SeenStates>, cur: &[WfSnapshot]) -> Vec<NeedsYou> {
-    let Some(prev) = prev else {
-        return Vec::new();
-    };
-    cur.iter()
-        .filter(|w| needs_you_edge(prev.get(w.id).map(String::as_str), w.state))
-        .map(|w| NeedsYou {
-            id: w.id.to_string(),
-            name: w.name.to_string(),
-        })
-        .collect()
 }
 
 // === tests ================================================================
@@ -456,91 +409,6 @@ mod tests {
         );
     }
 
-    // --- NEEDS YOU transitions ---
-
-    fn snap<'a>(id: &'a str, name: &'a str, state: &'a str) -> WfSnapshot<'a> {
-        WfSnapshot { id, name, state }
-    }
-
-    fn seen(pairs: &[(&str, &str)]) -> SeenStates {
-        pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn is_needs_human_state_variants() {
-        assert!(is_needs_human_state("needs_human"));
-        assert!(is_needs_human_state("needs_human:gate"));
-        assert!(!is_needs_human_state("armed"));
-        assert!(!is_needs_human_state("approved"));
-        assert!(!is_needs_human_state("fired"));
-        assert!(!is_needs_human_state("ended:done"));
-        assert!(!is_needs_human_state("nonsense"));
-    }
-
-    #[test]
-    fn edge_fires_on_transition_into_needs_human() {
-        assert!(needs_you_edge(Some("armed"), "needs_human"));
-        assert!(needs_you_edge(Some("approved"), "needs_human:gate"));
-        assert!(needs_you_edge(Some("fired"), "needs_human"));
-        assert!(needs_you_edge(None, "needs_human")); // new to us, parked
-    }
-
-    #[test]
-    fn no_edge_when_already_parked_or_leaving() {
-        // once per transition: reason change while parked is NOT re-notify
-        assert!(!needs_you_edge(Some("needs_human"), "needs_human"));
-        assert!(!needs_you_edge(Some("needs_human:a"), "needs_human:b"));
-        assert!(!needs_you_edge(Some("needs_human"), "approved"));
-        assert!(!needs_you_edge(Some("needs_human"), "fired"));
-        assert!(!needs_you_edge(Some("armed"), "fired"));
-        assert!(!needs_you_edge(None, "armed"));
-    }
-
-    #[test]
-    fn re_entering_needs_human_is_a_new_transition() {
-        let prev = seen(&[("w1", "needs_human")]);
-        let mid = seen(&[("w1", "approved")]);
-        let cur = [snap("w1", "w", "needs_human")];
-        // prev parked → not an edge
-        assert!(needs_you_transitions(Some(&prev), &cur).is_empty());
-        // prev approved → edge
-        assert_eq!(needs_you_transitions(Some(&mid), &cur).len(), 1);
-    }
-
-    #[test]
-    fn first_snapshot_seeds_no_notifications() {
-        let cur = [snap("w1", "w", "needs_human")];
-        assert!(needs_you_transitions(None, &cur).is_empty());
-    }
-
-    #[test]
-    fn transitions_diff_prev_snapshot() {
-        let prev = seen(&[
-            ("a", "armed"),
-            ("b", "needs_human"),
-            ("c", "fired"),
-            ("d", "needs_human:gate"),
-        ]);
-        let cur = [
-            snap("a", "alpha", "needs_human"), // edge: armed → needs_human
-            snap("b", "beta", "needs_human"),  // already parked
-            snap("c", "gamma", "needs_human"), // edge: fired → needs_human
-            snap("d", "delta", "needs_human:timeout"), // parked, reason change
-            snap("e", "eps", "needs_human"),   // edge: new + parked
-        ];
-        let edges = needs_you_transitions(Some(&prev), &cur);
-        let names: Vec<&str> = edges.iter().map(|n| n.name.as_str()).collect();
-        assert_eq!(names, vec!["alpha", "gamma", "eps"]);
-    }
-
-    #[test]
-    fn vanished_workflows_are_not_edges() {
-        let prev = seen(&[("a", "needs_human")]);
-        assert!(needs_you_transitions(Some(&prev), &[]).is_empty());
-    }
     #[test]
     fn envelope_transitions_toast_once_per_state() {
         use drover_core::envelope::Envelope;

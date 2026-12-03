@@ -28,6 +28,11 @@ tauri = { version = "2", features = [] }
 # permission roulette. Write stays unpermissioned: drover copies via
 # selection, not via the plugin.
 tauri-plugin-clipboard-manager = "2"
+# The desktop NEEDS YOU pulse (0.5 slice 1): a workflow parked on a
+# human must not be quiet just because the window is on another
+# desktop. The once/re-park decision is core's; this plugin is only
+# the channel (freedesktop notifications on Linux).
+tauri-plugin-notification = "2"
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

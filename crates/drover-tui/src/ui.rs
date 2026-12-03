@@ -602,7 +602,7 @@ pub(crate) struct Ui {
     pub(crate) term_caps: crate::notify::TermCaps,
     /// Last seen states for notification edge detection (id → state),
     /// `None` = first snapshot (seed only). Independent of toast seeding.
-    pub(crate) notif_prev: Option<crate::notify::SeenStates>,
+    pub(crate) notif_prev: Option<drover_core::needs_you::SeenStates>,
 }
 
 /// Last frame's interactive areas, so a mouse click can be mapped back to
@@ -962,17 +962,19 @@ impl Ui {
             .collect();
 
         // P1.3: terminal notification (OSC 9 / BEL) on the transition INTO
-        // needs_human — once per transition; pure edge detection in notify.rs.
-        let cur_views: Vec<crate::notify::WfSnapshot> = b
+        // needs_human — once per transition; the pure edge detection lives
+        // in core now (one detector, two fronts — the app notifies too).
+        let cur_views: Vec<drover_core::needs_you::WfSnapshot> = b
             .workflows
             .iter()
-            .map(|w| crate::notify::WfSnapshot {
+            .map(|w| drover_core::needs_you::WfSnapshot {
                 id: &w.id,
                 name: &w.name,
                 state: &w.state,
             })
             .collect();
-        let edges = crate::notify::needs_you_transitions(self.notif_prev.as_ref(), &cur_views);
+        let edges =
+            drover_core::needs_you::needs_you_transitions(self.notif_prev.as_ref(), &cur_views);
         for n in &edges {
             emit_terminal_notification(
                 self.notify_mode,

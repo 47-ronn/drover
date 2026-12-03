@@ -197,10 +197,50 @@ async fn wf_transcript(
 
 /// The push loop: snapshot ~1 Hz, emit only on change — a quiet fleet
 /// must not tickle the webview every second. Exits with the stop flag.
+/// The NEEDS YOU walk rides the same cadence (0.5 slice 1): the core
+/// once-per-transition decision, the desktop as the channel — a
+/// workflow parked on a human is heard even when the window is on
+/// another desktop. The first snapshot seeds silently (history is not
+/// news); a re-park is news again.
 async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
+    use tauri_plugin_notification::NotificationExt;
     let mut prev: Option<String> = None;
+    let mut notif_prev: Option<drover_core::needs_you::SeenStates> = None;
     while !stop.requested() {
         let snap = state::snapshot(&fleet.board, &fleet.store, &fleet.panes).await;
+        let cur: Vec<drover_core::needs_you::WfSnapshot> = snap
+            .workflows
+            .iter()
+            .map(|w| drover_core::needs_you::WfSnapshot {
+                id: &w.id,
+                name: &w.name,
+                state: &w.state,
+            })
+            .collect();
+        for n in drover_core::needs_you::needs_you_transitions(notif_prev.as_ref(), &cur) {
+            let note = snap
+                .workflows
+                .iter()
+                .find(|w| w.id == n.id)
+                .and_then(|w| w.note.as_deref());
+            let body = notification_body(&n.name, note);
+            tracing::info!(wf = %n.id, name = %n.name, body = %body, "needs you — desktop notification");
+            if let Err(e) = handle
+                .notification()
+                .builder()
+                .title("drover — NEEDS YOU")
+                .body(&body)
+                .show()
+            {
+                tracing::warn!(wf = %n.id, error = %e, "desktop notification failed");
+            }
+        }
+        notif_prev = Some(
+            snap.workflows
+                .iter()
+                .map(|w| (w.id.clone(), w.state.clone()))
+                .collect(),
+        );
         let json = serde_json::to_string(&snap).unwrap_or_default();
         if prev.as_ref() != Some(&json) {
             let _ = handle.emit("state", &snap);
@@ -208,6 +248,23 @@ async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
+}
+
+/// The toast's body (0.5): the console's words (`drover: {name} needs
+/// you`), and the note's first line rides — the WHY a human reads
+/// before deciding to switch desktops. One line, engine-stripped notes
+/// are trusted; the cut marks a long one.
+fn notification_body(name: &str, note: Option<&str>) -> String {
+    let mut body = format!("drover: {name} needs you");
+    if let Some(line) = note
+        .and_then(|n| n.lines().next())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        body.push('\n');
+        body.push_str(&line.chars().take(120).collect::<String>());
+    }
+    body
 }
 
 /// The terminal stream (0.3, slice 1 — read-only): the cache the pane
@@ -327,6 +384,7 @@ fn main() {
         .manage(fleet.clone())
         .manage(companion_slot.clone())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             state,
             pane_send,
@@ -635,5 +693,39 @@ mod boot_tests {
         // not heard from the front (a flipped initializer would silence
         // the 659-trap diagnosis forever).
         assert!(!FRONT_ALIVE.load(Ordering::Relaxed));
+    }
+
+    // --- the desktop NEEDS YOU toast (0.5 slice 1) -------------------------
+
+    #[test]
+    fn the_notification_body_speaks_the_console_s_words_and_rides_the_why() {
+        assert_eq!(
+            notification_body("w671", None),
+            "drover: w671 needs you",
+            "no note — the console's words alone"
+        );
+        assert_eq!(
+            notification_body("w671", Some("no sources — vacuously met")),
+            "drover: w671 needs you\nno sources — vacuously met",
+            "the WHY rides: the human reads it before switching"
+        );
+        assert_eq!(
+            notification_body("w671", Some("first line\nsecond line")),
+            "drover: w671 needs you\nfirst line",
+            "one line only — a toast is not a transcript"
+        );
+        assert_eq!(
+            notification_body("w671", Some("   ")),
+            "drover: w671 needs you",
+            "a blank note is no note"
+        );
+        let long = "x".repeat(200);
+        let body = notification_body("w671", Some(&long));
+        assert_eq!(
+            body.chars().count(),
+            22 + 120 + 1,
+            "the cut marks the long tail"
+        );
+        assert!(body.ends_with('x'));
     }
 }
