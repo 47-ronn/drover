@@ -311,3 +311,19 @@ test("migration has nothing to migrate; the stream door stays honestly unmapped"
   const refused = await stream.json();
   assert.match(refused.message, /not mapped/);
 });
+
+test("identity and update-check stamps are ONE process — stable across answers", async () => {
+  // their reconnect-refresh invalidates the whole cache when pid:started_at
+  // moves; a per-call stamp made every answer look like a daemon restart —
+  // the ~900 calls/s storm of waves 676/677. Two reads, one stamp, or it loops.
+  shell();
+  const a = await droverFetch("http://local/api/status/identity").then((r) => r.json());
+  const b = await droverFetch("http://local/api/status/identity").then((r) => r.json());
+  assert.equal(a.daemon.started_at, b.daemon.started_at);
+  assert.match(a.daemon.started_at, /^20\d\d-/);
+  assert.equal(a.daemon.pid, b.daemon.pid); // half of the same equality key
+  const u1 = await droverFetch("http://local/api/settings/update").then((r) => r.json());
+  const u2 = await droverFetch("http://local/api/settings/update").then((r) => r.json());
+  assert.equal(u1.runtime.checked_at, u2.runtime.checked_at);
+  delete globalThis.__TAURI__;
+});
