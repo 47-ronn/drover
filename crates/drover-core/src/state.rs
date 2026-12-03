@@ -79,6 +79,10 @@ pub struct ApiWorkflow {
     pub iterations: u32,
     pub max_iterations: u32,
     pub require_gate: bool,
+    /// The fired task's id (`t` transcript door) — `None` until the
+    /// workflow actually dispatched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fired_task: Option<String>,
 }
 
 /// The visual lane of a workflow state. ONE meaning per color:
@@ -126,6 +130,7 @@ fn api_workflow(wf: &Workflow) -> ApiWorkflow {
         iterations: wf.iterations,
         max_iterations: wf.max_iterations,
         require_gate: wf.require_gate,
+        fired_task: wf.fired_task.clone(),
     }
 }
 

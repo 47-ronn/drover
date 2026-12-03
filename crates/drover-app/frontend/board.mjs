@@ -22,3 +22,10 @@ export function decisionMessage(kind, name, ok) {
   }
   return ok ? `cancelled ${name}` : "already ended";
 }
+
+// The header's one loud counter (the console's `!! N needs you`): how
+// many rows are parked on a human RIGHT NOW. Zero stays quiet — the
+// badge appears only when a human is actually wanted.
+export function needsYouCount(workflows) {
+  return (workflows ?? []).filter((w) => w.lane === "needs_you").length;
+}
