@@ -62,7 +62,13 @@ import {
   dialogTaskOf,
   rememberDialogTask,
   resetDialogTasks,
+  providerItemOf,
+  providersCollectionOf,
+  providerDetailOf,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
+// THEIR OWN enabled rule (web/src/systems/providers): our rows must land
+// in the enabled partition their page derives, never the disabled group.
+import { isProviderEnabled } from "../compozy/web/src/systems/providers/lib/provider-enabled.ts";
 // THEIR OWN send-outcome reader (web/src/systems/session): a bridge
 // envelope must survive their composer's disposition math untouched,
 // not just our key pin.
@@ -2036,7 +2042,9 @@ test("the loop-requests door speaks the gates in their request words", () => {
 
 test("the settings ring answers the fleet's defaults through mapped doors", async () => {
   globalThis.__TAURI__ = {
-    core: { invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no")) ) },
+    core: { invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null)
+      : cmd === "provider_catalog" ? Promise.resolve({ updated_at: 0, providers: [] })
+      : Promise.reject(new Error("no")) ) },
   };
   const automation = await (await droverFetch("http://local/api/settings/automation")).json();
   assert.equal(automation.section, "automation");
@@ -2048,7 +2056,7 @@ test("the settings ring answers the fleet's defaults through mapped doors", asyn
     "the app's own truth: system notifications fire at needs-you, no sounds");
   const providers = await (await droverFetch("http://local/api/settings/providers")).json();
   assert.equal(providers.collection, "providers");
-  assert.deepEqual(providers.providers, [], "the app serves no provider catalog yet — its own word");
+  assert.deepEqual(providers.providers, [], "no scan yet — the honest empty (slice 20), never a placeholder row");
   const wm = await (await droverFetch("http://local/api/settings/window-manager")).json();
   assert.equal(wm.section, "window-manager");
   assert.deepEqual(wm.commands, [], "the fleet's window manager is the one empty desk");
@@ -2794,5 +2802,176 @@ test("a steer to a send-only host or a failed wire refuses without a fake verdic
     method: "GET",
   });
   assert.equal((await still.json()).inputs.length, 1, "a failed steer changed nothing");
+  delete globalThis.__TAURI__;
+});
+
+// --- the provider catalog (0.6 slice 20): their providers page speaks
+// --- the fleet's per-host model truth, answered from the app's memory ---
+
+const CATALOG = {
+  updated_at: 1764860000000,
+  providers: [
+    {
+      name: "openrouter@host-1",
+      provider: "openrouter",
+      host: "kkk",
+      host_id: "host-1",
+      command_available: true,
+      authenticated: true,
+      default_model: "openrouter/google/gemini-3",
+      models: ["openrouter/anthropic/claude-4.5", "openrouter/google/gemini-3"],
+    },
+    {
+      name: "google@host-1",
+      provider: "google",
+      host: "kkk",
+      host_id: "host-1",
+      command_available: true,
+      authenticated: false,
+      default_model: null,
+      models: [],
+    },
+  ],
+};
+
+test("the providers collection speaks the fleet's rows in their own words", () => {
+  const envelope = providersCollectionOf(CATALOG);
+  assert.deepEqual(
+    Object.keys(envelope).sort(),
+    ["available_scopes", "collection", "providers", "scope"],
+    "their SettingsProvidersResponse envelope, exactly",
+  );
+  assert.equal(envelope.collection, "providers");
+  assert.equal(envelope.scope, "user");
+  assert.deepEqual(envelope.available_scopes, ["user"]);
+  assert.equal(envelope.providers.length, 2, "one row per (provider × host)");
+
+  const or = envelope.providers[0];
+  assert.equal(or.name, "openrouter@host-1", "the row id round-trips the detail URL");
+  assert.equal(or.command_available, true);
+  assert.equal(or.default, true, "the pill rides the host's configured provider");
+  assert.equal(or.runtime_strategy, "provider_managed", "the CLI owns its models/keys");
+  assert.equal(or.settings.enabled, true);
+  assert.equal(or.settings.display_name, "openrouter · kkk");
+  assert.equal(or.settings.runtime_provider, "openrouter", "their logo falls back to the brand");
+  assert.equal(or.settings.models.default, "openrouter/google/gemini-3");
+  assert.deepEqual(
+    or.settings.models.curated.map(m => m.id),
+    ["openrouter/anthropic/claude-4.5", "openrouter/google/gemini-3"],
+  );
+  assert.equal(or.auth_status.state, "authenticated", "their sign-in enum word");
+  assert.equal(or.auth_status.mode, "native_cli");
+  assert.equal(or.auth_status.login.executable, "opencode");
+  assert.equal(or.auth_status.login.presence, "present");
+  assert.equal(
+    or.auth_status.last_probe_at,
+    new Date(CATALOG.updated_at).toISOString(),
+    "the scan stamp — moves only when a probe happened",
+  );
+  assert.equal(or.source_metadata.effective_source.agent_name, "kkk", "the host rides their field");
+
+  const g = envelope.providers[1];
+  assert.equal(g.auth_status.state, "missing_credential", "an empty slot is not a sign-in");
+  assert.equal(g.default, false);
+  assert.equal(g.settings.models.default, undefined, "no default model word is invented");
+  assert.deepEqual(g.settings.models.curated, []);
+});
+
+test("our rows land in their enabled partition and never claim a key they lack", () => {
+  const envelope = providersCollectionOf(CATALOG);
+  for (const row of envelope.providers) {
+    assert.equal(
+      isProviderEnabled(row.settings),
+      true,
+      "a scanned provider row exists — it is not their 'disabled' word",
+    );
+    const signedIn = row.auth_status.state === "authenticated";
+    assert.equal(
+      typeof signedIn === "boolean",
+      true,
+      "the state words come from their enum, nothing else",
+    );
+  }
+  assert.equal(envelope.providers[0].auth_status.state, "authenticated");
+  assert.equal(envelope.providers[1].auth_status.state, "missing_credential");
+});
+
+test("a cold catalog is an honest empty, never a placeholder row", () => {
+  const envelope = providersCollectionOf(null);
+  assert.deepEqual(envelope.providers, []);
+  assert.equal(envelope.collection, "providers");
+  assert.deepEqual(envelope.available_scopes, ["user"]);
+});
+
+test("the detail door serves the same row the collection did, and 404s a stranger", () => {
+  const detail = providerDetailOf(CATALOG, "openrouter@host-1");
+  assert.ok(detail, "a known row answers");
+  assert.equal(detail.provider.name, "openrouter@host-1");
+  assert.equal(detail.provider.settings.display_name, "openrouter · kkk");
+  assert.equal(providerDetailOf(CATALOG, "task-ghost"), null, "an unknown row is the caller's 404");
+});
+
+test("the providers doors read memory: collection, detail, their 404 word, writes stay unmapped", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "provider_catalog") return Promise.resolve(CATALOG);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const list = await droverFetch("http://local/api/settings/providers", { method: "GET" });
+  assert.equal(list.status, 200);
+  const envelope = await list.json();
+  assert.equal(envelope.providers.length, 2);
+
+  const detail = await droverFetch("http://local/api/settings/providers/openrouter@host-1", {
+    method: "GET",
+  });
+  assert.equal(detail.status, 200);
+  assert.equal((await detail.json()).provider.name, "openrouter@host-1");
+
+  const ghost = await droverFetch("http://local/api/settings/providers/ghost@nope", {
+    method: "GET",
+  });
+  assert.equal(ghost.status, 404);
+  assert.equal(
+    (await ghost.json()).error,
+    "Provider not found: ghost@nope",
+    "their mock's exact 404 words",
+  );
+
+  // The write doors stay unmapped on purpose — keys live in each host's
+  // own auth.json; a lying 200 would pretend a save that never happened.
+  const put = await droverFetch("http://local/api/settings/providers/openrouter@host-1", {
+    method: "PUT",
+    body: JSON.stringify({ settings: { enabled: false } }),
+  });
+  assert.equal(put.status, 503, "no fake save");
+  const patch = await droverFetch(
+    "http://local/api/settings/providers/openrouter@host-1/enabled",
+    { method: "PATCH", body: JSON.stringify({ enabled: false }) },
+  );
+  assert.equal(patch.status, 503, "the enabled switch stays unmapped");
+  delete globalThis.__TAURI__;
+});
+
+test("a failing shell door answers the honest 503, like the snapshot doors", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const list = await droverFetch("http://local/api/settings/providers", { method: "GET" });
+  assert.equal(list.status, 503);
+  assert.ok((await list.json()).message.includes("no catalog"));
+  const detail = await droverFetch("http://local/api/settings/providers/ghost@nope", {
+    method: "GET",
+  });
+  assert.equal(detail.status, 503);
   delete globalThis.__TAURI__;
 });

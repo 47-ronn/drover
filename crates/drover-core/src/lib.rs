@@ -33,8 +33,9 @@ pub use engine::UiRequest;
 pub use envelope::Envelope;
 pub use localagent::{detect_runner, isolate_dir, LocalAgent};
 pub use models::{
-    detect, detect_command, inspect, list_models, list_providers, mask_key, parse_detect, set_key,
-    set_model, AgentKind, Cmd, Detected, Masked, ModelStatus, DEFAULT_KEY_PROVIDER,
+    detect, detect_command, inspect, list_models, list_providers, mask_key, parse_detect,
+    providers_status, set_key, set_model, AgentKind, Cmd, Detected, Masked, ModelStatus,
+    ProviderAuth, DEFAULT_KEY_PROVIDER,
 };
 /// The wire protocol crate, re-exported so the TUI (and downstream) can build
 /// wire commands without depending on the transport crate directly.

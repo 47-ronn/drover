@@ -66,6 +66,257 @@ struct Fleet {
     /// The console's wake channel: y/x write the store directly (the
     /// console's own contract) and nudge the engine's tick.
     wake: tokio::sync::mpsc::Sender<()>,
+    /// The provider catalog's memory (0.6 slice 20): the last per-host scan,
+    /// answered from here — a poll never burns the wire (the 676 rule).
+    catalog: Arc<CatalogCache>,
+}
+
+// ---- the provider catalog (0.6 slice 20): their settings/providers page
+// ---- speaks the fleet's model truth ------------------------------------
+//
+// The console reads a host's catalog ON DEMAND (detect → auth slots →
+// `opencode models`, the picker's own wire path). The desktop app holds
+// that truth in memory instead: a bounded per-host scan every few minutes
+// (colder than the engine's own minute rescan), and the bridge answers
+// their 45 s-poll door from this memory — never from the wire.
+
+/// How long a catalog scan is trusted before the next one is due. Their
+/// page re-polls every 45 s; the wire beat stays at minutes, not polls.
+const CATALOG_TTL_MS: u64 = 5 * 60 * 1000;
+/// Every wire read of a scan is bounded: a silent host costs its own
+/// row-set, never the whole cycle (per-host lanes make parallel safe).
+const CATALOG_CALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+/// The staleness check cadence (the ticker; a scan itself takes what the
+/// hosts take, the in-flight flag dedups overlaps).
+const CATALOG_TICK_SECS: u64 = 60;
+
+/// One provider row of the fleet's catalog: (provider × host). A host's
+/// opencode is the catalog's source — auth slots are the sign-in word,
+/// `opencode models` the model list, the host's config the default.
+#[derive(Debug, Clone, serde::Serialize)]
+struct CatalogProvider {
+    /// The row's id: `provider@host-id` — round-trips through their
+    /// detail door's URL, unique across hosts (names can collide, ids
+    /// don't).
+    name: String,
+    provider: String,
+    /// The roster's display name — the human word in their card.
+    host: String,
+    host_id: String,
+    /// opencode detected on that host (rows exist only when it is).
+    command_available: bool,
+    /// The auth slot holds a key — the fleet's sign-in word. An empty
+    /// slot is a row that Needs setup, never an `authenticated` claim.
+    authenticated: bool,
+    /// The host's configured model, when it rides this provider.
+    default_model: Option<String>,
+    /// `provider/…` lines, as `opencode models` printed them.
+    models: Vec<String>,
+}
+
+/// The whole catalog: rows + the scan stamp (their `last_probe_at` word
+/// — a stamp that moves only when a real probe happened, the 678 rule).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+struct Catalog {
+    updated_at: u64,
+    providers: Vec<CatalogProvider>,
+    /// The roster signature this scan covered (command-capable host ids):
+    /// a host that joined after the scan is due — its rows must not wait
+    /// out a TTL, and a left host's rows are already stale words.
+    host_ids: Vec<String>,
+}
+
+/// The catalog's memory: the last scan plus the in-flight flag (a 60 s
+/// tick and a front ask must not double-scan).
+struct CatalogCache {
+    cell: Mutex<Option<Catalog>>,
+    refreshing: std::sync::atomic::AtomicBool,
+}
+
+impl CatalogCache {
+    fn new() -> Self {
+        Self {
+            cell: Mutex::new(None),
+            refreshing: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+/// Staleness: never scanned, past the TTL, or the command-capable roster
+/// changed since the scan (a joined host's catalog is due NOW). Pure —
+/// pinned so a cold boot (scan beat the roster) can never park an EMPTY
+/// catalog behind a fresh stamp for a whole TTL.
+fn catalog_stale(catalog: Option<&Catalog>, now_ms: u64, roster_sig: &[String]) -> bool {
+    match catalog {
+        None => true,
+        Some(c) => now_ms.saturating_sub(c.updated_at) > CATALOG_TTL_MS || c.host_ids != roster_sig,
+    }
+}
+
+/// The roster's command-capable host ids, sorted — the catalog's cheap
+/// "who is due" word (no wire, one roster read).
+fn roster_signature(agents: &[drover_core::remote_agents_shared::AgentInfo]) -> Vec<String> {
+    let mut ids: Vec<String> = agents
+        .iter()
+        .filter(|a| a.accepts_commands)
+        .map(|a| a.id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The hosts a scan rides to: command-capable roster peers, sorted by
+/// name (the engine's roster order is already managed-first; the scan
+/// must not depend on join order anyway). Send-only hosts are skipped
+/// BEFORE the wire — the guard class of the console's picker.
+fn catalog_hosts(agents: &[drover_core::remote_agents_shared::AgentInfo]) -> Vec<(String, String)> {
+    let mut hosts: Vec<(String, String)> = agents
+        .iter()
+        .filter(|a| a.accepts_commands)
+        .map(|a| (a.id.clone(), a.name.clone()))
+        .collect();
+    hosts.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+    hosts
+}
+
+/// One host's catalog rows (pure over `Cmd` — the app tests drive it with
+/// a Fake, the scan drives it with [`drover_core::models::BoundedCmd`]). A
+/// host without
+/// opencode has no catalog — an honest absence, not an error. A failed
+/// read (auth OR models) fails the WHOLE host's rows: a half-read row
+/// would guess about keys it never saw (`authenticated:false` on a read
+/// error is a lie, and the catalog does not guess).
+fn scan_host<C: drover_core::models::Cmd>(
+    cmd: &C,
+    host_id: &str,
+    host_name: &str,
+) -> anyhow::Result<Vec<CatalogProvider>> {
+    use drover_core::models::{self, AgentKind};
+    let Some(det) = models::detect(cmd, host_id)?
+        .into_iter()
+        .find(|d| d.kind == AgentKind::Opencode)
+    else {
+        return Ok(Vec::new());
+    };
+    let auth = models::providers_status(cmd, host_id, &det)?;
+    let list = models::list_models(cmd, host_id, &det)?;
+    // The default-model word is an extra, not a gate: a config read
+    // failure leaves the rows without it (their `default` just stays
+    // false — nobody is lied to about a key or a model).
+    let default_model = models::inspect(cmd, host_id, &det)
+        .ok()
+        .and_then(|s| s.model)
+        .filter(|m| !m.trim().is_empty());
+    // Providers = auth slots ∪ model prefixes — a provider seen only in
+    // models speaks "Needs setup", one seen only in auth speaks with its
+    // (possibly empty) model list. Sorted, deduped: their page's order
+    // must not depend on auth.json key order.
+    let mut providers: Vec<String> = auth.iter().map(|a| a.provider.clone()).collect();
+    for m in &list {
+        if let Some((p, _)) = m.split_once('/') {
+            if !p.is_empty() && !providers.contains(&p.to_string()) {
+                providers.push(p.to_string());
+            }
+        }
+    }
+    providers.sort();
+    providers.dedup();
+    Ok(providers
+        .into_iter()
+        .map(|p| {
+            let prefix = format!("{p}/");
+            CatalogProvider {
+                name: format!("{p}@{host_id}"),
+                host: host_name.to_string(),
+                host_id: host_id.to_string(),
+                command_available: true,
+                authenticated: auth.iter().any(|a| a.provider == p && a.has_key),
+                default_model: default_model
+                    .as_ref()
+                    .filter(|m| m.starts_with(&prefix))
+                    .cloned(),
+                models: list
+                    .iter()
+                    .filter(|m| m.starts_with(&prefix))
+                    .cloned()
+                    .collect(),
+                provider: p,
+            }
+        })
+        .collect())
+}
+
+/// The scan: per-host blocking tasks (parallel — different hosts ride
+/// different engine lanes), rows sorted (host, then provider) so the
+/// page's order is stable across scans. The log carries COUNTS, never
+/// catalog contents.
+async fn refresh_catalog(fleet: &Fleet, cache: &CatalogCache) {
+    use std::sync::atomic::Ordering;
+    if cache.refreshing.swap(true, Ordering::SeqCst) {
+        return; // a scan is already riding
+    }
+    let (hosts, sig) = {
+        let b = fleet.board.read().await;
+        (catalog_hosts(&b.agents), roster_signature(&b.agents))
+    };
+    let mut jobs = Vec::new();
+    for (id, name) in hosts.iter() {
+        let req = fleet.req.clone();
+        let id = id.clone();
+        let name = name.clone();
+        jobs.push(tokio::task::spawn_blocking(move || {
+            let cmd = drover_core::models::BoundedCmd(&req, CATALOG_CALL_BUDGET);
+            scan_host(&cmd, &id, &name)
+        }));
+    }
+    let mut rows: Vec<CatalogProvider> = Vec::new();
+    let mut failed = 0usize;
+    let total = jobs.len();
+    for job in jobs {
+        match job.await {
+            Ok(Ok(mut rs)) => rows.append(&mut rs),
+            _ => failed += 1,
+        }
+    }
+    rows.sort_by(|a, b| a.host.cmp(&b.host).then(a.provider.cmp(&b.provider)));
+    let catalog = Catalog {
+        updated_at: drover_core::now_ms(),
+        providers: rows,
+        host_ids: sig,
+    };
+    tracing::info!(
+        hosts = total,
+        rows = catalog.providers.len(),
+        failed,
+        "provider catalog scanned (the fleet's model truth, from memory on read)"
+    );
+    if let Ok(mut cell) = cache.cell.lock() {
+        *cell = Some(catalog);
+    }
+    cache.refreshing.store(false, Ordering::SeqCst);
+}
+
+/// The wire beat: a 60 s staleness tick — cold at boot, one scan per TTL
+/// per reader-less app, and an IMMEDIATE scan when the roster changes (a
+/// joined host's catalog is due; the boot race — a scan that beat the
+/// roster — re-runs the moment peers land). Colder than the engine's own
+/// minute rescan.
+async fn catalog_loop(fleet: Fleet, stop: drover_core::signals::StopFlag) {
+    while !stop.requested() {
+        let stale = {
+            let sig = roster_signature(&fleet.board.read().await.agents);
+            let cell = fleet.catalog.cell.lock();
+            catalog_stale(
+                cell.as_ref().ok().and_then(|c| c.as_ref()),
+                drover_core::now_ms(),
+                &sig,
+            )
+        };
+        if stale {
+            refresh_catalog(&fleet, &fleet.catalog).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(CATALOG_TICK_SECS)).await;
+    }
 }
 
 /// `state` — the snapshot as JSON (the same shape the axum front served).
@@ -75,6 +326,36 @@ async fn state(fleet: tauri::State<'_, Fleet>) -> Result<state::ApiState, String
         tracing::info!("{line}");
     }
     Ok(state::snapshot(&fleet.board, &fleet.store, &fleet.panes).await)
+}
+
+/// `provider_catalog` — the providers page's memory door (0.6 slice 20):
+/// the fleet's model catalog as of the last scan, answered from MEMORY —
+/// their page re-polls every 45 s and a poll must not burn the wire (the
+/// 676 rule, the queue-strip's own discipline). A cold or stale cache
+/// kicks a background scan and answers what it has: an empty catalog
+/// before the first scan lands is the honest "not scanned yet", and the
+/// 60 s tick warms it within seconds of the roster arriving.
+#[tauri::command]
+async fn provider_catalog(fleet: tauri::State<'_, Fleet>) -> Result<Catalog, String> {
+    let cache = fleet.catalog.clone();
+    let (snap, stale) = {
+        let sig = roster_signature(&fleet.board.read().await.agents);
+        let cell = cache.cell.lock().map_err(|e| e.to_string())?;
+        let snap = cell.clone().unwrap_or_default();
+        let stale = catalog_stale(cell.as_ref(), drover_core::now_ms(), &sig);
+        (snap, stale)
+    };
+    if stale {
+        // Fire-and-forget: the NEXT ask (their 45 s beat) sees the rows.
+        let fl = fleet.inner().clone();
+        let c2 = cache.clone();
+        tauri::async_runtime::spawn(async move { refresh_catalog(&fl, &c2).await });
+    }
+    tracing::info!(
+        rows = snap.providers.len(),
+        "provider_catalog read (memory)"
+    );
+    Ok(snap)
 }
 
 /// `front_report` — the front's log door (0.6): the compozy app doesn't
@@ -496,6 +777,7 @@ fn main() {
         panes: panes.clone(),
         req: req_tx.clone(),
         wake: wake_tx,
+        catalog: Arc::new(CatalogCache::new()),
     };
 
     tauri::Builder::default()
@@ -514,7 +796,8 @@ fn main() {
             wf_transcript,
             dialog_resume,
             dialog_cancel,
-            dialog_steer
+            dialog_steer,
+            provider_catalog
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -543,13 +826,21 @@ fn main() {
                     stop.clone(),
                 ));
                 // The push: a frame whenever the snapshot changes.
-                tauri::async_runtime::spawn(push_loop(boot_handle.clone(), fleet, stop.clone()));
+                tauri::async_runtime::spawn(push_loop(
+                    boot_handle.clone(),
+                    fleet.clone(),
+                    stop.clone(),
+                ));
                 // The terminal: v3 frames on screen change (0.3, read-only).
                 tauri::async_runtime::spawn(terminal_loop(
                     boot_handle.clone(),
                     panes,
                     stop.clone(),
                 ));
+                // The provider catalog's wire beat (0.6 slice 20): the
+                // 60 s staleness tick — the scan rides per-host bounded
+                // lanes, their page reads memory.
+                tauri::async_runtime::spawn(catalog_loop(fleet.clone(), stop.clone()));
                 // The white window must TALK (663): a webview that never
                 // asks for state means the front did not load — a dead
                 // web process or nothing served for the page (assets
@@ -610,6 +901,7 @@ mod boot_tests {
             panes: PaneCache::default(),
             req,
             wake,
+            catalog: Arc::new(CatalogCache::new()),
         };
         (fleet, store)
     }
@@ -716,6 +1008,7 @@ mod boot_tests {
             panes: PaneCache::default(),
             req,
             wake,
+            catalog: Arc::new(CatalogCache::new()),
         };
 
         let mut wf = gated_row("w-tr", "transcript-me");
@@ -850,5 +1143,244 @@ mod boot_tests {
             "the cut marks the long tail"
         );
         assert!(body.ends_with('x'));
+    }
+}
+
+// --- the provider catalog (0.6 slice 20): the fleet's model truth in
+// --- memory, their providers page reads it without the wire -------------
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use drover_core::remote_agents_shared::{Command, CommandResult};
+    use std::collections::HashMap;
+
+    /// A wire Fake that routes by the command's own words: the detect
+    /// probe, `opencode models`, and file reads — the console's Fake
+    /// style (models.rs), so scan_host is driven exactly as the wire
+    /// drives it.
+    struct CatalogFake {
+        detect_out: String,
+        models_out: String,
+        files: HashMap<String, String>,
+    }
+
+    impl Default for CatalogFake {
+        fn default() -> Self {
+            Self {
+                detect_out: "home=/home/op\nhas=opencode\n".into(),
+                models_out: String::new(),
+                files: HashMap::new(),
+            }
+        }
+    }
+
+    impl drover_core::models::Cmd for CatalogFake {
+        fn run(&self, _agent: &str, cmd: Command) -> anyhow::Result<CommandResult> {
+            match cmd {
+                Command::Exec { command, .. } => {
+                    let out = if command.contains("opencode models") {
+                        self.models_out.clone()
+                    } else {
+                        self.detect_out.clone()
+                    };
+                    Ok(CommandResult::Exec {
+                        stdout: out,
+                        stderr: String::new(),
+                        exit_code: 0,
+                        duration_ms: None,
+                        timed_out: None,
+                    })
+                }
+                Command::ReadFile { path } => self.files.get(&path).map_or_else(
+                    || anyhow::bail!("read {path}: not found"),
+                    |c| {
+                        Ok(CommandResult::File {
+                            content: c.clone(),
+                            size: c.len() as u64,
+                        })
+                    },
+                ),
+                _ => anyhow::bail!("unexpected command"),
+            }
+        }
+    }
+
+    fn auth_json() -> String {
+        r#"{"openrouter":{"key":"sk-or-v1-aaaaaabbbbbb"},"google":{}}"#.into()
+    }
+
+    const AUTH_PATH: &str = "/home/op/.local/share/opencode/auth.json";
+    const CFG_PATH: &str = "/home/op/.config/opencode/opencode.json";
+
+    #[test]
+    fn scan_host_builds_rows_from_auth_slots_models_and_the_default() {
+        let f = CatalogFake {
+            models_out: "openrouter/anthropic/claude-4.5\nopenrouter/google/gemini-3\ngithub-copilot/gpt-5.2\n"
+                .into(),
+            files: HashMap::from([
+                (AUTH_PATH.to_string(), auth_json()),
+                (CFG_PATH.to_string(), r#"{"model":"openrouter/google/gemini-3"}"#.into()),
+            ]),
+            ..Default::default()
+        };
+        let rows = scan_host(&f, "host-1", "kkk").expect("a healthy host scans");
+        // sorted by provider: the page's order must not depend on auth.json
+        let providers: Vec<&str> = rows.iter().map(|r| r.provider.as_str()).collect();
+        assert_eq!(providers, vec!["github-copilot", "google", "openrouter"]);
+        let or = rows.iter().find(|r| r.provider == "openrouter").unwrap();
+        assert_eq!(or.name, "openrouter@host-1", "the row id round-trips");
+        assert_eq!(or.host, "kkk", "the roster's display name rides");
+        assert!(or.command_available, "opencode detected — the row exists");
+        assert!(or.authenticated, "the slot holds a key");
+        assert_eq!(
+            or.models,
+            vec![
+                "openrouter/anthropic/claude-4.5",
+                "openrouter/google/gemini-3"
+            ]
+        );
+        assert_eq!(
+            or.default_model.as_deref(),
+            Some("openrouter/google/gemini-3"),
+            "the host's configured model rides its own provider"
+        );
+        // google: an auth slot WITHOUT a key — a row that Needs setup,
+        // never an authenticated claim
+        let g = rows.iter().find(|r| r.provider == "google").unwrap();
+        assert!(!g.authenticated);
+        assert!(g.models.is_empty());
+        assert_eq!(g.default_model, None);
+        // github-copilot: seen only in `opencode models` — the catalog
+        // still speaks it (their Needs-setup word), without a key claim
+        let gh = rows
+            .iter()
+            .find(|r| r.provider == "github-copilot")
+            .unwrap();
+        assert!(!gh.authenticated);
+        assert_eq!(gh.models, vec!["github-copilot/gpt-5.2"]);
+    }
+
+    #[test]
+    fn scan_host_on_a_host_without_opencode_is_an_honest_absence() {
+        let f = CatalogFake {
+            detect_out: "home=/home/op\nhas=claude\n".into(),
+            ..Default::default()
+        };
+        assert!(
+            scan_host(&f, "host-2", "web").unwrap().is_empty(),
+            "no opencode — no catalog rows, not an error"
+        );
+    }
+
+    #[test]
+    fn scan_host_fails_the_whole_host_rather_than_guess_about_keys() {
+        // auth.json unreadable → no rows AT ALL: a half-read row would
+        // say authenticated:false about keys it never saw.
+        let f = CatalogFake {
+            models_out: "openrouter/x/y\n".into(),
+            files: HashMap::from([(AUTH_PATH.to_string(), "{ not json".into())]),
+            ..Default::default()
+        };
+        assert!(
+            scan_host(&f, "host-3", "kkk").is_err(),
+            "the host fails whole"
+        );
+    }
+
+    #[test]
+    fn catalog_hosts_takes_command_capable_peers_sorted_by_name() {
+        use drover_core::remote_agents_shared::{AgentInfo, AgentMode};
+        let mk = |id: &str, name: &str, accepts: bool| AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: vec![],
+            platform: Default::default(),
+            autonomous: false,
+            accepts_commands: accepts,
+            connected_at: 1,
+            version: String::new(),
+            session_id: None,
+            update_available: None,
+            connections: None,
+        };
+        let roster = vec![
+            mk("id-z", "zulu", true),
+            mk("id-s", "send-only", false),
+            mk("id-a", "alpha", true),
+        ];
+        let hosts = catalog_hosts(&roster);
+        assert_eq!(
+            hosts,
+            vec![
+                ("id-a".into(), "alpha".into()),
+                ("id-z".into(), "zulu".into())
+            ],
+            "send-only never rides the wire; order is by name, not join order"
+        );
+    }
+
+    #[test]
+    fn catalog_staleness_is_honest_about_cold_fresh_and_a_changed_roster() {
+        let now = 1_000_000;
+        assert!(catalog_stale(None, now, &[]), "never scanned = stale");
+        let fresh = Catalog {
+            updated_at: now - 1000,
+            providers: vec![],
+            host_ids: vec!["a".into()],
+        };
+        assert!(
+            !catalog_stale(Some(&fresh), now, &["a".into()]),
+            "a fresh scan of THIS roster is trusted"
+        );
+        assert!(
+            catalog_stale(Some(&fresh), now, &[]),
+            "the roster emptied — the scan's words went stale"
+        );
+        assert!(
+            catalog_stale(Some(&fresh), now, &["a".into(), "b".into()]),
+            "a joined host's catalog is due NOW, not after the TTL"
+        );
+        let old = Catalog {
+            updated_at: now - CATALOG_TTL_MS - 1,
+            providers: vec![],
+            host_ids: vec!["a".into()],
+        };
+        assert!(
+            catalog_stale(Some(&old), now, &["a".into()]),
+            "past the TTL a scan re-runs"
+        );
+    }
+
+    #[test]
+    fn roster_signature_is_sorted_command_capable_ids() {
+        use drover_core::remote_agents_shared::{AgentInfo, AgentMode};
+        let mk = |id: &str, accepts: bool| AgentInfo {
+            id: id.into(),
+            name: id.into(),
+            mode: AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: vec![],
+            platform: Default::default(),
+            autonomous: false,
+            accepts_commands: accepts,
+            connected_at: 1,
+            version: String::new(),
+            session_id: None,
+            update_available: None,
+            connections: None,
+        };
+        let roster = vec![mk("z", true), mk("s", false), mk("a", true)];
+        assert_eq!(
+            roster_signature(&roster),
+            vec!["a".to_string(), "z".to_string()],
+            "send-only never counts; the order is stable, not join order"
+        );
     }
 }
