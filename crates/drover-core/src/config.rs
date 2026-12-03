@@ -259,6 +259,83 @@ impl UiConfig {
     }
 }
 
+/// `[web]` — the browser front (BACKLOG #0: compozy-style shell over
+/// drover-core). Same contract as `[ui]`: missing file/keys → defaults,
+/// invalid type → default, unknown keys tolerated; CLI flags
+/// (`drover web --listen/--token`) override the file.
+///
+/// ```toml
+/// [web]
+/// listen = "127.0.0.1:7788" # bind address; without a token only loopback passes
+/// token  = "…"              # unlocks non-loopback binds (auth arrives in stage 0.5)
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebConfig {
+    /// Bind address for the front's HTTP server (default: loopback).
+    pub listen: String,
+    /// Access token; `None`/empty keeps the loopback-only bind guard
+    /// (there is no auth yet — a LAN-reachable unauthenticated console is
+    /// an incident, not a feature).
+    pub token: Option<String>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        WebConfig {
+            listen: "127.0.0.1:7788".into(),
+            token: None,
+        }
+    }
+}
+
+impl WebConfig {
+    /// Safe `[web]` values out of a config.toml body. Same tolerance rules
+    /// as [`UiConfig::from_toml`]: an EMPTY token is no token — it must not
+    /// unlock wider binds by accident.
+    pub fn from_toml(text: &str) -> WebConfig {
+        let mut cfg = WebConfig::default();
+        let Ok(value) = toml::from_str::<toml::Value>(text) else {
+            return cfg;
+        };
+        let Some(web) = value.get("web") else {
+            return cfg;
+        };
+        if let Some(l) = web.get("listen").and_then(toml::Value::as_str) {
+            if !l.trim().is_empty() {
+                cfg.listen = l.trim().to_string();
+            }
+        }
+        if let Some(t) = web.get("token").and_then(toml::Value::as_str) {
+            if !t.trim().is_empty() {
+                cfg.token = Some(t.trim().to_string());
+            }
+        }
+        cfg
+    }
+
+    /// Load `<config_dir>/config.toml` (missing/invalid → defaults), then
+    /// apply CLI overrides (`Some` wins over both the file and the default;
+    /// an empty token override normalizes to `None` — same guard).
+    #[must_use]
+    pub fn load(
+        config_dir: &std::path::Path,
+        listen_override: Option<String>,
+        token_override: Option<String>,
+    ) -> WebConfig {
+        let mut cfg = match std::fs::read_to_string(config_dir.join("config.toml")) {
+            Ok(text) => WebConfig::from_toml(&text),
+            Err(_) => WebConfig::default(),
+        };
+        if let Some(l) = listen_override {
+            cfg.listen = l;
+        }
+        if let Some(t) = token_override {
+            cfg.token = if t.trim().is_empty() { None } else { Some(t) };
+        }
+        cfg
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +478,63 @@ mod tests {
         assert_eq!(cfg.poll_ms, 250);
         assert_eq!(cfg.notify, "osc9");
         assert!(cfg.path.is_none());
+    }
+
+    #[test]
+    fn web_config_defaults_are_loopback_without_token() {
+        let cfg = WebConfig::default();
+        assert_eq!(cfg.listen, "127.0.0.1:7788");
+        assert_eq!(cfg.token, None, "default must not unlock wider binds");
+    }
+
+    #[test]
+    fn web_config_reads_the_web_block_and_tolerates_the_rest() {
+        let cfg = WebConfig::from_toml(
+            "[ui]\nnotify = \"bell\"\n\n[web]\nlisten = \"0.0.0.0:7788\"\ntoken = \" s3cret \"\nfrobnicate = 1\n",
+        );
+        assert_eq!(cfg.listen, "0.0.0.0:7788");
+        assert_eq!(
+            cfg.token,
+            Some("s3cret".into()),
+            "token is trimmed but never mangled"
+        );
+    }
+
+    #[test]
+    fn web_config_invalid_and_empty_values_fall_back() {
+        // Invalid type → default; empty token = NO token (must not unlock).
+        let cfg = WebConfig::from_toml("[web]\nlisten = 3\ntoken = \"\"\n");
+        assert_eq!(cfg.listen, "127.0.0.1:7788");
+        assert_eq!(cfg.token, None);
+        // Absent [web] entirely → defaults.
+        assert_eq!(
+            WebConfig::from_toml("[ui]\nnotify = \"off\"\n"),
+            WebConfig::default()
+        );
+        // Broken toml → defaults.
+        assert_eq!(WebConfig::from_toml("["), WebConfig::default());
+    }
+
+    #[test]
+    fn web_config_load_overrides_win_and_empty_token_stays_tokenless() {
+        let dir = std::env::temp_dir().join("drover-webcfg-load");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[web]\nlisten = \"127.0.0.1:9999\"\ntoken = \"file-token\"\n",
+        )
+        .unwrap();
+        // File only
+        let cfg = WebConfig::load(&dir, None, None);
+        assert_eq!(cfg.listen, "127.0.0.1:9999");
+        assert_eq!(cfg.token, Some("file-token".into()));
+        // CLI flags win
+        let cfg = WebConfig::load(&dir, Some("192.168.1.10:7788".into()), Some("cli".into()));
+        assert_eq!(cfg.listen, "192.168.1.10:7788");
+        assert_eq!(cfg.token, Some("cli".into()));
+        // An explicitly empty --token is NO token (loopback guard stays on).
+        let cfg = WebConfig::load(&dir, None, Some("".into()));
+        assert_eq!(cfg.token, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

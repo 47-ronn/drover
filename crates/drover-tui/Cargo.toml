@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 drover-core = { path = "../drover-core" }
+# `drover web` — the browser front (BACKLOG #0); the binary owns the CLI,
+# the crate owns the server.
+drover-web = { path = "../drover-web" }
 # Pinned for the TLS provider: rustls needs exactly one of aws-lc-rs/ring,
 # and nothing else in the tree enables either — so the first wss://
 # handshake (the DEFAULT relay is wss) panicked on provider

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/drover-core", "crates/drover-tui"]
+members = ["crates/drover-core", "crates/drover-tui", "crates/drover-web"]
 
 [workspace.package]
 version = "0.3.1"
