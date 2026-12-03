@@ -1,0 +1,80 @@
+import { RouterProvider, createRouter } from "@tanstack/react-router";
+import { StrictMode } from "react";
+import ReactDOM from "react-dom/client";
+
+import { TooltipProvider, UIProvider } from "@compozy/ui";
+
+import { installDroverBridge } from "./integrations/drover-bridge";
+import { restoreScrollOutsideShell } from "@/lib/router-scroll-restoration";
+import { ThemeToaster, installThemeRuntime } from "@/systems/theme";
+import type { TopbarRouteContext } from "@/types/topbar";
+import { routeTree } from "./routeTree.gen";
+
+import { getContext } from "./integrations/tanstack-query/root-context";
+import { Provider as TanStackQueryProvider } from "./integrations/tanstack-query/root-provider";
+
+import "./styles.css";
+
+// drover's transport bridge (BACKLOG 0.6): installed BEFORE the router
+// renders — their client resolves fetch at call time, so the wrap holds
+// for every route loader. The one integration import — no components,
+// no styles (the iron rule).
+installDroverBridge();
+
+const TanStackQueryProviderContext = getContext();
+// No `defaultViewTransition`: the router cannot tell an in-window drill from a
+// window focus change, and its callback resolves before React commits. The OS
+// window-manager runtime owns view transitions (`runViewTransition`).
+const router = createRouter({
+  routeTree,
+  context: {
+    ...TanStackQueryProviderContext,
+  },
+  defaultPreload: "intent",
+  defaultStructuralSharing: true,
+  defaultPreloadStaleTime: 0,
+});
+// Not a `createRouter` option: there it would track scroll on shell routes, which never restore.
+restoreScrollOutsideShell(router);
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+
+  interface RouteContext {
+    /**
+     * Static topbar metadata declared by every TanStack Router route's
+     * `beforeLoad`. The shell resolves the deepest label into the Topbar H1
+     * and earlier labels into breadcrumb ancestry.
+     */
+    topbar?: TopbarRouteContext;
+  }
+}
+
+// Keeps <html> painted with the resolved theme (the boot script set it pre-paint).
+installThemeRuntime();
+
+const rootElement = document.getElementById("app");
+if (rootElement && !rootElement.innerHTML) {
+  const root = ReactDOM.createRoot(rootElement);
+  root.render(
+    <StrictMode>
+      <UIProvider reducedMotion="user">
+        <TooltipProvider>
+          <TanStackQueryProvider {...TanStackQueryProviderContext}>
+            <RouterProvider router={router} />
+          </TanStackQueryProvider>
+          {/* Top-right, clear of the menubar: the shell's floating-chrome
+              region, and the one corner the dock never occupies. */}
+          <ThemeToaster
+            expand
+            position="top-right"
+            visibleToasts={5}
+            offset={{ top: "3rem", right: "0.75rem" }}
+          />
+        </TooltipProvider>
+      </UIProvider>
+    </StrictMode>
+  );
+}
