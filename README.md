@@ -115,6 +115,32 @@ What stays console-only for now (0.6 integration is gradual): sessions
 everything today — workflows (arm/approve/cancel), the pane terminal,
 dialogs with BM25 search, the journal.
 
+### Android (0.7, in progress)
+
+The same library builds for Android (`crates/drover-app/gen/android`,
+committed; `cargo tauri android build --apk --target aarch64 --debug` —
+the NDK's clang rides `CC/AR_<triple>` env for the C deps). The phone
+joins the room as a **peer and a view, never a pane host**: its config
+is a file pushed to the app's private dir — `files/drover.toml`:
+
+```toml
+[room]
+relay = "wss://…"
+room = "…"
+token = "…"        # stays on the phone, never logged
+# id/name optional (defaults like the console)
+```
+
+Resolution order matches the console: flag > env > file > default (the
+desktop never reads the file). The store lives in the app files dir
+(`files/drover/workflows.db`), the app log is receipted to
+`cache/drover-app.log` (Android has no stdout for app processes — read
+it with `adb shell run-as dev.drover.app cat cache/drover-app.log`),
+and NEEDS YOU asks for `POST_NOTIFICATIONS` at boot (Android 13+)
+before the first toast. The arm/approve surface on the phone is still
+the console's today; the workflow store is per-peer, so a phone hears
+what is parked in its own store.
+
 ## Install
 
 ```bash
