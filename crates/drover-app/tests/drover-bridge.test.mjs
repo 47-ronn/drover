@@ -39,6 +39,16 @@ import {
   taskPayloadOf,
   runPayloadOf,
   loopRequestsOf,
+  providerUsageEnvelopeOf,
+  providerUsageDisabled,
+  providerUsageProviderMissing,
+  providerUsageProfileMissing,
+  settingsProviderUsageSection,
+  usageProfileKnown,
+  usageProfileOr,
+  usageReadyFrame,
+  usageStreamScope,
+  DroverUsageSocket,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
@@ -2053,5 +2063,143 @@ test("the loop-requests route answers mapped; the workspace variant names the on
   globalThis.__TAURI__ = { core: { invoke: () => Promise.reject(new Error("x")) } };
   const dead = await droverFetch("http://local/api/loop-requests");
   assert.equal(dead.status, 503);
+  delete globalThis.__TAURI__;
+});
+
+// ---- provider usage (0.6 slice 16): the fleet meters no tokens — the
+// ---- last unmapped door of the real window speaks that truth. ----
+
+test("the usage envelope says the fleet meters no tokens, in their wire shape", async () => {
+  const envelope = providerUsageEnvelopeOf("");
+  // their isEnvelope contract: targets is an array, revision a number
+  assert.equal(Array.isArray(envelope.targets), true);
+  assert.equal(typeof envelope.revision, "number");
+  assert.deepEqual(
+    Object.keys(envelope).sort(),
+    ["enabled", "generated_at", "keychain_supported", "profile_id", "revision", "targets", "tray"],
+  );
+  assert.equal(envelope.profile_id, "default", "an empty ask is their caller-session default");
+  assert.equal(envelope.enabled, false, "the whole truth: no collector runs");
+  assert.equal(envelope.keychain_supported, false, "not macOS — no Keychain consent exists");
+  assert.deepEqual(envelope.targets, []);
+  assert.equal(envelope.tray, null);
+  assert.equal(envelope.revision, 0, "nothing regenerates under this shell");
+  // the asked word echoes back — every scope word names the one fleet
+  assert.equal(providerUsageEnvelopeOf("work").profile_id, "work");
+  assert.equal(usageProfileOr("  work "), "work");
+  assert.equal(usageProfileOr(""), "default");
+});
+
+test("their own view-model math hides the tray on the fleet's envelope", () => {
+  const envelope = providerUsageEnvelopeOf("default");
+  // Their runtime contract (provider-usage-api.ts settle/isEnvelope):
+  // the adapter accepts only envelopes with an array targets + a number
+  // revision — everything else is "unexpected response".
+  assert.equal(Array.isArray(envelope.targets), true);
+  assert.equal(typeof envelope.revision, "number");
+  // Their tray rule (view-model.ts hasProviderUsageTargets): the tray
+  // control exists only while the feature is on AND the profile has a
+  // target row — `viewModel !== null && viewModel.enabled &&
+  // viewModel.rows.length > 0`. The fleet's envelope answers both
+  // halves false: the control releases its slot, the meter never mounts.
+  const vm = {
+    enabled: envelope.enabled,
+    rows: envelope.targets.map((t) => ({ target: t })),
+  };
+  assert.equal(vm.enabled && vm.rows.length > 0, false);
+  assert.equal(vm.rows.length, 0);
+  assert.equal(envelope.tray, null, "no tray signal — formatTrayLabel says just the title");
+});
+
+test("the fleet's one profile answers to its two words; others get their 404", async () => {
+  assert.equal(usageProfileKnown(""), true);
+  assert.equal(usageProfileKnown("default"), true);
+  assert.equal(usageProfileKnown("drover"), true, "the registry's id is the same profile");
+  assert.equal(usageProfileKnown("nope"), false);
+  const res = providerUsageProfileMissing("nope");
+  assert.equal(res.status, 404);
+  assert.deepEqual(await res.json(), {
+    error: { code: "profile_not_found", message: 'profile "nope" not found' },
+  }, "their nested profile error, their fixture's shape");
+});
+
+test("an explicit refresh hears their disabled word; a filtered read their not-found word", async () => {
+  const refresh = providerUsageDisabled();
+  assert.equal(refresh.status, 409);
+  const body = await refresh.json();
+  assert.deepEqual(body, { error: "provider usage is turned off", code: "provider_usage_disabled" },
+    "their daemon's own refusal, their test fixture's exact words");
+  const missing = providerUsageProviderMissing("codex");
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: 'provider "codex" not found', code: "provider_not_found" },
+    "the fleet has no usage rows at all — their mock's exact body");
+});
+
+test("the settings section is their fixture shape with the fleet's toggle off", async () => {
+  const res = settingsProviderUsageSection();
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.section, "provider-usage");
+  assert.equal(body.scope, "user");
+  assert.deepEqual(body.available_scopes, ["user"]);
+  assert.equal(body.keychain_supported, false);
+  assert.deepEqual(body.config, {
+    enabled: false,
+    refresh_interval: "5m0s", // their daemon's default cadence word — inert while off
+    providers: {},
+  });
+});
+
+test("the usage stream opens with one ready frame and stays quiet", async () => {
+  assert.equal(usageStreamScope("/api/provider-usage/stream"), true);
+  assert.equal(usageStreamScope("/api/terminals/catalog-stream"), false);
+  const frame = usageReadyFrame();
+  const [eventLine, dataLine, blank] = frame.split("\n");
+  assert.equal(eventLine, "event: ready", "their connect word — every connect, reconnects included");
+  const data = JSON.parse(dataLine.replace(/^data: /, ""));
+  assert.equal(data.revision, 0);
+  assert.equal(typeof data.boot_id, "string");
+  assert.ok(data.boot_id.startsWith("drover-"));
+  assert.equal(blank, "", "one complete SSE frame per WS text");
+  // the socket: open, one message, no error, no close
+  const socket = new DroverUsageSocket();
+  const events = { open: 0, messages: [], closed: 0 };
+  socket.onopen = () => { events.open += 1; };
+  socket.onmessage = (e) => events.messages.push(e.data);
+  socket.onerror = () => { events.open -= 100; };
+  socket.onclose = () => { events.closed += 1; };
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(events.open, 1);
+  assert.equal(events.messages.length, 1);
+  assert.ok(events.messages[0].startsWith("event: ready"));
+  assert.equal(events.closed, 0, "the stream stays open — their hook keeps the lease");
+  assert.equal(socket.readyState, 1);
+  socket.close();
+  assert.equal(socket.readyState, 3);
+});
+
+test("the provider-usage routes answer mapped with the fleet's truth", async () => {
+  globalThis.__TAURI__ = {
+    core: { invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no"))) },
+  };
+  const envelope = await (await droverFetch("http://local/api/provider-usage?profile=default")).json();
+  assert.equal(envelope.enabled, false);
+  assert.deepEqual(envelope.targets, []);
+  const scoped = await droverFetch("http://local/api/provider-usage?profile=work");
+  assert.equal(scoped.status, 404, "only the one profile's two words resolve");
+  const unknown = await droverFetch("http://local/api/provider-usage?profile=nope");
+  assert.equal(unknown.status, 404);
+  const filtered = await droverFetch("http://local/api/provider-usage/providers/codex?profile=default");
+  assert.equal(filtered.status, 404, "a read for a row that does not exist");
+  const refresh = await droverFetch("http://local/api/provider-usage/refresh", { method: "POST" });
+  assert.equal(refresh.status, 409);
+  const section = await (await droverFetch("http://local/api/settings/provider-usage")).json();
+  assert.equal(section.config.enabled, false);
+  // PATCH stays unmapped on purpose (slice 15: settings live in config.toml)
+  const patch = await droverFetch("http://local/api/settings/provider-usage", {
+    method: "PATCH",
+    body: JSON.stringify({ config: { enabled: true } }),
+  });
+  assert.equal(patch.status, 503, "a lying 200 would pretend a save that never happened");
   delete globalThis.__TAURI__;
 });

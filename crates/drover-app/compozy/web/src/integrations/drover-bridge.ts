@@ -943,6 +943,13 @@ function installTerminalSocket(): void {
           return new DroverQuietSocket() as unknown as DroverWebSocket;
         }
       }
+      if (isUsageStreamUrl(u)) {
+        const shell = tauri();
+        if (shell !== null) {
+          report(`WS ${new URL(u).pathname}`, "mapped");
+          return new DroverUsageSocket() as unknown as DroverWebSocket;
+        }
+      }
       if (isSessionCatalogStreamUrl(u)) {
         const shell = tauri();
         if (shell !== null) {
@@ -1953,6 +1960,155 @@ export function settingsWindowManagerSection(): Response {
   });
 }
 
+// ---- provider usage (0.6 slice 16): the last unmapped door of the real
+// ---- window speaks the fleet's truth — the fleet meters no tokens. ----
+// Their shell keeps one usage surface alive from boot: the tray hook polls
+// GET /api/provider-usage (staleTime 0) and opens the WS stream beside it
+// (provider-usage ×3 in the wave-688 measurement — after slice 15 the ONLY
+// unmapped door a real window still asks). The fleet HAS the honest
+// answer: no collector runs and no model serves through the app yet (the
+// empty provider catalog is slice 15's word), so the envelope says
+// enabled:false with zero targets — and their own math hides the tray
+// (hasProviderUsageTargets = enabled && rows). generated_at is the boot
+// stamp (the 678 rule): a stamp their refresh watcher compares must not
+// move without news, and nothing regenerates under this shell — one
+// process, one envelope, revision 0 forever.
+
+// One profile under this shell; every scope word names the same fleet
+// (the slice-12 rule). An empty ask means their caller-session default.
+export function usageProfileOr(asked: string): string {
+  const name = asked.trim();
+  return name === "" ? "default" : name;
+}
+
+// The fleet's one profile answers to its id (drover — /api/profiles) and
+// its name (default — their fixture word); anything else is an unknown
+// profile, and their daemon's word for that is the nested 404.
+export function usageProfileKnown(asked: string): boolean {
+  const name = asked.trim();
+  return name === "" || name === "default" || name === SESSION_PROFILE_ID;
+}
+
+export function providerUsageEnvelopeOf(profile: string): Record<string, unknown> {
+  return {
+    profile_id: usageProfileOr(profile),
+    revision: 0,
+    generated_at: BOOTED_AT,
+    enabled: false, // the fleet meters no tokens — the whole truth
+    keychain_supported: false, // not macOS: no Keychain consent exists here
+    tray: null,
+    targets: [],
+  };
+}
+
+// Explicit refresh asks for a collector that does not exist here — their
+// daemon's own refusal when the feature is off (their test fixture's
+// exact words; their adapter parses the flat {error, code} shape).
+export function providerUsageDisabled(): Response {
+  return json(409, { error: "provider usage is turned off", code: "provider_usage_disabled" });
+}
+
+// A filtered read names a provider row; the fleet has no rows at all —
+// their own 404 word (their mock's exact body).
+export function providerUsageProviderMissing(providerId: string): Response {
+  return json(404, { error: `provider "${providerId}" not found`, code: "provider_not_found" });
+}
+
+// An unknown profile — their nested profile error (their fixture's shape).
+export function providerUsageProfileMissing(name: string): Response {
+  return json(404, {
+    error: { code: "profile_not_found", message: `profile "${name}" not found` },
+  });
+}
+
+// The settings section: their fixture shape, the fleet's truth — the
+// master toggle off, no per-provider config, their daemon's default
+// cadence word (inert while off: nothing collects to space out).
+// keychain_supported false: not macOS. PATCH stays unmapped (slice 15:
+// the fleet's settings live in config.toml).
+export function settingsProviderUsageSection(): Response {
+  return json(200, {
+    section: "provider-usage",
+    scope: "user",
+    available_scopes: ["user"],
+    keychain_supported: false,
+    config: {
+      enabled: false,
+      refresh_interval: "5m0s",
+      providers: {},
+    },
+  });
+}
+
+// The usage stream rides the WS facade like the catalogs (transport
+// "websocket", one SSE frame per WS text). Their daemon sends `ready` on
+// every connect ("every connect, reconnects included") and
+// `provider_usage_changed` when the revision advances. Under this shell
+// the revision never advances — the envelope is the boot truth — so the
+// stream says ready once and then stays quiet: a quiet fleet sends no
+// frames (the 676 rule), and their poll beat stays theirs. Unmapped, the
+// native socket would burn their reconnect curve forever (error → 8s
+// retry, never a frame) — the noise this mapping removes.
+export function usageStreamScope(pathname: string): boolean {
+  return pathname === "/api/provider-usage/stream";
+}
+
+function isUsageStreamUrl(url: string): boolean {
+  try {
+    return usageStreamScope(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function usageReadyFrame(): string {
+  return sseFrame("ready", { revision: 0, boot_id: `drover-${BOOTED_AT}` });
+}
+
+export class DroverUsageSocket {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  // Once constructed it is open — the caller wires handlers right after.
+  readyState = 1;
+
+  private closed = false;
+
+  constructor() {
+    queueMicrotask(() => this.open());
+  }
+
+  private open(): void {
+    if (this.closed) return;
+    this.fire(this.onopen, new Event("open"));
+    this.deliver(usageReadyFrame());
+  }
+
+  private deliver(frame: string): void {
+    this.fire(
+      this.onmessage as ((event: Event) => void) | null,
+      new MessageEvent("message", { data: frame }),
+    );
+  }
+
+  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+    if (handler !== null) handler(event);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    this.fire(
+      this.onclose,
+      typeof CloseEvent === "function"
+        ? new CloseEvent("close", { code: 1000 })
+        : (new Event("close") as CloseEvent),
+    );
+  }
+}
+
 // Their adapters open several streams with a NATIVE EventSource — and a
 // native EventSource BYPASSES the page's fetch entirely (a browser
 // primitive with its own network layer), so a fetch-Response door is
@@ -2325,6 +2481,35 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     return Promise.resolve(settingsWindowManagerSection());
   }
 
+  // The provider-usage doors (0.6 slice 16): the fleet meters no tokens.
+  // The envelope says so (their own math hides the tray), an explicit
+  // refresh asks for a collector that does not exist (their 409 word), a
+  // filtered read names a row that does not exist (their 404 word), an
+  // unknown profile is their nested 404, and the settings section is
+  // their fixture shape with the toggle off.
+  if (method === "GET" && path === "/api/provider-usage") {
+    report(key, "mapped");
+    const asked = query.get("profile") ?? "";
+    return Promise.resolve(
+      usageProfileKnown(asked)
+        ? json(200, providerUsageEnvelopeOf(asked))
+        : providerUsageProfileMissing(asked.trim()),
+    );
+  }
+  const usageProvider = /^\/api\/provider-usage\/providers\/([^/]+)$/.exec(path);
+  if (usageProvider && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(providerUsageProviderMissing(decodeURIComponent(usageProvider[1] ?? "")));
+  }
+  if (method === "POST" && path === "/api/provider-usage/refresh") {
+    report(key, "mapped");
+    return Promise.resolve(providerUsageDisabled());
+  }
+  if (method === "GET" && path === "/api/settings/provider-usage") {
+    report(key, "mapped");
+    return Promise.resolve(settingsProviderUsageSection());
+  }
+
   // The loop-requests door (0.6 slice 15): the gates speak their request
   // words — a gate parked at a human IS a pending ask. The aggregate is
   // the fleet's !! N. The workspace-scoped variant answers the same rows
@@ -2599,6 +2784,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s15)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s16)" })
     .catch(() => {});
 }
