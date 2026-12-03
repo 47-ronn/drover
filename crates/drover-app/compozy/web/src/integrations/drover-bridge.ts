@@ -173,10 +173,11 @@ function mapComputers(snap: Snapshot): Response {
 // activity speaks the panes' own words, needs_attention is the fleet
 // saying a human is wanted (a NEEDS YOU workflow aimed at the host or
 // a pane waiting on input). The workflow runs live on the board — the
-// instance list stays a fleet summary.
-function mapInstances(snap: Snapshot): Response {
+// instance list stays a fleet summary. instanceRows is the one mapping
+// behind both doors: the REST list and the stream's updated frames.
+export function instanceRows(snap: Snapshot) {
   const now = nowIso();
-  const instances = snap.agents
+  return snap.agents
     .filter((a) => !a.send_only)
     .map((a) => {
       const paneStates = a.panes.map((p) => p.state ?? "");
@@ -218,6 +219,10 @@ function mapInstances(snap: Snapshot): Response {
         workspace_id: "drover",
       };
     });
+}
+
+function mapInstances(snap: Snapshot): Response {
+  const instances = instanceRows(snap);
   return json(200, {
     instances,
     active_count: instances.length,
@@ -881,6 +886,13 @@ function installTerminalSocket(): void {
   class DroverWebSocket extends Native {
     constructor(url: string | URL, protocols?: string | string[]) {
       const u = String(url);
+      if (isSessionCatalogStreamUrl(u)) {
+        const shell = tauri();
+        if (shell !== null) {
+          report(`WS ${new URL(u).pathname}`, "mapped");
+          return new DroverSessionCatalogSocket(shell) as unknown as DroverWebSocket;
+        }
+      }
       const catalog = isTerminalCatalogStreamUrl(u);
       if (catalog) {
         const shell = tauri();
@@ -900,6 +912,198 @@ function installTerminalSocket(): void {
   }
   (DroverWebSocket as unknown as { __drover?: boolean }).__drover = true;
   globalThis.WebSocket = DroverWebSocket as unknown as typeof WebSocket;
+}
+
+// ---- the sessions catalog stream (0.6 slice 8): their board lives on
+// ---- the fleet's pushes. ----
+// Their session hook (use-session-catalog-streams) opens
+// `/api/sessions/catalog-stream` over the same WebSocketEventSource
+// facade: one SSE frame per WS text. Their protocol has NO snapshot
+// frame — the facade's `open` event makes the hook re-read every list
+// through our REST doors, and frames after that are wakes: the
+// `session_catalog_changed` event with kind upserted/deleted (their
+// parseSessionCatalogEvent field rules), and `agent_instance.updated`
+// carrying the full mapped instance row (their patch keeps the cached
+// profile_name, so the row is exactly what our REST list serves). The
+// frames never patch state — they wake reads; a wake without a frame is
+// a slower beat, a frame without a wake is a missed toast, so the only
+// sin is silence (the wave-676 rule): no bus is a refusal, and a quiet
+// fleet sends no frames.
+
+// The scope labels the frames carry. The workspace is the room (the
+// one workspace /api/workspaces serves); the profile word is the one
+// their shell settles on — PERMANENT_PROFILE ("default", their own
+// fixtures' DEFAULT_PROFILE_LABEL) — because catalogReadAffected
+// compares a frame's profile_name to the list scope's profile, and our
+// /api/profiles stays their gate: the view is "default", so the frames
+// must speak the view their shell sits in.
+const SESSION_WORKSPACE_ID = "drover";
+const SESSION_PROFILE_ID = "drover";
+const SESSION_PROFILE_NAME = "default";
+
+export function sessionCatalogScope(pathname: string): boolean {
+  // The query (all_workspaces, all_profiles, profile, last_event_id)
+  // names scopes of one fleet — the same rows under every label. The
+  // resume cursor exists on their side only: our stream keeps no
+  // cursor, every open re-reads the whole truth via their open wake.
+  return pathname === "/api/sessions/catalog-stream";
+}
+
+function isSessionCatalogStreamUrl(url: string): boolean {
+  try {
+    return sessionCatalogScope(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+function sessionChanged(
+  row: SessionRow,
+  kind: "upserted" | "deleted"
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    kind,
+    session_id: row.id,
+    workspace_id: SESSION_WORKSPACE_ID,
+    profile_id: SESSION_PROFILE_ID,
+    profile_name: SESSION_PROFILE_NAME,
+  };
+  if (row.name !== undefined) payload.name = row.name;
+  return payload;
+}
+
+// The instance diff reads only what an instance IS, never the per-answer
+// stamps: now/created_at/updated_at are fresh on every mapping, and a
+// signature over them would turn every snapshot push into a frame storm.
+const INSTANCE_STAMP_KEYS = new Set(["now", "created_at", "updated_at"]);
+
+function instanceSignatures(snap: Snapshot | null): Map<string, string> {
+  const signatures = new Map<string, string>();
+  if (snap === null) return signatures;
+  for (const row of instanceRows(snap)) {
+    signatures.set(
+      row.id,
+      JSON.stringify(row, (key, value) => (INSTANCE_STAMP_KEYS.has(key) ? undefined : value)),
+    );
+  }
+  return signatures;
+}
+
+export class DroverSessionCatalogSocket {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  // Once constructed it is open — the caller wires handlers right after.
+  readyState = 1;
+
+  private readonly t: Tauri;
+  private closed = false;
+  private unlisten: (() => void) | null = null;
+  private lastSessions: SessionRow[] | null = null;
+  private lastInstances: Map<string, string> | null = null;
+
+  constructor(t: Tauri) {
+    this.t = t;
+    queueMicrotask(() => void this.open());
+  }
+
+  private async open(): Promise<void> {
+    const listen: Listen | null = this.t.event?.listen ?? null;
+    if (listen === null) {
+      this.refuse("drover: the shell exposes no event bus — a silent catalog stream serves nobody");
+      return;
+    }
+    this.fire(this.onopen, new Event("open"));
+    // The baseline is the fleet's truth at subscribe; the frames are the
+    // changes after. Their daemon's frames mean the same thing: what
+    // moved since you listened, not what exists.
+    try {
+      const s = (await this.t.core.invoke("state").catch(() => null)) as Snapshot | null;
+      if (this.closed) return;
+      this.lastSessions = s ? sessionRows(s) : [];
+      this.lastInstances = instanceSignatures(s);
+    } catch {
+      if (this.closed) return;
+      this.lastSessions = [];
+      this.lastInstances = new Map();
+    }
+    this.unlisten = await listen("state", (e) => this.onState(e.payload));
+  }
+
+  private onState(payload: unknown): void {
+    if (this.closed || this.lastSessions === null || this.lastInstances === null) return;
+    if (payload === null || typeof payload !== "object") return;
+    const snap = payload as Snapshot;
+    const rows = sessionRows(snap);
+    // Session changes: appeared, renamed, live/stopped flipped — their
+    // daemon upserts on every change ("interaction reads whose every
+    // change upserts a session"); gone — deleted. A pane flip that
+    // leaves the dialog index untouched is not this stream's news.
+    const prevById = new Map(this.lastSessions.map((r) => [r.id, r]));
+    const nextIds = new Set(rows.map((r) => r.id));
+    for (const row of rows) {
+      const prev = prevById.get(row.id);
+      if (
+        prev === undefined ||
+        prev.name !== row.name ||
+        prev.state !== row.state ||
+        prev.updated_at !== row.updated_at
+      ) {
+        this.deliver(sseFrame("session_catalog_changed", sessionChanged(row, "upserted")));
+      }
+    }
+    for (const row of this.lastSessions) {
+      if (!nextIds.has(row.id)) {
+        this.deliver(sseFrame("session_catalog_changed", sessionChanged(row, "deleted")));
+      }
+    }
+    this.lastSessions = rows;
+    // Instance changes: the badge words (activity, needs_attention, the
+    // pause state) moved for that host — one frame, the full row.
+    const signatures = instanceSignatures(snap);
+    for (const row of instanceRows(snap)) {
+      if (signatures.get(row.id) !== this.lastInstances.get(row.id)) {
+        this.deliver(sseFrame("agent_instance.updated", row));
+      }
+    }
+    this.lastInstances = signatures;
+  }
+
+  private deliver(frame: string): void {
+    this.fire(
+      this.onmessage as ((event: Event) => void) | null,
+      new MessageEvent("message", { data: frame }),
+    );
+  }
+
+  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+    if (handler !== null) handler(event);
+  }
+
+  private refuse(message: string): void {
+    const event =
+      typeof ErrorEvent === "function"
+        ? new ErrorEvent("error", { message })
+        : Object.assign(new Event("error"), { message });
+    this.fire(this.onerror, event);
+    this.close();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    const unlisten = this.unlisten;
+    this.unlisten = null;
+    if (unlisten !== null) unlisten();
+    this.fire(
+      this.onclose,
+      typeof CloseEvent === "function"
+        ? new CloseEvent("close", { code: 1000 })
+        : (new Event("close") as CloseEvent),
+    );
+  }
 }
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
@@ -1153,12 +1357,14 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     }
   }
 
-  // The catalog SSE stays UNMAPPED on purpose: our bridge is pull-based
-  // (every fetch re-invokes state()), and a live-but-silent stream would
-  // make their front believe the catalog is push-covered and SLOW its
-  // polling. Uncovered, their stream hook keeps the honest refetch beat.
-  // Same for the per-session action doors (prompt/stop/stream) — later
-  // chunks ride the terminal/WS work.
+  // The fetch-SSE doors stay UNMAPPED on purpose: our bridge is
+  // pull-based (every fetch re-invokes state()), and a live-but-silent
+  // stream would make their front believe the read is push-covered and
+  // SLOW its polling. The catalog streams are NOT these doors — they
+  // ride WebSocketEventSource (transport "websocket"), and the WS shim
+  // serves the terminal catalog (slice 7) and the session catalog (this
+  // slice) off the app's own event bus. Same for the per-session action
+  // doors (prompt/stop/stream) — later chunks ride the terminal/WS work.
 
   // Everything else: the registry line + the wire's own error shape.
   // Their views render their own honest "unavailable" states — which is
@@ -1172,6 +1378,6 @@ export function installDroverBridge(): void {
   globalThis.fetch = droverFetch as typeof globalThis.fetch;
   installTerminalSocket();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s8)" })
     .catch(() => {});
 }
