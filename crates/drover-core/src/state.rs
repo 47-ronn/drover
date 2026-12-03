@@ -83,6 +83,35 @@ pub struct ApiWorkflow {
     /// workflow actually dispatched.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fired_task: Option<String>,
+    // --- the contract facts (master/detail, 0.4): the console's right
+    // --- pane rides the same snapshot, word for word ----------------------
+    /// Join semantics verbatim (`all`, `any`).
+    pub join: String,
+    /// The sources in contract order (`agent#task` is the front's render).
+    pub sources: Vec<ApiSource>,
+    /// The dispatch prompt, whole.
+    pub prompt: String,
+    /// The verify step (agent + command) — None when unarmed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verify: Option<ApiVerify>,
+    /// The wake deadline (Unix ms) for a timed workflow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_at: Option<u64>,
+    /// Creation and last state transition (Unix ms) — the age line.
+    pub created_at: u64,
+    pub state_changed_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ApiSource {
+    pub agent: String,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ApiVerify {
+    pub agent: String,
+    pub command: String,
 }
 
 /// The visual lane of a workflow state. ONE meaning per color:
@@ -131,6 +160,23 @@ fn api_workflow(wf: &Workflow) -> ApiWorkflow {
         max_iterations: wf.max_iterations,
         require_gate: wf.require_gate,
         fired_task: wf.fired_task.clone(),
+        join: wf.join.as_str().to_string(),
+        sources: wf
+            .sources
+            .iter()
+            .map(|s| ApiSource {
+                agent: s.agent.clone(),
+                task: s.task.clone(),
+            })
+            .collect(),
+        prompt: wf.prompt.clone(),
+        verify: wf.verify.as_ref().map(|v| ApiVerify {
+            agent: v.agent.clone(),
+            command: v.command.clone(),
+        }),
+        wake_at: wf.wake_at,
+        created_at: wf.created_at,
+        state_changed_at: wf.state_changed_at,
     }
 }
 
@@ -276,6 +322,49 @@ mod tests {
         );
         assert_eq!(snap.workflows[0].lane, Lane::Armed);
         assert_eq!(snap.workflows[0].note, None, "an empty note is no note");
+    }
+
+    #[tokio::test]
+    async fn the_snapshot_carries_the_whole_contract_for_the_detail_pane() {
+        let mut w = wf("full", "w-con", "armed", 100);
+        w.sources = vec![crate::workflow::SourceRef {
+            agent: "kkk".into(),
+            task: "t1".into(),
+        }];
+        w.prompt = "say the marker".into();
+        w.verify = Some(crate::workflow::VerifyStep {
+            agent: "local".into(),
+            command: "test -f x".into(),
+        });
+        w.require_gate = true;
+        w.max_iterations = 3;
+        w.note = Some("waiting".into());
+        w.wake_at = Some(9_000);
+        let st = store_with(&[w]);
+        let snap = snapshot(&board(), &st, &cache()).await;
+        let aw = &snap.workflows[0];
+        assert_eq!(aw.join, "all");
+        assert_eq!(aw.sources.len(), 1);
+        assert_eq!(aw.sources[0].agent, "kkk");
+        assert_eq!(aw.sources[0].task, "t1");
+        assert_eq!(aw.prompt, "say the marker", "the prompt rides whole");
+        let v = aw.verify.as_ref().expect("the verify step rides");
+        assert_eq!(v.agent, "local");
+        assert_eq!(v.command, "test -f x");
+        assert!(aw.require_gate);
+        assert_eq!(aw.wake_at, Some(9_000));
+        assert_eq!(aw.created_at, 100, "both clocks ride for the age line");
+        assert_eq!(aw.state_changed_at, 100);
+    }
+
+    #[tokio::test]
+    async fn a_bare_workflow_omits_the_optional_contract_facts() {
+        let st = store_with(&[wf("bare", "w-b", "armed", 5)]);
+        let snap = snapshot(&board(), &st, &cache()).await;
+        let aw = &snap.workflows[0];
+        assert!(aw.verify.is_none(), "no verify — no fact, not a blank");
+        assert!(aw.wake_at.is_none(), "no deadline — no fact");
+        assert!(aw.sources.is_empty(), "no sources — none, not a blank");
     }
 
     #[tokio::test]
