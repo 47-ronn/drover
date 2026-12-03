@@ -21,6 +21,9 @@ import {
   terminalCatalogScope,
   sessionCatalogScope,
   instanceRows,
+  computerRows,
+  DroverEventSource,
+  installEventSourceShim,
   terminalOutputFrame,
   droverFetch,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
@@ -1140,4 +1143,148 @@ test("no event bus: the session catalog socket refuses instead of going silent",
   assert.match(errored, /no event bus/);
   assert.equal(closeCode, 1000); // normal closure — never their 4401 sign-in word
   assert.equal(frames.length, 0, "not a silent stream, no stream");
+});
+
+// ---- the EventSource shim (0.6 slice 9): the fetch-SSE doors. A
+// ---- native EventSource BYPASSES the page's fetch, so these doors
+// ---- ride a shim: mapped paths speak SSE events off the bus, unmapped
+// ---- paths construct the REAL EventSource (its failure is their poll
+// ---- beat). The consumers' surface: addEventListener by event name,
+// ---- event.data as JSON, close() ends the subscription.
+
+test("the EventSource shim speaks computer.changed off the bus, quiet baseline first", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const seen = [];
+  const src = new DroverEventSource("/api/computers/stream", t);
+  src.addEventListener("computer.changed", (e) => seen.push(JSON.parse(e.data)));
+  await flush(); await flush(); await flush();
+  assert.equal(src.readyState, 1); // OPEN
+  assert.equal(typeof listeners["state"], "function", "subscribed to the fleet's pushes");
+  // quiet push: roster untouched → no event (the read below would see a
+  // stale event first if the quiet push had spoken)
+  listeners["state"]({ payload: { ...STATE, updated_at: 9999999999999 } });
+  const withNewHost = {
+    ...STATE,
+    agents: [
+      ...STATE.agents,
+      { id: "eeee4444", name: "new-host", hostname: "nh", os: "linux", send_only: false, autonomous: true, panes: [], dialogs: [] },
+    ],
+  };
+  listeners["state"]({ payload: withNewHost });
+  assert.equal(seen.length, 1, "one changed host, one event");
+  assert.equal(seen[0].computer_id, "eeee4444");
+  assert.equal(seen[0].computer.name, "new-host");
+  assert.equal(seen[0].computer.status, "connected");
+  assert.ok(!("removed" in seen[0]));
+  src.close(); // their consumer's cleanup ends the subscription
+  await flush();
+  assert.equal(src.readyState, 2); // CLOSED
+  assert.ok(listeners["state"] === undefined, "close unlistens");
+  listeners["state"]?.({ payload: withNewHost });
+  assert.equal(seen.length, 1, "closed sources hear nothing");
+});
+
+test("a host leaving the roster is removed; a rename is news, stamps are not", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const seen = [];
+  const src = new DroverEventSource("/api/computers/stream", t);
+  src.addEventListener("computer.changed", (e) => seen.push(JSON.parse(e.data)));
+  await flush(); await flush(); await flush();
+
+  // the host is gone from the snapshot: their change envelope says removed
+  const gone = { ...STATE, agents: STATE.agents.filter((a) => a.name !== "host-b") };
+  listeners["state"]({ payload: gone });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].computer_id, "bbbb2222");
+  assert.equal(seen[0].removed, true);
+  assert.equal(seen[0].computer, null);
+
+  // a host renamed: the row's own word changed — news
+  const renamed = {
+    ...gone,
+    agents: gone.agents.map((a) => (a.name === "kkk" ? { ...a, name: "kkk-renamed" } : a)),
+  };
+  listeners["state"]({ payload: renamed });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].computer_id, "aaaa1111");
+  assert.equal(seen[1].computer.name, "kkk-renamed");
+
+  // stamps-only push: silence (added_at/last_connected_at never forge news)
+  listeners["state"]({ payload: { ...renamed, updated_at: 8888888888888 } });
+  // then a send_only flip — the roster's own status word moves
+  const loud = {
+    ...renamed,
+    agents: renamed.agents.map((a) => (a.name === "kkk-renamed" ? { ...a, send_only: true } : a)),
+  };
+  listeners["state"]({ payload: loud });
+  assert.equal(seen.length, 3, "the quiet push emitted nothing — the loud one is next");
+  assert.equal(seen[2].computer.status, "offline"); // was "connected"
+  assert.equal(seen[2].computer.enabled, false);
+  src.close();
+});
+
+test("the REST computers list is the same rows the stream events carry", () => {
+  const rows = computerRows(STATE);
+  assert.deepEqual(rows.map((r) => r.name), ["kkk", "host-b", "relay-only"]);
+  assert.equal(rows[2].status, "offline"); // the send-only peer, in its own words
+  assert.equal(rows[2].enabled, false);
+  assert.equal(rows[0].status, "connected");
+});
+
+test("no event bus: the EventSource shim errors once and closes — never silence", async () => {
+  const events = [];
+  let opened = false;
+  const src = new DroverEventSource("/api/computers/stream", {
+    core: { invoke: () => Promise.resolve(STATE) },
+  });
+  src.onopen = () => { opened = true; };
+  src.addEventListener("computer.changed", () => {});
+  src.addEventListener("error", (e) => events.push(e));
+  await flush(); await flush();
+  assert.equal(events.length, 1, "one error: the honest refusal");
+  assert.ok(events[0] instanceof Event, "an EventSource error event");
+  assert.equal(opened, false);
+  assert.equal(src.readyState, 2);
+});
+
+test("the account door is open and quiet by truth: the desktop app IS the peer", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const seen = [];
+  const src = new DroverEventSource("/api/account/stream", t);
+  src.addEventListener("account.changed", (e) => seen.push(e.data));
+  await flush(); await flush(); await flush();
+  assert.equal(src.readyState, 1);
+  // the account cannot change under this shell (gate off): the door
+  // wires no bus listener at all — there is no news it could carry
+  assert.ok(listeners["state"] === undefined, "no subscription: nothing to push");
+  assert.equal(seen.length, 0, "the peer's account never changes — no frames");
+  src.close();
+  assert.equal(src.readyState, 2);
+});
+
+test("the shim only takes mapped stream paths — the rest stay native", async () => {
+  const constructed = [];
+  const Native = class {
+    constructor(url) {
+      constructed.push(String(url));
+      this.url = String(url);
+    }
+  };
+  const saved = globalThis.EventSource;
+  globalThis.EventSource = Native;
+  globalThis.__TAURI__ = busTauri(STATE).t;
+  try {
+    // installEventSourceShim installs the shim only when a native
+    // EventSource exists (this fake is it)
+    installEventSourceShim();
+    const viaNative = new EventSource("/api/observe/tasks/dashboard/stream");
+    assert.ok(viaNative instanceof Native, "unmapped stream: the real EventSource");
+    const viaShim = new EventSource("/api/computers/stream");
+    assert.ok(!(viaShim instanceof Native), "mapped stream: the bus-backed shim");
+    viaShim.close?.();
+    assert.deepEqual(constructed, ["/api/observe/tasks/dashboard/stream"]);
+  } finally {
+    globalThis.EventSource = saved;
+    delete globalThis.__TAURI__;
+  }
 });
