@@ -28,9 +28,16 @@ export function stripAnsi(s) {
 // minutes under an hour, then h and d. Absent stays "—".
 export function fmtAge(ts, now) {
   if (ts === null || ts === undefined) return "—";
-  const ms = Math.max(0, now - ts);
-  if (ms < 60_000) return `${Math.floor(ms / 1000)}s`;
-  const mins = Math.floor(ms / 60_000);
+  return fmtDuration(Math.max(0, now - ts));
+}
+
+// The clock's duration words (engine::fmt_age): seconds under a minute,
+// minutes under an hour, then h and d. ONE vocabulary for every front
+// line that speaks a duration (age, wake, transcripts).
+export function fmtDuration(ms) {
+  const safe = Math.max(0, ms);
+  if (safe < 60_000) return `${Math.floor(safe / 1000)}s`;
+  const mins = Math.floor(safe / 60_000);
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;

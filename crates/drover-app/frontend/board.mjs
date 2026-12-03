@@ -5,6 +5,8 @@
 // patients — a decision door on them would be a lie. Unknown lanes
 // (a corrupt state never screams) get no doors either.
 
+import { fmtDuration } from "./transcript.mjs";
+
 export function actionsFor(lane) {
   const live = lane === "needs_you" || lane === "active" || lane === "armed";
   return {
@@ -28,4 +30,36 @@ export function decisionMessage(kind, name, ok) {
 // badge appears only when a human is actually wanted.
 export function needsYouCount(workflows) {
   return (workflows ?? []).filter((w) => w.lane === "needs_you").length;
+}
+
+// The deadline's words (engine::fmt_age_until): a past or exact
+// deadline is "now", a future one is "in 4m".
+function until(deadline, now) {
+  return deadline <= now ? "now" : `in ${fmtDuration(deadline - now)}`;
+}
+
+// The contract card's body (0.4 master/detail): the console's right
+// pane (detail.rs wf_detail) word for word — state, join with numbered
+// sources, the whole prompt, the verify step, iterations, the wake
+// deadline, the gate, the note, and the two ages. Optional facts are
+// absent when the workflow doesn't carry them — never blank lines.
+export function contractLines(w, now) {
+  const lines = [
+    `state   ${w.state}`,
+    `join    ${w.join} over ${w.sources.length} source(s) → dst ${w.dst_agent}`,
+    ...w.sources.map((s, i) => `  ${i + 1}. ${s.agent}#${s.task}`),
+    `prompt  ${w.prompt}`,
+  ];
+  if (w.verify) lines.push(`verify  ${w.verify.agent} $ ${w.verify.command}`);
+  lines.push(`iter    ${w.iterations}/${w.max_iterations}`);
+  if (w.wake_at !== null && w.wake_at !== undefined) {
+    lines.push(`wake    fires ${until(w.wake_at, now)}`);
+  }
+  if (w.require_gate) lines.push("gate    human approval required");
+  if (w.note) lines.push(`note    ${w.note}`);
+  lines.push(
+    `age     created ${fmtDuration(Math.max(0, now - w.created_at))} ago · ` +
+      `last transition ${fmtDuration(Math.max(0, now - w.state_changed_at))} ago`,
+  );
+  return lines.join("\n");
 }

@@ -11,7 +11,7 @@
 import { dotChar, dotClass, orderPanes } from "./panes.mjs";
 import { applyFrame, screenOf, screenOrFrozen, SCROLLBACK_LINES } from "./terminal.mjs";
 import { translate, Typer, isPaste } from "./keys.mjs";
-import { actionsFor, decisionMessage, needsYouCount } from "./board.mjs";
+import { actionsFor, contractLines, decisionMessage, needsYouCount } from "./board.mjs";
 import { formatTask } from "./transcript.mjs";
 
 const EMPTY = {
@@ -141,6 +141,25 @@ function render() {
   }
 
   renderTerminal();
+  renderContract();
+}
+
+// The contract card (0.4 master/detail): the selected row's full
+// contract — the console's right pane, the same words from the same
+// snapshot facts. Esc clears the selection and the card follows it; a
+// workflow row's note stays short on the list because the whole truth
+// lives here.
+function renderContract() {
+  const card = document.getElementById("contract-card");
+  if (!card) return;
+  const w = state.workflows.find((x) => x.id === selectedWf);
+  if (!w) {
+    card.hidden = true;
+    return;
+  }
+  document.getElementById("contract-title").textContent = `${w.name}  —  ${w.id}`;
+  document.getElementById("contract-body").textContent = contractLines(w, state.updated_at);
+  card.hidden = false;
 }
 
 // One workflow row: the truth (name, state, holder, note) + its decision
