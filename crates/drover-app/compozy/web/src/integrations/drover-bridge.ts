@@ -1340,6 +1340,70 @@ export function mapLogs(
   return json(200, { events: rows.map(activityRow) });
 }
 
+// ---- the bell (0.6 slice 13): their shell's NEEDS YOU badge IS the
+// ---- fleet's own loud word. ----
+// Their bell polls /api/notifications/attention every 5s and shows
+// `needs_you` as the badge; the fleet parks workflows at needs_human and
+// shouts `!! N` — the same fact, one door. Items are the parked
+// workflows: the title is the workflow's name, the detail rides the
+// note (the WHY — the console's own rule), the destination agent rides
+// agent_name. finished is false everywhere: a gate asks the operator
+// something, it is not a "finished" notice. acknowledge is a read
+// receipt: the fleet's truth re-asserts on the next poll — NEEDS YOU is
+// decided at the gate (y/x), not dismissed at the bell.
+
+export function mapAttention(snap: Snapshot): Response {
+  const parked = snap.workflows.filter((w) => w.state.startsWith("needs_human"));
+  const items = parked.map((w, index) => ({
+    id: w.id,
+    kind: "workflow_gate",
+    title: w.name,
+    detail: w.note ?? "",
+    agent_name: w.dst_agent,
+    occurred_at: iso(snap.updated_at),
+    finished: false,
+    generation: 0,
+    item_index: index,
+    redacted: false,
+    source_id: w.id,
+    workspace_id: SESSION_WORKSPACE_ID,
+    workspace_label: SESSION_WORKSPACE_ID,
+  }));
+  return json(200, {
+    finished: 0,
+    items,
+    needs_you: parked.length,
+    snapshot: String(snap.updated_at),
+    total: items.length,
+  });
+}
+
+// ---- the honest small tail: doors the fleet answers with truth or an
+// ---- honest empty — never a lying 503. ----
+
+export function emptyAgents(): Response {
+  // Agent DEFINITIONS (their AGENT.md files) — the fleet has none;
+  // the peers themselves ride /api/agent-instances and /api/computers.
+  return json(200, { agents: [] });
+}
+
+export function emptyWorkspaceFolders(): Response {
+  // The profile's folder tree and manual order — the fleet's one
+  // workspace needs neither.
+  return json(200, { folders: [], placements: [] });
+}
+
+export function emptyPaletteCommands(): Response {
+  // The command palette catalog — their shell's own commands stay
+  // theirs; the fleet adds none.
+  return json(200, {
+    catalog_revision: `drover-${BOOTED_AT}`,
+    commands: [],
+    sources: [],
+    profile_lens: { profile_lens_id: SESSION_PROFILE_ID, profile_name: SESSION_PROFILE_NAME },
+  });
+}
+
 // ---- the tasks dashboard (0.6 slice 12): the fleet's board IS their
 // ---- dashboard. ----
 // Their shell polls /api/observe/tasks/dashboard every second — the
@@ -1915,6 +1979,32 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     );
   }
 
+  // The bell (0.6 slice 13): the fleet's parked gates as their attention
+  // items; acknowledge is a read receipt — 204, the board re-asserts.
+  if (method === "GET" && path === "/api/notifications/attention") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapAttention(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  if (method === "POST" && path === "/api/notifications/attention/acknowledge") {
+    report(key, "mapped");
+    return Promise.resolve(new Response(null, { status: 204 }));
+  }
+
+  // The honest small tail: definitions, folders, palette commands — the
+  // fleet answers with truth (an empty list is the fleet's own word).
+  if (method === "GET" && path === "/api/agents") {
+    report(key, "mapped");
+    return Promise.resolve(emptyAgents());
+  }
+  if (method === "GET" && path === "/api/workspace-folders") {
+    report(key, "mapped");
+    return Promise.resolve(emptyWorkspaceFolders());
+  }
+  if (method === "GET" && path === "/api/cmd-palette/commands") {
+    report(key, "mapped");
+    return Promise.resolve(emptyPaletteCommands());
+  }
+
   // The window-manager routes: /api/workspaces/{id}/window-manager[...].
   // The workspace id is echoed back wherever the wire names one — their
   // shell may bind "global" or any id it resolved, the fleet has one truth.
@@ -2049,6 +2139,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s12)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s13)" })
     .catch(() => {});
 }

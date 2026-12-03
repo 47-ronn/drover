@@ -1662,3 +1662,77 @@ test("the tasks dashboard route answers mapped; concept filters aggregate nothin
   assert.equal(dead.status, 503);
   delete globalThis.__TAURI__;
 });
+
+// ---- the bell (0.6 slice 13): the fleet's parked gates ARE their
+// ---- attention items; the badge count IS `!! N`. Acknowledge is a
+// ---- read receipt — the board re-asserts on the next poll.
+
+test("the bell speaks the fleet's NEEDS YOU: parked gates are the items, the count is the badge", async () => {
+  const gated = {
+    ...STATE,
+    workflows: [
+      WF("wg1", "gate-me", "needs_human:gate", { require_gate: true, dst_agent: "local", note: "join met (1 source): approve to dispatch" }),
+      WF("wg2", "recheck-me", "needs_human:sources changed while gated — re-check and re-approve", { require_gate: true, dst_agent: "my-vm" }),
+      WF("wdone", "already-done", "ended:done"),
+      WF("wlive", "live-one", "fired", { fired_task: "t-9" }),
+    ],
+  };
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(gated);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const res = await droverFetch("http://local/api/notifications/attention?profile=default&receipt_profile=default");
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.needs_you, 2, "the badge is the fleet's !! N");
+  assert.equal(body.total, 2);
+  assert.equal(body.finished, 0, "a gate asks the operator — it is never a finished notice");
+  assert.equal(body.items.length, 2);
+  const first = body.items[0];
+  assert.equal(first.id, "wg1");
+  assert.equal(first.kind, "workflow_gate");
+  assert.equal(first.title, "gate-me");
+  assert.equal(first.detail, "join met (1 source): approve to dispatch", "the WHY rides");
+  assert.equal(first.agent_name, "local");
+  assert.equal(first.finished, false);
+  assert.equal(first.workspace_id, "drover");
+  assert.equal(first.source_id, "wg1");
+  assert.equal(typeof first.occurred_at, "string");
+  // acknowledge: a read receipt — 204, no content
+  const ack = await droverFetch("http://local/api/notifications/attention/acknowledge?surface=bell&profile=default", {
+    method: "POST",
+    body: JSON.stringify({ snapshot: body.snapshot, id: "wg1" }),
+  });
+  assert.equal(ack.status, 204);
+  // the truth re-asserts: the next read still sees the parked gates
+  const again = await (await droverFetch("http://local/api/notifications/attention")).json();
+  assert.equal(again.needs_you, 2, "NEEDS YOU is decided at the gate, not dismissed at the bell");
+  // an empty board: badge 0, no items
+  delete globalThis.__TAURI__;
+  globalThis.__TAURI__ = {
+    core: { invoke: (cmd) => (cmd === "state" ? Promise.resolve(STATE) : Promise.resolve(null)) },
+  };
+  const quiet = await (await droverFetch("http://local/api/notifications/attention")).json();
+  assert.equal(quiet.needs_you, 1, "the shared fixture's one parked gate");
+  assert.equal(quiet.items[0].title, "ship-release");
+  delete globalThis.__TAURI__;
+});
+
+test("the honest small tail: definitions, folders, palette — truth or empty, never a lie", async () => {
+  globalThis.__TAURI__ = {
+    core: { invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.resolve(null)) },
+  };
+  const agents = await (await droverFetch("http://local/api/agents")).json();
+  assert.deepEqual(agents, { agents: [] }, "the fleet has no AGENT.md definitions; peers ride agent-instances");
+  const folders = await (await droverFetch("http://local/api/workspace-folders")).json();
+  assert.deepEqual(folders, { folders: [], placements: [] }, "one workspace needs no folder tree");
+  const palette = await (await droverFetch("http://local/api/cmd-palette/commands")).json();
+  assert.deepEqual(palette.commands, []);
+  assert.equal(palette.profile_lens.profile_id ?? palette.profile_lens.profile_lens_id, "drover");
+  delete globalThis.__TAURI__;
+});
