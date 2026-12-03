@@ -3510,9 +3510,22 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
       const clientId = typeof body?.client_id === "string" ? body.client_id : "";
       const kind = typeof body?.kind === "string" ? body.kind : "browser";
       if (clientId.trim() === "") {
-        return Promise.resolve(wmError(400, "client_id_required", wsId, {}));
+        // Their enum word (400 "Invalid window workspace binding"): a
+        // refusal their chrome cannot recognize is noise, not a word.
+        return Promise.resolve(wmError(400, "window_binding_invalid", wsId, {}));
       }
       return Promise.resolve(mapWindowManagerRegister(wsId, clientId.trim(), kind));
+    }
+    if (suffix === "/commands" && method === "POST") {
+      // The last unmapped door of the real window (their chrome dispatches
+      // window commands — window.open and friends — when its surfaces ask).
+      // The fleet's desk is ONE STATIC truth: no daemon-side window manager
+      // executes commands here, and their own word for that is exactly
+      // window_manager_unavailable (their 503 semantic, their pill's
+      // "The saved window layout is unavailable."). Saves ride the layout
+      // PUT; a refusal their chrome recognizes beats an anonymous 503.
+      report(key, "mapped");
+      return Promise.resolve(wmError(503, "window_manager_unavailable", wsId, {}));
     }
     if (suffix === "/migration" && method === "POST") {
       report(key, "mapped");
@@ -3622,6 +3635,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s21)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s22)" })
     .catch(() => {});
 }
