@@ -10,6 +10,7 @@
 
 import { dotChar, dotClass, orderPanes } from "./panes.mjs";
 import { applyFrame, screenOf } from "./terminal.mjs";
+import { translate, Typer } from "./keys.mjs";
 
 const EMPTY = {
   room: "",
@@ -26,7 +27,8 @@ let link = false; // the app answered at least once
 // The terminal (0.3, read-only): frames arrive, the view replaces —
 // never a second poller here.
 const termBuf = new Map();
-let termTarget = null;
+let termTarget = null; // null = no pane watched
+const typer = new Typer(); // coalesces text; a named key flushes first
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
@@ -156,6 +158,7 @@ function renderTerminal() {
     screen.textContent = text;
   }
   card.hidden = false;
+  screen.focus({ preventScroll: true }); // the terminal takes the keyboard
 }
 
 // --- the wiring -----------------------------------------------------------
@@ -183,6 +186,37 @@ tauri.event.listen("state", (ev) => {
 tauri.event.listen("terminal", (ev) => {
   applyFrame(termBuf, ev.payload);
   if (ev.payload.target === termTarget) renderTerminal();
+});
+
+// The typing door (0.3 slice 2): keys on the watched screen go to the
+// pane via pane_send (the engine's UiRequest channel inside the app).
+// A dead key sends nothing; the buffer flushes on blur.
+async function firePaneSend(target, send) {
+  try {
+    await tauri.core.invoke("pane_send", {
+      target,
+      text: send.text ?? "",
+      keys: send.keys ?? null,
+    });
+  } catch (err) {
+    console.error("pane_send failed:", err);
+    const chip = document.getElementById("screen-status");
+    if (chip) chip.textContent = "send failed — the peer dropped it";
+  }
+}
+
+const screenEl = document.getElementById("screen");
+screenEl.addEventListener("keydown", (e) => {
+  if (!termTarget) return;
+  const t = translate(e);
+  if (t) e.preventDefault(); // the pane owns the key now
+  const send = typer.push(t);
+  if (send) firePaneSend(termTarget, send);
+});
+screenEl.addEventListener("blur", () => {
+  if (!termTarget) return;
+  const send = typer.flush();
+  if (send) firePaneSend(termTarget, send);
 });
 
 boot();

@@ -1,0 +1,73 @@
+// Pins for the input layer: the key vocabulary is the console's
+// direct-mode twin (drover-tui/src/keys.rs) — run: node --test
+// crates/drover-app/frontend/keys.test.mjs (CI does exactly that).
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { translate, Typer } from "./keys.mjs";
+
+const base = { ctrlKey: false, altKey: false, metaKey: false, shiftKey: false };
+
+function key(k, mods = {}) {
+  return translate({ ...base, ...mods, key: k });
+}
+
+test("printable chars are text and keep case and punctuation", () => {
+  assert.deepEqual(key("a"), { text: "a" });
+  assert.deepEqual(key("A"), { text: "A" });
+  assert.deepEqual(key("?"), { text: "?" });
+  assert.deepEqual(key(" "), { text: " " });
+});
+
+test("editing and navigation keys use the tmux names", () => {
+  for (const [k, name] of [
+    ["Enter", "Enter"],
+    ["Tab", "Tab"],
+    ["Backspace", "BSpace"],
+    ["Escape", "Escape"],
+    ["ArrowUp", "Up"],
+    ["ArrowDown", "Down"],
+    ["ArrowLeft", "Left"],
+    ["ArrowRight", "Right"],
+    ["Home", "Home"],
+    ["End", "End"],
+    ["PageUp", "PPage"],
+    ["PageDown", "NPage"],
+    ["Insert", "IC"],
+    ["Delete", "DC"],
+  ]) {
+    assert.deepEqual(key(k), { keys: name }, k);
+  }
+});
+
+test("ctrl is C-notation, alt is meta, meta alone is dead", () => {
+  assert.deepEqual(key("c", { ctrlKey: true }), { keys: "C-c" });
+  assert.deepEqual(key("C", { ctrlKey: true }), { keys: "C-c" }, "case normalises");
+  assert.deepEqual(key(" ", { ctrlKey: true }), { keys: "C-Space" });
+  assert.deepEqual(key("b", { altKey: true }), { keys: "M-b" });
+  assert.equal(key("x", { metaKey: true }), null);
+  assert.equal(key("F5", { ctrlKey: true }), null, "ctrl+F-keys are dead");
+});
+
+test("F-keys are themselves, unhandled keys are dead", () => {
+  assert.deepEqual(key("F5"), { keys: "F5" });
+  assert.equal(key("Shift"), null);
+  assert.equal(key("Dead"), null);
+});
+
+test("the Typer coalesces text and flushes on a named key, in order", () => {
+  const t = new Typer();
+  assert.equal(t.push(key("d")), null, "typing stays in the buffer");
+  assert.equal(t.push(key("r")), null);
+  const send = t.push(key("Enter"));
+  assert.deepEqual(send, { text: "dr", keys: "Enter" }, "buffer flushes FIRST");
+  assert.equal(t.buf, "", "the buffer is empty after a flush");
+});
+
+test("the Typer's flush yields plain text and empties", () => {
+  const t = new Typer();
+  t.push(key("h"));
+  t.push(key("i"));
+  assert.deepEqual(t.flush(), { text: "hi", keys: null });
+  assert.equal(t.flush(), null, "nothing left");
+});
