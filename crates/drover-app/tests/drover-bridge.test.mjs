@@ -57,7 +57,16 @@ import {
   mapSessionOwner,
   sessionStreamScope,
   sessionStreamSnapshotFrame,
+  promptTextOf,
+  queuedPromptEnvelopeOf,
+  dialogTaskOf,
+  rememberDialogTask,
+  resetDialogTasks,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
+// THEIR OWN send-outcome reader (web/src/systems/session): a bridge
+// envelope must survive their composer's disposition math untouched,
+// not just our key pin.
+import { sessionSendOutcomeFromResult } from "../compozy/web/src/systems/session/lib/session-send-outcome.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
 import {
@@ -2298,4 +2307,232 @@ test("the live-tail stream is one honest snapshot at open, then quiet", () => {
   assert.equal(frame.data.max_sequence, 0);
   assert.equal(frame.data.session_id, "ses_a");
   assert.equal(frame.data.has_older, false);
+});
+
+// ---- the session page's verbs (0.6 slice 18): their composer send and
+// ---- stop — the fleet's dialog words over the console's doors. ----
+
+const THEIR_SEND_BODY = JSON.stringify({
+  idempotency_key: "idem-692",
+  message_id: "m-692",
+  messages: [
+    { id: "u1", role: "user", parts: [{ type: "text", text: "continue the build fix" }] },
+  ],
+});
+
+test("the prompt text rides their composer shape; the thin field is the fallback", () => {
+  assert.equal(promptTextOf(JSON.parse(THEIR_SEND_BODY)), "continue the build fix");
+  assert.equal(
+    promptTextOf({ messages: [{ parts: [{ type: "text", text: "a" }, { type: "text", text: "b" }] }] }),
+    "a\nb",
+    "multi-part text joins with newlines"
+  );
+  assert.equal(promptTextOf({ message: "thin word" }), "thin word");
+  assert.equal(promptTextOf({ messages: [{ parts: [{ type: "image" }] }] }), "",
+    "non-text parts carry no words");
+  assert.equal(promptTextOf(null), "");
+});
+
+test("their composer's send queues the host's dialog — the console's resume over the wire", async () => {
+  resetDialogTasks();
+  let calls = 0;
+  let seenArgs = null;
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "dialog_resume") {
+          calls += 1;
+          seenArgs = args;
+          return Promise.resolve("task-692");
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const send = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST",
+    body: THEIR_SEND_BODY,
+  });
+  assert.equal(send.status, 202, "queued — their own 202 word for an accepted prompt");
+  const body = await send.json();
+  assert.deepEqual(body.prompt, {
+    delivery: "after_turn",
+    disposition: "queued",
+    entry_id: "task-692",
+    queue_entry_id: "task-692",
+    idempotency_key: "idem-692",
+    message_id: "m-692",
+    queue_position: 1,
+    replayed: false,
+    status: "queued",
+  }, "the fleet's one honest disposition — direct would promise a stream this bridge does not serve");
+  assert.deepEqual(seenArgs, {
+    agent: "kkk",
+    provider: "opencode",
+    id: "ses_a",
+    prompt: "continue the build fix",
+  }, "the invoke is the console's resume door with the dialog's own words");
+  // THEIR OWN outcome reader consumes the envelope untouched:
+  const outcome = sessionSendOutcomeFromResult(body.prompt);
+  assert.equal(outcome.disposition, "queued");
+  assert.equal(outcome.queuePosition, 1);
+  assert.equal(outcome.entryId, "task-692");
+  assert.equal(outcome.replayed, false);
+  assert.equal(outcome.idempotencyKey, "idem-692");
+  // Replay honesty: the same idempotency key is the same queued task —
+  // replayed:true, no second dispatch.
+  const replay = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST",
+    body: THEIR_SEND_BODY,
+  });
+  assert.equal(replay.status, 202);
+  const replayBody = await replay.json();
+  assert.equal(replayBody.prompt.replayed, true, "a retry hears the replay word");
+  assert.equal(replayBody.prompt.entry_id, "task-692", "the SAME task — never a second dispatch");
+  assert.equal(calls, 1, "the wire was asked once");
+  delete globalThis.__TAURI__;
+});
+
+test("their send refuses honestly before the wire: unknown, empty, attachments, view-only, send-only", async () => {
+  resetDialogTasks();
+  let invokes = 0;
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "dialog_resume") { invokes += 1; return Promise.resolve("t"); }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  // unknown dialog: their 404 word
+  const unknown = await droverFetch("http://local/api/workspaces/drover/sessions/ses_x/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  assert.equal(unknown.status, 404);
+  assert.equal((await unknown.json()).error.code, "session_not_found");
+  // textless send: the core's own refusal word, their 400
+  const empty = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i2", message_id: "m2", messages: [{ id: "u", role: "user", parts: [{ type: "text", text: "   " }] }] }),
+  });
+  assert.equal(empty.status, 400);
+  const emptyBody = await empty.json();
+  assert.equal(emptyBody.error.code, "invalid_prompt");
+  assert.ok(emptyBody.error.message.includes("prompt is empty"), "the core's word rides");
+  // attachments have no road across the bridge — refused, never dropped
+  const att = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i3", message_id: "m3", messages: [{ id: "u", role: "user", parts: [{ type: "text", text: "go" }] }], attachments: [{ id: "f1" }] }),
+  });
+  assert.equal(att.status, 400);
+  assert.equal((await att.json()).error.code, "attachments_unsupported");
+  assert.equal(invokes, 0, "none of the refusals touched the wire");
+  // view-only dialog: refused before the wire (the provider cannot continue it)
+  const withVo = { ...STATE, agents: STATE.agents.map((a) => a.name === "kkk"
+    ? { ...a, dialogs: [...a.dialogs, { provider: "opencode", id: "ses_vo", title: "read only", updated: 1, view_only: true }] }
+    : a) };
+  globalThis.__TAURI__ = { core: { invoke: (cmd) => {
+    if (cmd === "front_report") return Promise.resolve(null);
+    if (cmd === "state") return Promise.resolve(withVo);
+    return Promise.reject(new Error("no such command"));
+  } } };
+  const vo = await droverFetch("http://local/api/workspaces/drover/sessions/ses_vo/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  assert.equal(vo.status, 409);
+  assert.equal((await vo.json()).error.code, "session_view_only");
+  // send-only host: the resume door's own guard class, their 409
+  const withSo = { ...STATE, agents: STATE.agents.map((a) => a.name === "relay-only"
+    ? { ...a, dialogs: [{ provider: "opencode", id: "ses_so", title: "mirror", updated: 1 }] }
+    : a) };
+  globalThis.__TAURI__ = { core: { invoke: (cmd) => {
+    if (cmd === "front_report") return Promise.resolve(null);
+    if (cmd === "state") return Promise.resolve(withSo);
+    return Promise.reject(new Error("no such command"));
+  } } };
+  const so = await droverFetch("http://local/api/workspaces/drover/sessions/ses_so/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  assert.equal(so.status, 409);
+  const soBody = await so.json();
+  assert.equal(soBody.error.code, "dialog_send_only");
+  assert.ok(soBody.error.message.includes("send-only"), "the roster's honest flag rides");
+  delete globalThis.__TAURI__;
+});
+
+test("their stop verdicts are the fleet's truth: canceled, nothing-in-flight, unknown", async () => {
+  resetDialogTasks();
+  let cancelArgs = null;
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "dialog_resume") return Promise.resolve("task-693");
+        if (cmd === "dialog_cancel") { cancelArgs = args; return Promise.resolve(null); }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  // a stop on a known dialog this app never sent: their nothing-in-flight word
+  const quiet = await droverFetch("http://local/api/workspaces/drover/sessions/ses_b/prompt/cancel", {
+    method: "POST",
+  });
+  assert.equal(quiet.status, 200);
+  assert.deepEqual(await quiet.json(), { outcome: "nothing-in-flight", session_id: "ses_b" },
+    "never a cancellation of a stranger's turn the fleet cannot see");
+  assert.equal(cancelArgs, null, "nothing-in-flight never touches the wire");
+  // send, then stop: the remembered task rides the cancel
+  await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  assert.equal(dialogTaskOf("ses_a")?.task, "task-693", "the app remembers its own send");
+  const stop = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/cancel", {
+    method: "POST",
+  });
+  assert.equal(stop.status, 200);
+  assert.deepEqual(await stop.json(), { outcome: "canceled", session_id: "ses_a" });
+  assert.deepEqual(cancelArgs, { agent: "kkk", task: "task-693" }, "the cancel rides the queued task");
+  // a second stop finds nothing — the honest idempotent verdict
+  const again = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/cancel", {
+    method: "POST",
+  });
+  assert.equal((await again.json()).outcome, "nothing-in-flight");
+  // unknown dialog: their 404 word, same as the reads
+  const unknown = await droverFetch("http://local/api/workspaces/drover/sessions/ses_x/prompt/cancel", {
+    method: "POST",
+  });
+  assert.equal(unknown.status, 404);
+  assert.equal((await unknown.json()).error.code, "session_not_found");
+  // a failed stop never claims a verdict
+  rememberDialogTask("ses_c", "k", "task-694");
+  globalThis.__TAURI__ = { core: { invoke: (cmd) => {
+    if (cmd === "front_report") return Promise.resolve(null);
+    if (cmd === "state") return Promise.resolve(STATE);
+    return Promise.reject(new Error("relay down"));
+  } } };
+  const failed = await droverFetch("http://local/api/workspaces/drover/sessions/ses_c/prompt/cancel", {
+    method: "POST",
+  });
+  assert.equal(failed.status, 503, "a stop that did not stop says so");
+  const failedBody = await failed.json();
+  assert.ok(failedBody.message.includes("dialog stop failed"), "the failure speaks, not a fake verdict");
+  assert.ok(failedBody.message.includes("relay down"), "the wire's own words ride");
+  delete globalThis.__TAURI__;
+});
+
+test("the verbs' envelope is their required shape, keyed by the dialog's words", () => {
+  const env = queuedPromptEnvelopeOf("k", "m", "task-1", false);
+  for (const key of ["delivery", "idempotency_key", "message_id", "queue_position", "replayed", "status"]) {
+    assert.ok(key in env.prompt, `required field ${key} present`);
+  }
+  assert.equal(dialogTaskOf("nope"), null);
+  rememberDialogTask("ses_z", "key-1", "task-2");
+  assert.deepEqual(dialogTaskOf("ses_z"), { key: "key-1", task: "task-2" });
+  resetDialogTasks();
+  assert.equal(dialogTaskOf("ses_z"), null);
 });
