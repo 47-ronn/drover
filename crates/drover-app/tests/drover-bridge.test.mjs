@@ -65,6 +65,10 @@ import {
   providerItemOf,
   providersCollectionOf,
   providerDetailOf,
+  windowManagerStreamScope,
+  wmSnapshotFrame,
+  wmHeartbeatFrame,
+  DroverWindowManagerSocket,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // THEIR OWN enabled rule (web/src/systems/providers): our rows must land
 // in the enabled partition their page derives, never the disabled group.
@@ -2974,4 +2978,88 @@ test("a failing shell door answers the honest 503, like the snapshot doors", asy
   });
   assert.equal(detail.status, 503);
   delete globalThis.__TAURI__;
+});
+
+// --- the window-manager stream (0.6 slice 21): their chrome's desk
+// --- stream opens on the one honest desk and stays alive by heartbeat ----
+
+const WM_WS = "global";
+
+test("the wm stream scope takes the workspace word out of the url, nothing else", () => {
+  assert.equal(
+    windowManagerStreamScope("/api/workspaces/global/window-manager/stream"),
+    "global",
+  );
+  assert.equal(
+    windowManagerStreamScope("/api/workspaces/workspace%3Atest/window-manager/stream"),
+    "workspace:test",
+    "an encoded workspace word decodes",
+  );
+  // neighbors stay native
+  assert.equal(windowManagerStreamScope("/api/workspaces/global/window-manager"), null);
+  assert.equal(windowManagerStreamScope("/api/workspaces/global/window-manager/layout"), null);
+  assert.equal(windowManagerStreamScope("/api/workspaces/global/terminals/stream"), null);
+});
+
+test("the snapshot frame is their strict shape: revision and workspace agree with the payload", () => {
+  const frame = JSON.parse(wmSnapshotFrame(WM_WS));
+  // their discriminated union: snapshot / event / client / client_command /
+  // heartbeat / error — strictObject, so NO extra keys anywhere.
+  assert.deepEqual(
+    Object.keys(frame).sort(),
+    ["revision", "snapshot", "type", "workspace_id"],
+  );
+  assert.equal(frame.type, "snapshot");
+  assert.equal(frame.workspace_id, WM_WS);
+  assert.equal(frame.revision, frame.snapshot.revision, "their superRefine's first fence");
+  assert.equal(frame.snapshot.workspace_id, frame.workspace_id, "their superRefine's second fence");
+  // their windowManagerSnapshotSchema — strictObject, version literal 6
+  assert.deepEqual(
+    Object.keys(frame.snapshot).sort(),
+    ["closed_entry_count", "desktops", "migration", "overrides", "revision", "updated_at", "version", "windows", "workspace_id"],
+  );
+  assert.equal(frame.snapshot.version, 6);
+  assert.equal(frame.snapshot.workspace_id, WM_WS);
+  assert.ok(Array.isArray(frame.snapshot.desktops) && frame.snapshot.desktops.length >= 1,
+    "their desktops schema is min(1) — the one empty desk");
+  const desk = frame.snapshot.desktops[0];
+  assert.deepEqual(Object.keys(desk).sort(), ["active_tab_id", "id", "name", "order", "tabs"]);
+  assert.deepEqual(desk.tabs, [], "the empty desk: no windows in their schema's words");
+  assert.deepEqual(frame.snapshot.windows, {});
+  assert.equal(frame.snapshot.closed_entry_count, 0);
+  assert.equal(frame.snapshot.migration, null);
+});
+
+test("the heartbeat frame carries the store's revision — a layout save outruns the cache", () => {
+  const before = windowManagerRevision();
+  const frame = JSON.parse(wmHeartbeatFrame(WM_WS));
+  assert.deepEqual(Object.keys(frame).sort(), ["revision", "type", "workspace_id"]);
+  assert.equal(frame.type, "heartbeat");
+  assert.equal(frame.workspace_id, WM_WS);
+  assert.equal(frame.revision, before,
+    "their hook refreshes through the GET door when this outruns the cache — one store");
+});
+
+test("the socket speaks open → snapshot → heartbeats, absorbs writes, closes once", async () => {
+  const socket = new DroverWindowManagerSocket(WM_WS);
+  const events = [];
+  const closeEvents = [];
+  socket.onopen = () => events.push("open");
+  socket.onmessage = e => events.push(JSON.parse(e.data).type);
+  socket.onclose = e => closeEvents.push(e.code);
+  // the constructor opens on a microtask; the first snapshot rides it
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(events, ["open", "snapshot"], "the fence snapshot arrives on open");
+  // a write must not throw (their recovery treats a throw as a dead socket)
+  socket.send(JSON.stringify({ type: "client_context", context: { scope_global: true } }));
+  socket.send("not even json");
+  // close: exactly one 1000 (their account-gate watcher only cares about 4401)
+  socket.close();
+  socket.close();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(closeEvents, [1000], "one close, code 1000 — never the 4401 gate word");
+  assert.equal(socket.readyState, 3);
+  const after = events.length;
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(events.length, after, "a closed socket stays silent");
 });
