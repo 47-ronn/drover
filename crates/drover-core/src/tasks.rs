@@ -1,0 +1,234 @@
+//! The task-transcript door (BACKLOG 0.4): WHY a fired workflow ended
+//! the way it did — the task's full truth (output / error / exit), not
+//! the 500-character note. One wired read (`TaskGet`) to the workflow's
+//! destination agent through the UiRequest channel — the console's `t`,
+//! mirrored. The guards are its verbatim: a send-only destination is
+//! refused before the wire, the workflow must have fired, and the reply
+//! bound is the console's user-verb 30 s (a transcript is worth the
+//! wait; a stalled host fails honestly).
+
+use crate::store::Store;
+use crate::{board::SharedBoard, remote_agents_shared::AutonomousTask, UiRequest};
+
+pub async fn wf_transcript(
+    store: &Store,
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    id: &str,
+) -> Result<AutonomousTask, String> {
+    let wf = store
+        .get(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("no workflow {id}"))?;
+    let task_id = wf
+        .fired_task
+        .clone()
+        .ok_or_else(|| "no fired task yet — nothing to show".to_string())?;
+    // Send-only guard first (roster check, no wire): a peer that runs
+    // nothing is never asked. An unknown name is NOT refused here — the
+    // wire fails honestly offline (the console's own fall-through).
+    {
+        let b = board.read().await;
+        if let Some(a) = b.agents.iter().find(|a| a.name == wf.dst_agent) {
+            if !crate::panes::pollable(a.accepts_commands) {
+                return Err(format!("{} is send-only (it runs nothing)", a.name));
+            }
+        }
+    }
+    match crate::models::run_bounded_async(
+        req,
+        &wf.dst_agent,
+        crate::remote_agents_shared::Command::TaskGet { id: task_id },
+        crate::models::CMD_REPLY_TIMEOUT,
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::Task { task }) => Ok(task),
+        Ok(_) => Err(format!("unexpected reply for workflow {id}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_agents_shared::{AgentInfo, AgentMode, Command, CommandResult};
+    use crate::store::Store;
+    use crate::workflow::{Join, Workflow};
+    use crate::UiRequest;
+
+    fn agent(id: &str, name: &str, cmds: bool) -> AgentInfo {
+        AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "kkk".into(),
+            tags: vec![],
+            platform: Default::default(),
+            autonomous: false,
+            accepts_commands: cmds,
+            connected_at: 1,
+            version: String::new(),
+            session_id: None,
+            update_available: None,
+            connections: None,
+        }
+    }
+
+    fn fired_wf(id: &str, dst: &str, task: Option<&str>) -> Workflow {
+        Workflow {
+            id: id.into(),
+            name: "w".into(),
+            sources: vec![],
+            join: Join::All,
+            dst_agent: dst.into(),
+            prompt: "do it".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "fired".into(),
+            iterations: 1,
+            fired_task: task.map(String::from),
+            note: None,
+            created_at: crate::now_ms(),
+            state_changed_at: crate::now_ms(),
+            wake_at: None,
+        }
+    }
+
+    fn store_with(wf: &Workflow) -> Store {
+        let dir = std::env::temp_dir().join(format!("drover-tasks-test-{}", wf.id));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("wf.db"));
+        store.insert(wf).unwrap();
+        store
+    }
+
+    async fn expect_task_get(
+        mut rx: tokio::sync::mpsc::Receiver<UiRequest>,
+        want_agent: &str,
+        want_task: &str,
+    ) {
+        let req = rx.recv().await.expect("the wire call must arrive");
+        match req {
+            UiRequest::Cmd { agent, cmd, reply } => {
+                assert_eq!(agent, want_agent, "the read rides to the DESTINATION");
+                match cmd {
+                    Command::TaskGet { id } => assert_eq!(id, want_task),
+                    other => panic!("expected TaskGet, got {other:?}"),
+                }
+                let _ = reply.send(Ok(CommandResult::Task {
+                    task: serde_json::from_value(serde_json::json!({
+                        "id": want_task,
+                        "prompt": "do it",
+                        "status": "done",
+                        "result": "MARKER-OUT\n",
+                        "exit_code": 0,
+                        "created_at": 1
+                    }))
+                    .unwrap(),
+                }));
+            }
+            _other => panic!("expected a Cmd, not another request kind"),
+        }
+    }
+
+    #[tokio::test]
+    async fn wf_transcript_reads_the_fired_task_from_the_destination() {
+        let wf = fired_wf("w-t", "local", Some("task-1"));
+        let store = store_with(&wf);
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::spawn(expect_task_get(rx, "local", "task-1"));
+        let task = wf_transcript(&store, &b, &tx, "w-t").await.expect("live");
+        reader.await.expect("the responder must not panic");
+        assert_eq!(task.id, "task-1");
+        assert_eq!(task.result.as_deref(), Some("MARKER-OUT\n"));
+        assert_eq!(task.exit_code, Some(0));
+    }
+
+    #[tokio::test]
+    async fn wf_transcript_refuses_an_unfired_workflow_without_touching_the_wire() {
+        let wf = fired_wf("w-n", "local", None);
+        let store = store_with(&wf);
+        let b = crate::board::shared();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = wf_transcript(&store, &b, &tx, "w-n").await.unwrap_err();
+        assert!(err.contains("no fired task yet"), "{err}");
+        assert!(rx.try_recv().is_err(), "an unfired row never asks the wire");
+    }
+
+    #[tokio::test]
+    async fn wf_transcript_refuses_a_send_only_destination_before_the_wire() {
+        let wf = fired_wf("w-s", "so", Some("task-2"));
+        let store = store_with(&wf);
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-id", "so", false));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = wf_transcript(&store, &b, &tx, "w-s").await.unwrap_err();
+        assert!(err.contains("send-only"), "{err}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    #[tokio::test]
+    async fn wf_transcript_refuses_an_unknown_workflow() {
+        let store = store_with(&fired_wf("w-u", "local", Some("t")));
+        let b = crate::board::shared();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = wf_transcript(&store, &b, &tx, "ghost").await.unwrap_err();
+        assert!(err.contains("no workflow ghost"), "{err}");
+        assert!(rx.try_recv().is_err(), "an unknown row never asks the wire");
+    }
+
+    #[tokio::test]
+    async fn wf_transcript_carries_the_peer_error_verbatim() {
+        let wf = fired_wf("w-e", "local", Some("task-3"));
+        let store = store_with(&wf);
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = "engine busy (agent local's request lane is full)";
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Err(err.into()));
+            }
+        });
+        let e = wf_transcript(&store, &b, &tx, "w-e").await.unwrap_err();
+        assert_eq!(e, err, "the wire's words are not renamed");
+    }
+
+    #[tokio::test]
+    async fn wf_transcript_refuses_a_mismatched_reply() {
+        let wf = fired_wf("w-m", "local", Some("task-4"));
+        let store = store_with(&wf);
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Ok(CommandResult::Ok));
+            }
+        });
+        let e = wf_transcript(&store, &b, &tx, "w-m").await.unwrap_err();
+        assert!(
+            e.contains("unexpected reply"),
+            "a transcript door answered with something else: {e}"
+        );
+    }
+}

@@ -11,7 +11,8 @@
 import { dotChar, dotClass, orderPanes } from "./panes.mjs";
 import { applyFrame, screenOf, screenOrFrozen, SCROLLBACK_LINES } from "./terminal.mjs";
 import { translate, Typer, isPaste } from "./keys.mjs";
-import { actionsFor, decisionMessage } from "./board.mjs";
+import { actionsFor, decisionMessage, needsYouCount } from "./board.mjs";
+import { formatTask } from "./transcript.mjs";
 
 const EMPTY = {
   room: "",
@@ -37,6 +38,9 @@ let frozen = null;
 // console's keys. confirmingCancel = the id asked before x fires.
 let selectedWf = null;
 let confirmingCancel = null;
+// The transcript card (0.4): the workflow id whose task truth is open,
+// or null. One card at a time; Esc closes it before board keys run.
+let taskOpen = null;
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
@@ -88,6 +92,15 @@ function render() {
   } else {
     linkChip.className = "chip push down";
     linkChip.textContent = "link down · retrying";
+  }
+
+  // The header's ONE loud counter (the console's `!! N needs you`):
+  // silent at zero, loud only while a human is actually wanted.
+  const n = needsYouCount(state.workflows);
+  const needsChip = document.getElementById("needs-chip");
+  if (needsChip) {
+    needsChip.hidden = n === 0;
+    needsChip.textContent = `!! ${n} needs you`;
   }
 
   const fleet = document.getElementById("fleet");
@@ -188,6 +201,14 @@ function workflowRow(w) {
       });
       actions.append(x);
     }
+    if (w.fired_task) {
+      const t = el("button", "chip small", "t transcript");
+      t.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openTranscript(w);
+      });
+      actions.append(t);
+    }
   }
   if (actions.childNodes.length > 0) row.append(actions);
 
@@ -222,6 +243,36 @@ function boardStatus(msg, warn) {
   if (chip) {
     chip.textContent = msg;
     chip.className = warn ? "muted board-warn" : "muted";
+  }
+}
+
+// The transcript door (0.4): the fired task's full truth rides TaskGet
+// from the destination (the console's `t`, the same 30 s bound). The
+// card opens at once with an honest loading word; a stalled host ends
+// it with the wire's own words. Output is never logged anywhere.
+function closeTranscript() {
+  taskOpen = null;
+  document.getElementById("task-card").hidden = true;
+}
+
+async function openTranscript(w) {
+  taskOpen = w.id;
+  const card = document.getElementById("task-card");
+  const title = document.getElementById("task-title");
+  const body = document.getElementById("task-body");
+  title.textContent = w.name;
+  body.textContent = "fetching the transcript…";
+  card.hidden = false;
+  try {
+    const task = await tauri.core.invoke("wf_transcript", { id: w.id });
+    if (taskOpen !== w.id) return; // the card moved on mid-read
+    const { header, body: text } = formatTask(task, Date.now());
+    title.textContent = `${w.name} · ${task.status}`;
+    body.textContent = `${header.join("\n")}\n\n${text}`;
+  } catch (err) {
+    console.error("wf_transcript failed:", err);
+    if (taskOpen !== w.id) return;
+    body.textContent = String(err);
   }
 }
 
@@ -393,9 +444,14 @@ screenEl.addEventListener("blur", () => {
 // The board's keys (0.4): y/x answer the SELECTED workflow row — the
 // console's own keys — except when the terminal has the focus: the
 // screen is the agent's keyboard, y and x belong to the pane there.
-// Escape leaves the selection (and retracts a pending cancel question).
+// Escape closes the transcript card first, then leaves the selection
+// (and retracts a pending cancel question).
 document.addEventListener("keydown", (e) => {
   if (document.activeElement === screenEl) return; // the pane owns its keys
+  if (taskOpen && e.key === "Escape") {
+    closeTranscript();
+    return;
+  }
   if (confirmingCancel) {
     if (e.key === "Escape") {
       confirmingCancel = null;
@@ -421,6 +477,17 @@ document.addEventListener("keydown", (e) => {
     selectedWf = null;
     render();
   }
+});
+
+// The badge answers one question — where is the human wanted? Clicking
+// it jumps to the first row that holds the next step.
+document.getElementById("needs-chip").addEventListener("click", () => {
+  const first = state.workflows.find((w) => w.lane === "needs_you");
+  if (!first) return;
+  selectedWf = first.id;
+  confirmingCancel = null;
+  render();
+  document.getElementById("workflows").scrollIntoView({ block: "nearest" });
 });
 
 boot();

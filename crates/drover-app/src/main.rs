@@ -160,6 +160,28 @@ fn wf_cancel_impl(fleet: &Fleet, id: &str) -> Result<bool, String> {
     Ok(ok)
 }
 
+/// `wf_transcript` — the `t` door (0.4): a fired workflow's full task
+/// truth (output / error / exit) read with `TaskGet` from its
+/// destination — the console's transcript, the same 30 s user-verb
+/// bound. The log carries the workflow id and byte counts, never the
+/// task's output.
+#[tauri::command]
+async fn wf_transcript(
+    fleet: tauri::State<'_, Fleet>,
+    id: String,
+) -> Result<drover_core::remote_agents_shared::AutonomousTask, String> {
+    let task =
+        drover_core::tasks::wf_transcript(&fleet.store, &fleet.board, &fleet.req, &id).await?;
+    tracing::info!(
+        wf = %id,
+        task = %task.id,
+        bytes = task.result.as_deref().map_or(0, |s| s.len())
+            + task.error.as_deref().map_or(0, |s| s.len()),
+        "wf_transcript"
+    );
+    Ok(task)
+}
+
 /// The push loop: snapshot ~1 Hz, emit only on change — a quiet fleet
 /// must not tickle the webview every second. Exits with the stop flag.
 async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
@@ -297,7 +319,8 @@ fn main() {
             pane_send,
             pane_scrollback,
             wf_approve,
-            wf_cancel
+            wf_cancel,
+            wf_transcript
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

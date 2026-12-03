@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { actionsFor, decisionMessage } from "./board.mjs";
+import { actionsFor, decisionMessage, needsYouCount } from "./board.mjs";
 
 test("y answers only needs_you; x answers every live lane", () => {
   assert.deepEqual(actionsFor("needs_you"), { approve: true, cancel: true });
@@ -30,4 +30,18 @@ test("the board's words are the console's toasts", () => {
   assert.equal(decisionMessage("approve", "w667", false), "not parked at a gate");
   assert.equal(decisionMessage("cancel", "w667", true), "cancelled w667");
   assert.equal(decisionMessage("cancel", "w667", false), "already ended");
+});
+
+test("the header's loud counter counts only needs_you", () => {
+  assert.equal(needsYouCount([]), 0, "an empty board never screams");
+  assert.equal(
+    needsYouCount([{ lane: "needs_you" }, { lane: "active" }, { lane: "needs_you" }]),
+    2,
+  );
+  assert.equal(
+    needsYouCount([{ lane: "done" }, { lane: "ended" }, { lane: "armed" }]),
+    0,
+    "anything not parked on a human stays quiet",
+  );
+  assert.equal(needsYouCount(undefined), 0, "no workflows yet is zero, not a crash");
 });

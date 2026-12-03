@@ -276,6 +276,16 @@ body {
   color: var(--color-destructive);
 }
 
+/* The header's ONE loud element (the console's `!! N needs you`):
+   destructive color, bold — appears only while a human is wanted,
+   hidden at zero. Clicking it jumps to the row that holds the step. */
+.chip.needs {
+  color: var(--color-destructive);
+  border-color: var(--color-destructive);
+  font-weight: 700;
+  cursor: pointer;
+}
+
 .empty {
   margin: 0 0 26px;
   font-size: 14px;
