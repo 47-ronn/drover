@@ -18,6 +18,8 @@ tracing.workspace = true
 # dev builds read the folder live so the vite loop stays fast.
 rust-embed = { version = "8.11", features = ["interpolate-folder-path", "include-exclude"] }
 mime_guess = "2.0"
+# Constant-time token compare — a wrong token must not leak its prefix.
+subtle = "2.6"
 
 [dev-dependencies]
 # axum 0.8 sits on tower 0.5 — the oneshot dev-helper must be the SAME
