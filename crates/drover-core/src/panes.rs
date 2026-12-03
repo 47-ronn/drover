@@ -108,6 +108,24 @@ impl PaneCache {
             .unwrap_or_default()
     }
 
+    /// Every cached pane's `(target, last screen text)` across hosts,
+    /// sorted — the terminal pipeline's input (0.3): `None` = alive, the
+    /// round-robin peek has not come around yet.
+    pub fn screens(&self) -> Vec<(String, Option<String>)> {
+        self.inner
+            .lock()
+            .map(|m| {
+                let mut v: Vec<(String, Option<String>)> = m
+                    .values()
+                    .flatten()
+                    .map(|p| (p.target.clone(), p.last_text.clone()))
+                    .collect();
+                v.sort();
+                v
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn set(&self, agent: &str, panes: Vec<CachedPane>) {
         if let Ok(mut m) = self.inner.lock() {
             m.insert(agent.to_string(), panes);
@@ -252,6 +270,14 @@ async fn tick(
                 let existing = cache.panes_of(id);
                 cache.set(id, refresh(existing, &list));
             }
+            Err(e) if pane_list_says_no_server(&e.to_string()) => {
+                // The socket has no server: ZERO panes, definitively —
+                // drop the rows (the terminal's stale screens with them;
+                // a dead pane's last screen is a lie). A transport error
+                // keeps the last truth; this one is an ANSWER.
+                let existing = cache.panes_of(id);
+                cache.set(id, refresh(existing, &[]));
+            }
             Err(e) => tracing::warn!(agent = %name, error = %e, "pane poll: PaneList failed"),
             Ok(_) => tracing::warn!(agent = %name, "pane poll: PaneList reply mismatch"),
         }
@@ -281,6 +307,14 @@ async fn tick(
             cache.update_state(&id, &pane.target, detected, &text, changed, tick_no);
         }
     }
+}
+
+/// tmux's definitive "no panes here": the socket has no server at all.
+/// Distinct from transport trouble — unreachable must KEEP the last
+/// truth (a flaky link must not wipe the tree); an absent server is an
+/// ANSWER: zero panes, honestly.
+fn pane_list_says_no_server(err: &str) -> bool {
+    err.contains("no server running")
 }
 
 /// agent NAME for the wire (requests address peers by name).
@@ -344,6 +378,41 @@ mod tests {
     }
 
     // --- refresh -----------------------------------------------------------
+
+    #[test]
+    fn a_missing_tmux_server_is_an_answer_not_an_error() {
+        // The live wire's words (uuid prefix + tmux's message): the
+        // socket without a server HAS no panes — refresh-with-empty,
+        // never a silent stale row.
+        assert!(pane_list_says_no_server(
+            "057b6cd4-0ca6: tmux list-panes: no server running on /tmp/tmux-1000/default"
+        ));
+        // Transport trouble keeps the last truth: not this class.
+        assert!(!pane_list_says_no_server(
+            "drover is offline (reconnecting)"
+        ));
+        assert!(!pane_list_says_no_server(
+            "engine busy (agent local's request lane is full)"
+        ));
+        assert!(!pane_list_says_no_server("probe timed out"));
+    }
+
+    #[test]
+    fn screens_walks_every_host_sorted_and_tells_unseen_honestly() {
+        let pc = PaneCache::default();
+        let mut unseen = pane("%2", "bash");
+        unseen.last_text = None;
+        let mut seen = pane("%1", "opencode");
+        seen.last_text = Some("hi".into());
+        pc.set("a", vec![seen]);
+        pc.set("b", vec![unseen]);
+        assert_eq!(
+            pc.screens(),
+            vec![("%1".into(), Some("hi".into())), ("%2".into(), None),],
+            "sorted across hosts; a never-peeked pane is None, not fabricated"
+        );
+        assert!(PaneCache::default().screens().is_empty());
+    }
 
     #[test]
     fn refresh_keeps_history_new_arrives_unseen_gone_drops() {
