@@ -327,23 +327,6 @@ async fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
-
-    // BACKLOG #0 stage 0.1: the browser front — statics + health, no engine
-    // API yet. Both spellings (`--web`, `drover web`) land here; the store
-    // is NOT touched (the front has nothing to say to it this stage).
-    if cli.web || matches!(&cli.cmd, Some(Cmd::Web { .. })) {
-        let (listen, token) = match &cli.cmd {
-            Some(Cmd::Web { listen, token }) => (listen.clone(), token.clone()),
-            _ => (None, None),
-        };
-        let cdir = cli
-            .config_dir
-            .as_deref()
-            .map_or_else(drover_core::config::config_dir, Into::into);
-        let web = drover_core::config::WebConfig::load(&cdir, listen, token);
-        return drover_web::run(&web.listen, web.token.as_deref()).await;
-    }
-
     let cfg = Config::resolve(
         cli.relay.clone(),
         cli.room.clone(),
@@ -355,6 +338,31 @@ async fn main() -> Result<()> {
         cli.db.clone(),
     );
     let store = Arc::new(Store::load(cfg.db_path.clone()));
+
+    // BACKLOG #0 stage 0.2: the browser front — the SAME engine + companion
+    // as the console (one drover-core, two fronts), serving /api/state and
+    // a live /ws stream of it. Both spellings (`--web`, `drover web`) land
+    // here; the store is shared, so CLI-armed workflows are visible live.
+    if cli.web || matches!(&cli.cmd, Some(Cmd::Web { .. })) {
+        let (listen, token) = match &cli.cmd {
+            Some(Cmd::Web { listen, token }) => (listen.clone(), token.clone()),
+            _ => (None, None),
+        };
+        let cdir = cli
+            .config_dir
+            .as_deref()
+            .map_or_else(drover_core::config::config_dir, Into::into);
+        let web = drover_core::config::WebConfig::load(&cdir, listen, token);
+        return drover_web::run(
+            cfg,
+            store,
+            &web.listen,
+            web.token.as_deref(),
+            cli.no_local_agent,
+            cli.local_runner.as_deref(),
+        )
+        .await;
+    }
 
     // P3 #11: the CLI can override the [ui] config file per flag.
     let ui_overrides = UiO {
