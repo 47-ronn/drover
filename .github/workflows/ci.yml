@@ -51,10 +51,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: build (the console binary lives in the drover-tui package)
         run: cargo build --release --target x86_64-unknown-linux-musl -p drover-tui
-      - name: "the binary is static (ldd: not a dynamic executable)"
+      - name: "the binary is static (file: statically linked)"
         run: |
-          ldd target/x86_64-unknown-linux-musl/release/drover 2>&1 | grep -q "not a dynamic executable"
-          file target/x86_64-unknown-linux-musl/release/drover
+          B=target/x86_64-unknown-linux-musl/release/drover
+          {
+            echo '### ldd says'
+            ldd "$B" 2>&1 || true
+            echo '### file says'
+            file "$B"
+          } >> "$GITHUB_STEP_SUMMARY"
+          file "$B" | grep -q "statically linked"
 
   android-apk:
     name: android debug apk (aarch64)
@@ -90,7 +96,13 @@ jobs:
         run: npm install -g @tauri-apps/cli
       - name: build the debug apk
         working-directory: crates/drover-app
-        run: tauri android build --apk --target aarch64 --debug
+        run: |
+          set -o pipefail
+          tauri android build --apk --target aarch64 --debug 2>&1 | tee /tmp/apk-build.log || {
+            echo '### android build failed — the tail:' >> "$GITHUB_STEP_SUMMARY"
+            tail -50 /tmp/apk-build.log >> "$GITHUB_STEP_SUMMARY" || true
+            exit 1
+          }
       - name: the apk exists and is not a stub
         run: |
           APK=crates/drover-app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
