@@ -16,6 +16,8 @@ import {
   windowManagerRevision,
   terminalRows,
   DroverTerminalSocket,
+  DroverCatalogSocket,
+  terminalCatalogScope,
   terminalOutputFrame,
   droverFetch,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
@@ -25,6 +27,7 @@ import {
   terminalInfoSchema,
   terminalListResponseSchema,
   terminalReadResponseSchema,
+  terminalExitSchema,
 } from "../compozy/web/src/systems/terminal/lib/terminal-contract-schema.ts";
 
 const STATE = {
@@ -549,6 +552,249 @@ test("their zod contracts accept the bridge's terminal answers — rows, list, r
   assert.equal(parsedRead.truncated, true);
   assert.equal(parsedRead.untrusted, false);
   delete globalThis.__TAURI__;
+});
+
+// ---- the catalog stream (0.6 slice 7): their lists live only on the
+// ---- stream. Transport in the shell is their WebSocketEventSource: ONE
+// ---- complete SSE frame per WebSocket TEXT message, parsed with their
+// ---- own field grammar (event:/data: lines, comments ignored). These
+// ---- tests decode our frames with that grammar and validate the
+// ---- payloads — the terminal rows against THEIR zod schema, the event
+// ---- envelopes against mirrored strictObjects of their wire.
+
+function sseDecode(frame) {
+  // their web-socket-event-source.ts receive(), verbatim field rules
+  let type = "message";
+  const data = [];
+  for (const line of frame.split(/\r?\n/u)) {
+    const separator = line.indexOf(":");
+    const field = separator < 0 ? line : line.slice(0, separator);
+    const value = separator < 0 ? "" : line.slice(separator + 1).replace(/^ /u, "");
+    if (field === "event") type = value || "message";
+    if (field === "data") data.push(value);
+  }
+  return { type, data: data.join("\n") };
+}
+
+// exact-key envelope checks (zod itself only resolves from their tree)
+function strictShape(obj, spec, label) {
+  assert.deepEqual(Object.keys(obj).sort(), Object.keys(spec).sort(), `${label}: key set`);
+  for (const [key, kind] of Object.entries(spec)) {
+    const v = obj[key];
+    if (kind === "string") assert.equal(typeof v, "string", `${label}.${key}`);
+    else if (kind === "row") terminalInfoSchema.parse(v); // THEIR parser
+    else if (kind === "exit|null") {
+      if (v !== null) terminalExitSchema.parse(v);
+    } else if (kind === "boolean") assert.equal(typeof v, "boolean", `${label}.${key}`);
+    else if (kind === "rows") for (const r of v) terminalInfoSchema.parse(r);
+  }
+}
+
+test("catalog stream scope: aggregate, workspace, and what is NOT a catalog", () => {
+  assert.deepEqual(terminalCatalogScope("/api/terminals/catalog-stream"), { workspaceId: null });
+  assert.deepEqual(terminalCatalogScope("/api/workspaces/kkk/terminals/stream"), {
+    workspaceId: "kkk",
+  });
+  // a per-terminal WS (the attach door) is NOT a catalog stream
+  assert.equal(terminalCatalogScope("/api/workspaces/kkk/terminals/kkk%3Ab.0/stream"), null);
+  assert.equal(terminalCatalogScope("/api/sessions/catalog-stream"), null);
+  assert.equal(terminalCatalogScope("/"), null);
+});
+
+test("the catalog socket opens with a snapshot frame of the fleet's rows", async () => {
+  const listeners = {};
+  const frames = [];
+  const t = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+    event: {
+      listen: (name, cb) => {
+        listeners[name] = cb;
+        return Promise.resolve(() => { delete listeners[name]; });
+      },
+    },
+  };
+  const sock = new DroverCatalogSocket(null, t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  assert.equal(frames.length, 1);
+  const decoded = sseDecode(frames[0]);
+  assert.equal(decoded.type, "terminal.snapshot");
+  const payload = JSON.parse(decoded.data);
+  assert.equal(payload.reset, true); // no cursor on our side: every open is the whole truth
+  assert.equal(payload.terminals.length, 4);
+  // the frame's rows answer THEIR terminal schema; the envelope mirrors
+  // their snapshot schema ({terminals, reset?} — the REST list schema
+  // knows no reset, and this frame is not a REST list)
+  strictShape(payload, { terminals: "rows", reset: "boolean" }, "snapshot");
+  sock.close();
+  assert.ok(listeners["state"] === undefined, "close unlistens");
+});
+
+test("the catalog socket speaks diffs: created, closed, title_changed, deleted", async () => {
+  const listeners = {};
+  const frames = [];
+  const t = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+    event: {
+      listen: (name, cb) => {
+        listeners[name] = cb;
+        return Promise.resolve(() => { delete listeners[name]; });
+      },
+    },
+  };
+  const sock = new DroverCatalogSocket(null, t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  frames.length = 0; // the snapshot is covered above
+
+  // a pane appears: terminal.created with a full row
+  const withNew = {
+    ...STATE,
+    agents: [
+      {
+        ...STATE.agents[0],
+        panes: [
+          ...STATE.agents[0].panes,
+          { target: "kkk:build.0", window: "build", command: "make", state: "idle" },
+        ],
+      },
+      ...STATE.agents.slice(1),
+    ],
+  };
+  listeners["state"]({ payload: withNew });
+  assert.equal(frames.length, 1);
+  let decoded = sseDecode(frames[0]);
+  assert.equal(decoded.type, "terminal.created");
+  const created = JSON.parse(decoded.data);
+  strictShape(created, { terminal: "row" }, "created");
+  assert.equal(created.terminal.id, "kkk:build.0");
+
+  // the pane dies: terminal.closed with the exit payload
+  const withDead = {
+    ...withNew,
+    agents: [
+      {
+        ...withNew.agents[0],
+        panes: withNew.agents[0].panes.map((p) =>
+          p.target === "kkk:build.0" ? { ...p, state: "dead" } : p
+        ),
+      },
+      ...withNew.agents.slice(1),
+    ],
+  };
+  listeners["state"]({ payload: withDead });
+  decoded = sseDecode(frames[1]);
+  assert.equal(decoded.type, "terminal.closed");
+  const closed = JSON.parse(decoded.data);
+  strictShape(closed, { terminal_id: "string", exit: "exit|null", workspace_id: "string", profile_id: "string" }, "closed");
+  assert.equal(closed.terminal_id, "kkk:build.0");
+  assert.equal(closed.exit.cause, "exited");
+
+  // the window renames: terminal.title_changed
+  const renamed = {
+    ...withDead,
+    agents: [
+      {
+        ...withDead.agents[0],
+        panes: withDead.agents[0].panes.map((p) =>
+          p.target === "kkk:bash.0" ? { ...p, window: "build-shell" } : p
+        ),
+      },
+      ...withDead.agents.slice(1),
+    ],
+  };
+  listeners["state"]({ payload: renamed });
+  decoded = sseDecode(frames[2]);
+  assert.equal(decoded.type, "terminal.title_changed");
+  const titled = JSON.parse(decoded.data);
+  strictShape(titled, { terminal_id: "string", title: "string" }, "title_changed");
+  assert.equal(titled.terminal_id, "kkk:bash.0");
+  assert.equal(titled.title, "build-shell");
+
+  // the pane is gone from the host: terminal.deleted
+  const gone = {
+    ...renamed,
+    agents: [
+      {
+        ...renamed.agents[0],
+        panes: renamed.agents[0].panes.filter((p) => p.target !== "kkk:build.0"),
+      },
+      ...renamed.agents.slice(1),
+    ],
+  };
+  listeners["state"]({ payload: gone });
+  decoded = sseDecode(frames[3]);
+  assert.equal(decoded.type, "terminal.deleted");
+  const deleted = JSON.parse(decoded.data);
+  strictShape(deleted, { terminal_id: "string", workspace_id: "string", profile_id: "string" }, "deleted");
+  assert.equal(deleted.terminal_id, "kkk:build.0");
+  assert.equal(frames.length, 4, "no extra frames on a quiet fleet");
+  sock.close();
+});
+
+test("a workspace-scoped catalog stream carries only that host's truth", async () => {
+  const listeners = {};
+  const frames = [];
+  const t = {
+    core: {
+      invoke: (cmd) => (cmd === "state" ? Promise.resolve(STATE) : Promise.resolve(null)),
+    },
+    event: {
+      listen: (name, cb) => {
+        listeners[name] = cb;
+        return Promise.resolve(() => { delete listeners[name]; });
+      },
+    },
+  };
+  const sock = new DroverCatalogSocket("kkk", t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  const snapshot = JSON.parse(sseDecode(frames[0]).data);
+  assert.equal(snapshot.terminals.length, 3);
+  assert.ok(snapshot.terminals.every((r) => r.workspace_id === "kkk"));
+  // a pane on ANOTHER host never crosses this stream
+  const myVmPane = {
+    ...STATE,
+    agents: STATE.agents.map((a) =>
+      a.name === "my-vm"
+        ? { ...a, panes: [...a.panes, { target: "my-vm:new.0", window: "new", command: "zsh", state: "idle" }] }
+        : a
+    ),
+  };
+  listeners["state"]({ payload: myVmPane });
+  assert.equal(frames.length, 1, "foreign panes are not this stream's news");
+  sock.close();
+});
+
+test("no event bus: the catalog socket refuses instead of going silent", async () => {
+  // A connected-but-never-pushing stream would make their front trust
+  // stale data and slow its polling (the wave-676 rule) — an honest
+  // failure keeps their REST refetch beat.
+  const frames = [];
+  let errored = null;
+  let closeCode = null;
+  const sock = new DroverCatalogSocket(null, {
+    core: { invoke: () => Promise.resolve(STATE) },
+  });
+  sock.onmessage = (e) => frames.push(e.data);
+  sock.onerror = (e) => { errored = e.message; };
+  sock.onclose = (e) => { closeCode = e.code; };
+  await flush(); await flush(); await flush();
+  assert.match(errored, /no event bus/);
+  assert.equal(closeCode, 1000); // normal closure — never their 4401 sign-in word
+  assert.equal(frames.length, 0, "no snapshot frame: not a silent stream, no stream");
 });
 
 test("an OUTPUT frame is [0x01][seq u64 BE][clear+home, text]", () => {

@@ -718,6 +718,160 @@ function isTerminalStreamUrl(url: string): boolean {
   return /\/terminals\/[^/?]+\/stream\?/.test(url);
 }
 
+// ---- the catalog stream (0.6 slice 7): their lists live only on the stream. ----
+// Their facade rides WebSocketEventSource: ONE complete SSE frame per
+// WebSocket text message ("event: X\ndata: {...}\n\n" — the same field
+// grammar their receive() parses; comments never become application data).
+// The bridge rides the app's own event bus — "state" is pushed only when
+// the snapshot changes — and speaks diffs: a snapshot at open (their reset
+// fence: our stream keeps no cursor, every open is the whole truth), then
+// created / closed / title_changed / deleted as panes come, die, rename
+// and vanish. A stream without the bus would be a SILENT stream — their
+// front would trust stale data and slow its polling (the wave-676 rule),
+// so no bus is an honest refusal, not a quiet socket.
+
+export function terminalCatalogScope(pathname: string): { workspaceId: string | null } | null {
+  if (pathname === "/api/terminals/catalog-stream") return { workspaceId: null };
+  const m = /^\/api\/workspaces\/([^/]+)\/terminals\/stream$/.exec(pathname);
+  if (m) return { workspaceId: decodeURIComponent(m[1] ?? "") };
+  return null;
+}
+
+function sseFrame(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+export class DroverCatalogSocket {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  // Once constructed it is open — the caller wires handlers right after.
+  readyState = 1;
+
+  private readonly workspaceId: string | null;
+  private readonly t: Tauri;
+  private closed = false;
+  private unlisten: (() => void) | null = null;
+  private last: TerminalRow[] | null = null;
+
+  constructor(workspaceId: string | null, t: Tauri) {
+    this.workspaceId = workspaceId;
+    this.t = t;
+    queueMicrotask(() => void this.open());
+  }
+
+  private inScope(rows: TerminalRow[]): TerminalRow[] {
+    return this.workspaceId === null
+      ? rows
+      : rows.filter((r) => r.workspace_id === this.workspaceId);
+  }
+
+  private async open(): Promise<void> {
+    const listen: Listen | null = this.t.event?.listen ?? null;
+    if (listen === null) {
+      this.refuse("drover: the shell exposes no event bus — a silent catalog stream serves nobody");
+      return;
+    }
+    this.fire(this.onopen, new Event("open"));
+    try {
+      const s = (await this.t.core.invoke("state").catch(() => null)) as Snapshot | null;
+      const rows = s ? this.inScope(terminalRows(s)) : [];
+      if (this.closed) return;
+      this.last = rows;
+      this.deliver(sseFrame("terminal.snapshot", { terminals: rows, reset: true }));
+    } catch {
+      if (this.closed) return;
+      this.last = [];
+      this.deliver(sseFrame("terminal.snapshot", { terminals: [], reset: true }));
+    }
+    this.unlisten = await listen("state", (e) => this.onState(e.payload));
+  }
+
+  private onState(payload: unknown): void {
+    if (this.closed || this.last === null) return;
+    if (payload === null || typeof payload !== "object") return;
+    const rows = this.inScope(terminalRows(payload as Snapshot));
+    const prevById = new Map(this.last.map((r) => [r.id, r]));
+    const nextIds = new Set(rows.map((r) => r.id));
+    for (const row of rows) {
+      const prev = prevById.get(row.id);
+      if (prev === undefined) {
+        this.deliver(sseFrame("terminal.created", { terminal: row }));
+        continue;
+      }
+      if (prev.state === "running" && row.state === "exited") {
+        this.deliver(
+          sseFrame("terminal.closed", {
+            terminal_id: row.id,
+            exit: row.exit,
+            workspace_id: row.workspace_id,
+            profile_id: row.profile_id,
+          }),
+        );
+      }
+      if (prev.title !== row.title) {
+        this.deliver(sseFrame("terminal.title_changed", { terminal_id: row.id, title: row.title }));
+      }
+    }
+    for (const prev of this.last) {
+      if (!nextIds.has(prev.id)) {
+        this.deliver(
+          sseFrame("terminal.deleted", {
+            terminal_id: prev.id,
+            workspace_id: prev.workspace_id,
+            profile_id: prev.profile_id,
+          }),
+        );
+      }
+    }
+    this.last = rows;
+  }
+
+  private deliver(frame: string): void {
+    this.fire(
+      this.onmessage as ((event: Event) => void) | null,
+      new MessageEvent("message", { data: frame }),
+    );
+  }
+
+  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+    if (handler !== null) handler(event);
+  }
+
+  private refuse(message: string): void {
+    const event =
+      typeof ErrorEvent === "function"
+        ? new ErrorEvent("error", { message })
+        : Object.assign(new Event("error"), { message });
+    this.fire(this.onerror, event);
+    this.close();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    const unlisten = this.unlisten;
+    this.unlisten = null;
+    if (unlisten !== null) unlisten();
+    this.fire(
+      this.onclose,
+      typeof CloseEvent === "function"
+        ? new CloseEvent("close", { code: 1000 })
+        : (new Event("close") as CloseEvent),
+    );
+  }
+}
+
+function isTerminalCatalogStreamUrl(url: string): { workspaceId: string | null } | null {
+  try {
+    return terminalCatalogScope(new URL(url).pathname);
+  } catch {
+    return null;
+  }
+}
+
 // The one transport seam: terminal stream upgrades ride the event bus,
 // every other WebSocket stays native (the window-manager stream, for one,
 // must keep its own honest failure until its chunk comes).
@@ -727,6 +881,14 @@ function installTerminalSocket(): void {
   class DroverWebSocket extends Native {
     constructor(url: string | URL, protocols?: string | string[]) {
       const u = String(url);
+      const catalog = isTerminalCatalogStreamUrl(u);
+      if (catalog) {
+        const shell = tauri();
+        if (shell !== null) {
+          report(`WS ${new URL(u).pathname}`, "mapped");
+          return new DroverCatalogSocket(catalog.workspaceId, shell) as unknown as DroverWebSocket;
+        }
+      }
       if (isTerminalStreamUrl(u)) {
         const shell = tauri();
         if (shell !== null) {
