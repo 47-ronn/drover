@@ -34,6 +34,10 @@ import {
   activityRow,
   taskStateOf,
   taskDashboardOf,
+  overviewOf,
+  endingOutcome,
+  taskPayloadOf,
+  runPayloadOf,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
@@ -1735,4 +1739,235 @@ test("the honest small tail: definitions, folders, palette — truth or empty, n
   assert.deepEqual(palette.commands, []);
   assert.equal(palette.profile_lens.profile_id ?? palette.profile_lens.profile_lens_id, "drover");
   delete globalThis.__TAURI__;
+});
+
+// ---- their Home (0.6 slice 14): /api/observe/overview is the ONE door
+// ---- their landing screen reads. Attention IS the gates, today and
+// ---- outcomes ARE the journal's endings, the pulse IS the journal's
+// ---- hours, usage and hooks are honest zeros. The gate decisions
+// ---- (approve/reject) ARE the console's y/x.
+
+// Local-wall-clock fixtures: day math must hold in every timezone.
+const DAY = (dayOffset, hour) => {
+  const d = new Date();
+  d.setDate(d.getDate() + dayOffset);
+  d.setHours(hour, 0, 0, 0);
+  return d.getTime();
+};
+const HOME_NOW = DAY(0, 12);
+const HOME_JOURNAL = [
+  { t: DAY(0, 10), agent: null, line: "workflow ship ended done" },
+  { t: DAY(0, 11), agent: null, line: "workflow audit ended failed" },
+  { t: DAY(-1, 9), agent: null, line: "workflow build ended exhausted" },
+  { t: DAY(-3, 15), agent: null, line: "workflow nightly stalled" },
+  { t: DAY(0, 11), agent: "local", line: "task t-1 → Done" }, // the pane's note, NOT a second ending
+  { t: DAY(0, 8), agent: null, line: "connected · 3 hosts" }, // pulse-only event
+  { t: DAY(-20, 8), agent: null, line: "connected · 3 hosts" }, // outside every window
+];
+const HOME_SNAP = {
+  ...STATE,
+  updated_at: HOME_NOW,
+  workflows: [
+    WF("wg1", "gate-me", "needs_human:gate", { require_gate: true, note: "join met (1 source): approve to dispatch", state_changed_at: DAY(0, 9) }),
+    WF("wg2", "recheck-me", "needs_human:sources changed while gated — re-check and re-approve", { require_gate: true, dst_agent: "host-b", state_changed_at: DAY(0, 9) }),
+    WF("wlive", "live-one", "fired", { fired_task: "t-9", state_changed_at: HOME_NOW }),
+  ],
+};
+
+test("the journal's end-of-work family is exactly the board's endings, nothing else", () => {
+  assert.equal(endingOutcome("workflow ship ended done"), "completed");
+  assert.equal(endingOutcome("workflow audit ended failed"), "failed");
+  assert.equal(endingOutcome("workflow build ended cancelled"), "canceled");
+  assert.equal(endingOutcome("workflow build ended exhausted"), "canceled");
+  assert.equal(endingOutcome("workflow nightly stalled"), "canceled", "the stall's bare note is the fleet's ending");
+  // everything else is not an ending: fires, peer notes, errors, cancels-in-flight
+  assert.equal(endingOutcome("workflow ship fired · iter 1/1 → t-1 on local"), null);
+  assert.equal(endingOutcome("workflow ship re-fired · iter 2/3 → t-1 on local"), null);
+  assert.equal(endingOutcome("workflow ship cancelled its task on local"), null);
+  assert.equal(endingOutcome("workflow ship tick error: boom"), null);
+  assert.equal(endingOutcome("task t-1 → Done"), null);
+  assert.equal(endingOutcome("connected · 3 hosts"), null);
+});
+
+test("their Home overview is the fleet's whole truth on one door", () => {
+  const o = overviewOf(HOME_SNAP, HOME_JOURNAL, 30, HOME_NOW);
+  // attention IS the gates — the bell's rows, one fact two doors
+  assert.equal(o.attention.total, 2);
+  assert.deepEqual(o.attention.by_kind, { approval: 2, failure: 0, needs_input: 0 });
+  assert.equal(o.attention.items.length, 2);
+  const item = o.attention.items[0];
+  assert.equal(item.kind, "approval", "a gate asks approve/reject — their own word");
+  assert.equal(item.title, "gate-me");
+  assert.equal(item.detail, "join met (1 source): approve to dispatch", "the WHY rides");
+  assert.equal(item.task_id, "wg1");
+  assert.equal(item.notification_id, "wg1", "acknowledge rides the mapped bell door");
+  assert.deepEqual(item.actions, ["approve", "reject"], "only verbs the fleet honors — buttons follow actions");
+  assert.equal(typeof item.occurred_at, "string");
+  // today and outcomes ARE the journal's endings (peer notes never count)
+  assert.deepEqual(o.today, { runs_completed: 1, runs_failed: 1, tasks_closed: 2 });
+  assert.equal(o.outcomes.completed, 1);
+  assert.equal(o.outcomes.failed, 1);
+  assert.equal(o.outcomes.canceled, 2, "exhausted and stalled are cancel-class");
+  assert.equal(o.outcomes.success_pct, 25, "1 of 4 decided endings succeeded");
+  assert.equal(o.outcomes.window_days, 14);
+  assert.deepEqual(
+    o.outcomes.days.map((d) => [typeof d.date, d.completed, d.failed, d.canceled]),
+    [["string", 0, 0, 1], ["string", 0, 0, 1], ["string", 1, 1, 0]], // ascending: 3d ago, yesterday, today
+  );
+  // the pulse counts EVERY event in the window, not just endings
+  const bucketEvents = o.pulse.buckets.reduce((sum, b) => sum + b.events, 0);
+  assert.equal(bucketEvents, 6, "4 endings + 1 peer note + 1 connection; the 20-day-old line stays out");
+  assert.ok(o.pulse.buckets.every((b) => Number.isInteger(b.weekday) && Number.isInteger(b.hour)));
+  assert.ok(o.pulse.busiest, "the busiest hour is derived");
+  const busiest = o.pulse.busiest;
+  const maxEvents = Math.max(...o.pulse.buckets.map((b) => b.events));
+  assert.equal(busiest.events, maxEvents);
+  // usage and hooks: honest zeros — the fleet meters no tokens, runs no hooks
+  assert.deepEqual(o.usage, {
+    window_days: 30, retention_days: 0, truncated: false, total_tokens: 0,
+    days: [], agent_share: [], profiles: [],
+  });
+  assert.deepEqual(o.system, { hook_runs_today: 0, hook_failures_today: 0, retention_days: 0 });
+  // freshness: the newest event is the live dispatch's state change — NOW.
+  // That is the truth: a workflow moved this second, the board is fresh.
+  assert.equal(o.freshness.has_live_work, true, "a live dispatch and two gates hold the work");
+  assert.equal(o.freshness.status, "fresh");
+  const quietBoard = overviewOf({ ...STATE, workflows: [], updated_at: DAY(0, 1) }, [], 30, HOME_NOW);
+  assert.equal(quietBoard.freshness.status, "stale", "hours of silence against their 60s threshold speaks stale");
+});
+
+test("an empty board is their own empty Home — no invented busiest, no history", () => {
+  const quiet = { ...STATE, workflows: [], updated_at: HOME_NOW };
+  const o = overviewOf(quiet, [], 30, HOME_NOW);
+  assert.equal(o.attention.total, 0);
+  assert.deepEqual(o.attention.items, []);
+  assert.deepEqual(o.today, { runs_completed: 0, runs_failed: 0, tasks_closed: 0 });
+  assert.deepEqual(o.outcomes.days, []);
+  assert.equal(o.outcomes.success_pct, 0);
+  assert.deepEqual(o.pulse.buckets, []);
+  assert.ok(!("busiest" in o.pulse), "their empty fixture carries no busiest — insights drop out");
+  assert.equal(o.freshness.has_live_work, false);
+  assert.equal(o.freshness.status, "fresh", "an empty board is fresh — nothing went quiet");
+});
+
+test("the overview route answers mapped; scope words name the one fleet, usage_window echoes", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(HOME_SNAP);
+        if (cmd === "journal_tail") return Promise.resolve(HOME_JOURNAL);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const res = await droverFetch("http://local/api/observe/overview?workspace=drover&profile=default&usage_window=7");
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.overview.attention.total, 2);
+  assert.equal(body.overview.usage.window_days, 7, "the asked window echoes");
+  const all = await (await droverFetch("http://local/api/observe/overview?all_workspaces=true&all_profiles=true")).json();
+  assert.equal(all.overview.attention.total, 2, "every scope label names the one fleet");
+  assert.equal(all.overview.usage.window_days, 30, "the default window is their 30");
+  // journal unavailable: the overview still answers from the snapshot —
+  // history windows go honestly empty, attention stays true
+  delete globalThis.__TAURI__;
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(HOME_SNAP);
+        return Promise.reject(new Error("journal gone"));
+      },
+    },
+  };
+  const degraded = await (await droverFetch("http://local/api/observe/overview")).json();
+  assert.equal(degraded.overview.attention.total, 2, "a failed side-read is not a failed screen");
+  assert.deepEqual(degraded.overview.outcomes.days, []);
+  delete globalThis.__TAURI__;
+  globalThis.__TAURI__ = { core: { invoke: () => Promise.reject(new Error("x")) } };
+  const dead = await droverFetch("http://local/api/observe/overview");
+  assert.equal(dead.status, 503);
+  delete globalThis.__TAURI__;
+});
+
+test("their Approve/Reject buttons decide the fleet's gates — the console's y/x over the wire's words", async () => {
+  const gated = {
+    ...STATE,
+    workflows: [
+      WF("wg1", "gate-me", "needs_human:gate", { require_gate: true }),
+      WF("wlive", "live-one", "fired", { fired_task: "t-9" }),
+      WF("wdone", "done-one", "ended:done"),
+    ],
+  };
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(gated);
+        if (cmd === "wf_approve") {
+          const wf = gated.workflows.find((w) => w.id === args.id);
+          if (wf && wf.state.startsWith("needs_human")) {
+            wf.state = "approved";
+            return Promise.resolve(true);
+          }
+          return Promise.resolve(false);
+        }
+        if (cmd === "wf_cancel") {
+          const wf = gated.workflows.find((w) => w.id === args.id);
+          if (wf && !wf.state.startsWith("ended:")) {
+            wf.state = "ended:cancelled";
+            return Promise.resolve(true);
+          }
+          return Promise.resolve(false);
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  // approve: 201, the reply speaks the NEW state word (approved → in_progress)
+  const approve = await droverFetch("http://local/api/tasks/wg1/approve", { method: "POST", body: "{}" });
+  assert.equal(approve.status, 201);
+  const ok = await approve.json();
+  assert.equal(ok.task.id, "wg1");
+  assert.equal(ok.task.status, "in_progress", "approved — the tick dispatches within a beat");
+  assert.equal(ok.run.task_id, "wg1");
+  assert.equal(ok.run.status, "pending", "no dispatch yet — the run is honest about it");
+  assert.equal(ok.run.id, "wg1#next");
+  // reject a LIVE workflow: the console's x ends it — the reply says canceled
+  const reject = await droverFetch("http://local/api/tasks/wlive/reject", { method: "POST" });
+  assert.equal(reject.status, 201);
+  const no = await reject.json();
+  assert.equal(no.task.status, "canceled");
+  assert.equal(no.run.status, "running", "the row's live dispatch rode the reply");
+  assert.equal(no.run.id, "t-9");
+  // approve an already-approved row: 409 — their "not in needs_attention" word
+  const again = await droverFetch("http://local/api/tasks/wg1/approve", { method: "POST", body: "{}" });
+  assert.equal(again.status, 409);
+  // an unknown workflow: 404 — their own word
+  const unknown = await droverFetch("http://local/api/tasks/nope/reject", { method: "POST" });
+  assert.equal(unknown.status, 404);
+  // an ended row: reject answers false → known → 409
+  const ended = await droverFetch("http://local/api/tasks/wdone/reject", { method: "POST" });
+  assert.equal(ended.status, 409);
+  delete globalThis.__TAURI__;
+});
+
+test("the gate payloads speak the wire's required shape without inventing words", () => {
+  const wf = WF("wg1", "gate-me", "needs_human:gate", { fired_task: null, iterations: 2, max_iterations: 3 });
+  const now = HOME_NOW;
+  const t = taskPayloadOf(wf, now);
+  assert.equal(t.id, "wg1");
+  assert.equal(t.title, "gate-me");
+  assert.equal(t.status, "needs_attention", "the same dictionary the tasks dashboard speaks");
+  assert.deepEqual(t.created_by, { kind: "human", ref: "drover" });
+  assert.deepEqual(t.origin, { kind: "daemon", ref: "drover" });
+  assert.equal(t.needs_attention, true);
+  const r = runPayloadOf(wf, now);
+  assert.equal(r.status, "pending");
+  assert.equal(r.attempt, 2);
+  assert.equal(r.resolved_worktree_mode, "none", "the fleet dispatches in the pane's own directory");
+  const fired = runPayloadOf({ ...wf, fired_task: "t-9" }, now);
+  assert.equal(fired.id, "t-9");
+  assert.equal(fired.status, "running");
 });
