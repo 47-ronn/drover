@@ -22,8 +22,35 @@ use drover_core::{
     store::Store,
     UiRequest,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
+
+/// The front's first `state()` call — the proof the webview loaded the
+/// embedded front and its JS runs. Waves 659/660 burned on a white
+/// window that said nothing; wave 663 root-caused the pixel block
+/// system-level (WebKit compositing, a bare-repro fact) — which makes
+/// the JS↔core handshake the only live signal left on such machines,
+/// and its absence a diagnosis instead of a mystery.
+static FRONT_ALIVE: AtomicBool = AtomicBool::new(false);
+
+/// The log line for the front's FIRST `state()` call (None = warm).
+fn first_state_call_log(prev: bool) -> Option<&'static str> {
+    (!prev)
+        .then_some("front is alive: the webview called state() — embedded assets loaded, JS runs")
+}
+
+/// The operator line for a webview that never asked for state: the front
+/// did not load — a dead web process, or nothing was served for the
+/// page. Pinned by test: the self-check hint must survive refactors.
+/// Wave 663 correction: assets embed in EVERY cargo build (the old
+/// `custom-protocol` white-window story was the compositing bug
+/// misread) — so a silent webview is a real failure, not a build flag.
+fn missing_front_message() -> &'static str {
+    "webview never called state() in 15s — the front did not load \
+     (dead web process, or nothing served for the page): run with \
+     RUST_LOG=info; a healthy boot logs `front is alive`"
+}
 
 /// The fleet the commands and the pusher read: the read-models plus the
 /// engine's `UiRequest` channel. Nobody here writes the board — the
@@ -40,6 +67,9 @@ struct Fleet {
 /// `state` — the snapshot as JSON (the same shape the axum front served).
 #[tauri::command]
 async fn state(fleet: tauri::State<'_, Fleet>) -> Result<state::ApiState, String> {
+    if let Some(line) = first_state_call_log(FRONT_ALIVE.swap(true, Ordering::Relaxed)) {
+        tracing::info!("{line}");
+    }
     Ok(state::snapshot(&fleet.board, &fleet.store, &fleet.panes).await)
 }
 
@@ -179,6 +209,18 @@ fn main() {
                 ));
                 // The push: a frame whenever the snapshot changes.
                 tauri::async_runtime::spawn(push_loop(boot_handle.clone(), fleet, stop.clone()));
+                // The white window must TALK (663): a webview that never
+                // asks for state means the front did not load — a dead
+                // web process or nothing served for the page (assets
+                // embed in every build; the old custom-protocol story
+                // was the compositing bug misread). Normal boots call
+                // state() within the first second.
+                tauri::async_runtime::spawn(async {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    if !FRONT_ALIVE.load(Ordering::Relaxed) {
+                        tracing::error!("{}", missing_front_message());
+                    }
+                });
                 // SIGTERM quits like closing the window (the wave-656 rule).
                 signals::wait().await;
                 boot_handle.exit(0);
@@ -205,4 +247,43 @@ fn main() {
     // A normal return (no exit event yet — window never opened): same
     // teardown, idempotent.
     companion_slot.tear_down();
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_state_call_logs_once_and_the_second_is_quiet() {
+        assert!(
+            first_state_call_log(false).is_some(),
+            "the first call must speak"
+        );
+        assert!(
+            first_state_call_log(true).is_none(),
+            "warm calls stay quiet"
+        );
+    }
+
+    #[test]
+    fn the_silent_webview_hint_names_both_the_symptom_and_the_self_check() {
+        let m = missing_front_message();
+        assert!(m.contains("state()"), "the missed call must be named: {m}");
+        assert!(
+            m.contains("front is alive"),
+            "the self-check answer must be named: {m}"
+        );
+        assert!(
+            m.contains("RUST_LOG"),
+            "the way to see it must be named: {m}"
+        );
+    }
+
+    #[test]
+    fn the_boot_flag_starts_cold() {
+        // Pins the contract the watchdog relies on: a fresh process has
+        // not heard from the front (a flipped initializer would silence
+        // the 659-trap diagnosis forever).
+        assert!(!FRONT_ALIVE.load(Ordering::Relaxed));
+    }
 }
