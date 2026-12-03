@@ -49,6 +49,56 @@ pub async fn wf_transcript(
     }
 }
 
+/// `dialog_resume` (0.7, the console's resume form): continue one of a
+/// host's own dialogs as an autonomous task — `SessionResume { provider,
+/// id, prompt }` over the UiRequest channel, the same door the console's
+/// ⏎ opens on a dialog row. The guards are its verbatim: an empty prompt
+/// is refused BEFORE the wire (a resume with nothing to continue is a
+/// wasted dispatch — the wave-68 contract, no silent no-ops), a
+/// send-only host is never asked (roster check, no wire), and the reply
+/// bound is the console's user-verb 30 s. The queued task's id is the
+/// answer — the operator watches it fire on the board.
+pub async fn dialog_resume(
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    agent: &str,
+    provider: &str,
+    id: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        return Err("prompt is empty — what should the host continue with?".to_string());
+    }
+    {
+        let b = board.read().await;
+        if let Some(a) = b.agents.iter().find(|a| a.name == agent) {
+            if !crate::panes::pollable(a.accepts_commands) {
+                return Err(format!("{} is send-only (it runs nothing)", a.name));
+            }
+        }
+    }
+    match crate::models::run_bounded_async(
+        req,
+        agent,
+        crate::remote_agents_shared::Command::SessionResume {
+            provider: provider.to_string(),
+            id: id.to_string(),
+            prompt: prompt.to_string(),
+        },
+        crate::models::CMD_REPLY_TIMEOUT,
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::TaskQueued { id: task }) => {
+            tracing::info!(agent, provider, dialog = %id, task = %task, "dialog resume — the host continues its own dialog");
+            Ok(task)
+        }
+        Ok(other) => Err(format!("unexpected answer: {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The verify journal's pure layer (P1.4 dobór): every recorded verify
 /// pass of the workflow's run journal as rendered lines — the blank
 /// separator, the `── verify journal ──` header, then each pass's
@@ -264,8 +314,99 @@ mod tests {
         );
     }
 
-    // --- the verify journal (0.4): the WHY behind the verdict ---------------
+    // --- the resume door (0.7): continue one of the host's dialogs ---------
 
+    #[tokio::test]
+    async fn dialog_resume_queues_the_session_resume_and_answers_the_task_id() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { agent, cmd, reply }) = rx.recv().await {
+                assert_eq!(agent, "local");
+                match cmd {
+                    Command::SessionResume {
+                        provider,
+                        id,
+                        prompt,
+                    } => {
+                        assert_eq!(provider, "opencode");
+                        assert_eq!(id, "ses_a");
+                        assert_eq!(prompt, "carry on", "the prompt rides trimmed");
+                    }
+                    other => panic!("expected SessionResume, got {other:?}"),
+                }
+                let _ = reply.send(Ok(CommandResult::TaskQueued {
+                    id: "task-9".into(),
+                }));
+            }
+        });
+        let task = dialog_resume(&b, &tx, "local", "opencode", "ses_a", "  carry on  ")
+            .await
+            .expect("a queued resume answers its task");
+        assert_eq!(task, "task-9");
+    }
+
+    #[tokio::test]
+    async fn dialog_resume_refuses_an_empty_prompt_before_the_wire() {
+        let b = crate::board::shared();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        for prompt in ["", "   "] {
+            let err = dialog_resume(&b, &tx, "local", "opencode", "ses_a", prompt)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("prompt is empty"),
+                "the console's own refusal: {err}"
+            );
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "an empty prompt never asks the wire"
+        );
+    }
+
+    #[tokio::test]
+    async fn dialog_resume_refuses_a_send_only_host_before_the_wire() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-id", "so", false));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = dialog_resume(&b, &tx, "so", "opencode", "ses_a", "go")
+            .await
+            .unwrap_err();
+        assert!(err.contains("send-only"), "{err}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    #[tokio::test]
+    async fn dialog_resume_carries_a_mismatched_reply_as_an_honest_error() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Ok(CommandResult::Ok));
+            }
+        });
+        let e = dialog_resume(&b, &tx, "local", "opencode", "ses_a", "go")
+            .await
+            .unwrap_err();
+        assert!(
+            e.contains("unexpected answer"),
+            "a resume door answered with something else: {e}"
+        );
+    }
+
+    // --- the verify journal (0.4): the WHY behind the verdict ---------------
     fn ev(kind: &str, detail: &str, at: u64) -> crate::store::Event {
         crate::store::Event {
             at,

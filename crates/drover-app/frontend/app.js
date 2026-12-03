@@ -12,6 +12,7 @@ import { dotChar, dotClass, orderPanes } from "./panes.mjs";
 import { applyFrame, screenOf, screenOrFrozen, SCROLLBACK_LINES } from "./terminal.mjs";
 import { translate, Typer, isPaste, isCopy } from "./keys.mjs";
 import { actionsFor, contractLines, decisionMessage, filterWorkflows, needsYouCount } from "./board.mjs";
+import { capDialogs, dialogCounts, dialogLine, resumeError, resumedMessage } from "./dialogs.mjs";
 import { formatTask } from "./transcript.mjs";
 
 const EMPTY = {
@@ -44,6 +45,14 @@ let taskOpen = null;
 // The board's live filter (0.7, the console's `/`): the typed query
 // narrows the rows; the board's order and the selection are untouched.
 let wfQuery = "";
+// The hosts' dialogs (0.7, the console's dialog index): which hosts are
+// expanded, which show all rows past the cap, the one selected dialog
+// (its resume row is open), and the prompt being typed for it — kept
+// across re-renders, a 1 Hz push must not eat mid-typing.
+const dialogOpen = new Set();
+const dialogAll = new Set();
+let dialogSel = null;
+let dialogPrompt = "";
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
@@ -64,7 +73,9 @@ function appendFleet(host, agent) {
 
   if (agent.send_only) {
     host.append(el("p", "empty panes-empty", "send-only: it runs nothing"));
-  } else if (agent.panes.length > 0) {
+    return;
+  }
+  if (agent.panes.length > 0) {
     const panes = el("ul", "panes");
     for (const p of orderPanes(agent.panes)) {
       const pane = el("li", "pane" + (p.target === termTarget ? " selected" : ""));
@@ -84,6 +95,128 @@ function appendFleet(host, agent) {
     host.append(panes);
   } else {
     host.append(el("p", "empty panes-empty", "no panes on this host"));
+  }
+  appendDialogs(host, agent);
+}
+
+// The host's indexed dialogs (0.7, the console's dialog index): the
+// collapsed count is the truth (a scan failure rides beside it — a
+// broken host must not look like one still indexing); expanding shows
+// the newest, capped, with the "more" row the console's tree taught.
+// A resumable row selects; the selected row's resume form continues it
+// on its own host (SessionResume — an autonomous task).
+function appendDialogs(host, agent) {
+  const dialogs = agent.dialogs ?? [];
+  const err = agent.scan_error;
+  const head = el(
+    "div",
+    "dlg-head" + (dialogOpen.has(agent.id) ? " open" : ""),
+    ""
+  );
+  head.append(el("span", "muted", dialogCounts(dialogs)));
+  if (err) head.append(el("span", "muted scan-error", ` — scan failed: ${err}`));
+  head.addEventListener("click", () => {
+    if (dialogOpen.has(agent.id)) {
+      dialogOpen.delete(agent.id);
+      dialogAll.delete(agent.id);
+    } else {
+      dialogOpen.add(agent.id);
+    }
+    render();
+  });
+  host.append(head);
+
+  if (!dialogOpen.has(agent.id)) return;
+  const { shown, more } = capDialogs(dialogs, dialogAll.has(agent.id) ? dialogs.length : undefined);
+  const list = el("ul", "panes dialogs");
+  for (const d of shown) {
+    list.append(dialogRow(agent, d));
+  }
+  if (more > 0) {
+    const moreRow = el("li", "pane dlg-more", "");
+    moreRow.append(el("span", "muted", `… ${more} more — click to show all`));
+    moreRow.addEventListener("click", () => {
+      dialogAll.add(agent.id);
+      render();
+    });
+    list.append(moreRow);
+  }
+  host.append(list);
+}
+
+function dialogRow(agent, d) {
+  const selected =
+    dialogSel && dialogSel.agent === agent.name && dialogSel.id === d.id && dialogSel.provider === d.provider;
+  const line = dialogLine(d, Date.now());
+  const row = el("li", "pane dlg" + (selected ? " selected" : ""));
+  row.dataset.dialog = d.id;
+  row.append(el("span", line.cls, line.dot));
+  row.append(el("span", "chip small dlg-provider", d.provider));
+  row.append(el("span", "dlg-title", d.title));
+  row.append(el("span", "muted", line.age));
+  if (d.view_only) row.append(el("span", "tag", "view-only"));
+
+  row.addEventListener("click", () => {
+    if (d.view_only) {
+      boardStatus("view-only history — this provider can't continue a dialog", true);
+      return;
+    }
+    dialogSel = selected ? null : { agent: agent.name, provider: d.provider, id: d.id, title: d.title };
+    dialogPrompt = "";
+    render();
+  });
+
+  if (selected) {
+    const form = el("div", "dlg-resume");
+    const input = el("input", "mono", "");
+    input.type = "text";
+    input.placeholder = "what should the host continue with? (Enter resumes)";
+    input.value = dialogPrompt;
+    input.addEventListener("input", () => {
+      dialogPrompt = input.value; // a 1 Hz push must not eat mid-typing
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitResume(input.value);
+      }
+    });
+    const go = el("button", "chip small", "resume ⏎");
+    go.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      submitResume(input.value);
+    });
+    form.append(input, go);
+    row.append(form);
+  }
+  return row;
+}
+
+// The resume door (0.7): the form refuses an empty prompt BEFORE the
+// wire (the console's wave-68 contract — no silent no-ops); a queued
+// resume says what it did, a refused one says why.
+async function submitResume(prompt) {
+  const empty = resumeError(prompt);
+  if (empty) {
+    boardStatus(empty, true);
+    return;
+  }
+  const sel = dialogSel;
+  if (!sel) return;
+  try {
+    const task = await tauri.core.invoke("dialog_resume", {
+      agent: sel.agent,
+      provider: sel.provider,
+      id: sel.id,
+      prompt,
+    });
+    boardStatus(resumedMessage(sel.title, sel.agent, task), false);
+    dialogSel = null;
+    dialogPrompt = "";
+    render();
+  } catch (err) {
+    console.error("dialog_resume failed:", err);
+    boardStatus(`resume refused — ${err}`, true);
   }
 }
 
@@ -546,13 +679,27 @@ document.addEventListener("keydown", (e) => {
     copyGesture();
     return;
   }
-  if (e.key === "/" && document.activeElement !== filterEl) {
-    // The console's `/` on the board: the filter takes the keyboard.
+  const typing = document.activeElement && document.activeElement.tagName === "INPUT";
+  if (e.key === "/" && !typing) {
+    // The console's `/` on the board: the filter takes the keyboard —
+    // unless an input already holds it (the resume prompt types too).
     e.preventDefault();
     filterEl.focus();
     return;
   }
   if (taskOpen && e.key === "Escape") {
+    closeTranscript();
+    return;
+  }
+  if (dialogSel) {
+    if (e.key === "Escape") {
+      dialogSel = null; // the selected dialog lets go first (before the board's selection)
+      dialogPrompt = "";
+      render();
+    }
+    return; // a selected dialog answers through its row (Enter resumes) or Esc
+  }
+  if (confirmingCancel) {
     closeTranscript();
     return;
   }

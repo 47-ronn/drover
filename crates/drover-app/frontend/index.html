@@ -42,12 +42,14 @@
       its scrollback (ctrl+e back to live), ctrl+shift+v pastes,
       ctrl+shift+c copies (a selection, or the whole seen screen — plain
       ctrl+c stays the pane's interrupt). The filter box narrows the board
-      (`/` jumps into it, Esc clears). Click a workflow to select it:
-      y approves its gate (NEEDS YOU), x cancels — it asks first; t opens
-      the fired task's full transcript (Esc closes). The pane grid's
-      resize waits on the wire protocol (remote-agents-mcp), xterm.js
-      waits on ANSI frames — capture-pane speaks plain text, which a pre
-      shows honestly.
+      (`/` jumps into it, Esc clears). Each host carries its dialog index:
+      click the count to open it, click a dialog to resume it on its own
+      host (a prompt, Enter — it continues as an autonomous task). Click a
+      workflow to select it: y approves its gate (NEEDS YOU), x cancels —
+      it asks first; t opens the fired task's full transcript (Esc
+      closes). The pane grid's resize waits on the wire protocol
+      (remote-agents-mcp), xterm.js waits on ANSI frames — capture-pane
+      speaks plain text, which a pre shows honestly.
     </p>
   </main>
 </div>

@@ -123,6 +123,40 @@ async fn pane_scrollback(
     Ok(text)
 }
 
+/// `dialog_resume` — the fleet card's resume door (0.7): continue one of
+/// the host's own dialogs as an autonomous task (`SessionResume`), the
+/// console's resume form over the same UiRequest channel. The core
+/// refuses an empty prompt and a send-only host before the wire. The
+/// log carries the host, provider, dialog id and the byte count — never
+/// the prompt itself (what you tell an agent is the task's business).
+#[tauri::command]
+async fn dialog_resume(
+    fleet: tauri::State<'_, Fleet>,
+    agent: String,
+    provider: String,
+    id: String,
+    prompt: String,
+) -> Result<String, String> {
+    let task = drover_core::tasks::dialog_resume(
+        &fleet.board,
+        &fleet.req,
+        &agent,
+        &provider,
+        &id,
+        &prompt,
+    )
+    .await?;
+    tracing::info!(
+        agent = %agent,
+        provider = %provider,
+        dialog = %id,
+        task = %task,
+        chars = prompt.len(),
+        "dialog_resume"
+    );
+    Ok(task)
+}
+
 /// `wf_approve` — the board's `y` (0.4): release a gate a human has read.
 /// The store IS the workflow truth and the write is LOCAL — exactly the
 /// console's `y` (no wire, no UiRequest; the engine ticks the row and
@@ -391,7 +425,8 @@ fn main() {
             pane_scrollback,
             wf_approve,
             wf_cancel,
-            wf_transcript
+            wf_transcript,
+            dialog_resume
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
