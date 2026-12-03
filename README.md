@@ -84,53 +84,36 @@ Drover is a **send-only peer** (`accepts_commands: false`): visible in the room,
 
 ## Desktop app (`drover-app`)
 
-The GUI is a **Tauri 2** window over the same core the console drives —
-engine, companion and the pane poller live in the app process; the webview
-is a view (the fleet state arrives as an app event, pushed only on
-change). The old browser front (`drover web`, axum) is removed: the web
-was a passing stage of the same idea, and its state pipeline lives on
-inside `crates/drover-app` (and `drover-core::state`, shared by every
-front). Run it from the repo:
+The GUI is a **Tauri 2** window whose front is **compozy's actual web
+app** (MIT), vendored whole into `crates/drover-app/compozy/` as a bun
+workspace (web + packages/ui + client + brand) and embedded via the
+custom protocol — the host's final call: no self-built fronts. drover
+itself (engine + companion + relay peer) lives in the app process; the
+webview is their view over **drover's transport bridge**
+(`compozy/web/src/integrations/drover-bridge.ts` — the one sanctioned
+integration point): their client resolves `fetch` at call time by
+design, so the bridge wraps it and maps the fleet endpoints to
+drover-core's snapshot — computers ← hosts, agent-instances ←
+hosts+workflows (their `needs_attention` carries our NEEDS YOU),
+account gate off (the app is the peer), onboarding/workspaces/shell
+answered — and logs every not-yet-mapped call to the app log as the
+registry for the next chunks. Run it from the repo:
 
 ```bash
 cargo run --release -p drover-app --features drover-app/custom-protocol -- \
   --relay wss://… --room … --token …
 ```
 
-The window shows the same truth as the console, in desktop form:
+The compozy front builds standalone (`npx vite build` in
+`crates/drover-app/compozy/web`; `cargo tauri build` regenerates it via
+`beforeBuildCommand`). Without the vendored workspace a bare `cargo
+build` embeds an honest stub page.
 
-- **Fleet** — every host with its panes (`●` working · `◐` waiting · `✓`
-  idle); click a pane to watch its screen. Each command-capable host also
-  carries its **dialog index** (the host's own agent reports it at scan
-  time, newest first): the collapsed count says `N dialogs · M live` —
-  or why the last scan failed; expanding shows the newest with the
-  `… N more` row, live dialogs wearing the `●`. Click a dialog to resume
-  it on its own host (a prompt, Enter — it continues as an autonomous
-  task; view-only providers say so instead of pretending). The header
-  carries the link state and the single loud element: `!! N needs you`
-  (click jumps to the row that holds the step, clearing a filter that
-  would hide it).
-- **Workflows board** — rows with state, holder and note. Click selects;
-  `y` approves a gate (NEEDS YOU), `x` cancels (asks first), `t` opens the
-  fired task's full transcript with the verify journal; the selected
-  row's **contract card** shows the whole truth the console's right pane
-  shows. `Esc` closes cards / leaves the selection.
-- **Screen card** — the watched pane's terminal: typing rides
-  `PaneSend` (the console's direct mode), `PPage` fetches scrollback and
-  freezes the view (`ctrl+e` back to live), `ctrl+shift+v` / `shift+Insert`
-  pastes (plain `ctrl+v` stays the pane's key), and **`ctrl+shift+c`
-  copies** — a selection if you made one, the whole seen screen otherwise
-  (plain `ctrl+c` stays the agent's interrupt). Copy works with a
-  selection from the transcript and contract cards too.
-- **Filter** — the input above the board (the console's `/`): type to
-  narrow by name / destination agent / note, `N of M` counts what
-  remains, `Esc` in the field clears and exits, `/` outside the terminal
-  jumps into it. The filter only narrows — it never reorders the board.
-
-What stays console-only for now (0.7 parity is gradual): the BM25
-history search over a host's dialogs, the event journal (`F3`), the arm
-form and the palette — arm via the CLI or `workflows.d` files; the app
-drives the same store.
+What stays console-only for now (0.6 integration is gradual): sessions
+(their largest surface — mapped next), terminals (their WS v3 transport
+→ Tauri events), and the rest of the registry; the console TUI drives
+everything today — workflows (arm/approve/cancel), the pane terminal,
+dialogs with BM25 search, the journal.
 
 ## Install
 

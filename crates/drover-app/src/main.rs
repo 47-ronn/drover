@@ -77,6 +77,17 @@ async fn state(fleet: tauri::State<'_, Fleet>) -> Result<state::ApiState, String
     Ok(state::snapshot(&fleet.board, &fleet.store, &fleet.panes).await)
 }
 
+/// `front_report` — the front's log door (0.6): the compozy app doesn't
+/// call `state()` (their transport is fetch, not the shell's snapshot
+/// invoke), so the health-check rebinds here: the bridge reports its
+/// install and every API call it sees — the app log carries the
+/// registry of what their views really ask. Diagnostic only.
+#[tauri::command]
+async fn front_report(view: String, detail: String) -> Result<(), String> {
+    tracing::info!(view = %view, detail = %detail, "front report");
+    Ok(())
+}
+
 /// `pane_send` — the terminal's typing door (0.3 slice 2): the front's
 /// keys ride the engine's UiRequest channel to the pane. The core
 /// resolves the owning agent and guards send-only; the log carries the
@@ -421,6 +432,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             state,
+            front_report,
             pane_send,
             pane_scrollback,
             wf_approve,

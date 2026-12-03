@@ -3,7 +3,7 @@
   "productName": "drover-app",
   "identifier": "dev.drover.app",
   "build": {
-    "frontendDist": "frontend"
+    "frontendDist": "compozy/web/dist"
   },
   "app": {
     "withGlobalTauri": true,
