@@ -20,7 +20,7 @@ use drover_core::{
     signals::{self, StopFlag},
     state,
     store::Store,
-    UiRequest,
+    terminal, UiRequest,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -83,6 +83,29 @@ async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
         if prev.as_ref() != Some(&json) {
             let _ = handle.emit("state", &snap);
             prev = Some(json);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// The terminal stream (0.3, slice 1 — read-only): the cache the pane
+/// poller fills is scanned ~1 Hz; changed screens leave as compozy v3
+/// `output` frames, vanished panes as `exit` — the app is the ONLY
+/// emitter (the front never polls, never opens a socket of its own).
+/// Logs carry the target and byte count, never the screen text.
+async fn terminal_loop(handle: tauri::AppHandle, panes: PaneCache, stop: StopFlag) {
+    let mut prev: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    while !stop.requested() {
+        for frame in terminal::output_frames(&mut prev, &panes.screens()) {
+            match &frame {
+                terminal::TerminalFrame::Output { target, data } => {
+                    tracing::info!(target = %target, bytes = data.len(), "terminal frame: output");
+                }
+                terminal::TerminalFrame::Exit { target } => {
+                    tracing::info!(target = %target, "terminal frame: exit");
+                }
+            }
+            let _ = handle.emit("terminal", &frame);
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
@@ -204,11 +227,17 @@ fn main() {
                 tauri::async_runtime::spawn(panes::poll(
                     board.clone(),
                     req_tx,
-                    panes,
+                    panes.clone(),
                     stop.clone(),
                 ));
                 // The push: a frame whenever the snapshot changes.
                 tauri::async_runtime::spawn(push_loop(boot_handle.clone(), fleet, stop.clone()));
+                // The terminal: v3 frames on screen change (0.3, read-only).
+                tauri::async_runtime::spawn(terminal_loop(
+                    boot_handle.clone(),
+                    panes,
+                    stop.clone(),
+                ));
                 // The white window must TALK (663): a webview that never
                 // asks for state means the front did not load — a dead
                 // web process or nothing served for the page (assets

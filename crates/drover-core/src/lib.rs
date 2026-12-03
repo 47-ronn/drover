@@ -21,6 +21,7 @@ pub mod peer;
 pub mod signals;
 pub mod state;
 pub mod store;
+pub mod terminal;
 pub mod workflow;
 
 pub use board::{Board, HostSessions, JournalLine, SharedBoard};

@@ -324,6 +324,46 @@ button.chip.notify:focus-visible {
   color: var(--color-muted-foreground);
 }
 
+/* A pane row is a door to its screen (0.3): pointer = clickable,
+   selected = the one whose screen is on top. */
+.pane[data-target] {
+  cursor: pointer;
+}
+
+.pane[data-target]:hover {
+  color: var(--color-fg-strong);
+}
+
+.pane.selected {
+  background: var(--color-brand-tint);
+  border-radius: 4px;
+  padding-left: 6px;
+  padding-right: 6px;
+  outline: 1px solid var(--color-line-strong);
+}
+
+/* The screen card: the watched pane's terminal, read-only (0.3 slice 1).
+   Sunken surface — the console's screen area, not a web card. */
+.screen-card h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.screen {
+  margin: 0;
+  padding: 12px;
+  background: var(--color-sunken);
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-fg);
+  white-space: pre;
+  overflow: auto;
+  max-height: 420px;
+}
+
 /* Dots — one meaning per color, the console's marks: waiting is the ONLY
    loud dot (destructive: a human is wanted), working is the brand (on the
    move), idle and dead stay quiet, unseen is a bare mark. */

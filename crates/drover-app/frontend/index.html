@@ -15,6 +15,10 @@
     <span class="chip">desktop · tauri</span>
   </header>
   <main class="desk">
+    <section class="card screen-card" id="screen-card" hidden>
+      <h2>Screen <code class="mono" id="screen-target"></code><span class="muted"> read-only · 0.3</span></h2>
+      <pre class="mono screen" id="screen"></pre>
+    </section>
     <section class="card">
       <h2>Fleet</h2>
       <div id="fleet"><p class="empty">Reaching the room…</p></div>
@@ -23,7 +27,8 @@
     </section>
     <p class="honest">
       State flows from the same engine the console drives — inside the app
-      now. The terminal view is the next stage (0.3).
+      now. Click a pane to watch its screen; input and resize are the
+      next stage (0.3).
     </p>
   </main>
 </div>

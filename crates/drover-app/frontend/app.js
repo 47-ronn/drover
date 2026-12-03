@@ -9,6 +9,7 @@
 // that migration changes the wiring, not the look.
 
 import { dotChar, dotClass, orderPanes } from "./panes.mjs";
+import { applyFrame, screenOf } from "./terminal.mjs";
 
 const EMPTY = {
   room: "",
@@ -21,6 +22,11 @@ const EMPTY = {
 
 let state = EMPTY;
 let link = false; // the app answered at least once
+
+// The terminal (0.3, read-only): frames arrive, the view replaces —
+// never a second poller here.
+const termBuf = new Map();
+let termTarget = null;
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
@@ -44,7 +50,13 @@ function appendFleet(host, agent) {
   } else if (agent.panes.length > 0) {
     const panes = el("ul", "panes");
     for (const p of orderPanes(agent.panes)) {
-      const pane = el("li", "pane");
+      const pane = el("li", "pane" + (p.target === termTarget ? " selected" : ""));
+      pane.dataset.target = p.target;
+      pane.title = `${p.target} — click to watch its screen`;
+      pane.addEventListener("click", () => {
+        termTarget = termTarget === p.target ? null : p.target;
+        render();
+      });
       pane.append(el("span", dotClass(p.state), dotChar(p.state)));
       pane.append(el("span", "mono", p.window));
       pane.append(el("span", "muted", p.command));
@@ -120,6 +132,30 @@ function render() {
     }
     flows.append(rows);
   }
+
+  renderTerminal();
+}
+
+// The screen card: the watched pane's terminal (read-only). undefined =
+// never peeked, null = exited — different words, both honest.
+function renderTerminal() {
+  const card = document.getElementById("screen-card");
+  if (!card) return;
+  if (!termTarget) {
+    card.hidden = true;
+    return;
+  }
+  const text = screenOf(termBuf, termTarget);
+  document.getElementById("screen-target").textContent = termTarget;
+  const screen = document.getElementById("screen");
+  if (text === null) {
+    screen.textContent = "pane closed — exit";
+  } else if (text === undefined) {
+    screen.textContent = "no screen yet — the round-robin peek has not come around";
+  } else {
+    screen.textContent = text;
+  }
+  card.hidden = false;
 }
 
 // --- the wiring -----------------------------------------------------------
@@ -141,6 +177,12 @@ tauri.event.listen("state", (ev) => {
   state = ev.payload;
   link = true;
   render();
+});
+
+// The terminal: frames only on change (the app is the only emitter).
+tauri.event.listen("terminal", (ev) => {
+  applyFrame(termBuf, ev.payload);
+  if (ev.payload.target === termTarget) renderTerminal();
 });
 
 boot();
