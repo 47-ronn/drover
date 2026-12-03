@@ -482,6 +482,13 @@ export function mapWindowManagerMigration(): Response {
 // not a PTY we spawned, so the honest mode is "pipe"; the pane's size is
 // tmux's, so resize is a vote we don't take.
 
+type TerminalExit = {
+  at: string;
+  cause: "exited";
+  code: null;
+  signal: null;
+};
+
 type TerminalRow = {
   id: string;
   workspace_id: string;
@@ -496,13 +503,19 @@ type TerminalRow = {
   bound_run: null;
   capabilities: { interactive: boolean };
   created_at: string;
-  exit: null;
+  exit: TerminalExit | null;
 };
 
 export function terminalRows(snap: Snapshot): TerminalRow[] {
   const rows: TerminalRow[] = [];
   for (const agent of snap.agents) {
     for (const p of agent.panes) {
+      // tmux's own death verdict (the console's ✝ dot) speaks their
+      // run-state word "exited", and the exit payload is the display
+      // truth. The bridge cannot know the real clock, so the boot stamp
+      // says "dead since this bridge booted" — a per-answer stamp would
+      // rewind their "stopped Nm ago" on every refetch (the 678 class).
+      const dead = p.state === "dead";
       rows.push({
         id: p.target,
         workspace_id: agent.name,
@@ -512,12 +525,14 @@ export function terminalRows(snap: Snapshot): TerminalRow[] {
         shell: p.command,
         cwd: "",
         mode: "pipe",
-        state: "running",
+        state: dead ? "exited" : "running",
         viewers: 0,
         bound_run: null,
         capabilities: { interactive: true },
         created_at: BOOTED_AT,
-        exit: null,
+        exit: dead
+          ? { at: BOOTED_AT, cause: "exited", code: null, signal: null }
+          : null,
       });
     }
   }
@@ -902,12 +917,16 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   // The terminals: the fleet's pane cache. The aggregate door (the base
   // path, any workspace ids in the query) carries every pane — the fleet
   // is one pool; a workspace-scoped read filters by the pane's host.
+  // Sub-paths that are NOT a terminal id (input-requests, journal,
+  // recordings, stream) must not be eaten as a lying terminal 404 —
+  // they fall through to the honest unmapped line.
   if (method === "GET" && path === "/api/terminals") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapTerminals(s, null) : errorPayload(503, "drover: no snapshot")));
   }
-  const tm = /^\/api\/workspaces\/([^/]+)\/terminals(?:\/([^/]+))?(?:\/(attach-ticket))?$/.exec(path);
-  if (tm) {
+  const tm = /^\/api\/workspaces\/([^/]+)\/terminals(?:\/([^/]+))?(?:\/(attach-ticket|read))?$/.exec(path);
+  const TERMINAL_SUBPATHS = new Set(["input-requests", "journal", "recordings", "stream"]);
+  if (tm && !(tm[2] !== undefined && TERMINAL_SUBPATHS.has(tm[2]))) {
     const wsId = decodeURIComponent(tm[1] ?? "");
     const tid = tm[2] ? decodeURIComponent(tm[2]) : null;
     const suffix = tm[3] ?? "";
@@ -931,6 +950,44 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
       return Promise.resolve(
         json(200, { ticket: `tok-${tid}`, expires_at: iso(Date.now() + 3_600_000) }),
       );
+    }
+    if (method === "GET" && tid !== null && suffix === "read") {
+      // The retained-output read (terminal-window-body: an exited pane
+      // that has not streamed re-reads its tail before painting). view=tail
+      // is the one their UI sends; the answer is the console's scrolled
+      // read — a capture replaces, so truncated is the honest word, and a
+      // snapshot read is not busy. Their schema is a strictObject: these
+      // five keys and no others.
+      const view = query.get("view") ?? "";
+      if (view !== "tail") {
+        report(`${key} view=${view || "?"}`, "unmapped");
+        return Promise.resolve(errorPayload(503, `drover: terminal read view ${view || "?"} is not mapped yet`));
+      }
+      report(key, "mapped");
+      return snapshot().then(async (s) => {
+        if (!s) return errorPayload(503, "drover: no snapshot");
+        const known = terminalRows(s).some((r) => r.id === tid);
+        if (!known) {
+          return json(404, { error: { code: "terminal_not_found", message: `drover: no pane ${tid}` } });
+        }
+        try {
+          const text = (await tauri()?.core.invoke("pane_scrollback", {
+            target: tid,
+            history: 500,
+          })) as unknown;
+          return json(200, {
+            busy: false,
+            content: typeof text === "string" ? text : "",
+            seq: "0",
+            truncated: true,
+            untrusted: false,
+          });
+        } catch {
+          // The pane's screen is unreachable right now — an honest empty
+          // tail (the wire shape holds; their window paints nothing).
+          return json(200, { busy: false, content: "", seq: "0", truncated: true, untrusted: false });
+        }
+      });
     }
   }
 
