@@ -17,7 +17,10 @@ import {
   terminalRows,
   DroverTerminalSocket,
   DroverCatalogSocket,
+  DroverSessionCatalogSocket,
   terminalCatalogScope,
+  sessionCatalogScope,
+  instanceRows,
   terminalOutputFrame,
   droverFetch,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
@@ -886,4 +889,255 @@ test("a stream path with no terminal refuses before it opens", async () => {
   await flush();
   assert.match(errored, /names no terminal/);
   assert.equal(closed, true);
+});
+
+// ---- the sessions catalog stream (0.6 slice 8): their board lives on
+// ---- the fleet's pushes. The transport is the same WS shim; the frames
+// ---- are wakes — session_catalog_changed (upserted/deleted) and
+// ---- agent_instance.updated — decoded with their hook's own field
+// ---- rules (parseSessionCatalogEvent / parseNamedEvent) and their
+// ---- facade's SSE field grammar.
+
+function busTauri(initialState) {
+  // the mock's Tauri: invoke("state") answers once, the bus remembers
+  // its listeners so the test pushes snapshots by hand
+  const listeners = {};
+  return {
+    t: {
+      core: {
+        invoke: (cmd) => {
+          if (cmd === "front_report") return Promise.resolve(null);
+          if (cmd === "state") return Promise.resolve(initialState);
+          return Promise.reject(new Error("no such command"));
+        },
+      },
+      event: {
+        listen: (name, cb) => {
+          listeners[name] = cb;
+          return Promise.resolve(() => { delete listeners[name]; });
+        },
+      },
+    },
+    listeners,
+  };
+}
+
+function theirSessionCatalogEvent(frame) {
+  // their use-session-catalog-streams.ts parseSessionCatalogEvent,
+  // verbatim field rules: the runtime gate a frame must survive
+  const decoded = sseDecode(frame);
+  let payload;
+  try {
+    payload = JSON.parse(decoded.data);
+  } catch {
+    return { type: decoded.type, payload: undefined };
+  }
+  if (
+    (payload.kind !== "upserted" && payload.kind !== "deleted" && payload.kind !== "layout") ||
+    typeof payload.workspace_id !== "string" ||
+    typeof payload.session_id !== "string" ||
+    payload.session_id.trim() === ""
+  ) {
+    return { type: decoded.type, payload: undefined };
+  }
+  return { type: decoded.type, payload };
+}
+
+test("session catalog scope: the one fleet path, and what is NOT it", () => {
+  assert.equal(sessionCatalogScope("/api/sessions/catalog-stream"), true);
+  // query params (all_workspaces / all_profiles / profile / last_event_id)
+  // never touch the scope: the path resolves, the fleet is the same truth
+  // under every label — that is the interceptor's URL-level job, the scope
+  // is a pathname question
+  assert.equal(sessionCatalogScope("/api/sessions/catalog-stream/"), false);
+  assert.equal(sessionCatalogScope("/api/sessions"), false);
+  assert.equal(sessionCatalogScope("/api/sessions/facets"), false);
+  assert.equal(sessionCatalogScope("/"), false);
+  assert.equal(terminalCatalogScope("/api/sessions/catalog-stream"), null);
+});
+
+test("the session catalog socket opens silent: their open event is the snapshot signal", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const sock = new DroverSessionCatalogSocket(t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  // their protocol has NO snapshot frame — the facade's open makes their
+  // hook re-read every list through our REST doors; the baseline here is
+  // quiet, and a flood of upserteds at open would be a storm, not a wake
+  assert.equal(frames.length, 0);
+  assert.equal(typeof listeners["state"], "function", "subscribed to the fleet's pushes");
+  sock.close();
+  assert.ok(listeners["state"] === undefined, "close unlistens");
+});
+
+test("the session catalog socket speaks upserted and deleted in their grammar", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const sock = new DroverSessionCatalogSocket(t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  frames.length = 0;
+
+  // a dialog appears on host-b: upserted, their required fields plus the
+  // profile label their shell settles on (PERMANENT_PROFILE "default")
+  const withNew = {
+    ...STATE,
+    agents: STATE.agents.map((a) =>
+      a.name === "host-b"
+        ? {
+            ...a,
+            dialogs: [
+              ...a.dialogs,
+              { provider: "codex", id: "ses_e", title: "new kid", updated: 1764763100000, live: true },
+            ],
+          }
+        : a
+    ),
+  };
+  listeners["state"]({ payload: withNew });
+  assert.equal(frames.length, 1);
+  let hit = theirSessionCatalogEvent(frames[0]);
+  assert.equal(hit.type, "session_catalog_changed");
+  assert.equal(hit.payload.kind, "upserted");
+  assert.equal(hit.payload.session_id, "ses_e");
+  assert.equal(hit.payload.workspace_id, "drover");
+  assert.equal(hit.payload.profile_id, "drover");
+  assert.equal(hit.payload.profile_name, "default");
+  assert.equal(hit.payload.name, "new kid");
+
+  // the dialog closes on the provider side (live drops): a change upserts —
+  // their daemon's own rule ("every change upserts a session")
+  const closedDialog = {
+    ...withNew,
+    agents: withNew.agents.map((a) =>
+      a.name === "kkk"
+        ? {
+            ...a,
+            dialogs: a.dialogs.map((d) =>
+              d.id === "ses_c" ? { ...d, live: undefined } : d
+            ),
+          }
+        : a
+    ),
+  };
+  listeners["state"]({ payload: closedDialog });
+  hit = theirSessionCatalogEvent(frames[1]);
+  assert.equal(hit.payload.kind, "upserted");
+  assert.equal(hit.payload.session_id, "ses_c");
+
+  // the dialog is gone from the index: deleted
+  const gone = {
+    ...closedDialog,
+    agents: closedDialog.agents.map((a) =>
+      a.name === "kkk" ? { ...a, dialogs: a.dialogs.filter((d) => d.id !== "ses_b") } : a
+    ),
+  };
+  listeners["state"]({ payload: gone });
+  hit = theirSessionCatalogEvent(frames[2]);
+  assert.equal(hit.payload.kind, "deleted");
+  assert.equal(hit.payload.session_id, "ses_b");
+  assert.equal(frames.length, 3, "no extra frames on a quiet dialog index");
+  sock.close();
+});
+
+test("a pane flip without dialog news is not the session stream's news", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const sock = new DroverSessionCatalogSocket(t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  // panes die, workflows move — the dialogs index is untouched, so the
+  // session board must not wake (the wave-676 rule: frames only on real
+  // changes; a chatty stream slows their polling and lies about the board)
+  const paneNoise = {
+    ...STATE,
+    agents: STATE.agents.map((a) =>
+      a.name === "kkk"
+        ? { ...a, panes: a.panes.map((p) => (p.target === "kkk:bash.0" ? { ...p, state: "dead" } : p)) }
+        : a
+    ),
+    workflows: STATE.workflows.map((w) => ({ ...w, note: "touched" })),
+  };
+  listeners["state"]({ payload: paneNoise });
+  assert.equal(frames.length, 0, "a quiet dialog index sends no frames");
+  sock.close();
+});
+
+test("agent_instance.updated: the badge lives, the stamps never forge news", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const sock = new DroverSessionCatalogSocket(t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  frames.length = 0;
+
+  // the waiting pane resolves: kkk's activity flips waiting → working
+  // (the opencode pane still works; needs_attention stays — the gate w1)
+  const resolved = {
+    ...STATE,
+    agents: STATE.agents.map((a) =>
+      a.name === "kkk"
+        ? {
+            ...a,
+            panes: a.panes.map((p) =>
+              p.target === "kkk:review.0" ? { ...p, state: "idle" } : p
+            ),
+          }
+        : a
+    ),
+  };
+  listeners["state"]({ payload: resolved });
+  assert.equal(frames.length, 1, "one changed host, one frame");
+  const decoded = sseDecode(frames[0]);
+  assert.equal(decoded.type, "agent_instance.updated");
+  const row = JSON.parse(decoded.data);
+  // their parseNamedEvent field rules: id, agent_name, state as strings
+  assert.equal(typeof row.id, "string");
+  assert.equal(row.agent_name, "kkk");
+  assert.equal(row.state, "running");
+  assert.equal(row.activity, "working"); // was "waiting"
+  assert.equal(row.needs_attention, true); // the NEEDS YOU gate still holds
+
+  // the gate lifts: needs_attention drops, dismissibility follows
+  const ungated = { ...resolved, workflows: STATE.workflows.filter((w) => w.id !== "w1") };
+  listeners["state"]({ payload: ungated });
+  const row2 = JSON.parse(sseDecode(frames[1]).data);
+  assert.equal(row2.needs_attention, false);
+  assert.equal(row2.attention_dismissible, true);
+  assert.equal(frames.length, 2, "host-b never moved — no frame for it");
+
+  // a stamps-only push (nothing instance-visible changed) is silence:
+  // the diff reads what an instance IS, not its per-answer timestamps
+  listeners["state"]({ payload: { ...ungated, updated_at: 9999999999999 } });
+  assert.equal(frames.length, 2, "no stamp churn — the 676 storm guard");
+  sock.close();
+});
+
+test("instance rows: one mapping behind both doors, the send-only peer is no instance", () => {
+  const rows = instanceRows(STATE);
+  assert.deepEqual(rows.map((r) => r.agent_name), ["kkk", "host-b"]);
+  assert.equal(rows[0].activity, "waiting");
+  assert.equal(rows[0].needs_attention, true);
+  assert.equal(rows[0].attention_dismissible, false); // gated by w1
+  assert.equal(rows[1].activity, "idle");
+  assert.equal(rows[1].needs_attention, false);
+  // the REST list answer is the same rows
+  // (mapInstances wraps them with the counts)
+});
+
+test("no event bus: the session catalog socket refuses instead of going silent", async () => {
+  const frames = [];
+  let errored = null;
+  let closeCode = null;
+  const sock = new DroverSessionCatalogSocket({
+    core: { invoke: () => Promise.resolve(STATE) },
+  });
+  sock.onmessage = (e) => frames.push(e.data);
+  sock.onerror = (e) => { errored = e.message; };
+  sock.onclose = (e) => { closeCode = e.code; };
+  await flush(); await flush(); await flush();
+  assert.match(errored, /no event bus/);
+  assert.equal(closeCode, 1000); // normal closure — never their 4401 sign-in word
+  assert.equal(frames.length, 0, "not a silent stream, no stream");
 });
