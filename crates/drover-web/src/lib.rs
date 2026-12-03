@@ -17,6 +17,7 @@ pub mod api;
 use axum::{
     extract::{State, WebSocketUpgrade},
     http::{header, StatusCode},
+    middleware::{from_fn_with_state, Next},
     response::{Html, IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -34,12 +35,80 @@ use std::sync::Arc;
 #[exclude = "*.keep"]
 struct Dist;
 
-/// What the routes share: the read-models. Nobody here writes the board —
-/// the engine owns it (the console contract, mirrored).
+/// What the routes share: the read-models and the access token. Nobody
+/// here writes the board — the engine owns it (the console contract,
+/// mirrored).
 #[derive(Clone)]
 pub struct AppState {
     pub board: SharedBoard,
     pub store: Arc<Store>,
+    /// The `[web]` token; `None` = no auth YET (the bind guard keeps the
+    /// server on loopback). Some(non-empty) → /api/* and /ws must present
+    /// it; statics and /health stay open (no secrets ride in the bundle).
+    pub token: Option<String>,
+}
+
+/// The token check — pure, tested, constant-time (`subtle`): a wrong
+/// token must not leak its correct prefix through timing. No required
+/// token → open (the bind guard owns that case: loopback only). A
+/// required-but-absent or wrong token → false, and the route answers 401
+/// honestly instead of pretending the room is empty.
+#[must_use]
+pub fn token_ok(required: Option<&str>, provided: Option<&str>) -> bool {
+    let Some(required) = required.filter(|t| !t.trim().is_empty()) else {
+        return true;
+    };
+    let Some(provided) = provided else {
+        return false;
+    };
+    use subtle::ConstantTimeEq;
+    let a = required.trim().as_bytes();
+    let b = provided.trim().as_bytes();
+    a.len() == b.len() && a.ct_eq(b).into()
+}
+
+/// Where a client may carry the token: `Authorization: Bearer <t>` or
+/// `?token=<t>` (the WebSocket handshake cannot set headers from the
+/// browser).
+fn presented(req: &axum::extract::Request) -> Option<String> {
+    req.headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|t| t.trim().to_string())
+        .or_else(|| {
+            req.uri().query().and_then(|q| {
+                q.split('&').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    (k == "token").then(|| v.trim().to_string())
+                })
+            })
+        })
+}
+
+/// The auth gate: `/api/*` and `/ws` when a token is required. Everything
+/// else (the static shell, /health) is open — the bundle carries no
+/// secrets, and health is for liveness probes.
+async fn auth_gate(
+    State(st): State<AppState>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    let guarded = path == "/ws" || path.starts_with("/api/");
+    if !guarded {
+        return next.run(req).await;
+    }
+    if token_ok(st.token.as_deref(), presented(&req).as_deref()) {
+        next.run(req).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            "this console is token-protected — pass --token / [web] token as \
+             `Authorization: Bearer <t>` or `?token=<t>`",
+        )
+            .into_response()
+    }
 }
 
 /// GET /health — liveness for scripts and reverse proxies. Reports the
@@ -170,7 +239,8 @@ async fn ws(ws: WebSocketUpgrade, State(st): State<AppState>) -> Response {
     })
 }
 
-/// The router (public for tests).
+/// The router (public for tests). The auth gate rides on every route;
+/// inside the gate only `/api/*` and `/ws` ask for the token.
 pub fn router(st: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -178,6 +248,7 @@ pub fn router(st: AppState) -> Router {
         .route("/{*path}", get(asset))
         .route("/api/state", get(api::state))
         .route("/ws", get(ws))
+        .layer(from_fn_with_state(st.clone(), auth_gate))
         .with_state(st)
 }
 
@@ -212,6 +283,9 @@ pub async fn run(
     let st = AppState {
         board,
         store: store.clone(),
+        token: token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
     };
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!(%listen, "drover-web listening (stage 0.2 — state pipeline)");
@@ -240,12 +314,17 @@ mod tests {
     }
 
     fn app() -> Router {
+        app_with(None)
+    }
+
+    fn app_with(token: Option<&str>) -> Router {
         let dir = std::env::temp_dir().join(format!("drover-webtest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Arc::new(Store::load(dir.join("state.db")));
         router(AppState {
             board: drover_core::board::shared(),
             store,
+            token: token.map(|t| t.to_string()),
         })
     }
 
@@ -279,6 +358,93 @@ mod tests {
             require_bind("0.0.0.0:7788", Some("s3cret")).as_deref(),
             Ok("0.0.0.0:7788")
         );
+    }
+
+    // --- the token check --------------------------------------------------
+
+    #[test]
+    fn no_required_token_is_open_and_empty_means_none() {
+        assert!(token_ok(None, None));
+        assert!(token_ok(None, Some("anything")));
+        assert!(token_ok(Some(""), Some("")), "an empty token IS no token");
+        assert!(token_ok(Some("  "), None), "whitespace is no token");
+    }
+
+    #[test]
+    fn a_required_token_refuses_missing_and_wrong() {
+        assert!(!token_ok(Some("s3cret"), None));
+        assert!(!token_ok(Some("s3cret"), Some("")));
+        assert!(!token_ok(Some("s3cret"), Some("wrong")));
+        assert!(!token_ok(Some("s3cret"), Some("s3cre")), "no prefix leak");
+        assert!(
+            token_ok(Some(" s3cret "), Some("s3cret")),
+            "trim both sides"
+        );
+    }
+
+    // --- the auth gate on the routes ---------------------------------------
+
+    async fn status_with_bearer(uri: &str, bearer: Option<&str>) -> StatusCode {
+        let mut req = req(uri);
+        if let Some(b) = bearer {
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                format!("Bearer {b}").parse().unwrap(),
+            );
+        }
+        app_with(Some("s3cret"))
+            .oneshot(req)
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn the_shell_and_health_stay_open_under_a_token() {
+        assert_eq!(status_with_bearer("/health", None).await, StatusCode::OK);
+        assert_eq!(status_with_bearer("/", None).await, StatusCode::OK);
+        assert_eq!(
+            status_with_bearer("/favicon.svg", None).await,
+            StatusCode::NOT_FOUND,
+            "assets are open too (404, not 401)"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_api_refuses_without_a_token_and_answers_with_one() {
+        assert_eq!(
+            status_with_bearer("/api/state", None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status_with_bearer("/api/state", Some("nope")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status_with_bearer("/api/state", Some("s3cret")).await,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn the_ws_handshake_takes_the_token_from_the_query() {
+        // Browsers cannot set headers on a WS handshake — ?token= is the door.
+        let resp = app_with(Some("s3cret")).oneshot(req("/ws")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = app_with(Some("s3cret"))
+            .oneshot(req("/ws?token=s3cret"))
+            .await
+            .unwrap();
+        // Past the gate the handshake proceeds: oneshot carries no upgrade
+        // headers, so the WS extractor rejects with 400 — anything but 401
+        // proves the token opened the door (the real upgrade is proven
+        // live with a real client).
+        assert_ne!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = app_with(Some("s3cret"))
+            .oneshot(req("/ws?token=nope"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
     // --- the push-on-change contract --------------------------------------

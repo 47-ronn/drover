@@ -44,9 +44,32 @@ export const EMPTY_STATE: ApiState = {
 };
 
 export async function fetchState(): Promise<ApiState> {
-  const res = await fetch("/api/state");
+  const res = await fetch("/api/state", { headers: authHeaders() });
+  if (res.status === 401) throw new AuthRequired();
   if (!res.ok) throw new Error(`api/state: ${res.status}`);
   return (await res.json()) as ApiState;
+}
+
+/** Raised on a 401 — the page asks for the token instead of lying empty. */
+export class AuthRequired extends Error {}
+
+/**
+ * The access token: passed once as ?token= in the URL (or entered in the
+ * page), kept for the session only — never persisted to disk.
+ */
+export function takeToken(): string {
+  const fromUrl = new URLSearchParams(location.search).get("token");
+  if (fromUrl) sessionStorage.setItem("drover-web-token", fromUrl);
+  return sessionStorage.getItem("drover-web-token") ?? "";
+}
+
+export function rememberToken(t: string) {
+  sessionStorage.setItem("drover-web-token", t);
+}
+
+export function authHeaders(): Record<string, string> {
+  const t = takeToken();
+  return t ? { Authorization: `Bearer ${t}` } : {};
 }
 
 /**
@@ -62,7 +85,9 @@ export function streamState(onState: (s: ApiState) => void, onLink: (up: boolean
 
   const open = () => {
     if (closed) return;
-    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+    const t = takeToken();
+    const q = t ? `?token=${encodeURIComponent(t)}` : "";
+    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${q}`;
     socket = new WebSocket(url);
     socket.onopen = () => onLink(true);
     socket.onmessage = (ev) => {

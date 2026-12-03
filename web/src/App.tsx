@@ -1,25 +1,88 @@
 import { useEffect, useState } from "react";
 import "./app.css";
-import { EMPTY_STATE, fetchState, streamState, type ApiState } from "./api";
+import {
+  EMPTY_STATE,
+  AuthRequired,
+  fetchState,
+  rememberToken,
+  streamState,
+  type ApiState,
+} from "./api";
 
 /**
- * Stage 0.2 — the state pipeline. The page renders the SAME truth the
+ * Stage 0.5 (slice 1) — token auth. When the server demands a token the
+ * page asks for it once (session only), then renders the same truth the
  * console drives: workflows from the store (live via /ws), the roster
  * from the relay board, and `connected` says which part is in reach.
- * The marks reuse the console's lanes: red = NEEDS YOU (the one loud
- * thing), brand = on the move, success = done, muted = at rest.
  */
 export default function App() {
   const [state, setState] = useState<ApiState>(EMPTY_STATE);
   const [link, setLink] = useState(false);
+  // Optimistically open: only a 401 from the server flips the page to the
+  // token gate — a tokenless server must never see a password box.
+  const [authed, setAuthed] = useState(true);
+  const [draft, setDraft] = useState("");
+
+  const boot = () => {
+    fetchState()
+      .then((s) => {
+        setState(s);
+        setAuthed(true);
+      })
+      .catch((e) => {
+        if (e instanceof AuthRequired) setAuthed(false);
+      });
+  };
 
   useEffect(() => {
-    fetchState().then(setState).catch(() => setLink(false));
+    boot();
     const close = streamState(setState, setLink);
     return close;
   }, []);
 
+  const submit = () => {
+    rememberToken(draft.trim());
+    setDraft("");
+    boot();
+  };
+
   const up = state.connected && link;
+
+  if (!authed) {
+    return (
+      <div className="shell">
+        <header className="rail">
+          <span className="brand">drover</span>
+          <span className="chip push">web · locked</span>
+        </header>
+        <main className="desk">
+          <section className="card auth">
+            <h2>This console is token-protected</h2>
+            <p className="empty">
+              Enter the access token (the operator's <code className="mono">[web] token</code>).
+              It stays in this browser tab's session only.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                submit();
+              }}
+            >
+              <input
+                className="mono"
+                type="password"
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="access token"
+              />
+              <button type="submit">Open console</button>
+            </form>
+          </section>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="shell">
@@ -30,7 +93,7 @@ export default function App() {
         ) : (
           <span className="chip push down">link down · retrying</span>
         )}
-        <span className="chip">web · 0.2</span>
+        <span className="chip">web · 0.5</span>
       </header>
       <main className="desk">
         <section className="card">

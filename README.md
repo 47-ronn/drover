@@ -81,6 +81,28 @@ Everywhere: `Tab` cycles views; `M` opens the inbox (list views); `1`/`2`/`3` ju
 
 Drover is a **send-only peer** (`accepts_commands: false`): visible in the room, dispatches work, never executes commands from other peers — hosts can't drive the orchestrator.
 
+## Browser front (`drover web`)
+
+The same engine, reachable from a browser — a compozy-style shell over the
+same store and board the console drives (statics are embedded in the
+binary; build the frontend first — see `web/README.md`):
+
+```bash
+drover web                                            # 127.0.0.1:7788 — loopback only
+drover web --listen 0.0.0.0:7788 --token <web-token>  # the LAN needs a token
+```
+
+- `GET /health` — liveness; `GET /api/state` + `GET /ws` — fleet and
+  workflow state, live.
+- **Without a `[web]` token the server refuses any non-loopback bind**
+  (an empty token counts as no token) — an unauthenticated console must
+  never face a LAN. With a token, `/api/*` and `/ws` require
+  `Authorization: Bearer <t>` or `?token=<t>`; the page asks once and
+  keeps the token in that browser session only.
+- Config: `[web] listen` / `[web] token` in the same `config.toml` as
+  `[ui]`; `drover web --listen/--token` override.
+- `drover --web` is the same as `drover web` with the file defaults.
+
 ## Install
 
 ```bash
