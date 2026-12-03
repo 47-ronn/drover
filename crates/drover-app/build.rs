@@ -1,4 +1,11 @@
 fn main() {
+    // Re-embed honestly: the front is a build artifact (compozy/web/dist,
+    // untracked — the stash lesson of 2026-12-03: a lost dist used to
+    // surface as an obscure codegen panic). Without this line a rebuilt
+    // dist does NOT recompile drover-app — the binary would carry the
+    // STALE front. A changed/missing dist path dirties the build script,
+    // which then writes the stub below if the front is gone.
+    println!("cargo:rerun-if-changed=compozy/web/dist");
     // The front is compozy's web app, vendored whole (crates/drover-app/
     // compozy/, BACKLOG 0.6); `beforeBuildCommand` regenerates its dist
     // on `cargo tauri build`. A bare `cargo build` has no bun/vite run —

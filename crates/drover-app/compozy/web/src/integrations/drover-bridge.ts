@@ -15,6 +15,15 @@
 // IRON RULE: no components, no styles — transport, config, mapping.
 // This file and one import line in main.tsx are the entire footprint.
 
+type Dialog = {
+  provider: string;
+  id: string;
+  title: string;
+  updated: number;
+  live?: boolean;
+  view_only?: boolean;
+};
+
 type Snapshot = {
   room: string;
   connected: boolean;
@@ -28,7 +37,7 @@ type Snapshot = {
     send_only: boolean;
     autonomous: boolean;
     panes: Array<{ target: string; window: string; command: string; state: string | null }>;
-    dialogs?: Array<unknown>;
+    dialogs?: Dialog[];
     scan_error?: string;
   }>;
   workflows: Array<{
@@ -208,16 +217,161 @@ function mapInstances(snap: Snapshot): Response {
   });
 }
 
+// ---- the sessions catalog (0.6 chunk 2): their main view runs on the
+// ---- fleet's truth. Rows ← the hosts' dialog index (the same index the
+// ---- console's [3] hosts carries); counts ← the fleet's own words:
+// ---- needs_you is the workflows parked on the human (the `!! N` the
+// ---- TUI header shouts), working/waiting are pane states, done is the
+// ---- Done lane. Every number says where it comes from; nothing clamps.
+
+type SessionRow = {
+  created_at: string;
+  id: string;
+  name?: string;
+  state: "active" | "stopped";
+  updated_at: string;
+};
+
+export function sessionRows(snap: Snapshot): SessionRow[] {
+  const rows: SessionRow[] = [];
+  for (const agent of snap.agents) {
+    for (const d of agent.dialogs ?? []) {
+      const at = iso(d.updated || 0);
+      rows.push({
+        // The autoscan index has no birth time — the required field
+        // carries the same last-activity word, not an invented date.
+        created_at: at,
+        id: d.id,
+        name: d.title,
+        state: d.live ? "active" : "stopped",
+        updated_at: at,
+      });
+    }
+  }
+  // Newest activity first — their list is a "what moved last" board.
+  rows.sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+  return rows;
+}
+
+export function fleetCounts(snap: Snapshot): {
+  needs_you: number;
+  working: number;
+  waiting: number;
+  done: number;
+  live_dialogs: number;
+  instances_needing_attention: number;
+} {
+  const paneStates = snap.agents.flatMap((a) => a.panes.map((p) => p.state ?? ""));
+  const needs_you = snap.workflows.filter((w) => w.lane === "needs_you").length;
+  const done = snap.workflows.filter((w) => w.lane === "done").length;
+  const waiting = paneStates.filter((s) => s === "waiting").length;
+  const working = paneStates.filter((s) => s === "working").length;
+  const instances_needing_attention = snap.agents.filter((a) => {
+    const paneWaiting = a.panes.some((p) => p.state === "waiting");
+    const gated = snap.workflows.some(
+      (w) => w.lane === "needs_you" && w.dst_agent === a.name,
+    );
+    return !a.send_only && (paneWaiting || gated);
+  }).length;
+  const live_dialogs = snap.agents.reduce(
+    (n, a) => n + (a.dialogs ?? []).filter((d) => d.live).length,
+    0,
+  );
+  return { needs_you, working, waiting, done, live_dialogs, instances_needing_attention };
+}
+
+// The catalog page. One page carries the whole index: has_more stays
+// false, so their infinite query settles after the first read. q (their
+// search covers id/name/agent/provider — ours also matches the host's
+// name) and state filter exactly; filters that talk about concepts the
+// fleet has no rows for (agent definitions, session types) honestly
+// match nothing.
+export function mapSessions(snap: Snapshot, query: URLSearchParams): Response {
+  const counts = fleetCounts(snap);
+  const q = (query.get("q") ?? "").trim().toLowerCase();
+  const state = query.get("state");
+  let rows = sessionRows(snap);
+  if (q) {
+    rows = rows.filter((r) => {
+      const host = snap.agents.find((a) => (a.dialogs ?? []).some((d) => d.id === r.id));
+      const provider = snap.agents
+        .flatMap((a) => a.dialogs ?? [])
+        .find((d) => d.id === r.id)?.provider;
+      return (
+        (r.name ?? "").toLowerCase().includes(q) ||
+        r.id.toLowerCase().includes(q) ||
+        (provider ?? "").toLowerCase().includes(q) ||
+        (host?.name ?? "").toLowerCase().includes(q)
+      );
+    });
+  }
+  if (state) rows = rows.filter((r) => r.state === state);
+  if (query.get("type") || query.get("agent")) rows = [];
+  const page: Record<string, unknown> = {
+    has_more: false,
+    limit: rows.length,
+    needs_you: counts.needs_you,
+    working: counts.working,
+  };
+  if (!query.has("skip_total")) page.total = rows.length;
+  return json(200, { page, sessions: rows });
+}
+
+// /api/sessions/facets — the tab badges AND the group sidebar. The wire
+// is a three-part response (SessionCatalogFacetsResponse): the top-level
+// counts, then the SAME counts per workspace and per profile — one
+// workspace (the room), one profile (the fleet). Every number says where
+// it comes from; in_review is an honest 0 (drover has no review lane).
+export function mapSessionFacets(snap: Snapshot): Response {
+  const c = fleetCounts(snap);
+  const facets = {
+    all: snap.agents.reduce((n, a) => n + (a.dialogs ?? []).length, 0),
+    board: {
+      done: c.done,
+      in_review: 0,
+      needs_you: c.needs_you,
+      waiting: c.waiting,
+      working: c.working,
+    },
+    finished: c.done,
+    idle: c.live_dialogs,
+    instances_needing_attention: c.instances_needing_attention,
+    needs_you: c.needs_you,
+    terminal_approvals: c.waiting,
+    working: c.working,
+  };
+  return json(200, {
+    facets,
+    by_workspace: [{ workspace_id: "drover", facets }],
+    by_profile: [{ profile_id: "drover", facets }],
+  });
+}
+
+// /api/sessions/attention-summary — the bell badge and the tab title.
+// One workspace (the room); needs_you is the same number everywhere.
+export function mapAttentionSummary(snap: Snapshot): Response {
+  const c = fleetCounts(snap);
+  return json(200, {
+    by_workspace: [{ finished: c.done, needs_you: c.needs_you, workspace_id: "drover" }],
+    finished: c.done,
+    needs_you: c.needs_you,
+  });
+}
+
 const nativeFetch = globalThis.fetch.bind(globalThis);
 
 export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = input instanceof Request ? input.url : String(input);
-  let path = url;
+  let pathname = url;
+  let query = new URLSearchParams();
   try {
-    path = new URL(url, "http://local").pathname;
+    const parsed = new URL(url, "http://local");
+    pathname = parsed.pathname;
+    query = parsed.searchParams;
   } catch {
     // not a parseable URL — hand it through
   }
+  const path = pathname;
   if (!path.startsWith("/api/")) {
     return nativeFetch(input, init);
   }
@@ -329,6 +483,27 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
       }),
     );
   }
+
+  if (method === "GET" && path === "/api/sessions") {
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? mapSessions(s, query) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+  if (method === "GET" && path === "/api/sessions/facets") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapSessionFacets(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  if (method === "GET" && path === "/api/sessions/attention-summary") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapAttentionSummary(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  // The catalog SSE stays UNMAPPED on purpose: our bridge is pull-based
+  // (every fetch re-invokes state()), and a live-but-silent stream would
+  // make their front believe the catalog is push-covered and SLOW its
+  // polling. Uncovered, their stream hook keeps the honest refetch beat.
+  // Same for the per-session action doors (prompt/stop/stream) — later
+  // chunks ride the terminal/WS work.
 
   // Everything else: the registry line + the wire's own error shape.
   // Their views render their own honest "unavailable" states — which is
