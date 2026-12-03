@@ -115,6 +115,15 @@ function sse(event: string, data: unknown): Response {
 const iso = (ms: number): string => new Date(ms).toISOString();
 const nowIso = (): string => new Date().toISOString();
 
+// The process boot, taken once: fields their code compares across reads
+// (identity.started_at — use-runtime-reconnect-refresh invalidates the
+// WHOLE cache when pid:started_at moves; settings/update checked_at —
+// use-settings-general-page diffs it) must say "one runtime process that
+// never restarted", not a fresh stamp per answer. A per-call timestamp
+// here was the hot loop of waves 676/677: every poll looked like a
+// daemon restart and refetched everything, ~900 calls/s in a real window.
+const BOOTED_AT = nowIso();
+
 function accountStatus(): Response {
   // Their own rule (use-sign-in-page.ts): `gate === "off"` hands over
   // immediately. The desktop app is the peer — there is no cloud gate.
@@ -549,7 +558,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
         app: null,
         operation: null,
         runtime: {
-          checked_at: nowIso(),
+          checked_at: BOOTED_AT,
           current_version: "0.3.1",
           daemon_restarted: false,
           install_method: "direct-binary",
@@ -567,7 +576,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
           http_port: 0,
           pid: 0,
           readiness: null,
-          started_at: nowIso(),
+          started_at: BOOTED_AT,
           user_home_dir: "/",
           version: "0.3.1",
         },
