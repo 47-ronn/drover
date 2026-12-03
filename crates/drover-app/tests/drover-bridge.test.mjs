@@ -19,6 +19,13 @@ import {
   terminalOutputFrame,
   droverFetch,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
+// THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
+// must survive their strictObject zod schemas, not just our key-set pin.
+import {
+  terminalInfoSchema,
+  terminalListResponseSchema,
+  terminalReadResponseSchema,
+} from "../compozy/web/src/systems/terminal/lib/terminal-contract-schema.ts";
 
 const STATE = {
   room: "drover",
@@ -385,6 +392,162 @@ test("the terminals doors answer: aggregate, per workspace, single, ticket", asy
   }).then((r) => r.json());
   assert.match(ticket.ticket, /^tok-/);
   assert.match(ticket.expires_at, /^20\d\d-/);
+  delete globalThis.__TAURI__;
+});
+
+test("a dead pane is an exited terminal with its exit payload; live panes stay running", () => {
+  // tmux's death verdict (the console's ✝) speaks their run-state word:
+  // "running" for a dead pane was the catalog lying. The exit payload is
+  // display truth; its `at` is the boot stamp — stable across refetches,
+  // or their "stopped Nm ago" rewinds on every read (the 678 stamp class).
+  const deadState = {
+    ...STATE,
+    agents: [
+      {
+        ...STATE.agents[0],
+        panes: [
+          ...STATE.agents[0].panes,
+          { target: "kkk:build.0", window: "build", command: "make", state: "dead" },
+        ],
+      },
+      ...STATE.agents.slice(1),
+    ],
+  };
+  const rows = terminalRows(deadState);
+  assert.equal(rows.length, 5);
+  const dead = rows.find((r) => r.id === "kkk:build.0");
+  assert.equal(dead.state, "exited");
+  assert.deepEqual(dead.exit, { at: dead.exit.at, cause: "exited", code: null, signal: null });
+  assert.match(dead.exit.at, /^20\d\d-/);
+  const again = terminalRows(deadState).find((r) => r.id === "kkk:build.0");
+  assert.equal(again.exit.at, dead.exit.at); // one death word, not a fresh one per answer
+  const live = rows.find((r) => r.id === "kkk:bash.0");
+  assert.equal(live.state, "running");
+  assert.equal(live.exit, null);
+});
+
+test("the read door answers the exited tail their way — five keys, no others", async () => {
+  // Their strictObject: an extra key is their parse failure. The window's
+  // retained-output path (an exited pane that has not streamed) reads
+  // view=tail; the answer is the console's scrolled read.
+  const deadState = {
+    ...STATE,
+    agents: [
+      {
+        ...STATE.agents[0],
+        panes: [
+          STATE.agents[0].panes[0],
+          { target: "kkk:build.0", window: "build", command: "make", state: "dead" },
+        ],
+      },
+      ...STATE.agents.slice(1),
+    ],
+  };
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(deadState);
+        if (cmd === "pane_scrollback") {
+          assert.equal(args.target, "kkk:build.0");
+          return Promise.resolve("last screen\nexit 1");
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const one = await droverFetch("http://local/api/workspaces/kkk/terminals/kkk%3Abuild.0").then((r) => r.json());
+  assert.equal(one.terminal.state, "exited"); // their route resolves the row
+  const res = await droverFetch(
+    "http://local/api/workspaces/kkk/terminals/kkk%3Abuild.0/read?view=tail&max_bytes=1048576",
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(Object.keys(body).sort(), ["busy", "content", "seq", "truncated", "untrusted"]);
+  assert.equal(body.busy, false);
+  assert.equal(body.content, "last screen\nexit 1");
+  assert.equal(body.seq, "0");
+  assert.equal(body.truncated, true);
+  assert.equal(body.untrusted, false);
+  delete globalThis.__TAURI__;
+});
+
+test("the read door refuses an unknown pane and an unmapped view their way", async () => {
+  shell(STATE);
+  const missing = await droverFetch(
+    "http://local/api/workspaces/kkk/terminals/nowhere/read?view=tail",
+  );
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).error.code, "terminal_not_found");
+  const otherView = await droverFetch(
+    "http://local/api/workspaces/kkk/terminals/kkk%3Abash.0/read?view=screen",
+  );
+  assert.equal(otherView.status, 503);
+  assert.match((await otherView.json()).message, /not mapped/);
+  delete globalThis.__TAURI__;
+});
+
+test("terminal sub-paths are not masquerading terminals", async () => {
+  // input-requests (their os-attention door) must fall to the honest
+  // unmapped line, not to a lying terminal_not_found 404.
+  shell(STATE);
+  const res = await droverFetch("http://local/api/workspaces/kkk/terminals/input-requests");
+  assert.equal(res.status, 503);
+  const refused = await res.json();
+  assert.match(refused.message, /not mapped/);
+  assert.ok(!("error" in refused)); // their terminal-404 envelope, not this one
+  delete globalThis.__TAURI__;
+});
+
+test("their zod contracts accept the bridge's terminal answers — rows, list, read tail", async () => {
+  // The strongest pure-layer guard: THEIR strictObject parsers (the same
+  // schemas their views run) over OUR responses. An extra key or a wrong
+  // shape throws here, before any real window can.
+  const deadState = {
+    ...STATE,
+    agents: [
+      {
+        ...STATE.agents[0],
+        panes: [
+          STATE.agents[0].panes[0],
+          { target: "kkk:build.0", window: "build", command: "make", state: "dead" },
+        ],
+      },
+      ...STATE.agents.slice(1),
+    ],
+  };
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(deadState);
+        if (cmd === "pane_scrollback") return Promise.resolve("MARKER-680-ALIVE\nPane is dead");
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  // the aggregate list: every row parses as their TerminalInfo
+  const list = await droverFetch("http://local/api/terminals").then((r) => r.json());
+  const parsedList = terminalListResponseSchema.parse(list);
+  const deadRow = parsedList.terminals.find((t) => t.id === "kkk:build.0");
+  assert.equal(deadRow.state, "exited");
+  assert.equal(deadRow.exit.cause, "exited");
+  assert.equal(deadRow.exit.signal, null);
+  assert.match(deadRow.exit.at, /^20\d\d-/);
+  // the single-terminal route (their window's first read) parses too
+  const one = await droverFetch("http://local/api/workspaces/kkk/terminals/kkk%3Abuild.0").then((r) => r.json());
+  const parsedOne = terminalInfoSchema.parse(one.terminal);
+  assert.equal(parsedOne.state, "exited");
+  // the read tail: their retained-output schema, five keys, seq as digits
+  const read = await droverFetch(
+    "http://local/api/workspaces/kkk/terminals/kkk%3Abuild.0/read?view=tail&max_bytes=1048576",
+  ).then((r) => r.json());
+  const parsedRead = terminalReadResponseSchema.parse(read);
+  assert.equal(parsedRead.busy, false);
+  assert.match(parsedRead.content, /MARKER-680-ALIVE/);
+  assert.equal(parsedRead.seq, 0n); // their transform: digit string → BigInt
+  assert.equal(parsedRead.truncated, true);
+  assert.equal(parsedRead.untrusted, false);
   delete globalThis.__TAURI__;
 });
 
