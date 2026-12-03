@@ -112,7 +112,7 @@ SESSION_ID="$(cat "$SESSION_FILE")"
 if [ "$FRESH_SESSION" = "1" ]; then
   INSTRUCTION="Read $PROMPT and execute it as your task. That file is your full instructions: follow it exactly, starting from the plan and backlog it names."
 else
-  INSTRUCTION="Next wave. Re-read the tail of docs/plan.md and docs/BACKLOG.md for anything that changed, then do the next open item. Same rules as always."
+  INSTRUCTION="Next wave. Re-read the tail of docs/plan.md and docs/BACKLOG.md for anything that changed, and re-check the E2E/relay section of $PROMPT — the relay, room or token may have MOVED since your context was built; use the current values, not the ones you remember. Then do the next open item. Same rules as always."
 fi
 timeout --foreground "$MAX_SECONDS" \
   opencode run --standalone --archived --session "$SESSION_ID" \
