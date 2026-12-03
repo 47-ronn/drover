@@ -358,6 +358,112 @@ export function mapAttentionSummary(snap: Snapshot): Response {
   });
 }
 
+// ---- the window-manager layer (0.6 chunk 3): the OS shell's desks. ----
+// Their shell asks four questions on boot and on every change: "what does
+// the workspace look like" (GET snapshot), "save this layout" (PUT
+// layout), "who am I here" (POST clients), "is there an upgrade pending"
+// (POST migration). The fleet has no web windows — the honest layout is
+// ONE EMPTY DESK (their schema allows exactly that: tabs [], active_tab_id
+// "", windows {}), and a save advances the revision so their optimistic
+// cache and ours agree. A save against a stale revision is refused the way
+// their daemon refuses it (window_manager_revision_conflict), because the
+// bridge IS the daemon as far as the wire is concerned.
+
+// The layout store: one integer. It advances only when a save is accepted.
+let wmRevision = 0;
+
+export function windowManagerRevision(): number {
+  return wmRevision;
+}
+
+const WM_DESKTOP_ID = "desk";
+
+export function mapWindowManagerSnapshot(workspaceId: string): Response {
+  return json(200, {
+    version: 6,
+    workspace_id: workspaceId,
+    revision: wmRevision,
+    desktops: [
+      {
+        id: WM_DESKTOP_ID,
+        name: "drover",
+        order: 0,
+        tabs: [],
+        active_tab_id: "",
+      },
+    ],
+    windows: {},
+    closed_entry_count: 0,
+    overrides: {},
+    migration: null,
+    updated_at: nowIso(),
+  });
+}
+
+function wmError(status: number, code: string, workspaceId: string, extra: Record<string, unknown>): Response {
+  return json(status, { error: code.replace(/_/g, " "), code, workspace_id: workspaceId, ...extra });
+}
+
+function parseBody(init: RequestInit | undefined): Record<string, unknown> | null {
+  try {
+    const raw = init?.body;
+    if (typeof raw !== "string" || raw === "") return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object") return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+export function mapWindowManagerLayoutApply(
+  workspaceId: string,
+  expectedRevision: number | null
+): Response {
+  if (expectedRevision !== null && expectedRevision < wmRevision) {
+    // Their daemon's own refusal: the caller's cache is behind the store.
+    return wmError(409, "window_manager_revision_conflict", workspaceId, {
+      current_revision: wmRevision,
+    });
+  }
+  wmRevision += 1;
+  return json(200, { snapshot: { revision: wmRevision }, applied: true, diagnostics: [] });
+}
+
+export function mapWindowManagerRegister(
+  workspaceId: string,
+  clientId: string,
+  kind: string
+): Response {
+  const shell = kind === "shell";
+  return json(200, {
+    workspace_id: workspaceId,
+    client_id: clientId,
+    kind: shell ? "shell" : "browser",
+    presentation_revision: 1,
+    context_revision: 1,
+    active_desktop_id: WM_DESKTOP_ID,
+    focus_order: [],
+    active_tab: {},
+    palette_context: {
+      window_focused: false,
+      window_in_split: false,
+      desktop_window_count: 0,
+      scope_global: true,
+      shell_desktop: shell,
+      workspace_trusted: true,
+    },
+    connected_at: nowIso(),
+    global_shortcuts: [],
+    attachment_token: `tok-${clientId}`,
+  });
+}
+
+export function mapWindowManagerMigration(): Response {
+  // Nothing to migrate: the fleet's layout has no pre-tab history.
+  return json(200, { state: "completed", acknowledged: true, summary: null, error: null });
+}
+
 const nativeFetch = globalThis.fetch.bind(globalThis);
 
 export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -498,6 +604,40 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapAttentionSummary(s) : errorPayload(503, "drover: no snapshot")));
   }
+
+  // The window-manager routes: /api/workspaces/{id}/window-manager[...].
+  // The workspace id is echoed back wherever the wire names one — their
+  // shell may bind "global" or any id it resolved, the fleet has one truth.
+  const wm = /^\/api\/workspaces\/([^/]+)\/window-manager(\/[a-z-]+)?$/.exec(path);
+  if (wm) {
+    const wsId = decodeURIComponent(wm[1] ?? "");
+    const suffix = wm[2] ?? "";
+    if (suffix === "" && method === "GET") {
+      report(key, "mapped");
+      return Promise.resolve(mapWindowManagerSnapshot(wsId));
+    }
+    if (suffix === "/layout" && method === "PUT") {
+      report(key, "mapped");
+      const body = parseBody(init);
+      const expected = typeof body?.expected_revision === "number" ? body.expected_revision : null;
+      return Promise.resolve(mapWindowManagerLayoutApply(wsId, expected));
+    }
+    if (suffix === "/clients" && method === "POST") {
+      report(key, "mapped");
+      const body = parseBody(init);
+      const clientId = typeof body?.client_id === "string" ? body.client_id : "";
+      const kind = typeof body?.kind === "string" ? body.kind : "browser";
+      if (clientId.trim() === "") {
+        return Promise.resolve(wmError(400, "client_id_required", wsId, {}));
+      }
+      return Promise.resolve(mapWindowManagerRegister(wsId, clientId.trim(), kind));
+    }
+    if (suffix === "/migration" && method === "POST") {
+      report(key, "mapped");
+      return Promise.resolve(mapWindowManagerMigration());
+    }
+  }
+
   // The catalog SSE stays UNMAPPED on purpose: our bridge is pull-based
   // (every fetch re-invokes state()), and a live-but-silent stream would
   // make their front believe the catalog is push-covered and SLOW its
