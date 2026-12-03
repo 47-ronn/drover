@@ -251,6 +251,8 @@ type SessionRow = {
   created_at: string;
   id: string;
   name?: string;
+  profile_id: string;
+  profile_name: string;
   state: "active" | "stopped";
   updated_at: string;
 };
@@ -266,6 +268,12 @@ export function sessionRows(snap: Snapshot): SessionRow[] {
         created_at: at,
         id: d.id,
         name: d.title,
+        // The profile word is the registry's: one permanent profile
+        // ("default" — the word the catalog frames and /api/profiles
+        // speak). Their SessionPayload requires the fields; their
+        // launcher groups by them.
+        profile_id: SESSION_PROFILE_ID,
+        profile_name: SESSION_PROFILE_NAME,
         state: d.live ? "active" : "stopped",
         updated_at: at,
       });
@@ -379,6 +387,32 @@ export function mapAttentionSummary(snap: Snapshot): Response {
     finished: c.done,
     needs_you: c.needs_you,
   });
+}
+
+// /api/profiles — the fleet's profile registry: ONE profile, the
+// permanent "default" their daemon always carries (PERMANENT_PROFILE —
+// the word our catalog frames already speak). Their launcher and
+// switcher resolve from this list, and one profile keeps their
+// switcher quiet (their own rule: it stays quiet until a second
+// profile exists). work_items is the fleet's own word — the session
+// catalog's population. Create/rename/archive are not our doors: the
+// registry is read-only truth.
+export function mapProfiles(snap: Snapshot): Response {
+  return json(200, [
+    {
+      id: SESSION_PROFILE_ID,
+      name: SESSION_PROFILE_NAME,
+      color: "",
+      icon: null,
+      emoji: null,
+      state: "active",
+      needs_setup: false,
+      created_at: BOOTED_AT,
+      archived_at: null,
+      credential_requirements: [],
+      work_items: sessionRows(snap).length,
+    },
+  ]);
 }
 
 // ---- the window-manager layer (0.6 chunk 3): the OS shell's desks. ----
@@ -895,6 +929,13 @@ function installTerminalSocket(): void {
   class DroverWebSocket extends Native {
     constructor(url: string | URL, protocols?: string | string[]) {
       const u = String(url);
+      if (isProfilesLogStreamUrl(u)) {
+        const shell = tauri();
+        if (shell !== null) {
+          report(`WS ${new URL(u).pathname}`, "mapped");
+          return new DroverQuietSocket() as unknown as DroverWebSocket;
+        }
+      }
       if (isSessionCatalogStreamUrl(u)) {
         const shell = tauri();
         if (shell !== null) {
@@ -1115,7 +1156,65 @@ export class DroverSessionCatalogSocket {
   }
 }
 
-// ---- the EventSource shim (0.6 slice 9): the fetch-SSE doors. ----
+// ---- the profiles doors (0.6 slice 10): the registry gate. ----
+// Their profile lifecycle stream rides /api/logs/stream over the WS
+// facade (component=profile). Profile lifecycle events cannot happen
+// under this shell — the fleet is one permanent profile, and the
+// daemon's create/rename/archive doors are not ours — so the honest
+// stream is open-and-quiet: their hook marks it live and reconciles
+// the catalog through our /api/profiles. Their dashboard opens a
+// DIFFERENT /api/logs/stream variant (no component param, native
+// EventSource) — that one stays native until its own chunk maps it.
+
+export function isProfilesLogStreamUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url, "http://drover.local");
+    return (
+      parsed.pathname === "/api/logs/stream" &&
+      parsed.searchParams.get("component") === "profile"
+    );
+  } catch {
+    return false;
+  }
+}
+
+// A socket that only opens: the bus carries no profile news, and their
+// daemon's own stream would say nothing here either.
+export class DroverQuietSocket {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  // Once constructed it is open — the caller wires handlers right after.
+  readyState = 1;
+
+  private closed = false;
+
+  constructor() {
+    queueMicrotask(() => this.open());
+  }
+
+  private open(): void {
+    if (this.closed) return;
+    this.fire(this.onopen, new Event("open"));
+  }
+
+  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+    if (handler !== null) handler(event);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    this.fire(
+      this.onclose,
+      typeof CloseEvent === "function"
+        ? new CloseEvent("close", { code: 1000 })
+        : (new Event("close") as CloseEvent),
+    );
+  }
+}
 // Their adapters open several streams with a NATIVE EventSource — and a
 // native EventSource BYPASSES the page's fetch entirely (a browser
 // primitive with its own network layer), so a fetch-Response door is
@@ -1358,6 +1457,11 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapInstances(s) : errorPayload(503, "drover: no snapshot")));
   }
+  if (method === "GET" && path === "/api/profiles") {
+    // The fleet's one permanent profile — their launcher's gate.
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapProfiles(s) : errorPayload(503, "drover: no snapshot")));
+  }
   if (method === "GET" && path === "/api/profiles/selection") {
     // No profile selections — the shell's own default applies.
     report(key, "mapped");
@@ -1585,6 +1689,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s9)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s10)" })
     .catch(() => {});
 }
