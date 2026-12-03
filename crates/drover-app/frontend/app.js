@@ -9,8 +9,8 @@
 // that migration changes the wiring, not the look.
 
 import { dotChar, dotClass, orderPanes } from "./panes.mjs";
-import { applyFrame, screenOf } from "./terminal.mjs";
-import { translate, Typer } from "./keys.mjs";
+import { applyFrame, screenOf, screenOrFrozen, SCROLLBACK_LINES } from "./terminal.mjs";
+import { translate, Typer, isPaste } from "./keys.mjs";
 
 const EMPTY = {
   room: "",
@@ -29,6 +29,9 @@ let link = false; // the app answered at least once
 const termBuf = new Map();
 let termTarget = null; // null = no pane watched
 const typer = new Typer(); // coalesces text; a named key flushes first
+// The scrolled view (0.3 slice 3): null = live; a string = the fetched
+// history the view froze on (the buffer keeps truth underneath).
+let frozen = null;
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
@@ -57,6 +60,7 @@ function appendFleet(host, agent) {
       pane.title = `${p.target} — click to watch its screen`;
       pane.addEventListener("click", () => {
         termTarget = termTarget === p.target ? null : p.target;
+        frozen = null; // a new watch starts live (the console's rule)
         render();
       });
       pane.append(el("span", dotClass(p.state), dotChar(p.state)));
@@ -138,8 +142,10 @@ function render() {
   renderTerminal();
 }
 
-// The screen card: the watched pane's terminal (read-only). undefined =
-// never peeked, null = exited — different words, both honest.
+// The screen card: the watched pane's terminal. Live shows the buffer's
+// frame; scrolled shows the fetched history and stands still (live
+// frames keep filling the buffer underneath). undefined = never peeked,
+// null = exited — different words, all honest; exit beats the freeze.
 function renderTerminal() {
   const card = document.getElementById("screen-card");
   if (!card) return;
@@ -147,8 +153,14 @@ function renderTerminal() {
     card.hidden = true;
     return;
   }
-  const text = screenOf(termBuf, termTarget);
+  const { text, live } = screenOrFrozen(frozen, termBuf, termTarget);
   document.getElementById("screen-target").textContent = termTarget;
+  const mode = document.getElementById("screen-mode");
+  if (mode) {
+    mode.textContent = live
+      ? "live · PPage history"
+      : "scrolled — ctrl+e live";
+  }
   const screen = document.getElementById("screen");
   if (text === null) {
     screen.textContent = "pane closed — exit";
@@ -190,7 +202,8 @@ tauri.event.listen("terminal", (ev) => {
 
 // The typing door (0.3 slice 2): keys on the watched screen go to the
 // pane via pane_send (the engine's UiRequest channel inside the app).
-// A dead key sends nothing; the buffer flushes on blur.
+// A dead key sends nothing; the buffer flushes on blur. The status chip
+// tells the truth: a sent pane says nothing, a dropped one says why.
 async function firePaneSend(target, send) {
   try {
     await tauri.core.invoke("pane_send", {
@@ -198,18 +211,86 @@ async function firePaneSend(target, send) {
       text: send.text ?? "",
       keys: send.keys ?? null,
     });
+    status("");
   } catch (err) {
     console.error("pane_send failed:", err);
-    const chip = document.getElementById("screen-status");
-    if (chip) chip.textContent = "send failed — the peer dropped it";
+    status("send failed — the peer dropped it");
+  }
+}
+
+function status(msg) {
+  const chip = document.getElementById("screen-status");
+  if (chip) chip.textContent = msg;
+}
+
+// Paste (0.3 slice 3): the clipboard rides the Rust side
+// (clipboard-manager, read-only permission). Order is truth: keys typed
+// before the paste flush first, then the clipboard text leaves as ONE
+// literal invoke — newlines ride raw (send-keys -l semantics, what
+// tmux's own paste-buffer does without bracketed mode). An empty
+// clipboard sends nothing (an empty send is noise, the OSC52 lesson).
+async function paste() {
+  const target = termTarget;
+  if (!target) return;
+  const pending = typer.flush();
+  if (pending) await firePaneSend(target, pending);
+  let clip;
+  try {
+    clip = await tauri.core.invoke("plugin:clipboard-manager|read_text");
+  } catch (err) {
+    console.error("read_text failed:", err);
+    status("paste failed — the clipboard stayed shut");
+    return;
+  }
+  if (!clip) return;
+  if (termTarget !== target) return; // the watch moved on mid-paste
+  firePaneSend(target, { text: clip });
+}
+
+// Scrollback (0.3 slice 3): PPage is the console's history key, not the
+// pane's — one PaneRead with history, the view freezes on it (live
+// frames keep filling the buffer underneath). ctrl+e snaps back to
+// live, the console's own word. While frozen PPage is the browser's:
+// the <pre> pages itself.
+async function fetchScrollback() {
+  const target = termTarget;
+  if (!target) return;
+  try {
+    const text = await tauri.core.invoke("pane_scrollback", {
+      target,
+      history: SCROLLBACK_LINES,
+    });
+    if (termTarget !== target) return; // the watch moved on mid-read
+    frozen = text;
+    renderTerminal();
+    // Land on the newest line — PPage is one page back in time, not a
+    // dive into the oldest history.
+    screenEl.scrollTop = screenEl.scrollHeight;
+  } catch (err) {
+    console.error("pane_scrollback failed:", err);
+    status("history failed — the peer dropped it");
   }
 }
 
 const screenEl = document.getElementById("screen");
 screenEl.addEventListener("keydown", (e) => {
   if (!termTarget) return;
+  if (isPaste(e)) {
+    e.preventDefault();
+    paste();
+    return;
+  }
   const t = translate(e);
   if (t) e.preventDefault(); // the pane owns the key now
+  if (t && t.keys === "PPage") {
+    if (frozen === null) fetchScrollback();
+    return; // frozen: the browser pages the pre itself
+  }
+  if (t && t.keys === "C-e" && frozen !== null) {
+    frozen = null; // live again — the console's own key
+    renderTerminal();
+    return;
+  }
   const send = typer.push(t);
   if (send) firePaneSend(termTarget, send);
 });

@@ -70,22 +70,11 @@ pub fn output_frames(
     frames
 }
 
-/// The terminal's typing door (0.3 slice 2 — input): keys for a pane go
-/// to its agent through the UiRequest channel — the console's contract,
-/// never a socket of our own. The agent resolves from the roster + cache
-/// by the pane's target, and the pollable guard applies twice: a
-/// send-only host runs nothing, and a target nobody polls is an honest
-/// error, not a wire call into the void. The bound is the console's
-/// user-verb bound (2 s, BACKLOG #15) — a stalled host drops the keys,
-/// the caller hears about it.
-pub async fn pane_send(
-    board: &SharedBoard,
-    panes: &PaneCache,
-    req: &tokio::sync::mpsc::Sender<UiRequest>,
-    target: &str,
-    text: &str,
-    keys: Option<&str>,
-) -> Result<(), String> {
+/// The pollable agent NAME that owns `target`, resolved from the roster
+/// and cache. The one guard walk both terminal doors share: a send-only
+/// host runs nothing (its cached rows are never addressed), and a target
+/// nobody polls is an honest error, not a wire call into the void.
+async fn owner_of(board: &SharedBoard, panes: &PaneCache, target: &str) -> Result<String, String> {
     let b = board.read().await;
     let agent = b
         .agents
@@ -98,10 +87,25 @@ pub async fn pane_send(
                 .find(|p| p.target == target)
                 .map(|_| a.name.clone())
         });
-    let agent = agent.ok_or_else(|| {
-        format!("unknown pane {target} — not polled (send-only hosts run nothing)")
-    })?;
-    drop(b);
+    agent.ok_or_else(|| format!("unknown pane {target} — not polled (send-only hosts run nothing)"))
+}
+
+/// The terminal's typing door (0.3 slice 2 — input): keys for a pane go
+/// to its agent through the UiRequest channel — the console's contract,
+/// never a socket of our own. The bound is the console's user-verb bound
+/// (2 s, BACKLOG #15) — a stalled host drops the keys, the caller hears
+/// about it. The guards are [`owner_of`]'s: a send-only host is never
+/// addressed, and a target nobody polls is an honest error, not a wire
+/// call into the void.
+pub async fn pane_send(
+    board: &SharedBoard,
+    panes: &PaneCache,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    target: &str,
+    text: &str,
+    keys: Option<&str>,
+) -> Result<(), String> {
+    let agent = owner_of(board, panes, target).await?;
     match crate::models::run_bounded_async(
         req,
         &agent,
@@ -116,6 +120,36 @@ pub async fn pane_send(
     .await
     {
         Ok(crate::remote_agents_shared::CommandResult::Ok) => Ok(()),
+        Ok(_) => Err(format!("unexpected reply for {target}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The terminal's history door (0.3 slice 3 — scrollback): `PaneRead`
+/// with `history` lines, the same wired read the console's scrolled
+/// screen makes (`cmd_bg`, 2 s). The guards are `pane_send`'s verbatim —
+/// one `owner_of` walk — and the text rides back whole: tmux capture is
+/// the truth, the front freezes on it and never merges.
+pub async fn pane_scrollback(
+    board: &SharedBoard,
+    panes: &PaneCache,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    target: &str,
+    history: u32,
+) -> Result<String, String> {
+    let agent = owner_of(board, panes, target).await?;
+    match crate::models::run_bounded_async(
+        req,
+        &agent,
+        crate::remote_agents_shared::Command::PaneRead {
+            target: target.to_string(),
+            history,
+        },
+        std::time::Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::PaneText { text }) => Ok(text),
         Ok(_) => Err(format!("unexpected reply for {target}")),
         Err(e) => Err(e.to_string()),
     }
@@ -258,6 +292,122 @@ mod tests {
         });
         let r = pane_send(&b, &pc, &tx, "ra:0.0", "x", None).await;
         assert_eq!(r.unwrap_err(), err, "the wire's words are not renamed");
+    }
+
+    // --- the history door (0.3 slice 3) --------------------------------------
+
+    /// One responder: asserts the PaneRead's shape, answers `PaneText`.
+    async fn expect_pane_read(
+        mut rx: tokio::sync::mpsc::Receiver<UiRequest>,
+        want_agent: &str,
+        want_target: &str,
+        want_history: u32,
+    ) -> String {
+        let req = rx.recv().await.expect("the wire call must arrive");
+        match req {
+            UiRequest::Cmd { agent, cmd, reply } => {
+                assert_eq!(agent, want_agent, "the read rides to the OWNER by name");
+                match cmd {
+                    Command::PaneRead { target, history } => {
+                        assert_eq!(target, want_target);
+                        assert_eq!(history, want_history);
+                    }
+                    other => panic!("expected PaneRead, got {other:?}"),
+                }
+                let text = format!("old-{want_history}\nscreen");
+                let _ = reply.send(Ok(CommandResult::PaneText { text: text.clone() }));
+                text
+            }
+            _other => panic!("expected a Cmd, not another request kind"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pane_scrollback_addresses_the_owner_and_asks_for_history() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        pc.set("local-id", vec![cached("ra:0.0")]);
+        let reader = tokio::spawn(expect_pane_read(rx, "local", "ra:0.0", 400));
+        let r = pane_scrollback(&b, &pc, &tx, "ra:0.0", 400).await;
+        let text = reader.await.expect("the responder must not panic");
+        assert_eq!(r.unwrap(), text, "the captured text rides back whole");
+    }
+
+    #[tokio::test]
+    async fn pane_scrollback_refuses_an_unknown_target_without_touching_the_wire() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let r = pane_scrollback(&b, &pc, &tx, "ghost:0.0", 400).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(r.unwrap_err().contains("ghost:0.0"));
+        assert!(
+            rx.try_recv().is_err(),
+            "an unknown pane never produces a wire call"
+        );
+    }
+
+    #[tokio::test]
+    async fn pane_scrollback_refuses_send_only_hosts() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-id", "so", false));
+        }
+        pc.set("so-id", vec![cached("so:0.0")]);
+        let r = pane_scrollback(&b, &pc, &tx, "so:0.0", 400).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    #[tokio::test]
+    async fn pane_scrollback_carries_the_peer_error_verbatim() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        pc.set("local-id", vec![cached("ra:0.0")]);
+        let err = "engine busy (agent local's request lane is full)";
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Err(err.into()));
+            }
+        });
+        let r = pane_scrollback(&b, &pc, &tx, "ra:0.0", 400).await;
+        assert_eq!(r.unwrap_err(), err, "the wire's words are not renamed");
+    }
+
+    #[tokio::test]
+    async fn pane_scrollback_refuses_a_mismatched_reply() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        pc.set("local-id", vec![cached("ra:0.0")]);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Ok(CommandResult::Ok));
+            }
+        });
+        let r = pane_scrollback(&b, &pc, &tx, "ra:0.0", 400).await;
+        let msg = r.unwrap_err();
+        assert!(
+            msg.contains("unexpected reply"),
+            "a history door answered with something else is an error: {msg}"
+        );
     }
 
     // --- the frame layer (0.3 slice 1) --------------------------------------

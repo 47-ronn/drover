@@ -102,6 +102,23 @@ async fn pane_send(
     .await
 }
 
+/// `pane_scrollback` — the terminal's history door (0.3 slice 3): the
+/// scrolled screen reads `PaneRead { history }` — the console's own
+/// scrolled read through the UiRequest channel. The log carries the
+/// target and the byte count, never the text (a screen's privacy is a
+/// screen's privacy, history included).
+#[tauri::command]
+async fn pane_scrollback(
+    fleet: tauri::State<'_, Fleet>,
+    target: String,
+    history: u32,
+) -> Result<String, String> {
+    let text =
+        terminal::pane_scrollback(&fleet.board, &fleet.panes, &fleet.req, &target, history).await?;
+    tracing::info!(target = %target, bytes = text.len(), "pane_scrollback");
+    Ok(text)
+}
+
 /// The push loop: snapshot ~1 Hz, emit only on change — a quiet fleet
 /// must not tickle the webview every second. Exits with the stop flag.
 async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
@@ -232,7 +249,8 @@ fn main() {
     tauri::Builder::default()
         .manage(fleet.clone())
         .manage(companion_slot.clone())
-        .invoke_handler(tauri::generate_handler![state, pane_send])
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .invoke_handler(tauri::generate_handler![state, pane_send, pane_scrollback])
         .setup(move |app| {
             let handle = app.handle().clone();
             // The engine: the same loop the console and every front drive.
