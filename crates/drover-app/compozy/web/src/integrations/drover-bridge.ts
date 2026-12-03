@@ -144,27 +144,35 @@ function accountStatus(): Response {
   });
 }
 
-function mapComputers(snap: Snapshot): Response {
+// computers ← the fleet: a computer per host; send_only peers are
+// offline and disabled — the roster's own words (accepts_commands
+// false). computerRows is the one mapping behind both doors: the REST
+// list and the stream's changed frames.
+export function computerRows(snap: Snapshot) {
   const now = nowIso();
+  return snap.agents.map((a) => ({
+    id: a.id,
+    name: a.name,
+    platform: a.os,
+    status: a.send_only ? "offline" : "connected",
+    enabled: !a.send_only,
+    account_id: "drover",
+    added_at: now,
+    last_connected_at: snap.connected ? now : null,
+    load_balancing_weight: 1,
+    plan_state: "",
+    protocol: null,
+    route_in_use: null,
+    routes: [],
+    scopes: [],
+    diagnosis: null,
+    version: "",
+  }));
+}
+
+function mapComputers(snap: Snapshot): Response {
   return json(200, {
-    computers: snap.agents.map((a) => ({
-      id: a.id,
-      name: a.name,
-      platform: a.os,
-      status: a.send_only ? "offline" : "connected",
-      enabled: !a.send_only,
-      account_id: "drover",
-      added_at: now,
-      last_connected_at: snap.connected ? now : null,
-      load_balancing_weight: 1,
-      plan_state: "",
-      protocol: null,
-      route_in_use: null,
-      routes: [],
-      scopes: [],
-      diagnosis: null,
-      version: "",
-    })),
+    computers: computerRows(snap),
     local: { load_balancing: false, load_balancing_weight: 1, run_agents: true },
   });
 }
@@ -869,6 +877,7 @@ export class DroverCatalogSocket {
   }
 }
 
+
 function isTerminalCatalogStreamUrl(url: string): { workspaceId: string | null } | null {
   try {
     return terminalCatalogScope(new URL(url).pathname);
@@ -1104,6 +1113,203 @@ export class DroverSessionCatalogSocket {
         : (new Event("close") as CloseEvent),
     );
   }
+}
+
+// ---- the EventSource shim (0.6 slice 9): the fetch-SSE doors. ----
+// Their adapters open several streams with a NATIVE EventSource — and a
+// native EventSource BYPASSES the page's fetch entirely (a browser
+// primitive with its own network layer), so a fetch-Response door is
+// unreachable: the same lesson the WebSocket shim taught in slice 7,
+// one transport up. The shim mirrors it: mapped stream paths ride the
+// app's own event bus and speak the SSE event grammar through
+// MessageEvents; every unmapped path constructs the REAL EventSource,
+// whose honest network failure keeps their poll beat (the wave-676
+// rule — a fake connection would slow their polling).
+
+// The computer diff: signatures exclude the per-answer stamps
+// (added_at/last_connected_at) — a snapshot push that only moved time
+// is not news (the 676 rule); name/status/enabled/platform are.
+const COMPUTER_STAMP_KEYS = new Set(["added_at", "last_connected_at"]);
+
+function computerSignatures(snap: Snapshot | null): Map<string, string> {
+  const signatures = new Map<string, string>();
+  if (snap === null) return signatures;
+  for (const row of computerRows(snap)) {
+    signatures.set(
+      row.id,
+      JSON.stringify(row, (key, value) => (COMPUTER_STAMP_KEYS.has(key) ? undefined : value)),
+    );
+  }
+  return signatures;
+}
+
+// Doors: pathname → a bus subscription that emits SSE events. `emit`
+// delivers one event (their readers see event-name + JSON data). The
+// computers door speaks their change envelope: the row, its id, and
+// `removed` when the host left the roster. The account door is open
+// and quiet BY TRUTH: the desktop app IS the peer (gate off), the
+// account can never change under this shell, and their account view
+// reads /api/account — a stream that never fires is what their daemon
+// would run here.
+function eventSourceDoor(
+  pathname: string,
+  t: Tauri,
+  emit: (type: string, data: unknown) => void
+): Promise<(() => void) | null> | null {
+  const listen: Listen | null = t.event?.listen ?? null;
+  if (listen === null) return null;
+  if (pathname === "/api/computers/stream") {
+    return (async () => {
+      let last = new Map<string, string>();
+      try {
+        const s = (await t.core.invoke("state").catch(() => null)) as Snapshot | null;
+        last = computerSignatures(s);
+      } catch {
+        last = new Map();
+      }
+      return await listen("state", (e) => {
+        if (e.payload === null || typeof e.payload !== "object") return;
+        const snap = e.payload as Snapshot;
+        const signatures = computerSignatures(snap);
+        const rows = new Map(computerRows(snap).map((r) => [r.id, r]));
+        for (const [id, signature] of signatures) {
+          if (last.get(id) === signature) continue;
+          emit("computer.changed", { computer: rows.get(id) ?? null, computer_id: id });
+        }
+        for (const [id] of last) {
+          if (!signatures.has(id)) {
+            emit("computer.changed", { computer: null, computer_id: id, removed: true });
+          }
+        }
+        last = signatures;
+      });
+    })();
+  }
+  if (pathname === "/api/account/stream") {
+    return Promise.resolve(() => {});
+  }
+  return null;
+}
+
+// Their EventSource surface: named listeners dispatched per event,
+// onmessage only for unnamed events (our doors never send those),
+// onerror once on refusal, url resolved-absolute, readyState words.
+export class DroverEventSource {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  url: string;
+  readyState = 0; // CONNECTING until the door is wired
+
+  private readonly t: Tauri;
+  private readonly pathname: string | null;
+  private readonly listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  private closed = false;
+
+  constructor(url: string, t?: Tauri) {
+    this.url = url;
+    this.t = t ?? (tauri() as Tauri);
+    // The consumers hand RELATIVE paths ("/api/computers/stream"); the
+    // base here only resolves the path for routing — unmapped paths
+    // fall through to the real EventSource with the original url.
+    try {
+      this.pathname = new URL(url, "http://drover.local").pathname;
+    } catch {
+      this.pathname = null;
+    }
+    queueMicrotask(() => void this.open());
+  }
+
+  private async open(): Promise<void> {
+    if (this.closed) return;
+    const door =
+      this.pathname === null || !this.t || typeof this.t !== "object"
+        ? null
+        : eventSourceDoor(this.pathname, this.t, (type, data) =>
+            this.deliver(type, JSON.stringify(data)),
+          );
+    if (door === null) {
+      // No door for this path: the honest network word. Their EventSource
+      // consumers treat an error as "reconnect or poll" — never silence.
+      this.readyState = 2;
+      this.fire("error", new Event("error"));
+      return;
+    }
+    const unsubscribe = await door;
+    if (this.closed) {
+      if (unsubscribe !== null) unsubscribe();
+      return;
+    }
+    this.readyState = 1;
+    this.fire("open", new Event("open"));
+    this.unlisten = unsubscribe;
+  }
+
+  private unlisten: (() => void) | null = null;
+
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    const set = this.listeners.get(type);
+    if (set) set.add(listener);
+    else this.listeners.set(type, new Set([listener]));
+  }
+
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  private fire(type: string, event: Event): void {
+    const handler = type === "open" ? this.onopen : type === "error" ? this.onerror : this.onmessage;
+    if (handler !== null) handler(event);
+    for (const listener of this.listeners.get(type) ?? []) {
+      if (typeof listener === "function") listener(event);
+      else listener.handleEvent(event);
+    }
+  }
+
+  private deliver(type: string, data: string): void {
+    if (this.closed) return;
+    this.fire(type, new MessageEvent(type, { data }));
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 2;
+    const unlisten = this.unlisten;
+    this.unlisten = null;
+    if (unlisten !== null) unlisten();
+  }
+}
+
+// The one transport seam for EventSource: mapped doors ride the bus,
+// everything else constructs the native source (its failure is their
+// poll beat's permission slip).
+export function installEventSourceShim(): void {
+  const Native = globalThis.EventSource;
+  if (!Native || (Native as unknown as { __drover?: boolean }).__drover) return;
+  class DroverEventSourceShim extends Native {
+    constructor(url: string | URL, eventSourceInitDict?: EventSourceInit) {
+      const raw = String(url);
+      let pathname: string | null = null;
+      try {
+        pathname = new URL(raw, "http://drover.local").pathname;
+      } catch {
+        pathname = null;
+      }
+      const shell = tauri();
+      if (
+        pathname !== null &&
+        shell !== null &&
+        (pathname === "/api/computers/stream" || pathname === "/api/account/stream")
+      ) {
+        report(`ES ${pathname}`, "mapped");
+        return new DroverEventSource(raw, shell) as unknown as DroverEventSourceShim;
+      }
+      super(raw, eventSourceInitDict);
+    }
+  }
+  (DroverEventSourceShim as unknown as { __drover?: boolean }).__drover = true;
+  globalThis.EventSource = DroverEventSourceShim as unknown as typeof EventSource;
 }
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
@@ -1377,7 +1583,8 @@ export function installDroverBridge(): void {
   if (!tauri()) return; // plain-browser dev keeps the proxy target rule
   globalThis.fetch = droverFetch as typeof globalThis.fetch;
   installTerminalSocket();
+  installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s8)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s9)" })
     .catch(() => {});
 }
