@@ -424,6 +424,45 @@ pub fn list_providers<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<Vec<
     Ok(names)
 }
 
+/// One auth slot with the word the app's provider catalog needs: does the
+/// slot HOLD a key (signed in) or is it an empty shell? A slot without a
+/// key is not a signed-in provider — the catalog must not claim it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderAuth {
+    pub provider: String,
+    pub has_key: bool,
+}
+
+/// [`list_providers`] with the sign-in word per slot — same single auth.json
+/// read, sorted by provider name. The desktop app's provider catalog speaks
+/// this per host ("openrouter@kkk: signed in"); the empty-key slot stays a
+/// slot, never an `authenticated` claim.
+pub fn providers_status<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<Vec<ProviderAuth>> {
+    if d.kind != AgentKind::Opencode {
+        return Ok(Vec::new());
+    }
+    let Some(p) = d.paths().key_path else {
+        return Ok(Vec::new());
+    };
+    let doc = read_json_opt(cmd, agent, &p)?;
+    let mut rows: Vec<ProviderAuth> = doc
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(name, slot)| ProviderAuth {
+                    provider: name.clone(),
+                    has_key: slot
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|k| !k.trim().is_empty()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by(|a, b| a.provider.cmp(&b.provider));
+    Ok(rows)
+}
+
 /// Read one agent's model + key state from its host (key masked).
 pub fn inspect<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<ModelStatus> {
     let kind = d.kind;
@@ -1083,6 +1122,60 @@ mod tests {
         let st = inspect(&f, "local", &d).unwrap();
         assert_eq!(st.key.hint, "sk-or-…cccc");
         assert!(st.key.hint.len() < 24, "the mask never shows the full key");
+    }
+
+    #[test]
+    fn providers_status_says_which_slots_hold_keys() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=opencode\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.local/share/opencode/auth.json".into(),
+                r#"{"openrouter":{"key":"sk-or-v1-aaaaaa"},
+                    "anthropic":{"key":"  "},
+                    "google":{"type":"oauth"},"zed":{"key":"zk-1"}}"#
+                    .into(),
+            )])),
+            ..Default::default()
+        };
+        let d = detected(AgentKind::Opencode);
+        let rows = providers_status(&f, "local", &d).unwrap();
+        // sorted by provider name; the blank key is NOT a sign-in, the
+        // oauth-shaped slot without a `key` field is not either.
+        assert_eq!(
+            rows,
+            vec![
+                ProviderAuth {
+                    provider: "anthropic".into(),
+                    has_key: false
+                },
+                ProviderAuth {
+                    provider: "google".into(),
+                    has_key: false
+                },
+                ProviderAuth {
+                    provider: "openrouter".into(),
+                    has_key: true
+                },
+                ProviderAuth {
+                    provider: "zed".into(),
+                    has_key: true
+                },
+            ]
+        );
+        // a non-opencode CLI has no auth slots at all
+        assert!(providers_status(&f, "local", &detected(AgentKind::Codex))
+            .unwrap()
+            .is_empty());
+        // missing auth.json (fresh host): an honest empty, not an error
+        let fresh = Fake {
+            detect_out: "home=/home/fresh\nhas=opencode\n".into(),
+            ..Default::default()
+        };
+        assert!(
+            providers_status(&fresh, "local", &detected(AgentKind::Opencode))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -2178,15 +2178,113 @@ export function settingsAttentionSection(): Response {
   });
 }
 
-export function settingsProvidersSection(): Response {
-  // The app serves no provider catalog yet (the console's models/keys
-  // live in the TUI) — an empty catalog is the fleet's own word here.
-  return json(200, {
+// ---- the provider catalog (0.6 slice 20): their providers page speaks
+// ---- the fleet's model truth -------------------------------------------
+//
+// The console reads a host's catalog on demand (detect → auth slots →
+// `opencode models` — the picker's own wire path); the desktop app scans
+// the same words per host every few minutes and answers this door FROM
+// MEMORY — their page re-polls every 45 s and a poll never burns the
+// wire (the 676 rule, the queue-strip's own discipline). One row per
+// (provider × host): the fleet's catalog is a per-host word, and their
+// own `source_metadata.effective_source.agent_name` is where the host
+// rides — a provider slot on kkk and an empty one on web are two rows,
+// never one averaged lie.
+
+type CatalogRow = {
+  name: string; // "provider@host-id" — the row's id, round-trips the detail URL
+  provider: string;
+  host: string; // the roster's display name
+  host_id: string;
+  command_available: boolean;
+  authenticated: boolean; // the auth slot holds a key
+  default_model: string | null; // the host's configured model, when it rides this provider
+  models: string[]; // "provider/…" lines, as `opencode models` printed them
+};
+
+type Catalog = {
+  updated_at: number;
+  providers: CatalogRow[];
+};
+
+// The app's catalog memory (invoke "provider_catalog"). Null = no shell —
+// the caller answers their honest 503, like the snapshot doors.
+async function providerCatalog(): Promise<Catalog | null> {
+  const t = tauri();
+  if (!t) return null;
+  try {
+    return (await t.core.invoke("provider_catalog")) as Catalog;
+  } catch {
+    return null;
+  }
+}
+
+// Their provider row, from the fleet's words. The vocabulary is theirs:
+// `runtime_strategy: "provider_managed"` (the CLI owns its models/keys),
+// `runtime_provider` carries the brand (their own alias mechanism —
+// providerLogoKey falls back to it), auth_status.state is their enum
+// ("authenticated" / "missing_credential"), effective_source.agent_name
+// is the host. The scan stamp rides as last_probe_at — a stamp that
+// moves only when a real probe happened (the 678 rule).
+export function providerItemOf(row: CatalogRow, probedAt: number): Record<string, unknown> {
+  const signedIn = row.authenticated === true;
+  return {
+    name: row.name,
+    command_available: row.command_available === true,
+    default: row.default_model !== null && row.default_model !== "",
+    runtime_strategy: "provider_managed",
+    settings: {
+      enabled: true,
+      display_name: `${row.provider} · ${row.host}`,
+      auth_mode: "native_cli",
+      runtime_provider: row.provider,
+      models: {
+        ...(row.default_model !== null && row.default_model !== ""
+          ? { default: row.default_model }
+          : {}),
+        curated: Array.isArray(row.models) ? row.models.map(id => ({ id })) : [],
+      },
+    },
+    auth_status: {
+      mode: "native_cli",
+      env_policy: "filtered",
+      home_policy: "operator",
+      last_probe_at: new Date(probedAt).toISOString(),
+      state: signedIn ? "authenticated" : "missing_credential",
+      message: signedIn
+        ? `the host's own CLI holds the key — ${Array.isArray(row.models) ? row.models.length : 0} models in its catalog`
+        : "no key in the host's auth slot — sign in on the host's CLI (the fleet has no key door of its own)",
+      login: {
+        configured: true,
+        executable: "opencode",
+        presence: row.command_available === true ? "present" : "missing",
+        recommended_action: "inspect",
+      },
+    },
+    source_metadata: {
+      available_targets: ["global-config"],
+      effective_source: { kind: "global-config", scope: "user", agent_name: row.host },
+    },
+  };
+}
+
+// Their collection envelope (SettingsProvidersResponse). Empty before the
+// first scan lands — the honest "not scanned yet", never a placeholder row.
+export function providersCollectionOf(catalog: Catalog | null): Record<string, unknown> {
+  return {
     scope: "user",
     available_scopes: ["user"],
     collection: "providers",
-    providers: [],
-  });
+    providers: (catalog?.providers ?? []).map(row => providerItemOf(row, catalog?.updated_at ?? 0)),
+  };
+}
+
+// Their detail door's payload: the SAME row the collection served (their
+// own rule — a refetch updates the open dialog from the collection).
+// Null = unknown name → the caller answers their 404 word.
+export function providerDetailOf(catalog: Catalog | null, name: string): Record<string, unknown> | null {
+  const found = (catalog?.providers ?? []).find(row => row.name === name);
+  return found ? { provider: providerItemOf(found, catalog?.updated_at ?? 0) } : null;
 }
 
 export function settingsWindowManagerSection(): Response {
@@ -2756,9 +2854,30 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     report(key, "mapped");
     return Promise.resolve(settingsAttentionSection());
   }
+  // The providers catalog (0.6 slice 20): the fleet's model truth from
+  // the app's memory — per-host rows in their words. The write doors
+  // (PUT/DELETE/enabled) stay unmapped on purpose: keys live in each
+  // host's own auth.json, and a lying 200 would pretend a save that
+  // never happened (the PATCH rule).
   if (method === "GET" && path === "/api/settings/providers") {
     report(key, "mapped");
-    return Promise.resolve(settingsProvidersSection());
+    return providerCatalog().then((catalog) =>
+      catalog
+        ? json(200, providersCollectionOf(catalog))
+        : errorPayload(503, "drover: no catalog"),
+    );
+  }
+  const providerDetail = /^\/api\/settings\/providers\/([^/]+)$/.exec(path);
+  if (providerDetail && method === "GET") {
+    const name = decodeURIComponent(providerDetail[1] ?? "");
+    report(key, "mapped");
+    return providerCatalog().then((catalog) => {
+      if (!catalog) return errorPayload(503, "drover: no catalog");
+      const detail = providerDetailOf(catalog, name);
+      return detail
+        ? json(200, detail)
+        : json(404, { error: `Provider not found: ${name}` });
+    });
   }
   if (method === "GET" && path === "/api/settings/window-manager") {
     report(key, "mapped");
@@ -3374,6 +3493,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s19)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s20)" })
     .catch(() => {});
 }
