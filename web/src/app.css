@@ -253,6 +253,30 @@ body {
   border-color: var(--color-attn);
 }
 
+/* The notify chip is chrome, not a lane: muted while off, brand when the
+   alarms are granted. "blocked" stays muted — the browser owns that state,
+   the console can only name it. */
+button.chip.notify {
+  background: transparent;
+  cursor: pointer;
+}
+
+button.chip.notify:hover {
+  border-color: var(--color-line-strong);
+  color: var(--color-fg-2);
+}
+
+button.chip.notify.granted {
+  color: var(--color-brand-hover);
+  border-color: var(--color-brand);
+  background: var(--color-brand-tint);
+}
+
+button.chip.notify:focus-visible {
+  outline: 2px solid var(--color-line-focus);
+  outline-offset: 1px;
+}
+
 /* The token gate: one small card, one input, one action. */
 .card.auth {
   max-width: 44ch;
