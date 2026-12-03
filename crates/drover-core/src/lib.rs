@@ -16,6 +16,7 @@ pub mod envelope;
 pub mod localagent;
 pub mod models;
 pub mod peer;
+pub mod signals;
 pub mod store;
 pub mod workflow;
 

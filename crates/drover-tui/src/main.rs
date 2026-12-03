@@ -449,8 +449,9 @@ async fn run_console(
     ));
 
     let outcome = if headless {
-        // Headless: Ctrl-C is the only exit — make it clean.
-        tokio::signal::ctrl_c().await?;
+        // Headless: a stop signal (Ctrl-C or SIGTERM) is the only exit —
+        // make it clean (wave 656: SIGTERM used to orphan the companion).
+        drover_core::signals::wait().await;
         engine.abort();
         Ok(())
     } else {
@@ -475,7 +476,11 @@ async fn run_console(
             wake_tx,
             req_tx,
             ui_cfg,
-            ui::ConsoleBoot { boot_notes, reload },
+            ui::ConsoleBoot {
+                boot_notes,
+                reload,
+                stop: drover_core::signals::install_stop_flag(),
+            },
         );
         engine.abort();
         res
