@@ -14,6 +14,9 @@ import {
   mapSessionFacets,
   mapAttentionSummary,
   windowManagerRevision,
+  terminalRows,
+  DroverTerminalSocket,
+  terminalOutputFrame,
   droverFetch,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 
@@ -209,9 +212,15 @@ test("no shell, no bridge: the plain browser keeps its own fetch", async () => {
 
 // Each bridged test installs the shell itself (node --test runs these in
 // order in one module; nothing leaks in or out).
-function shell() {
+function shell(state = null) {
   globalThis.__TAURI__ = {
-    core: { invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no such command"))) },
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state" && state !== null) return Promise.resolve(state);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
   };
 }
 
@@ -326,4 +335,146 @@ test("identity and update-check stamps are ONE process — stable across answers
   const u2 = await droverFetch("http://local/api/settings/update").then((r) => r.json());
   assert.equal(u1.runtime.checked_at, u2.runtime.checked_at);
   delete globalThis.__TAURI__;
+});
+
+// ---- the terminals (0.6 chunk 5): one pane is one terminal. The shapes
+// ---- are the wire's own (terminalInfoSchema strictObject; v3 frame ops).
+
+const decoder = new TextDecoder();
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+test("terminal rows are the fleet's panes, host as workspace", async () => {
+  const rows = terminalRows(STATE);
+  // 3 panes on kkk + 1 on my-vm; the send-only host has none
+  assert.equal(rows.length, 4);
+  const bash = rows.find((r) => r.id === "kkk:bash.0");
+  assert.deepEqual(bash, {
+    id: "kkk:bash.0",
+    workspace_id: "kkk",
+    profile_id: "drover",
+    profile_name: "kkk",
+    title: "bash",
+    shell: "bash",
+    cwd: "",
+    mode: "pipe", // a tmux pane, not a spawned PTY — the honest mode
+    state: "running",
+    viewers: 0,
+    bound_run: null,
+    capabilities: { interactive: true },
+    created_at: bash.created_at,
+    exit: null,
+  });
+});
+
+test("the terminals doors answer: aggregate, per workspace, single, ticket", async () => {
+  shell(STATE);
+  const all = await droverFetch("http://local/api/terminals?all_workspaces=true&workspace_ids=kkk").then((r) => r.json());
+  assert.equal(all.terminals.length, 4); // one pool — query ids don't split the fleet
+  const perHost = await droverFetch("http://local/api/workspaces/kkk/terminals").then((r) => r.json());
+  assert.equal(perHost.terminals.length, 3);
+  assert.ok(perHost.terminals.every((t) => t.workspace_id === "kkk"));
+  const one = await droverFetch("http://local/api/workspaces/kkk/terminals/kkk%3Abash.0").then((r) => r.json());
+  assert.equal(one.terminal.id, "kkk:bash.0");
+  const missing = await droverFetch("http://local/api/workspaces/kkk/terminals/nowhere");
+  assert.equal(missing.status, 404);
+  const refused = await missing.json();
+  assert.equal(refused.error.code, "terminal_not_found");
+  const ticket = await droverFetch("http://local/api/workspaces/kkk/terminals/kkk%3Abash.0/attach-ticket", {
+    method: "POST",
+    body: JSON.stringify({ mode: "attach" }),
+  }).then((r) => r.json());
+  assert.match(ticket.ticket, /^tok-/);
+  assert.match(ticket.expires_at, /^20\d\d-/);
+  delete globalThis.__TAURI__;
+});
+
+test("an OUTPUT frame is [0x01][seq u64 BE][clear+home, text]", () => {
+  const frame = terminalOutputFrame(7, "hello");
+  assert.equal(frame[0], 0x01);
+  const seq = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getBigUint64(1, false);
+  assert.equal(seq, 7n);
+  const text = decoder.decode(frame.subarray(9));
+  assert.equal(text, "\x1b[2J\x1b[Hhello"); // a capture REPLACES the screen
+});
+
+test("the socket is the pane: snapshot, live events, typing, detach", async () => {
+  const sent = [];
+  let listener = null;
+  const t = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "pane_scrollback") return Promise.resolve("the screen\nline two");
+        if (cmd === "pane_send") { sent.push(args); return Promise.resolve(null); }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+    event: {
+      listen: (name, cb) => {
+        assert.equal(name, "terminal");
+        listener = cb;
+        return Promise.resolve(() => { listener = null; });
+      },
+    },
+  };
+  const frames = [];
+  // The mock's listener takes the Tauri event shape ({payload}) directly —
+  // wrapping it again here would double-nest and every match would fail.
+  const fire = (evt) => {
+    if (listener !== null) listener(evt);
+  };
+  const socket = new DroverTerminalSocket(
+    "ws://local/api/workspaces/kkk/terminals/kkk%3Abash.0/stream?ticket=tok-x&mode=attach&flow=drop",
+    t,
+  );
+  socket.onmessage = (e) => frames.push(new Uint8Array(e.data));
+  await flush(); await flush(); await flush();
+  // attached, then title, then the snapshot as OUTPUT seq 1
+  assert.equal(frames.length, 3);
+  const attached = JSON.parse(decoder.decode(frames[0].subarray(1)));
+  assert.equal(frames[0][0], 0x02);
+  assert.deepEqual(attached, { seq: 0, truncated: true, cols: 180, rows: 45, mode: "pipe" });
+  assert.equal(frames[1][0], 0x05);
+  assert.equal(JSON.parse(decoder.decode(frames[1].subarray(1))).title, "kkk:bash.0");
+  assert.equal(frames[2][0], 0x01);
+  assert.match(decoder.decode(frames[2].subarray(9)), /the screen\nline two$/);
+
+  // a live capture for THIS pane arrives as the next OUTPUT; others don't
+  fire({ payload: { op: "output", target: "kkk:other.0", data: "noise" } });
+  fire({ payload: { op: "output", target: "kkk:bash.0", data: "fresh screen" } });
+  assert.equal(frames.length, 4);
+  const seq = new DataView(frames[3].buffer, frames[3].byteOffset, frames[3].byteLength).getBigUint64(1, false);
+  assert.equal(seq, 2n);
+  assert.match(decoder.decode(frames[3].subarray(9)), /fresh screen$/);
+
+  // typing rides pane_send with the pane's own target
+  const input = new Uint8Array([0x01, ...new TextEncoder().encode("echo hi\r")]);
+  socket.send(input);
+  await flush();
+  assert.deepEqual(sent, [{ target: "kkk:bash.0", text: "echo hi\r" }]);
+  // an exit frame for the pane ends it honestly; ack/resize are ignored
+  fire({ payload: { op: "exit", target: "kkk:bash.0" } });
+  assert.equal(frames[4][0], 0x03);
+  socket.send(new Uint8Array([0x02, 0, 0, 0, 8])); // ack — flow=drop: silence
+  assert.equal(sent.length, 1);
+
+  let closed = false;
+  socket.onclose = () => { closed = true; };
+  socket.send(new Uint8Array([0x05, ...new TextEncoder().encode("{}")])); // detach
+  assert.equal(closed, true);
+  fire({ payload: { op: "output", target: "kkk:bash.0", data: "after close" } });
+  assert.equal(frames.length, 5); // closed sockets hear nothing
+});
+
+test("a stream path with no terminal refuses before it opens", async () => {
+  let errored = null;
+  let closed = false;
+  const socket = new DroverTerminalSocket("ws://local/api/workspaces/kkk/terminals/stream?ticket=x", {
+    core: { invoke: () => Promise.resolve(null) },
+    event: { listen: () => Promise.resolve(() => {}) },
+  });
+  socket.onerror = (e) => { errored = e.message; };
+  socket.onclose = () => { closed = true; };
+  await flush();
+  assert.match(errored, /names no terminal/);
+  assert.equal(closed, true);
 });
