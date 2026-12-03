@@ -99,6 +99,47 @@ pub async fn dialog_resume(
     }
 }
 
+/// `dialog_cancel` (0.6 slice 18, the app's stop door): their stop on the
+/// session page cancels the autonomous task THIS app queued for the
+/// dialog — `TaskCancel` over the UiRequest channel, the engine's own
+/// cancel verb (the engine's ended:cancelled pass rides the same word).
+/// The guards are its verbatim: a send-only host is never asked (roster
+/// check, no wire), the reply bound is the console's user-verb 30 s, and
+/// both honest stop answers — the task echoed back, or `Ok` (already
+/// gone) — are the same verdict (the engine's own rule).
+pub async fn dialog_cancel(
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    agent: &str,
+    task_id: &str,
+) -> Result<(), String> {
+    {
+        let b = board.read().await;
+        if let Some(a) = b.agents.iter().find(|a| a.name == agent) {
+            if !crate::panes::pollable(a.accepts_commands) {
+                return Err(format!("{} is send-only (it runs nothing)", a.name));
+            }
+        }
+    }
+    match crate::models::run_bounded_async(
+        req,
+        agent,
+        crate::remote_agents_shared::Command::TaskCancel {
+            id: task_id.to_string(),
+        },
+        crate::models::CMD_REPLY_TIMEOUT,
+    )
+    .await
+    {
+        Ok(
+            crate::remote_agents_shared::CommandResult::Task { .. }
+            | crate::remote_agents_shared::CommandResult::Ok,
+        ) => Ok(()),
+        Ok(other) => Err(format!("unexpected answer: {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The verify journal's pure layer (P1.4 dobór): every recorded verify
 /// pass of the workflow's run journal as rendered lines — the blank
 /// separator, the `── verify journal ──` header, then each pass's
@@ -403,6 +444,95 @@ mod tests {
         assert!(
             e.contains("unexpected answer"),
             "a resume door answered with something else: {e}"
+        );
+    }
+
+    // --- the stop door (0.6 slice 18): cancel the task the app queued -------
+
+    async fn expect_task_cancel(
+        mut rx: tokio::sync::mpsc::Receiver<UiRequest>,
+        want_task: &str,
+        reply: CommandResult,
+    ) {
+        let req = rx.recv().await.expect("the wire call must arrive");
+        match req {
+            UiRequest::Cmd {
+                agent,
+                cmd,
+                reply: back,
+            } => {
+                assert_eq!(agent, "local", "the cancel rides to the dialog's host");
+                match cmd {
+                    Command::TaskCancel { id } => assert_eq!(id, want_task),
+                    other => panic!("expected TaskCancel, got {other:?}"),
+                }
+                let _ = back.send(Ok(reply));
+            }
+            _other => panic!("expected a Cmd, not another request kind"),
+        }
+    }
+
+    #[tokio::test]
+    async fn dialog_cancel_accepts_both_honest_stop_answers() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        // The host echoes the cancelled task back — the cancel caught a
+        // live task (the engine's own "both are stops" rule).
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let echoed = CommandResult::Task {
+            task: serde_json::from_value(serde_json::json!({
+                "id": "task-777", "prompt": "carry on", "status": "running",
+                "exit_code": null, "created_at": 1
+            }))
+            .unwrap(),
+        };
+        let reader = tokio::spawn(expect_task_cancel(rx, "task-777", echoed));
+        dialog_cancel(&b, &tx, "local", "task-777")
+            .await
+            .expect("an echoed task is a stop");
+        reader.await.expect("the responder must not panic");
+        // Ok — the task was already gone — is the same verdict.
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::spawn(expect_task_cancel(rx, "task-778", CommandResult::Ok));
+        dialog_cancel(&b, &tx, "local", "task-778")
+            .await
+            .expect("already-gone is a stop, not an error");
+        reader.await.expect("the responder must not panic");
+    }
+
+    #[tokio::test]
+    async fn dialog_cancel_refuses_a_send_only_host_before_the_wire() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-id", "so", false));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = dialog_cancel(&b, &tx, "so", "task-9").await.unwrap_err();
+        assert!(err.contains("send-only"), "{err}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    #[tokio::test]
+    async fn dialog_cancel_carries_a_mismatched_reply_as_an_honest_error() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Ok(CommandResult::TaskQueued { id: "t".into() }));
+            }
+        });
+        let e = dialog_cancel(&b, &tx, "local", "task-9").await.unwrap_err();
+        assert!(
+            e.contains("unexpected answer"),
+            "a stop door answered with something else: {e}"
         );
     }
 

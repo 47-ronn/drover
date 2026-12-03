@@ -434,9 +434,10 @@ export function mapProfiles(snap: Snapshot): Response {
 // live mark ("idle" is their alive-but-quiet word; "running" would
 // claim a spinner the fleet cannot see), the transcript is honestly
 // EMPTY (no structured conversation lives in the fleet — the live
-// screen already speaks through the terminals doors, slice 5), and the
-// prompt/stop doors stay unmapped (the fleet's send-word for a dialog
-// — dialog_resume — is a later slice).
+// screen already speaks through the terminals doors, slice 5). The
+// verbs ride slice 18 below: the composer send is the console's
+// resume (`dialog_resume`), their stop is TaskCancel on the queued
+// task (`dialog_cancel`).
 export function findDialog(
   snap: Snapshot,
   sessionId: string
@@ -577,6 +578,82 @@ export function mapSessionOwner(snap: Snapshot, sessionId: string): Response {
   return owner
     ? json(200, owner)
     : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
+}
+
+// ---- the session page's verbs (0.6 slice 18): their composer send and
+// ---- stop — the fleet's dialog words. ----
+// The send IS the console's resume: `dialog_resume` (SessionResume over
+// the engine's UiRequest channel) queues the host's own dialog as an
+// autonomous task — the console's ⏎, the 0.7 resume door. The one
+// honest disposition is "queued": "direct" would promise a stream this
+// bridge does not serve (their SSE transcript door stays their fallback
+// poll). The stop cancels THAT task (`dialog_cancel` → TaskCancel, the
+// engine's own cancel verb); a stop for a dialog this app never sent is
+// their nothing-in-flight verdict — never a cancellation of a stranger's
+// turn the fleet cannot see.
+// The prompt text: their composer's words ride `messages[].parts[].text`
+// (their UI message shape); the thin `message` field is the fallback.
+export function promptTextOf(body: Record<string, unknown> | null): string {
+  if (!body) return "";
+  const fallback = typeof body.message === "string" ? body.message : "";
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  const parts = messages
+    .flatMap((m) =>
+      m && typeof m === "object" && Array.isArray((m as { parts?: unknown }).parts)
+        ? (m as { parts: unknown[] }).parts
+        : []
+    )
+    .map((p) =>
+      p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string"
+        ? (p as { text: string }).text
+        : ""
+    )
+    .filter((t) => t !== "");
+  return parts.length > 0 ? parts.join("\n") : fallback;
+}
+
+// The send's disposition envelope, their words. queue_position 1: the
+// host's task lane runs it next. entry_id/queue_entry_id carry the
+// fleet's task id — their queued chip and the app log speak the same
+// word. idempotency_key/message_id echo the ask.
+export function queuedPromptEnvelopeOf(
+  idempotencyKey: string,
+  messageId: string,
+  taskId: string,
+  replayed: boolean
+): Record<string, unknown> {
+  return {
+    prompt: {
+      delivery: "after_turn",
+      disposition: "queued",
+      entry_id: taskId,
+      queue_entry_id: taskId,
+      idempotency_key: idempotencyKey,
+      message_id: messageId,
+      queue_position: 1,
+      replayed,
+      status: "queued",
+    },
+  };
+}
+
+// The app's own memory of the prompts it queued per dialog (their stop
+// reads it): dialog id → the idempotency key and the fleet's task id.
+// Module state like wmRevision — the bridge speaks for THIS app's
+// sends, not for the whole fleet's (a dialog resumed from the console
+// has no entry here, and their stop honestly says so).
+const dialogTasks = new Map<string, { key: string; task: string }>();
+
+export function dialogTaskOf(sessionId: string): { key: string; task: string } | null {
+  return dialogTasks.get(sessionId) ?? null;
+}
+
+export function rememberDialogTask(sessionId: string, key: string, task: string): void {
+  dialogTasks.set(sessionId, { key, task });
+}
+
+export function resetDialogTasks(): void {
+  dialogTasks.clear();
 }
 
 
@@ -2751,6 +2828,131 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     return Promise.resolve(json(200, sessionTranscriptOf(query)));
   }
 
+  // The session page's verbs (0.6 slice 18): their composer send and
+  // stop. The send queues the host's dialog as an autonomous task —
+  // the console's resume door (`dialog_resume`); the stop cancels that
+  // task (`dialog_cancel` → TaskCancel). Their guards get honest words:
+  // unknown dialog 404 (their session_not_found), textless send 400
+  // (the core's own refusal word), attachments 400 (no road across the
+  // bridge), view-only and send-only hosts 409 (refused BEFORE the
+  // wire — the resume door's own guard class).
+  const sessionPrompt = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/prompt$/.exec(path);
+  if (sessionPrompt && method === "POST") {
+    const sid = decodeURIComponent(sessionPrompt[2] ?? "");
+    const t = tauri();
+    if (!t) return Promise.resolve(errorPayload(503, "drover: no shell"));
+    const body = parseBody(init) ?? {};
+    const idem = typeof body.idempotency_key === "string" ? body.idempotency_key : "";
+    const mid = typeof body.message_id === "string" ? body.message_id : "";
+    return snapshot().then((s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      const found = findDialog(s, sid);
+      if (!found) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      // Replay honesty: their client retries a lost answer with the SAME
+      // idempotency key expecting the daemon's replayed word — a second
+      // dispatch would be a second task and a lie about it. Same key =
+      // the same queued task, replayed:true, no second invoke.
+      const seen = dialogTaskOf(sid);
+      if (seen && idem !== "" && seen.key === idem) {
+        report(key, "mapped");
+        return json(202, queuedPromptEnvelopeOf(idem, mid, seen.task, true));
+      }
+      if (Array.isArray(body.attachments) && body.attachments.length > 0) {
+        return json(400, {
+          error: {
+            code: "attachments_unsupported",
+            message:
+              "drover: the fleet's dialog resume carries text only — attachments have no road across the bridge",
+          },
+        });
+      }
+      const text = promptTextOf(body);
+      if (text.trim() === "") {
+        return json(400, {
+          error: {
+            code: "invalid_prompt",
+            message: "drover: prompt is empty — what should the host continue with?",
+          },
+        });
+      }
+      if (found.dialog.view_only) {
+        return json(409, {
+          error: {
+            code: "session_view_only",
+            message: `drover: dialog ${sid} is view-only — its provider cannot continue it non-interactively`,
+          },
+        });
+      }
+      const hostAgent = s.agents.find((a) => a.name === found.agentName);
+      if (hostAgent?.send_only) {
+        return json(409, {
+          error: {
+            code: "dialog_send_only",
+            message: `drover: ${found.agentName} is send-only (it runs nothing)`,
+          },
+        });
+      }
+      return t.core
+        .invoke("dialog_resume", {
+          agent: found.agentName,
+          provider: found.dialog.provider,
+          id: sid,
+          prompt: text,
+        })
+        .then((task) => {
+          const taskId = typeof task === "string" ? task : "";
+          if (taskId === "") {
+            return errorPayload(503, "drover: dialog resume answered no task id");
+          }
+          rememberDialogTask(sid, idem, taskId);
+          report(key, "mapped");
+          return json(202, queuedPromptEnvelopeOf(idem, mid, taskId, false));
+        })
+        .catch((e) =>
+          errorPayload(503, `drover: dialog resume failed: ${e instanceof Error ? e.message : String(e)}`)
+        );
+    });
+  }
+  const sessionPromptCancel =
+    /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/prompt\/cancel$/.exec(path);
+  if (sessionPromptCancel && method === "POST") {
+    const sid = decodeURIComponent(sessionPromptCancel[2] ?? "");
+    return snapshot().then((s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      const found = findDialog(s, sid);
+      if (!found) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      const seen = dialogTaskOf(sid);
+      const t = tauri();
+      if (!t) return Promise.resolve(errorPayload(503, "drover: no shell"));
+      if (!seen) {
+        // Their own verdict for a stop with nothing in flight
+        // (US-009.EC-2): this app never sent a prompt for this dialog —
+        // the fleet says so instead of cancelling a turn it cannot see.
+        report(key, "mapped");
+        return json(200, { outcome: "nothing-in-flight", session_id: sid });
+      }
+      return t.core
+        .invoke("dialog_cancel", { agent: found.agentName, task: seen.task })
+        .then(() => {
+          // The task is stopped — a second stop honestly finds nothing.
+          dialogTasks.delete(sid);
+          report(key, "mapped");
+          return json(200, { outcome: "canceled", session_id: sid });
+        })
+        .catch((e) =>
+          errorPayload(503, `drover: dialog stop failed: ${e instanceof Error ? e.message : String(e)}`)
+        );
+    });
+  }
+
   // The activity list (0.6 slice 11): the board's journal tail through
   // the shell's journal_tail door — always answerable (an empty board is
   // an empty feed, not a failure).
@@ -2980,8 +3182,10 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   // serves the terminal catalog (slice 7) and the session catalog (this
   // slice) off the app's own event bus, just as the EventSource shim
   // serves the computers/account doors and the dashboard's journal
-  // stream (slice 11). Same for the per-session action
-  // doors (prompt/stop/stream) — later chunks ride the terminal/WS work.
+  // stream (slice 11). The session's send/stop verbs are fetch doors
+  // and live above (slice 18); the per-session queue/steer doors and
+  // the SSE transcript stream stay for later chunks (the queue strip's
+  // reads ride their catalog refetch today).
 
   // Everything else: the registry line + the wire's own error shape.
   // Their views render their own honest "unavailable" states — which is
@@ -2996,6 +3200,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s17)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s18)" })
     .catch(() => {});
 }

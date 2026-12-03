@@ -188,6 +188,23 @@ async fn dialog_resume(
     Ok(task)
 }
 
+/// `dialog_cancel` — the session page's stop door (0.6 slice 18): cancel
+/// the autonomous task the app's composer send queued for a dialog
+/// (`TaskCancel` over the same UiRequest channel — the engine's own
+/// cancel verb). The core refuses a send-only host before the wire; a
+/// task already gone is the same honest stop. The log carries the host
+/// and the task id — never dialog text.
+#[tauri::command]
+async fn dialog_cancel(
+    fleet: tauri::State<'_, Fleet>,
+    agent: String,
+    task: String,
+) -> Result<(), String> {
+    drover_core::tasks::dialog_cancel(&fleet.board, &fleet.req, &agent, &task).await?;
+    tracing::info!(agent = %agent, task = %task, "dialog_cancel — the host's task is stopped");
+    Ok(())
+}
+
 /// `wf_approve` — the board's `y` (0.4): release a gate a human has read.
 /// The store IS the workflow truth and the write is LOCAL — exactly the
 /// console's `y` (no wire, no UiRequest; the engine ticks the row and
@@ -472,7 +489,8 @@ fn main() {
             wf_approve,
             wf_cancel,
             wf_transcript,
-            dialog_resume
+            dialog_resume,
+            dialog_cancel
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
