@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { actionsFor, contractLines, decisionMessage, needsYouCount } from "./board.mjs";
+import { actionsFor, contractLines, decisionMessage, filterWorkflows, needsYouCount, rowMatches } from "./board.mjs";
 
 test("y answers only needs_you; x answers every live lane", () => {
   assert.deepEqual(actionsFor("needs_you"), { approve: true, cancel: true });
@@ -125,4 +125,42 @@ test("a wake deadline speaks the engine's until-words", () => {
   assert.ok(body.includes("wake    fires in 4m"), body);
   const now = contractLines(mk(60_000), 60_000);
   assert.ok(now.includes("wake    fires now"), now, "a due deadline says now");
+});
+
+// --- the live filter (0.7, the console's `/`) ------------------------------
+
+test("the filter matches name, dst agent and note, case-insensitively", () => {
+  assert.equal(rowMatches("w671", "local", "gate", "w671"), true, "by name");
+  assert.equal(rowMatches("w671", "local", "gate", "LOCAL"), true, "by agent");
+  assert.equal(rowMatches("w671", "local", "no sources — vacuously met", "VACUOUS"), true, "by note");
+  assert.equal(rowMatches("w671", "local", "gate", "kkk"), false, "a stranger narrows to nothing");
+});
+
+test("an empty query is the whole board, never a crash", () => {
+  assert.equal(rowMatches("w", "local", "", ""), true);
+  assert.equal(rowMatches("w", "local", "", undefined), true, "no query typed yet");
+  assert.deepEqual(filterWorkflows([], ""), []);
+  assert.equal(filterWorkflows(undefined, "x").length, 0, "no snapshot yet is zero rows, not a throw");
+});
+
+test("the filter narrows in board order, preserving the snapshot", () => {
+  const rows = [
+    { name: "w-a", dst_agent: "local", note: "boom" },
+    { name: "w-b", dst_agent: "kkk", note: "gate" },
+    { name: "w-c", dst_agent: "local", note: "audit" },
+  ];
+  assert.deepEqual(filterWorkflows(rows, "local"), [rows[0], rows[2]], "order is the board's, not the filter's");
+  assert.deepEqual(filterWorkflows(rows, "audit"), [rows[2]]);
+  assert.deepEqual(filterWorkflows(rows, "w-"), rows, "a matching-everything query keeps every row");
+  assert.equal(filterWorkflows(rows, ""), rows, "empty query is the fast path: the same array, no copy");
+  assert.equal(filterWorkflows(rows, "").length, 3, "empty query = the whole board");
+});
+
+test("a filtered board counts honestly", () => {
+  const rows = [
+    { name: "w-a", dst_agent: "local", note: "" },
+    { name: "w-b", dst_agent: "kkk", note: "" },
+  ];
+  assert.equal(filterWorkflows(rows, "local").length, 1, "1 of 2 — the count the header says");
+  assert.equal(filterWorkflows(rows, "nomatch").length, 0, "0 of 2 — zero is a fact, not a blank");
 });

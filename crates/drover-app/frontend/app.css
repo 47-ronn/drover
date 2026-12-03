@@ -276,6 +276,31 @@ body {
   color: var(--color-destructive);
 }
 
+/* The board's live filter (0.7, the console's `/`): a quiet mono line —
+   chrome, not a lane; it never shouts, it only narrows. */
+#wf-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 4px 0 10px;
+  padding: 4px 8px;
+  font-size: 13px;
+  color: var(--color-fg);
+  background: var(--color-sunken);
+  border: 1px solid var(--color-line-soft);
+  border-radius: 4px;
+}
+
+#wf-filter:focus {
+  outline: none;
+  border-color: var(--color-line-focus);
+}
+
+#wf-count {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 8px;
+}
+
 /* The header's ONE loud element (the console's `!! N needs you`):
    destructive color, bold — appears only while a human is wanted,
    hidden at zero. Clicking it jumps to the row that holds the step. */

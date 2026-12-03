@@ -32,6 +32,30 @@ export function needsYouCount(workflows) {
   return (workflows ?? []).filter((w) => w.lane === "needs_you").length;
 }
 
+// The board's live filter (0.7 parity, the console's `/`): substring,
+// case-insensitive across the workflow name, its destination agent and
+// its note — `fail` narrows to failed runs, `local` to the local
+// companion's. Empty query matches everything (the fast path). The
+// filter only narrows visibility; it never reorders the board. Mirrors
+// wf_filter.rs row_matches — one semantics, two fronts.
+export function rowMatches(name, dstAgent, note, query) {
+  const q = (query ?? "").toLowerCase();
+  if (q === "") return true;
+  return (
+    (name ?? "").toLowerCase().includes(q) ||
+    (dstAgent ?? "").toLowerCase().includes(q) ||
+    (note ?? "").toLowerCase().includes(q)
+  );
+}
+
+// Filter the board rows, preserving the snapshot's order. Empty query is
+// the fast path (the same array, no copy).
+export function filterWorkflows(workflows, query) {
+  const rows = workflows ?? [];
+  if ((query ?? "") === "") return rows;
+  return rows.filter((w) => rowMatches(w.name, w.dst_agent, w.note, query));
+}
+
 // The deadline's words (engine::fmt_age_until): a past or exact
 // deadline is "now", a future one is "in 4m".
 function until(deadline, now) {
