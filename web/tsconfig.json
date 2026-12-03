@@ -10,6 +10,7 @@
     "noEmit": true,
     "isolatedModules": true,
     "useDefineForClassFields": true,
+    "allowImportingTsExtensions": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },

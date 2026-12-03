@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./app.css";
 import {
   EMPTY_STATE,
@@ -8,6 +8,7 @@ import {
   streamState,
   type ApiState,
 } from "./api";
+import { decideNotifications, type NotifyFlow, type SeenLanes } from "./notify";
 
 /**
  * Stage 0.5 (slice 1) — token auth. When the server demands a token the
@@ -22,6 +23,15 @@ export default function App() {
   // token gate — a tokenless server must never see a password box.
   const [authed, setAuthed] = useState(true);
   const [draft, setDraft] = useState("");
+  // The NEEDS YOU alarm (the web's OSC 9): the permission is a browser
+  // fact, asked once by a click on the rail chip; `unsupported` hides it.
+  const [perm, setPerm] = useState<"unsupported" | NotificationPermission>(() =>
+    typeof Notification === "undefined" ? "unsupported" : Notification.permission,
+  );
+  // The last lanes this page has seen — the dedup map of notify.ts. It
+  // advances on every frame even while notifications are off, so a chip
+  // enabled later never replays parks that predate it.
+  const seenRef = useRef<SeenLanes | null>(null);
 
   const boot = () => {
     fetchState()
@@ -39,6 +49,41 @@ export default function App() {
     const close = streamState(setState, setLink);
     return close;
   }, []);
+
+  // One alarm per park, once — the console's notify policy (notify.ts).
+  // The seen-map advances FIRST; the emission is the granted-only part.
+  useEffect(() => {
+    const flows: NotifyFlow[] = state.workflows.map((w) => ({
+      id: w.id,
+      name: w.name,
+      lane: w.lane,
+    }));
+    const { announce, seen } = decideNotifications(seenRef.current, flows);
+    seenRef.current = seen;
+    if (perm !== "granted") return;
+    for (const f of announce) {
+      try {
+        const n = new Notification(`drover: ${f.name} needs you`, {
+          tag: f.id,
+          body: "Parked on you — open the console to steer.",
+        });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+        console.info(`notify: ${f.name} needs you`);
+      } catch (err) {
+        console.info(`notify: ${f.name} needs you — failed: ${String(err)}`);
+      }
+    }
+  }, [state, perm]);
+
+  const askNotify = () => {
+    if (typeof Notification === "undefined") return;
+    if (Notification.permission === "default") {
+      Notification.requestPermission().then(setPerm);
+    }
+  };
 
   const submit = () => {
     rememberToken(draft.trim());
@@ -92,6 +137,22 @@ export default function App() {
           <span className="chip push live">room {state.room} · live</span>
         ) : (
           <span className="chip push down">link down · retrying</span>
+        )}
+        {perm !== "unsupported" && (
+          <button
+            type="button"
+            className={`chip notify${perm === "granted" ? " granted" : ""}`}
+            onClick={askNotify}
+            title={
+              perm === "granted"
+                ? "NEEDS YOU alarms are on — one per park"
+                : perm === "denied"
+                  ? "Notifications are blocked in this browser's site settings"
+                  : "Ask for NEEDS YOU alarms (one per park)"
+            }
+          >
+            notify {perm === "granted" ? "on" : perm === "denied" ? "blocked" : "off"}
+          </button>
         )}
         <span className="chip">web · 0.5</span>
       </header>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The drover's mark: two chevrons, the goad — drive the fleet forward.
+       One color, one meaning: brand blue moves, the desk holds it. -->
+  <rect width="64" height="64" rx="14" fill="#131313"/>
+  <path d="M18 19 L31 32 L18 45 M33 19 L46 32 L33 45" fill="none" stroke="#1f87fc" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

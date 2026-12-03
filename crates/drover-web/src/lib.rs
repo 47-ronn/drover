@@ -126,18 +126,27 @@ async fn health() -> Json<serde_json::Value> {
     }))
 }
 
+/// The content type for one served dist path. `mime_guess` does not know
+/// `.webmanifest` (it would go out as `application/octet-stream` and the
+/// browser refuses the manifest outright), so the PWA types are pinned
+/// here; everything else keeps the guess. Pure, tested.
+pub fn content_type_for(path: &str) -> &'static str {
+    let ext = path.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    match ext {
+        "webmanifest" => "application/manifest+json",
+        _ => mime_guess::from_path(path)
+            .first_raw()
+            .unwrap_or("application/octet-stream"),
+    }
+}
+
 /// Serve one embedded dist file; honest 404 past the built assets (never a
 /// silent empty page — the operator must be able to TELL missing assets).
 fn dist_file(path: &str) -> Response {
     match Dist::get(path) {
         Some(file) => {
-            let mime = mime_guess::from_path(path).first_or_octet_stream();
-            (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, mime.as_ref())],
-                file.data,
-            )
-                .into_response()
+            let mime = content_type_for(path);
+            (StatusCode::OK, [(header::CONTENT_TYPE, mime)], file.data).into_response()
         }
         None => (
             StatusCode::NOT_FOUND,
@@ -471,6 +480,25 @@ mod tests {
     }
 
     // --- the serve path --------------------------------------------------
+
+    #[test]
+    fn webmanifest_is_not_octet_stream() {
+        // The PWA contract: a manifest served as octet-stream is refused by
+        // the browser, so the type is pinned, not guessed.
+        assert_eq!(
+            content_type_for("manifest.webmanifest"),
+            "application/manifest+json"
+        );
+        assert_eq!(content_type_for("sw.js"), "text/javascript");
+        assert_eq!(content_type_for("icon.svg"), "image/svg+xml");
+        assert_eq!(content_type_for("icons/icon-192.png"), "image/png");
+        assert_eq!(content_type_for("index.html"), "text/html");
+        assert_eq!(
+            content_type_for("mystery.bin"),
+            "application/octet-stream",
+            "the guess still answers for what it does know"
+        );
+    }
 
     async fn body(resp: axum::response::Response) -> String {
         String::from_utf8(

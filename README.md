@@ -99,6 +99,10 @@ drover web --listen 0.0.0.0:7788 --token <web-token>  # the LAN needs a token
   never face a LAN. With a token, `/api/*` and `/ws` require
   `Authorization: Bearer <t>` or `?token=<t>`; the page asks once and
   keeps the token in that browser session only.
+- Installable as an app (PWA manifest + icons). The rail's `notify`
+  chip asks once for NEEDS YOU alarms — one browser notification per
+  park, the console's OSC 9 policy exactly: a fresh page never replays
+  old parks, and a park that re-enters NEEDS YOU alarms again.
 - Config: `[web] listen` / `[web] token` in the same `config.toml` as
   `[ui]`; `drover web --listen/--token` override.
 - `drover --web` is the same as `drover web` with the file defaults.
