@@ -24,6 +24,9 @@ import {
   computerRows,
   DroverEventSource,
   installEventSourceShim,
+  isProfilesLogStreamUrl,
+  mapProfiles,
+  DroverQuietSocket,
   terminalOutputFrame,
   droverFetch,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
@@ -35,6 +38,9 @@ import {
   terminalReadResponseSchema,
   terminalExitSchema,
 } from "../compozy/web/src/systems/terminal/lib/terminal-contract-schema.ts";
+// THEIR OWN profile row math (web/src/systems/profiles): the registry
+// answer must resolve through their switcher/launcher rules untouched.
+import { toProfileRows, isQuiet } from "../compozy/web/src/systems/profiles/lib/profile-rows.ts";
 
 const STATE = {
   room: "drover",
@@ -130,7 +136,11 @@ test("the catalog page carries the whole index in one honest page", async () => 
   assert.equal(body.page.working, 1);
   assert.ok(!("next_cursor" in body.page));
   // wire rows stay lean: only the fields the openapi says
-  assert.deepEqual(Object.keys(body.sessions[0]).sort(), ["created_at", "id", "name", "state", "updated_at"]);
+  assert.deepEqual(
+    Object.keys(body.sessions[0]).sort(),
+    ["created_at", "id", "name", "profile_id", "profile_name", "state", "updated_at"],
+  );
+  assert.equal(body.sessions[0].profile_name, "default"); // the registry's word
 });
 
 test("q searches name, id, provider and host; state filters exactly", () => {
@@ -1287,4 +1297,54 @@ test("the shim only takes mapped stream paths — the rest stay native", async (
     globalThis.EventSource = saved;
     delete globalThis.__TAURI__;
   }
+});
+
+// ---- the profiles doors (0.6 slice 10): the registry gate. Their
+// ---- launcher/switcher resolve from /api/profiles; their lifecycle
+// ---- stream (/api/logs/stream?component=profile) is open-and-quiet —
+// ---- the fleet is one permanent profile and nothing else can ever be.
+
+test("the profile registry is one permanent profile in their own row math", async () => {
+  const res = mapProfiles(STATE);
+  assert.equal(res.status, 200);
+  const rows = await res.json();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].name, "default"); // PERMANENT_PROFILE — the word our frames speak
+  assert.equal(rows[0].id, "drover");
+  assert.equal(rows[0].state, "active");
+  assert.equal(rows[0].needs_setup, false);
+  assert.equal(rows[0].work_items, 4); // the session catalog's population
+  assert.ok(rows[0].created_at.length > 0);
+  // THEIR row math, untouched: the switcher resolves it as current,
+  // permanent, enabled — and stays quiet until a second profile exists
+  const theirRows = toProfileRows(rows, "default");
+  assert.equal(theirRows.length, 1);
+  assert.equal(theirRows[0].current, true);
+  assert.equal(theirRows[0].permanent, true);
+  assert.equal(theirRows[0].archived, false);
+  assert.equal(theirRows[0].disabledReason, "");
+  assert.equal(isQuiet(rows), true, "one profile: the switcher keeps quiet");
+});
+
+test("the profiles log door: the profile component opens quiet, the dashboard variant stays native", async () => {
+  // the WS shim routes by the query word: component=profile is ours
+  assert.equal(isProfilesLogStreamUrl("ws://tauri.localhost/api/logs/stream?component=profile&all_profiles=true&replay=false"), true);
+  assert.equal(isProfilesLogStreamUrl("ws://tauri.localhost/api/logs/stream?workspace_id=drover&profile=default"), false);
+  assert.equal(isProfilesLogStreamUrl("ws://tauri.localhost/api/logs/stream"), false);
+  assert.equal(isProfilesLogStreamUrl("ws://tauri.localhost/api/terminals/catalog-stream"), false);
+
+  // the door itself: open and quiet — nothing to push, ever
+  const opened = [];
+  let closed = null;
+  const frames = [];
+  const sock = new DroverQuietSocket();
+  sock.onopen = () => opened.push(true);
+  sock.onmessage = (e) => frames.push(e.data);
+  sock.onclose = (e) => { closed = e.code; };
+  await flush(); await flush();
+  assert.equal(opened.length, 1, "open fires once, right after wiring");
+  assert.equal(frames.length, 0, "the fleet has no profile lifecycle news");
+  sock.close();
+  assert.equal(closed, 1000);
+  sock.close(); // idempotent
 });
