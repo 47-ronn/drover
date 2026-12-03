@@ -52,6 +52,7 @@ type Snapshot = {
 
 type Tauri = {
   core: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+  event?: { listen: (name: string, cb: (event: { payload: unknown }) => void) => Promise<() => void> };
 };
 
 function tauri(): Tauri | null {
@@ -473,6 +474,257 @@ export function mapWindowManagerMigration(): Response {
   return json(200, { state: "completed", acknowledged: true, summary: null, error: null });
 }
 
+// ---- the terminals (0.6 chunk 5): the fleet's panes ARE the terminals. ----
+// Their terminal view lists sessions a project owns; drover's truth is the
+// pane cache (host → CLI → panes) — the same panes the console's [1] screen
+// drives. One pane = one terminal row; attach rides the app's own event bus
+// (terminal frames, v3 server ops) and typing rides pane_send. A tmux pane is
+// not a PTY we spawned, so the honest mode is "pipe"; the pane's size is
+// tmux's, so resize is a vote we don't take.
+
+type TerminalRow = {
+  id: string;
+  workspace_id: string;
+  profile_id: string;
+  profile_name: string;
+  title: string;
+  shell: string;
+  cwd: string;
+  mode: "pty" | "pipe";
+  state: "running" | "exited";
+  viewers: number;
+  bound_run: null;
+  capabilities: { interactive: boolean };
+  created_at: string;
+  exit: null;
+};
+
+export function terminalRows(snap: Snapshot): TerminalRow[] {
+  const rows: TerminalRow[] = [];
+  for (const agent of snap.agents) {
+    for (const p of agent.panes) {
+      rows.push({
+        id: p.target,
+        workspace_id: agent.name,
+        profile_id: "drover",
+        profile_name: agent.name,
+        title: p.window,
+        shell: p.command,
+        cwd: "",
+        mode: "pipe",
+        state: "running",
+        viewers: 0,
+        bound_run: null,
+        capabilities: { interactive: true },
+        created_at: BOOTED_AT,
+        exit: null,
+      });
+    }
+  }
+  return rows;
+}
+
+export function mapTerminals(snap: Snapshot, workspaceId: string | null): Response {
+  const rows = workspaceId === null
+    ? terminalRows(snap)
+    : terminalRows(snap).filter((r) => r.workspace_id === workspaceId);
+  return json(200, { terminals: rows });
+}
+
+// ---- the terminal stream: v3 frames over the app's own event bus. ----
+// Their client opens `ws://…/terminals/{id}/stream?…` expecting the
+// compozy.terminal.v3 wire (OUTPUT = [0x01][seq u64 BE][bytes], control =
+// [op][JSON]; ops from their generated terminal-wire.ts). In the app there
+// is no WS server: this socket IS the pane — `terminal` events (the
+// engine's emitter) arrive as OUTPUT frames with a clear+home before each
+// full screen (a capture REPLACES, a terminal writes), the first read is
+// pane_scrollback, and typing is pane_send. ack is nothing (their client
+// attaches flow=drop), resize stays with tmux, signal is a v2.
+
+const TERMINAL_SERVER_OP = { output: 0x01, attached: 0x02, exit: 0x03, error: 0x04, title: 0x05 };
+const TERMINAL_CLIENT_OP = { input: 0x01, ack: 0x02, resize: 0x03, signal: 0x04, detach: 0x05 };
+const TERMINAL_COLS = 180;
+const TERMINAL_ROWS = 45;
+
+export function terminalOutputFrame(seq: number, text: string): Uint8Array {
+  const body = new TextEncoder().encode("\x1b[2J\x1b[H" + text);
+  const frame = new Uint8Array(body.byteLength + 9);
+  frame[0] = TERMINAL_SERVER_OP.output;
+  new DataView(frame.buffer).setBigUint64(1, BigInt(seq), false);
+  frame.set(body, 9);
+  return frame;
+}
+
+function terminalControlFrame(op: number, payload: unknown): Uint8Array {
+  const body = new TextEncoder().encode(JSON.stringify(payload));
+  const frame = new Uint8Array(body.byteLength + 1);
+  frame[0] = op;
+  frame.set(body, 1);
+  return frame;
+}
+
+type TerminalEventPayload = { op: string; target: string; data?: string };
+type Listen = (name: string, cb: (event: { payload: unknown }) => void) => Promise<() => void>;
+
+export class DroverTerminalSocket {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<unknown>) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  // The socket rides the app's event bus: once constructed it is open.
+  readyState = 1;
+
+  private readonly target: string;
+  private readonly t: Tauri;
+  private seq = 0;
+  private unlisten: (() => void) | null = null;
+  private closed = false;
+
+  constructor(path: string, t: Tauri) {
+    this.t = t;
+    const m = /\/terminals\/([^/]+)\/stream/.exec(path);
+    this.target = m?.[1] ? decodeURIComponent(m[1]) : "";
+    // The caller attaches its handlers right after `new` — the same beat
+    // their protocol client does (openTerminalStream returns, then the
+    // client wires onmessage). Opening on a microtask keeps every early
+    // frame (attached, title, snapshot) after the wiring, not before it.
+    queueMicrotask(() => void this.open());
+  }
+
+  private async open(): Promise<void> {
+    if (this.target === "") {
+      this.refuse("drover: the stream path names no terminal");
+      return;
+    }
+    const listen: Listen | null = this.t.event?.listen ?? null;
+    if (listen === null) {
+      this.refuse("drover: the shell exposes no event bus");
+      return;
+    }
+    this.fire(this.onopen, new Event("open"));
+    // The snapshot marker: history before it is truncated; the mode is the
+    // pane's truth (a tmux pane, not a spawned PTY).
+    this.deliver(
+      terminalControlFrame(TERMINAL_SERVER_OP.attached, {
+        seq: this.seq,
+        truncated: true,
+        cols: TERMINAL_COLS,
+        rows: TERMINAL_ROWS,
+        mode: "pipe",
+      }),
+    );
+    this.deliver(terminalControlFrame(TERMINAL_SERVER_OP.title, { title: this.target }));
+    try {
+      const text = (await this.t.core.invoke("pane_scrollback", {
+        target: this.target,
+        history: 500,
+      })) as string;
+      if (this.closed) return;
+      this.pushOutput(typeof text === "string" ? text : "");
+    } catch {
+      // The pane is unreachable right now — an honest empty screen; the
+      // events still flow and the next capture paints what the pane has.
+    }
+    this.unlisten = await listen("terminal", (e) => this.onTerminalEvent(e.payload));
+  }
+
+  private onTerminalEvent(payload: unknown): void {
+    if (this.closed || payload === null || typeof payload !== "object") return;
+    const frame = payload as TerminalEventPayload;
+    if (frame.target !== this.target) return;
+    if (frame.op === "output") {
+      this.pushOutput(frame.data ?? "");
+      return;
+    }
+    if (frame.op === "exit") {
+      this.deliver(
+        terminalControlFrame(TERMINAL_SERVER_OP.exit, {
+          cause: "exited",
+          exit_code: null,
+          signal: null,
+          seq: this.seq,
+        }),
+      );
+    }
+  }
+
+  private pushOutput(text: string): void {
+    this.seq += 1;
+    this.deliver(terminalOutputFrame(this.seq, text));
+  }
+
+  private deliver(bytes: Uint8Array): void {
+    this.fire(this.onmessage as ((event: Event) => void) | null, new MessageEvent("message", { data: bytes }));
+  }
+
+  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+    if (handler !== null) handler(event);
+  }
+
+  private refuse(message: string): void {
+    const event =
+      typeof ErrorEvent === "function"
+        ? new ErrorEvent("error", { message })
+        : Object.assign(new Event("error"), { message });
+    this.fire(this.onerror, event);
+    this.close();
+  }
+
+  send(data: Uint8Array): void {
+    if (this.closed || data.byteLength === 0) return;
+    const op = data[0];
+    if (op === TERMINAL_CLIENT_OP.input) {
+      const text = new TextDecoder().decode(data.subarray(1));
+      void this.t.core.invoke("pane_send", { target: this.target, text }).catch(() => {});
+      return;
+    }
+    // ack (flow=drop needs no credit), resize (tmux owns the pane's size),
+    // signal (v2) — received and honestly ignored; detach ends the attach.
+    if (op === TERMINAL_CLIENT_OP.detach) this.close();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    const unlisten = this.unlisten;
+    this.unlisten = null;
+    if (unlisten !== null) unlisten();
+    this.fire(
+      this.onclose,
+      typeof CloseEvent === "function"
+        ? new CloseEvent("close")
+        : (new Event("close") as CloseEvent),
+    );
+  }
+}
+
+function isTerminalStreamUrl(url: string): boolean {
+  return /\/terminals\/[^/?]+\/stream\?/.test(url);
+}
+
+// The one transport seam: terminal stream upgrades ride the event bus,
+// every other WebSocket stays native (the window-manager stream, for one,
+// must keep its own honest failure until its chunk comes).
+function installTerminalSocket(): void {
+  const Native = globalThis.WebSocket;
+  if (!Native || (Native as unknown as { __drover?: boolean }).__drover) return;
+  class DroverWebSocket extends Native {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      const u = String(url);
+      if (isTerminalStreamUrl(u)) {
+        const shell = tauri();
+        if (shell !== null) {
+          return new DroverTerminalSocket(u, shell) as unknown as DroverWebSocket;
+        }
+      }
+      super(u, protocols);
+    }
+  }
+  (DroverWebSocket as unknown as { __drover?: boolean }).__drover = true;
+  globalThis.WebSocket = DroverWebSocket as unknown as typeof WebSocket;
+}
+
 const nativeFetch = globalThis.fetch.bind(globalThis);
 
 export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -647,6 +899,41 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     }
   }
 
+  // The terminals: the fleet's pane cache. The aggregate door (the base
+  // path, any workspace ids in the query) carries every pane — the fleet
+  // is one pool; a workspace-scoped read filters by the pane's host.
+  if (method === "GET" && path === "/api/terminals") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapTerminals(s, null) : errorPayload(503, "drover: no snapshot")));
+  }
+  const tm = /^\/api\/workspaces\/([^/]+)\/terminals(?:\/([^/]+))?(?:\/(attach-ticket))?$/.exec(path);
+  if (tm) {
+    const wsId = decodeURIComponent(tm[1] ?? "");
+    const tid = tm[2] ? decodeURIComponent(tm[2]) : null;
+    const suffix = tm[3] ?? "";
+    if (method === "GET" && tid === null && suffix === "") {
+      report(key, "mapped");
+      return snapshot().then((s) => (s ? mapTerminals(s, wsId) : errorPayload(503, "drover: no snapshot")));
+    }
+    if (method === "GET" && tid !== null && suffix === "") {
+      report(key, "mapped");
+      return snapshot().then((s) => {
+        if (!s) return errorPayload(503, "drover: no snapshot");
+        const row = terminalRows(s).find((r) => r.id === tid);
+        return row
+          ? json(200, { terminal: row })
+          : json(404, { error: { code: "terminal_not_found", message: `drover: no pane ${tid}` } });
+      });
+    }
+    if (method === "POST" && tid !== null && suffix === "attach-ticket") {
+      // The pass names no server — the socket is the app's own event bus.
+      report(key, "mapped");
+      return Promise.resolve(
+        json(200, { ticket: `tok-${tid}`, expires_at: iso(Date.now() + 3_600_000) }),
+      );
+    }
+  }
+
   // The catalog SSE stays UNMAPPED on purpose: our bridge is pull-based
   // (every fetch re-invokes state()), and a live-but-silent stream would
   // make their front believe the catalog is push-covered and SLOW its
@@ -664,6 +951,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
 export function installDroverBridge(): void {
   if (!tauri()) return; // plain-browser dev keeps the proxy target rule
   globalThis.fetch = droverFetch as typeof globalThis.fetch;
+  installTerminalSocket();
   void tauri()!.core
     .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's" })
     .catch(() => {});
