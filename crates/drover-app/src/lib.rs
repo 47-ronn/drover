@@ -758,14 +758,21 @@ struct ReceiptFile(std::sync::Mutex<Option<std::fs::File>>);
 #[cfg(mobile)]
 impl ReceiptFile {
     fn open() -> Self {
-        let path = std::env::temp_dir().join("drover-app.log");
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .ok();
+        // Fresh at every boot (truncate, not append): the receipt's only
+        // reader is a wave's `run-as cat` right after THIS boot, and
+        // their front's 5-second polls fill the file fast (found live:
+        // thousands of registry lines in twenty minutes) — an append
+        // would drown each boot's words in the previous boot's.
+        let file = std::fs::File::create(receipt_path(std::env::temp_dir().as_path())).ok();
         Self(std::sync::Mutex::new(file))
     }
+}
+
+/// The receipt's path (pure — the contract a wave reads over adb): the
+/// app cache dir (TMPDIR) + a fixed name.
+#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
+fn receipt_path(tmpdir: &std::path::Path) -> std::path::PathBuf {
+    tmpdir.join("drover-app.log")
 }
 
 #[cfg(mobile)]
@@ -869,6 +876,20 @@ fn mobile_db_default(files_dir: &std::path::Path) -> std::path::PathBuf {
     files_dir.join("drover").join("workflows.db")
 }
 
+/// The room file carries the token: once read, it is tightened to
+/// owner-only (file 600, dir 700) — the same courtesy an ssh server
+/// does an accepted key. The push that leaves it world-readable is the
+/// operator's shortcut; drover closes the hole behind itself instead of
+/// pretending the operator always remembers. Unix-only (mode bits).
+#[cfg(unix)]
+#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
+fn tighten_room_file_privacy(file: &std::path::Path, dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // rustls: exactly ONE CryptoProvider before the first TLS handshake
@@ -907,6 +928,21 @@ pub fn run() {
                 match std::fs::read_to_string(&room_path) {
                     Ok(text) => match parse_room_toml(&text) {
                         Some(rf) => {
+                            // The token rode the file across the push;
+                            // close the perms behind ourselves (600/700)
+                            // before a word about keys reaches anything.
+                            if let Err(e) = tighten_room_file_privacy(&room_path, &files_dir) {
+                                tracing::warn!(
+                                    path = %room_path.display(),
+                                    error = %e,
+                                    "room file: privacy NOT tightened — the token file stays as pushed"
+                                );
+                            } else {
+                                tracing::info!(
+                                    path = %room_path.display(),
+                                    "room file: privacy tightened (file 600, dir 700)"
+                                );
+                            }
                             tracing::info!(
                                 path = %room_path.display(),
                                 relay = rf.relay.is_some(),
@@ -1178,6 +1214,36 @@ mod room_file_tests {
             std::path::Path::new("/data/user/0/dev.drover.app/files/drover/workflows.db"),
             "files dir, drover subdir — cache would let the system wipe workflow state"
         );
+    }
+
+    #[test]
+    fn the_receipt_path_is_a_fixed_name_in_the_given_cache_dir() {
+        assert_eq!(
+            receipt_path(std::path::Path::new("/data/user/0/dev.drover.app/cache")),
+            std::path::Path::new("/data/user/0/dev.drover.app/cache/drover-app.log"),
+            "the contract a wave reads over `run-as cat`"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_room_file_is_tightened_to_owner_only_after_a_read() {
+        let dir = std::env::temp_dir().join("drover-privacy-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("drover.toml");
+        std::fs::write(&file, "[room]\nroom = \"x\"\n").unwrap();
+        // The push's worst case: world-everything.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        tighten_room_file_privacy(&file, &dir).expect("the tightening is plain chmod");
+        let file_mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(file_mode & 0o777, 0o600, "the token file: owner only");
+        assert_eq!(dir_mode & 0o777, 0o700, "the files dir: owner only");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
