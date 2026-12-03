@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>drover — the fleet, in one window</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="shell">
+  <header class="rail">
+    <span class="brand">drover</span>
+    <span id="link" class="chip push down">link down · retrying</span>
+    <span class="chip">desktop · tauri</span>
+  </header>
+  <main class="desk">
+    <section class="card">
+      <h2>Fleet</h2>
+      <div id="fleet"><p class="empty">Reaching the room…</p></div>
+      <h2>Workflows</h2>
+      <div id="workflows"><p class="empty">…</p></div>
+    </section>
+    <p class="honest">
+      State flows from the same engine the console drives — inside the app
+      now. The terminal view is the next stage (0.3).
+    </p>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
