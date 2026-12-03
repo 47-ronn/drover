@@ -5,3 +5,15 @@ Cargo.lock.orig
 
 # Local iteration docs (prompt, wave journal, backlog) — not for the repo.
 /docs/
+
+# The vendored compozy front is a LOCAL workspace (the owner's
+# distribution call): committed are ONLY the two integration files. Ignore
+# the rest so the wave harness's stash cycles (`git stash push -u`) stop
+# swallowing ~80k files — twice on 2026-12-03 the workspace (and the
+# built dist) was stashed away mid-wave, leaving a red build.
+/crates/drover-app/compozy/**
+!/crates/drover-app/compozy/web
+!/crates/drover-app/compozy/web/src
+!/crates/drover-app/compozy/web/src/integrations
+!/crates/drover-app/compozy/web/src/integrations/drover-bridge.ts
+!/crates/drover-app/compozy/web/src/main.tsx
