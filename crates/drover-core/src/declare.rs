@@ -465,9 +465,7 @@ mod loader_tests {
         assert_eq!(skipped, 1, "the empty-spine file skipped");
         assert_eq!(
             broken,
-            vec![format!(
-                "broken.toml: workflow dst is empty — the contract needs it"
-            )],
+            vec!["broken.toml: workflow dst is empty — the contract needs it".to_string()],
             "the operator-facing reason is returned"
         );
         assert!(
