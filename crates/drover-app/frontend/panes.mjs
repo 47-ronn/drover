@@ -23,9 +23,20 @@ export function dotChar(state) {
 
 /** One meaning per color: waiting is destructive (a human is wanted),
     working is brand (on the move), idle and dead stay quiet, unseen is a
-    bare mark. */
+    bare mark. A garbled word never paints a lane. */
 export function dotClass(state) {
-  return "dot " + (state ?? "unseen");
+  switch (state) {
+    case "working":
+      return "dot working";
+    case "waiting":
+      return "dot waiting";
+    case "idle":
+      return "dot idle";
+    case "dead":
+      return "dot dead";
+    default:
+      return "dot unseen";
+  }
 }
 
 /**
