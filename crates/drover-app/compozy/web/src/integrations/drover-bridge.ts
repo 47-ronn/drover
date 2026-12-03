@@ -709,8 +709,11 @@ export function windowManagerRevision(): number {
 
 const WM_DESKTOP_ID = "desk";
 
-export function mapWindowManagerSnapshot(workspaceId: string): Response {
-  return json(200, {
+// The empty desk's payload — ONE builder so the GET door and the stream's
+// snapshot frame can never drift apart (their strict snapshot schema has
+// no room for two truths).
+function windowManagerSnapshotPayload(workspaceId: string): Record<string, unknown> {
+  return {
     version: 6,
     workspace_id: workspaceId,
     revision: wmRevision,
@@ -728,7 +731,11 @@ export function mapWindowManagerSnapshot(workspaceId: string): Response {
     overrides: {},
     migration: null,
     updated_at: nowIso(),
-  });
+  };
+}
+
+export function mapWindowManagerSnapshot(workspaceId: string): Response {
+  return json(200, windowManagerSnapshotPayload(workspaceId));
 }
 
 function wmError(status: number, code: string, workspaceId: string, extra: Record<string, unknown>): Response {
@@ -1195,8 +1202,8 @@ function isTerminalCatalogStreamUrl(url: string): { workspaceId: string | null }
 }
 
 // The one transport seam: terminal stream upgrades ride the event bus,
-// every other WebSocket stays native (the window-manager stream, for one,
-// must keep its own honest failure until its chunk comes).
+// every other WebSocket stays native — except the doors mapped below
+// (usage ready-quiet, the window-manager stream's one desk, the catalogs).
 function installTerminalSocket(): void {
   const Native = globalThis.WebSocket;
   if (!Native || (Native as unknown as { __drover?: boolean }).__drover) return;
@@ -1215,6 +1222,14 @@ function installTerminalSocket(): void {
         if (shell !== null) {
           report(`WS ${new URL(u).pathname}`, "mapped");
           return new DroverUsageSocket() as unknown as DroverWebSocket;
+        }
+      }
+      const wmStream = isWindowManagerStreamUrl(u);
+      if (wmStream) {
+        const shell = tauri();
+        if (shell !== null) {
+          report(`WS ${new URL(u).pathname}`, "mapped");
+          return new DroverWindowManagerSocket(wmStream.workspaceId) as unknown as DroverWebSocket;
         }
       }
       if (isSessionCatalogStreamUrl(u)) {
@@ -2474,6 +2489,120 @@ export class DroverUsageSocket {
   }
 }
 
+// ---- the window-manager stream (0.6 slice 21): the desktop chrome's
+// ---- desk stream opens and speaks the one honest desk. ----
+// Their chrome registers (POST …/window-manager/clients, chunk 3) and then
+// opens GET …/window-manager/stream — a WebSocket upgrade whose frame
+// contract is their strict discriminated union (snapshot / event / client /
+// client_command / heartbeat / error). Unmapped, a NATIVE socket fails
+// honestly — and burns their reconnect curve forever (0.5 s → 8 s backoff,
+// one open attempt chain, the "reconnecting" chip never calming). The
+// fleet's answer is the same empty desk the GET door serves, in their
+// frame grammar: ONE snapshot fence on open (their own reconciliation
+// accepts it authoritatively), then heartbeats every 25 s — their daemon's
+// own cadence is 30 s and their stall watchdog drops a socket silent past
+// 75 s, so a quiet stream is NOT alive here: the heartbeat IS the liveness.
+// The heartbeat carries the CURRENT wmRevision — after a layout save the
+// next heartbeat's revision outruns their cache and their own refresh loop
+// re-reads the GET door; one store, no drift. Their writes (the
+// client-context refresh, client-command frames) are absorbed: the
+// registration truth already holds under one empty desk, and a THROWING
+// write would read as a dead socket (their recovery restarts the stream
+// for it). The scope word echoes the URL's workspace — their hook drops
+// frames whose workspace doesn't match its own.
+
+export function windowManagerStreamScope(pathname: string): string | null {
+  const m = /^\/api\/workspaces\/([^/]+)\/window-manager\/stream$/.exec(pathname);
+  return m ? decodeURIComponent(m[1] ?? "") : null;
+}
+
+function isWindowManagerStreamUrl(url: string): { workspaceId: string } | null {
+  try {
+    const workspaceId = windowManagerStreamScope(new URL(url).pathname);
+    return workspaceId ? { workspaceId } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Their heartbeat after every protocol ping: 30 s; the stall watchdog
+// fires at 75 s. 25 s sits safely inside both.
+const WM_HEARTBEAT_MS = 25_000;
+
+export function wmSnapshotFrame(workspaceId: string): string {
+  const snapshot = windowManagerSnapshotPayload(workspaceId);
+  return JSON.stringify({
+    type: "snapshot",
+    workspace_id: workspaceId,
+    revision: snapshot.revision,
+    snapshot,
+  });
+}
+
+export function wmHeartbeatFrame(workspaceId: string): string {
+  return JSON.stringify({ type: "heartbeat", workspace_id: workspaceId, revision: wmRevision });
+}
+
+export class DroverWindowManagerSocket {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  // Once constructed it is open — the caller wires handlers right after.
+  readyState = 1;
+
+  private closed = false;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly workspaceId: string;
+
+  constructor(workspaceId: string) {
+    this.workspaceId = workspaceId;
+    queueMicrotask(() => this.open());
+  }
+
+  private open(): void {
+    if (this.closed) return;
+    this.fire(this.onopen, new Event("open"));
+    // The fence: their hook applies this snapshot authoritatively and
+    // turns its chip "connected" — the desk IS the whole truth.
+    this.deliver(wmSnapshotFrame(this.workspaceId));
+    this.timer = setInterval(() => {
+      if (!this.closed) this.deliver(wmHeartbeatFrame(this.workspaceId));
+    }, WM_HEARTBEAT_MS);
+  }
+
+  private deliver(frame: string): void {
+    this.fire(
+      this.onmessage as ((event: Event) => void) | null,
+      new MessageEvent("message", { data: frame }),
+    );
+  }
+
+  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+    if (handler !== null) handler(event);
+  }
+
+  send(_data: string): void {
+    // The client-context refresh and command frames meet the empty desk:
+    // nothing to change, and no throw — a failed write is their dead-socket
+    // signal and would restart the stream for nothing.
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+    this.readyState = 3;
+    this.fire(
+      this.onclose,
+      typeof CloseEvent === "function"
+        ? new CloseEvent("close", { code: 1000 })
+        : (new Event("close") as CloseEvent),
+    );
+  }
+}
+
 // Their adapters open several streams with a NATIVE EventSource — and a
 // native EventSource BYPASSES the page's fetch entirely (a browser
 // primitive with its own network layer), so a fetch-Response door is
@@ -3493,6 +3622,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s20)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s21)" })
     .catch(() => {});
 }
