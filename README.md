@@ -81,31 +81,21 @@ Everywhere: `Tab` cycles views; `M` opens the inbox (list views); `1`/`2`/`3` ju
 
 Drover is a **send-only peer** (`accepts_commands: false`): visible in the room, dispatches work, never executes commands from other peers — hosts can't drive the orchestrator.
 
-## Browser front (`drover web`)
 
-The same engine, reachable from a browser — a compozy-style shell over the
-same store and board the console drives (statics are embedded in the
-binary; build the frontend first — see `web/README.md`):
+## Desktop app (`drover-app`)
+
+The GUI is a **Tauri 2** window over the same core the console drives —
+engine, companion and the pane poller live in the app process; the webview
+is a view (the fleet state arrives as an app event, pushed only on
+change). The old browser front (`drover web`, axum) is removed: the web
+was a passing stage of the same idea, and its state pipeline lives on
+inside `crates/drover-app` (and `drover-core::state`, shared by every
+front). Run it from the repo:
 
 ```bash
-drover web                                            # 127.0.0.1:7788 — loopback only
-drover web --listen 0.0.0.0:7788 --token <web-token>  # the LAN needs a token
+cargo run --release -p drover-app --features drover-app/custom-protocol -- \
+  --relay wss://… --room … --token …
 ```
-
-- `GET /health` — liveness; `GET /api/state` + `GET /ws` — fleet and
-  workflow state, live.
-- **Without a `[web]` token the server refuses any non-loopback bind**
-  (an empty token counts as no token) — an unauthenticated console must
-  never face a LAN. With a token, `/api/*` and `/ws` require
-  `Authorization: Bearer <t>` or `?token=<t>`; the page asks once and
-  keeps the token in that browser session only.
-- Installable as an app (PWA manifest + icons). The rail's `notify`
-  chip asks once for NEEDS YOU alarms — one browser notification per
-  park, the console's OSC 9 policy exactly: a fresh page never replays
-  old parks, and a park that re-enters NEEDS YOU alarms again.
-- Config: `[web] listen` / `[web] token` in the same `config.toml` as
-  `[ui]`; `drover web --listen/--token` override.
-- `drover --web` is the same as `drover web` with the file defaults.
 
 ## Install
 
