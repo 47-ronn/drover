@@ -100,9 +100,16 @@ cargo run --release -p drover-app --features drover-app/custom-protocol -- \
 The window shows the same truth as the console, in desktop form:
 
 - **Fleet** — every host with its panes (`●` working · `◐` waiting · `✓`
-  idle); click a pane to watch its screen. The header carries the link
-  state and the single loud element: `!! N needs you` (click jumps to the
-  row that holds the step, clearing a filter that would hide it).
+  idle); click a pane to watch its screen. Each command-capable host also
+  carries its **dialog index** (the host's own agent reports it at scan
+  time, newest first): the collapsed count says `N dialogs · M live` —
+  or why the last scan failed; expanding shows the newest with the
+  `… N more` row, live dialogs wearing the `●`. Click a dialog to resume
+  it on its own host (a prompt, Enter — it continues as an autonomous
+  task; view-only providers say so instead of pretending). The header
+  carries the link state and the single loud element: `!! N needs you`
+  (click jumps to the row that holds the step, clearing a filter that
+  would hide it).
 - **Workflows board** — rows with state, holder and note. Click selects;
   `y` approves a gate (NEEDS YOU), `x` cancels (asks first), `t` opens the
   fired task's full transcript with the verify journal; the selected
@@ -120,8 +127,8 @@ The window shows the same truth as the console, in desktop form:
   remains, `Esc` in the field clears and exits, `/` outside the terminal
   jumps into it. The filter only narrows — it never reorders the board.
 
-What stays console-only for now (0.7 parity is gradual): the hosts tree
-with dialogs and BM25 history search, the event journal (`F3`), the arm
+What stays console-only for now (0.7 parity is gradual): the BM25
+history search over a host's dialogs, the event journal (`F3`), the arm
 form and the palette — arm via the CLI or `workflows.d` files; the app
 drives the same store.
 

@@ -46,6 +46,38 @@ pub struct ApiAgent {
     /// Send-only hosts carry none — they run nothing, and the page says
     /// so instead of pretending silence.
     pub panes: Vec<ApiPane>,
+    /// This host's indexed dialogs (0.7, the console's dialog index):
+    /// the host's own agent reported them (`SessionList`), newest first.
+    /// A host never scanned carries none — the page says so instead of
+    /// pretending an empty history.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dialogs: Vec<ApiDialog>,
+    /// Why the last dialog scan failed, verbatim — a broken host must
+    /// not look like one that is still indexing (the console's honesty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_error: Option<String>,
+}
+
+/// One indexed dialog of a host (0.7): the `SessionMeta` the board
+/// already carries, flattened for the front. `live` and `view_only`
+/// appear only when true — the payload carries facts, not defaults.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ApiDialog {
+    /// AI provider (`claude` | `opencode` | `codex` | …).
+    pub provider: String,
+    /// Provider-native session id — the word `SessionResume` addresses.
+    pub id: String,
+    /// Human-readable title (provider-generated or first user message).
+    pub title: String,
+    /// Last activity (Unix ms) — the age line.
+    pub updated: u64,
+    /// The dialog is live on the host RIGHT NOW.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
+    /// The provider can't continue non-interactively — history is
+    /// view-only (no resume affordance, the page says why).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub view_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -192,23 +224,46 @@ pub async fn snapshot(board: &SharedBoard, store: &Arc<Store>, panes: &PaneCache
     let agents: Vec<ApiAgent> = b
         .agents
         .iter()
-        .map(|a| ApiAgent {
-            id: a.id.clone(),
-            name: a.name.clone(),
-            hostname: a.hostname.clone(),
-            os: a.os.clone(),
-            send_only: !a.accepts_commands,
-            autonomous: a.autonomous,
-            panes: panes
-                .panes_of(&a.id)
-                .iter()
-                .map(|p| ApiPane {
-                    target: p.target.clone(),
-                    window: p.window.clone(),
-                    command: p.command.clone(),
-                    state: p.state.map(crate::panes::state_str).map(String::from),
+        .map(|a| {
+            // The host's indexed dialogs (0.7): the board's SessionList
+            // truth — the active ids mark the live ones; a failed scan
+            // rides as its own honest word.
+            let sessions = b.sessions.get(&a.id);
+            let dialogs = sessions
+                .map(|s| {
+                    s.list
+                        .iter()
+                        .map(|m| ApiDialog {
+                            provider: m.provider.clone(),
+                            id: m.id.clone(),
+                            title: m.title.clone(),
+                            updated: m.updated,
+                            live: s.active.contains(&m.id),
+                            view_only: !m.resumable,
+                        })
+                        .collect()
                 })
-                .collect(),
+                .unwrap_or_default();
+            ApiAgent {
+                id: a.id.clone(),
+                name: a.name.clone(),
+                hostname: a.hostname.clone(),
+                os: a.os.clone(),
+                send_only: !a.accepts_commands,
+                autonomous: a.autonomous,
+                panes: panes
+                    .panes_of(&a.id)
+                    .iter()
+                    .map(|p| ApiPane {
+                        target: p.target.clone(),
+                        window: p.window.clone(),
+                        command: p.command.clone(),
+                        state: p.state.map(crate::panes::state_str).map(String::from),
+                    })
+                    .collect(),
+                dialogs,
+                scan_error: b.scan_err.get(&a.id).cloned(),
+            }
         })
         .collect();
     ApiState {
@@ -305,6 +360,26 @@ mod tests {
         PaneCache::default()
     }
 
+    fn agent_info(id: &str, name: &str, cmds: bool) -> remote_agents_shared::AgentInfo {
+        remote_agents_shared::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "kkk".into(),
+            tags: vec![],
+            platform: Default::default(),
+            autonomous: true,
+            accepts_commands: cmds,
+            connected_at: 1,
+            version: String::new(),
+            session_id: None,
+            update_available: None,
+            connections: None,
+        }
+    }
+
     #[tokio::test]
     async fn offline_snapshot_tells_the_truth_about_the_link_and_the_store() {
         let st = store_with(&[wf("id1", "w1", "armed", 10)]);
@@ -381,6 +456,110 @@ mod tests {
             "the state string is the console's words, not a renaming"
         );
         assert_eq!(snap.workflows[1].lane, Lane::NeedsYou);
+    }
+
+    fn session(
+        provider: &str,
+        id: &str,
+        title: &str,
+        updated: u64,
+        resumable: bool,
+    ) -> remote_agents_shared::SessionMeta {
+        remote_agents_shared::SessionMeta {
+            provider: provider.into(),
+            id: id.into(),
+            title: title.into(),
+            updated,
+            cwd: None,
+            resumable,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_dialog_index_rides_the_snapshot_with_live_marks_and_view_only() {
+        let st = store_with(&[]);
+        let b = board();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent_info("local-id", "local", true));
+            w.sessions.insert(
+                "local-id".into(),
+                crate::board::HostSessions {
+                    list: vec![
+                        session("opencode", "ses_a", "fix the build", 3_000, true),
+                        session("claude", "c_b", "review notes", 2_000, true),
+                        session("cline", "c_v", "vscode history", 1_000, false),
+                    ],
+                    active: vec!["ses_a".into()],
+                },
+            );
+        }
+        let snap = snapshot(&b, &st, &cache()).await;
+        let d = &snap.agents[0].dialogs;
+        assert_eq!(
+            d.len(),
+            3,
+            "the whole index rides, newest first as reported"
+        );
+        assert!(d[0].live, "the active id marks the live dialog");
+        assert!(!d[1].live);
+        assert!(d[2].view_only, "a non-resumable provider is view-only");
+        assert!(!d[0].view_only);
+        // The payload carries facts, not defaults: live/view_only appear
+        // only when true.
+        let one = serde_json::to_value(&d[0]).unwrap();
+        assert_eq!(one["live"], serde_json::json!(true));
+        assert!(
+            one.get("view_only").is_none(),
+            "resumable is the default — no key"
+        );
+        let plain = serde_json::to_value(&d[1]).unwrap();
+        assert!(
+            plain.get("live").is_none(),
+            "not live — no key, not a false"
+        );
+        assert!(plain.get("view_only").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_scan_rides_its_verbatim_error_not_a_silent_zero() {
+        let st = store_with(&[]);
+        let b = board();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent_info("dead-id", "dead-host", true));
+            w.scan_err
+                .insert("dead-id".into(), "SessionList: host is a zombie".into());
+        }
+        let snap = snapshot(&b, &st, &cache()).await;
+        assert_eq!(
+            snap.agents[0].scan_error.as_deref(),
+            Some("SessionList: host is a zombie"),
+            "a broken host says why — it must not look like one still indexing"
+        );
+        assert!(snap.agents[0].dialogs.is_empty());
+        let one = serde_json::to_value(&snap.agents[0]).unwrap();
+        assert!(
+            one.get("scan_error").is_some(),
+            "the error rides the payload"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_that_was_never_scanned_omits_dialogs_entirely() {
+        let st = store_with(&[]);
+        let b = board();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent_info("fresh-id", "fresh", true));
+        }
+        let snap = snapshot(&b, &st, &cache()).await;
+        let one = serde_json::to_value(&snap.agents[0]).unwrap();
+        assert!(
+            one.get("dialogs").is_none(),
+            "never scanned — no key, not an empty array pretending a scan"
+        );
+        assert!(one.get("scan_error").is_none());
     }
 
     #[tokio::test]

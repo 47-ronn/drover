@@ -301,6 +301,76 @@ body {
   margin-left: 8px;
 }
 
+/* The host's dialog index (0.7, the console's dialog index): the
+   collapsed count is a quiet fact; rows borrow the panes' vocabulary
+   (dot · provider chip · title · age). A selected row opens the resume
+   form right under itself — no modal, the card stays one surface. */
+.dlg-head {
+  cursor: pointer;
+  font-size: 12px;
+  margin: 6px 0 2px;
+}
+
+.dlg-head:hover {
+  color: var(--color-fg-2);
+}
+
+.dlg-head .scan-error {
+  color: var(--color-attn);
+}
+
+ul.dialogs .dlg {
+  cursor: pointer;
+  gap: 8px;
+}
+
+.dlg .dlg-provider {
+  font-size: 10px;
+  padding: 0 6px;
+}
+
+.dlg .dlg-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.dlg .tag {
+  margin-left: 0;
+}
+
+.dlg.selected {
+  outline: 1px solid var(--color-line-focus);
+  outline-offset: 2px;
+  flex-wrap: wrap;
+}
+
+.dlg-resume {
+  flex-basis: 100%;
+  display: flex;
+  gap: 6px;
+  margin: 4px 0 2px 0;
+  align-items: baseline;
+}
+
+.dlg-resume input {
+  flex: 1;
+  box-sizing: border-box;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--color-fg);
+  background: var(--color-sunken);
+  border: 1px solid var(--color-line-soft);
+  border-radius: 4px;
+}
+
+.dlg-resume input:focus {
+  outline: none;
+  border-color: var(--color-line-focus);
+}
+
 /* The header's ONE loud element (the console's `!! N needs you`):
    destructive color, bold — appears only while a human is wanted,
    hidden at zero. Clicking it jumps to the row that holds the step. */
