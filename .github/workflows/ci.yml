@@ -49,8 +49,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: musl tools (the bundled sqlite C needs a musl cross-cc)
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - name: build (the console only — the app is a webkit animal)
-        run: cargo build --release --target x86_64-unknown-linux-musl -p drover
+      - name: build (the console binary lives in the drover-tui package)
+        run: cargo build --release --target x86_64-unknown-linux-musl -p drover-tui
       - name: "the binary is static (ldd: not a dynamic executable)"
         run: |
           ldd target/x86_64-unknown-linux-musl/release/drover 2>&1 | grep -q "not a dynamic executable"
@@ -79,6 +79,13 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: accept SDK licenses (compileSdk may auto-download)
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+      - name: seed the honest stub dist (a fresh checkout has no vendored
+          front; the tauri CLI validates frontendDist BEFORE cargo's
+          build.rs can write the stub itself — found in this job's own
+          first run)
+        run: |
+          mkdir -p crates/drover-app/compozy/web/dist
+          printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the compozy front is not built — run <code>cd crates/drover-app/compozy/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/compozy/web/dist/index.html
       - name: tauri cli (the npm prebuilt — cargo install would eat the job)
         run: npm install -g @tauri-apps/cli
       - name: build the debug apk
