@@ -88,6 +88,26 @@ async fn front_report(view: String, detail: String) -> Result<(), String> {
     Ok(())
 }
 
+/// `journal_tail` — the activity feed's history door (0.6 slice 11): the
+/// board's journal tail (newest first) — the same words the console's F3
+/// shows. The log carries the byte counts, never the lines themselves
+/// (fleet events are public, but the log stays about counts).
+#[tauri::command]
+async fn journal_tail(
+    fleet: tauri::State<'_, Fleet>,
+    limit: Option<usize>,
+) -> Result<Vec<drover_core::board::JournalLine>, String> {
+    let board = fleet.board.read().await;
+    let tail = board
+        .journal
+        .iter()
+        .take(limit.unwrap_or(200).clamp(1, board::JOURNAL_BOARD_CAP))
+        .cloned()
+        .collect::<Vec<_>>();
+    tracing::info!(lines = tail.len(), "journal_tail");
+    Ok(tail)
+}
+
 /// `pane_send` — the terminal's typing door (0.3 slice 2): the front's
 /// keys ride the engine's UiRequest channel to the pane. The core
 /// resolves the owning agent and guards send-only; the log carries the
@@ -251,8 +271,21 @@ async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
     use tauri_plugin_notification::NotificationExt;
     let mut prev: Option<String> = None;
     let mut notif_prev: Option<drover_core::needs_you::SeenStates> = None;
+    // The journal push (0.6 slice 11): the previous tail, seeded on the
+    // first beat — history is not news (the same rule the snapshot's
+    // first frame follows); every beat after emits only what moved.
+    let mut journal_prev: Option<Vec<drover_core::board::JournalLine>> = None;
     while !stop.requested() {
         let snap = state::snapshot(&fleet.board, &fleet.store, &fleet.panes).await;
+        let journal_now = fleet.board.read().await.journal.clone();
+        if let Some(prev_journal) = &journal_prev {
+            let fresh = board::journal_new_lines(prev_journal, &journal_now);
+            if !fresh.is_empty() {
+                tracing::info!(lines = fresh.len(), "journal push: new fleet events");
+                let _ = handle.emit("journal", &fresh);
+            }
+        }
+        journal_prev = Some(journal_now);
         let cur: Vec<drover_core::needs_you::WfSnapshot> = snap
             .workflows
             .iter()
@@ -433,6 +466,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             state,
             front_report,
+            journal_tail,
             pane_send,
             pane_scrollback,
             wf_approve,

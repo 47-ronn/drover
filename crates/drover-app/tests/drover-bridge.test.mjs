@@ -29,6 +29,9 @@ import {
   DroverQuietSocket,
   terminalOutputFrame,
   droverFetch,
+  activityEventId,
+  activityKind,
+  activityRow,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
@@ -41,6 +44,9 @@ import {
 // THEIR OWN profile row math (web/src/systems/profiles): the registry
 // answer must resolve through their switcher/launcher rules untouched.
 import { toProfileRows, isQuiet } from "../compozy/web/src/systems/profiles/lib/profile-rows.ts";
+// THEIR OWN feed guard (web/src/systems/dashboard): a journal row must
+// survive the zod schema the home activity stream validates with.
+import { homeActivityEventSchema } from "../compozy/web/src/systems/dashboard/lib/home-activity-schema.ts";
 
 const STATE = {
   room: "drover",
@@ -1347,4 +1353,179 @@ test("the profiles log door: the profile component opens quiet, the dashboard va
   sock.close();
   assert.equal(closed, 1000);
   sock.close(); // idempotent
+});
+
+// ---- the activity feed (0.6 slice 11): the dashboard's list and live
+// ---- tail are the fleet's journal. The mapping must speak the fleet's
+// ---- own words (workflow/task lines → task.*, connection/scan lines →
+// ---- fleet.*), carry the required openapi words, and stable ids —
+// ---- the journal's dedupe key (t, agent, line) in their feed's own
+// ---- currency, so a replayed event never duplicates.
+
+const JOURNAL = [
+  { t: 1764763200000, agent: null, line: "connected · session 567d8c62" },
+  { t: 1764763210000, agent: "kkk", line: "host joined" },
+  { t: 1764763220000, agent: "kkk", line: "scanned · 2 clis · 3 dialogs · 2 live" },
+  { t: 1764763230000, agent: "kkk", line: "task a1b2 → Done" },
+  { t: 1764763240000, agent: "local", line: "workflow w-fire fired · iter 1/1 → a1b3 on local" },
+  { t: 1764763250000, agent: "local", line: "workflow w-fire ended done" },
+  { t: 1764763260000, agent: "kkk", line: "workflow w-bad ended failed" },
+  { t: 1764763270000, agent: null, line: "workflow w-stall stalled" },
+  { t: 1764763280000, agent: null, line: "relay link lost — reconnecting" },
+];
+
+test("the journal's vocabulary speaks their feed's classes — one meaning per word", () => {
+  const kind = (line) => activityKind(line).type;
+  // workflow lines are task lifecycle (their immediate-aggregate class)
+  assert.equal(kind("workflow w-fire fired · iter 1/1 → a1b3 on local"), "task.started");
+  assert.equal(kind("workflow w-fire re-fired · iter 2/3 → a1b4 on local"), "task.started");
+  assert.deepEqual(activityKind("workflow w ended done"), { type: "task.completed", outcome: "success" });
+  assert.deepEqual(activityKind("workflow w ended failed"), { type: "task.failed", outcome: "failure" });
+  assert.deepEqual(activityKind("workflow w ended cancelled"), { type: "task.cancelled" });
+  assert.deepEqual(activityKind("workflow w ended stalled"), { type: "task.stalled", outcome: "warning" });
+  assert.deepEqual(activityKind("workflow w stalled"), { type: "task.stalled", outcome: "warning" });
+  assert.deepEqual(activityKind("workflow w tick error — dst local unreachable"), { type: "task.error", outcome: "warning" });
+  assert.equal(kind("workflow w cancelled its task on local"), "task.cancelled");
+  // the peer's task transitions
+  assert.deepEqual(activityKind("task a1b2 → Done"), { type: "task.completed", outcome: "success" });
+  assert.deepEqual(activityKind("task a1b2 → Failed"), { type: "task.failed", outcome: "failure" });
+  assert.deepEqual(activityKind("task a1b2 → Cancelled"), { type: "task.cancelled" });
+  assert.deepEqual(activityKind("task a1b2 → Running"), { type: "task.updated" });
+  // connection and scan lines speak the fleet's words
+  assert.equal(kind("scanned · 2 clis · 3 dialogs · 2 live"), "fleet.scanned");
+  assert.equal(kind("host joined"), "fleet.joined");
+  assert.equal(kind("peer joined"), "fleet.joined");
+  assert.equal(kind("left"), "fleet.left");
+  assert.equal(kind("connected · session 567d8c62"), "fleet.connected");
+  assert.deepEqual(activityKind("relay link lost — reconnecting"), { type: "fleet.connection_lost", outcome: "warning" });
+  // an unknown line stays honest: the fleet's generic event word
+  assert.equal(kind("something unfamiliar"), "fleet.event");
+});
+
+test("a journal row carries the required openapi words; the id IS the journal key", () => {
+  const row = activityRow(JOURNAL[5]); // "workflow w-fire ended done"
+  assert.match(row.id, /^j1764763250000-local-/);
+  assert.equal(row.type, "task.completed");
+  assert.equal(row.outcome, "success");
+  assert.equal(row.timestamp, new Date(1764763250000).toISOString());
+  assert.equal(row.agent_name, "local");
+  assert.equal(row.summary, "workflow w-fire ended done");
+  assert.equal(row.profile_id, "drover");
+  assert.equal(row.profile_name, "default"); // the one profile's activity
+  assert.equal(row.profile_archived, false);
+  assert.equal(row.session_id, "");
+  assert.equal(row.spawn_depth, 0);
+  assert.equal(row.workspace_id, "drover");
+  // a relay-level line has no host — the empty string, not a lie
+  assert.equal(activityRow(JOURNAL[0]).agent_name, "");
+  // id stability: same key → same id; different key → different id
+  assert.equal(activityEventId(JOURNAL[5]), activityEventId({ ...JOURNAL[5] }));
+  assert.notEqual(activityEventId(JOURNAL[5]), activityEventId({ ...JOURNAL[5], line: "workflow w-fire ended failed" }));
+  assert.notEqual(activityEventId(JOURNAL[5]), activityEventId({ ...JOURNAL[5], t: 1764763250001 }));
+});
+
+test("their own feed schema accepts the bridge's rows — malformed never enters", () => {
+  for (const line of JOURNAL) {
+    const parsed = homeActivityEventSchema.safeParse(activityRow(line));
+    assert.equal(parsed.success, true, `the feed's zod accepts: ${line.line}`);
+  }
+});
+
+test("the activity list answers mapped: the journal tail, filtered their way", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "journal_tail") {
+          journalArgs = args;
+          return Promise.resolve(JOURNAL);
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  let journalArgs = null;
+  const res = await droverFetch("http://local/api/logs");
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.events.length, JOURNAL.length, "the whole tail, newest first");
+  assert.equal(journalArgs.limit, 400);
+  assert.equal(body.events[0].id, activityEventId(JOURNAL[0]));
+  // limit honored; agent_name filter honored
+  const limited = await (await droverFetch("http://local/api/logs?limit=2")).json();
+  assert.equal(limited.events.length, 2);
+  const byHost = await (await droverFetch("http://local/api/logs?agent_name=kkk")).json();
+  assert.deepEqual(byHost.events.map((e) => e.summary), JOURNAL.filter((e) => e.agent === "kkk").map((e) => e.line));
+  // selectors naming concepts the journal has no rows for: honestly empty
+  const noRows = await (await droverFetch("http://local/api/logs?session_id=ses_a")).json();
+  assert.deepEqual(noRows.events, []);
+  delete globalThis.__TAURI__;
+  // the shell refusing the read fails honestly, never silently
+  globalThis.__TAURI__ = {
+    core: { invoke: () => Promise.reject(new Error("no such command")) },
+  };
+  const dead = await droverFetch("http://local/api/logs");
+  assert.equal(dead.status, 503);
+  delete globalThis.__TAURI__;
+});
+
+test("the journal stream door: quiet at open, one unnamed message per new line", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  let opened = 0;
+  const src = new DroverEventSource("/api/logs/stream?workspace_id=drover&profile=default", t);
+  src.onopen = () => { opened += 1; };
+  src.onmessage = (e) => frames.push(JSON.parse(e.data));
+  await flush(); await flush(); await flush();
+  assert.equal(opened, 1);
+  assert.equal(src.readyState, 1);
+  assert.equal(frames.length, 0, "history is the list's job — the stream opens quiet");
+  assert.equal(typeof listeners["journal"], "function", "subscribed to the journal push");
+  // one journal push with two lines: two unnamed message frames, in order
+  listeners["journal"]({
+    payload: [
+      { t: 1764763240000, agent: "local", line: "workflow w-fire fired · iter 1/1 → a1b3 on local" },
+      { t: 1764763250000, agent: "local", line: "workflow w-fire ended done" },
+    ],
+  });
+  assert.equal(frames.length, 2);
+  assert.equal(frames[0].type, "task.started");
+  assert.equal(frames[1].type, "task.completed");
+  // a malformed payload is skipped, not crashed
+  listeners["journal"]({ payload: [null, "junk", { t: 1, agent: null }] });
+  assert.equal(frames.length, 2, "garbage rides nothing");
+  // non-array payloads say nothing
+  listeners["journal"]({ payload: { junk: true } });
+  assert.equal(frames.length, 2);
+  src.close();
+  await flush();
+  assert.equal(src.readyState, 2);
+  assert.ok(listeners["journal"] === undefined, "close unlistens");
+  listeners["journal"]?.({ payload: [{ t: 9, agent: null, line: "late" }] });
+  assert.equal(frames.length, 2, "closed sources hear nothing");
+});
+
+test("the shim takes the dashboard's logs stream — the profile variant stays native", async () => {
+  const constructed = [];
+  const Native = class {
+    constructor(url) {
+      constructed.push(String(url));
+      this.url = String(url);
+    }
+  };
+  const saved = globalThis.EventSource;
+  globalThis.EventSource = Native;
+  globalThis.__TAURI__ = busTauri(STATE).t;
+  try {
+    installEventSourceShim();
+    const dashboard = new EventSource("/api/logs/stream?workspace_id=drover&profile=default");
+    assert.ok(!(dashboard instanceof Native), "no component: the journal door");
+    dashboard.close?.();
+    const lifecycle = new EventSource("/api/logs/stream?component=profile&all_profiles=true");
+    assert.ok(lifecycle instanceof Native, "component=profile: the WS shim's quiet socket — native here");
+    assert.deepEqual(constructed, ["/api/logs/stream?component=profile&all_profiles=true"]);
+  } finally {
+    globalThis.EventSource = saved;
+    delete globalThis.__TAURI__;
+  }
 });

@@ -1162,9 +1162,9 @@ export class DroverSessionCatalogSocket {
 // under this shell — the fleet is one permanent profile, and the
 // daemon's create/rename/archive doors are not ours — so the honest
 // stream is open-and-quiet: their hook marks it live and reconciles
-// the catalog through our /api/profiles. Their dashboard opens a
-// DIFFERENT /api/logs/stream variant (no component param, native
-// EventSource) — that one stays native until its own chunk maps it.
+// the catalog through our /api/profiles. The dashboard's DIFFERENT
+// /api/logs/stream variant (no component, native EventSource) carries
+// the fleet's journal — mapped in slice 11 below.
 
 export function isProfilesLogStreamUrl(url: string): boolean {
   try {
@@ -1215,6 +1215,124 @@ export class DroverQuietSocket {
     );
   }
 }
+
+// ---- the activity feed (0.6 slice 11): the dashboard reads the fleet's
+// ---- journal. ----
+// Their home feed is two doors: GET /api/logs (the list) and
+// /api/logs/stream WITHOUT component (the live tail — the profile
+// variant rides the WS shim, slice 10). The fleet HAS the content: the
+// board journal — the same tail the console's F3 shows (connections,
+// hosts joining/leaving, scans, task transitions, workflow fire/end/
+// stall). A journal line becomes one activity row: the type speaks the
+// fleet's own words (task.* rides their lifecycle class — aggregates
+// refresh immediately), the summary is the line verbatim, the id is the
+// journal's own dedupe key so a replayed event never duplicates.
+
+export type JournalLine = { t: number; agent: string | null; line: string };
+
+// A stable short id from the line text (FNV-1a): the journal dedupes by
+// (t, agent, line), so the id — "j{t}-{agent}-{hash}" — is exactly that
+// key in their feed's own currency (their prepend dedupes by id).
+export function activityEventId(e: JournalLine): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < e.line.length; i += 1) {
+    h ^= e.line.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `j${e.t}-${e.agent ?? "relay"}-${h.toString(36)}`;
+}
+
+// The line's class. One meaning per type word, the fleet's vocabulary:
+// workflow lines speak task.* (their lifecycle class — the stream hook
+// refreshes attention/outcome aggregates on task.* immediately, which a
+// workflow firing or ending IS), connection/scan lines speak fleet.*.
+export function activityKind(line: string): { type: string; outcome?: string } {
+  const wf = /^workflow (\S+) (.+)$/.exec(line);
+  if (wf) {
+    const rest = wf[2] ?? "";
+    if (/^(re-)?fired ·/.test(rest)) return { type: "task.started" };
+    if (rest.startsWith("ended ")) {
+      const ending = rest.slice("ended ".length);
+      if (ending === "done") return { type: "task.completed", outcome: "success" };
+      if (ending === "failed") return { type: "task.failed", outcome: "failure" };
+      if (ending === "cancelled") return { type: "task.cancelled" };
+      if (ending === "stalled") return { type: "task.stalled", outcome: "warning" };
+      return { type: `task.ended.${ending}` };
+    }
+    if (rest === "stalled") return { type: "task.stalled", outcome: "warning" };
+    if (rest.startsWith("tick error")) return { type: "task.error", outcome: "warning" };
+    if (rest.startsWith("cancelled its task")) return { type: "task.cancelled" };
+    return { type: "fleet.event" };
+  }
+  const peer = /^task (\S+) → (.+)$/.exec(line);
+  if (peer) {
+    const status = peer[2] ?? "";
+    if (status === "Done") return { type: "task.completed", outcome: "success" };
+    if (status === "Failed") return { type: "task.failed", outcome: "failure" };
+    if (status === "Cancelled") return { type: "task.cancelled" };
+    return { type: "task.updated" };
+  }
+  if (line.startsWith("scanned ·")) return { type: "fleet.scanned" };
+  if (line === "host joined" || line === "peer joined") return { type: "fleet.joined" };
+  if (line === "left") return { type: "fleet.left" };
+  if (line.startsWith("connected ·")) return { type: "fleet.connected" };
+  if (line.startsWith("relay link lost")) return { type: "fleet.connection_lost", outcome: "warning" };
+  return { type: "fleet.event" };
+}
+
+// One journal line as their feed row: the required openapi words carry
+// the profile (the same permanent profile the catalog and the registry
+// speak — the journal is that profile's activity), the summary is the
+// line verbatim. A relay-level line has no host — agent_name stays the
+// empty string (their schema wants the field; the feed renders no chip).
+export function activityRow(e: JournalLine): Record<string, unknown> {
+  const kind = activityKind(e.line);
+  return {
+    id: activityEventId(e),
+    type: kind.type,
+    ...(kind.outcome !== undefined ? { outcome: kind.outcome } : {}),
+    timestamp: iso(e.t),
+    agent_name: e.agent ?? "",
+    summary: e.line,
+    profile_id: SESSION_PROFILE_ID,
+    profile_name: SESSION_PROFILE_NAME,
+    profile_color: "",
+    profile_archived: false,
+    session_id: "",
+    spawn_depth: 0,
+    workspace_id: SESSION_WORKSPACE_ID,
+  };
+}
+
+// The list door: limit, agent_name, type, since and error_only filter
+// rows the fleet can actually filter; selectors naming concepts the
+// journal has no rows for (session ids, runs, actors) honestly match
+// nothing — their own precedent (mapSessions' type/agent rule).
+export function mapLogs(
+  journal: JournalLine[],
+  query: URLSearchParams
+): Response {
+  let rows = journal;
+  for (const key of ["session_id", "run", "actor", "actor_kind", "actor_id", "provider", "task_id", "worktree_id", "component"]) {
+    if ((query.get(key) ?? "").trim() !== "") return json(200, { events: [] });
+  }
+  const agent = (query.get("agent_name") ?? "").trim();
+  if (agent !== "") rows = rows.filter((e) => e.agent === agent);
+  const type = (query.get("type") ?? "").trim();
+  if (type !== "") rows = rows.filter((e) => activityKind(e.line).type === type);
+  const since = (query.get("since") ?? "").trim();
+  if (since !== "") {
+    const at = Date.parse(since);
+    if (!Number.isNaN(at)) rows = rows.filter((e) => e.t >= at);
+  }
+  if (query.get("error_only") === "true") {
+    rows = rows.filter((e) => activityKind(e.line).outcome === "warning" || activityKind(e.line).outcome === "failure");
+  }
+  const limit = Number(query.get("limit") ?? 0);
+  if (Number.isFinite(limit) && limit > 0) rows = rows.slice(0, limit);
+  return json(200, { events: rows.map(activityRow) });
+}
+
 // Their adapters open several streams with a NATIVE EventSource — and a
 // native EventSource BYPASSES the page's fetch entirely (a browser
 // primitive with its own network layer), so a fetch-Response door is
@@ -1286,6 +1404,22 @@ function eventSourceDoor(
   }
   if (pathname === "/api/account/stream") {
     return Promise.resolve(() => {});
+  }
+  // The dashboard's live feed (0.6 slice 11): new journal lines arrive
+  // on the app's own "journal" event — one unnamed message per row (the
+  // SSE grammar their EventSource surface speaks; unnamed = onmessage).
+  // No frame at open: history is the LIST's job (/api/logs), a stream
+  // that replays would double-feed rows their id-dedupe then hides —
+  // silence at open is what their daemon's stream does too.
+  if (pathname === "/api/logs/stream") {
+    return (async () =>
+      await listen("journal", (e) => {
+        const lines = Array.isArray(e.payload) ? (e.payload as JournalLine[]) : [];
+        for (const line of lines) {
+          if (line === null || typeof line !== "object" || typeof line.line !== "string") continue;
+          emit("message", activityRow(line));
+        }
+      }))();
   }
   return null;
 }
@@ -1396,10 +1530,19 @@ export function installEventSourceShim(): void {
         pathname = null;
       }
       const shell = tauri();
+      // The dashboard's /api/logs/stream (no component) rides this door;
+      // the profile-lifecycle variant (component=profile) is the WS
+      // shim's quiet socket (slice 10) — if it ever arrived HERE it goes
+      // native: a lifecycle stream speaking activity rows would lie.
+      const logsVariant =
+        pathname === "/api/logs/stream" &&
+        new URL(raw, "http://drover.local").searchParams.get("component") !== "profile";
       if (
         pathname !== null &&
         shell !== null &&
-        (pathname === "/api/computers/stream" || pathname === "/api/account/stream")
+        (pathname === "/api/computers/stream" ||
+          pathname === "/api/account/stream" ||
+          logsVariant)
       ) {
         report(`ES ${pathname}`, "mapped");
         return new DroverEventSource(raw, shell) as unknown as DroverEventSourceShim;
@@ -1557,6 +1700,19 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     return snapshot().then((s) => (s ? mapAttentionSummary(s) : errorPayload(503, "drover: no snapshot")));
   }
 
+  // The activity list (0.6 slice 11): the board's journal tail through
+  // the shell's journal_tail door — always answerable (an empty board is
+  // an empty feed, not a failure).
+  if (method === "GET" && path === "/api/logs") {
+    report(key, "mapped");
+    return Promise.resolve(
+      tauri()!
+        .core.invoke("journal_tail", { limit: 400 })
+        .then((journal) => mapLogs(Array.isArray(journal) ? (journal as JournalLine[]) : [], query))
+        .catch(() => errorPayload(503, "drover: journal unavailable")),
+    );
+  }
+
   // The window-manager routes: /api/workspaces/{id}/window-manager[...].
   // The workspace id is echoed back wherever the wire names one — their
   // shell may bind "global" or any id it resolved, the fleet has one truth.
@@ -1673,7 +1829,9 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   // SLOW its polling. The catalog streams are NOT these doors — they
   // ride WebSocketEventSource (transport "websocket"), and the WS shim
   // serves the terminal catalog (slice 7) and the session catalog (this
-  // slice) off the app's own event bus. Same for the per-session action
+  // slice) off the app's own event bus, just as the EventSource shim
+  // serves the computers/account doors and the dashboard's journal
+  // stream (slice 11). Same for the per-session action
   // doors (prompt/stop/stream) — later chunks ride the terminal/WS work.
 
   // Everything else: the registry line + the wire's own error shape.
@@ -1689,6 +1847,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s10)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s11)" })
     .catch(() => {});
 }

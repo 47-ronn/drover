@@ -54,8 +54,9 @@ pub struct HostSessions {
 
 /// One orchestrator event in the console journal (P2 #9): connection
 /// lifecycle, fleet hosts joining/leaving, task transitions, auto-scans.
-/// The engine/peer push these; F3 in the console shows the tail.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// The engine/peer push these; F3 in the console shows the tail; the
+/// desktop's activity feed (0.6 slice 11) reads the same tail.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct JournalLine {
     /// When the event happened (Unix ms, [`crate::now_ms`]).
     pub t: u64,
@@ -115,6 +116,25 @@ pub fn merge_journal(
 /// survives relay flaps).
 pub const JOURNAL_BOARD_CAP: usize = 400;
 
+/// The journal's delta: lines in `current` whose identity — the SAME key
+/// [`merge_journal`] dedupes by, `(t, agent, line)` — is absent from
+/// `prev`. Order preserved (`current` is newest-first, and a delta of a
+/// newest-first list is newest-first). This is the desktop journal push's
+/// whole math: the poller clones the board tail each beat and emits only
+/// what moved; seeding (history is not news) is the caller's `Option`.
+#[must_use]
+pub fn journal_new_lines(prev: &[JournalLine], current: &[JournalLine]) -> Vec<JournalLine> {
+    let seen: std::collections::HashSet<(u64, &str, &str)> = prev
+        .iter()
+        .map(|e| (e.t, e.agent.as_deref().unwrap_or(""), e.line.as_str()))
+        .collect();
+    current
+        .iter()
+        .filter(|e| !seen.contains(&(e.t, e.agent.as_deref().unwrap_or(""), e.line.as_str())))
+        .cloned()
+        .collect()
+}
+
 #[must_use]
 pub fn shared() -> SharedBoard {
     Arc::new(RwLock::new(Board::default()))
@@ -136,6 +156,35 @@ mod tests {
     /// a replayed event dedupes, new ones interleave newest-first, the cap
     /// drops the oldest tail. A fresh peer's empty window no longer wipes
     /// the F3 history.
+    /// The desktop journal push's math (0.6 slice 11): a delta against the
+    /// previous tail speaks only what moved — new lines ride, replays and
+    /// steady state stay quiet — and the newest-first order survives.
+    #[test]
+    fn journal_new_lines_speaks_only_what_moved() {
+        let prev = vec![
+            ev(300, Some("kkk"), "scanned · 1 clis"),
+            ev(100, None, "connected · s1"),
+        ];
+        // One new line between beats; the rest is steady state.
+        let current = vec![
+            ev(500, Some("local"), "host joined"),
+            ev(300, Some("kkk"), "scanned · 1 clis"),
+            ev(100, None, "connected · s1"),
+        ];
+        let fresh = journal_new_lines(&prev, &current);
+        assert_eq!(fresh.len(), 1, "only the new line rides");
+        assert_eq!(fresh[0].t, 500);
+        assert_eq!(fresh[0].line, "host joined");
+        // No previous tail (a fresh board) — everything is a delta; the
+        // SEED (first beat is silent) is the caller's Option, not here.
+        assert_eq!(journal_new_lines(&[], &current).len(), 3);
+        // Steady state: identical tails say nothing.
+        assert!(journal_new_lines(&current, &current).is_empty());
+        // A line outside prev — however old (a cap trim, then a replay) —
+        // IS a delta; harmless: their feed dedupes by the same id.
+        assert_eq!(journal_new_lines(&current[..1], &current[1..]).len(), 2);
+    }
+
     #[test]
     fn merge_journal_dedupes_interleaves_and_caps() {
         // The board remembers the pre-reconnect history…
