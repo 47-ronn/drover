@@ -8,6 +8,8 @@
 // its class vocabulary (rail/desk/card/hosts/panes/rows/lane chips) so
 // that migration changes the wiring, not the look.
 
+import { dotChar, dotClass, orderPanes } from "./panes.mjs";
+
 const EMPTY = {
   room: "",
   connected: false,
@@ -19,33 +21,6 @@ const EMPTY = {
 
 let state = EMPTY;
 let link = false; // the app answered at least once
-
-// --- the dots (ported from web/src/panes.ts — same semantics) ------------
-
-function dotChar(s) {
-  switch (s) {
-    case "working": return "●";
-    case "waiting": return "◐";
-    case "idle":    return "✓";
-    case "dead":    return "✝";
-    default:        return "·"; // alive per tmux, screen unseen yet
-  }
-}
-
-// One meaning per color: waiting is destructive (a human is wanted),
-// working is brand (on the move), idle and dead stay quiet.
-function dotClass(s) {
-  return "dot " + (s ?? "unseen");
-}
-
-// The eye starts where it is needed: waiting panes first (compozy's
-// subagent order), everything else keeps the host's own (tmux) order.
-function orderPanes(panes) {
-  return [
-    ...panes.filter((p) => p.state === "waiting"),
-    ...panes.filter((p) => p.state !== "waiting"),
-  ];
-}
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
