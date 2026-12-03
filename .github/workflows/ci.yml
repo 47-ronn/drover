@@ -28,4 +28,6 @@ jobs:
       - name: tests
         run: cargo test --workspace
       - name: front pure layer (node --test)
-        run: node --test crates/drover-app/frontend/
+        # The file, not the directory: node ≥ 23 executes an explicit
+        # directory arg as a module (found live on the runner's node 24).
+        run: node --test crates/drover-app/frontend/panes.test.mjs
