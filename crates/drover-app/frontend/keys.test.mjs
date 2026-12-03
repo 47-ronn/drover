@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { translate, Typer } from "./keys.mjs";
+import { translate, Typer, isPaste } from "./keys.mjs";
 
 const base = { ctrlKey: false, altKey: false, metaKey: false, shiftKey: false };
 
@@ -70,4 +70,26 @@ test("the Typer's flush yields plain text and empties", () => {
   t.push(key("i"));
   assert.deepEqual(t.flush(), { text: "hi", keys: null });
   assert.equal(t.flush(), null, "nothing left");
+});
+
+test("paste is ctrl+shift+v and shift+Insert — never plain ctrl+v", () => {
+  assert.equal(isPaste({ key: "v", ctrlKey: true, shiftKey: true }), true);
+  assert.equal(
+    isPaste({ key: "V", ctrlKey: true, shiftKey: true }),
+    true,
+    "caps-lock must not hide the paste gesture",
+  );
+  assert.equal(isPaste({ key: "Insert", shiftKey: true }), true);
+  assert.equal(
+    isPaste({ key: "v", ctrlKey: true, shiftKey: false }),
+    false,
+    "plain ctrl+v belongs to the pane (C-v), not to paste",
+  );
+  assert.equal(isPaste({ key: "v", shiftKey: true }), false);
+  assert.equal(isPaste({ key: "Insert" }), false, "bare Insert is the pane's IC");
+  assert.equal(
+    translate({ ...base, ctrlKey: true, key: "v" }),
+    { keys: "C-v" },
+    "ctrl+v rides translate like any other key",
+  );
 });

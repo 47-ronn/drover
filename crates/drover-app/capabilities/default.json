@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "What the webview may do: the app's own commands (invoke) and app events (listen) — nothing else. The webview is a view; the engine owns everything.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "clipboard-manager:allow-read-text"]
 }

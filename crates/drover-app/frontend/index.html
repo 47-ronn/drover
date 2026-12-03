@@ -16,7 +16,7 @@
   </header>
   <main class="desk">
     <section class="card screen-card" id="screen-card" hidden>
-      <h2>Screen <code class="mono" id="screen-target"></code><span class="muted"> interactive · 0.3</span><span class="muted" id="screen-status"></span></h2>
+      <h2>Screen <code class="mono" id="screen-target"></code><span class="muted" id="screen-mode"></span><span class="muted" id="screen-status"></span></h2>
       <pre class="mono screen" id="screen" tabindex="0"></pre>
     </section>
     <section class="card">
@@ -27,8 +27,11 @@
     </section>
     <p class="honest">
       State flows from the same engine the console drives — inside the app
-      now. Click a pane to watch its screen and type into it; resize and
-      xterm.js are the next stage (0.3).
+      now. Click a pane to watch its screen and type into it; PPage reads
+      its scrollback (ctrl+e back to live), ctrl+shift+v pastes. The pane
+      grid's resize waits on the wire protocol (remote-agents-mcp), xterm.js
+      waits on ANSI frames — capture-pane speaks plain text, which a pre
+      shows honestly.
     </p>
   </main>
 </div>

@@ -71,3 +71,12 @@ export class Typer {
     return send;
   }
 }
+
+// The paste gesture (0.3 slice 3): the terminal conventions —
+// ctrl+shift+v, and shift+Insert for the other school. Plain ctrl+v is
+// NOT paste: C-v belongs to the pane (vim block-select, shells read it
+// as their own), it rides translate() like any other key.
+export function isPaste(e) {
+  if (e.shiftKey && e.key === "Insert" && !e.ctrlKey) return true;
+  return e.ctrlKey && e.shiftKey && (e.key === "v" || e.key === "V");
+}
