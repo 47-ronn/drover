@@ -329,6 +329,11 @@ pub(crate) async fn manage(
             println!("{}", serde_json::to_string_pretty(&all)?);
             Ok(())
         }
+        // `web` is intercepted in main() before the store opens; this arm
+        // exists to keep the match exhaustive and honest if that changes.
+        Cmd::Web { .. } => {
+            anyhow::bail!("drover web is served before the store opens — unreachable in manage()")
+        }
     }
 }
 

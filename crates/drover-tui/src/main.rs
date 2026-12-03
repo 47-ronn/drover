@@ -3,7 +3,9 @@
 //! Default: connect + open the board. Subcommands manage the store without a
 //! connection (`arm`, `send`, `list`, `approve`, `cancel`, `log`, `inbox`,
 //! `dump`) — approvals and messages land in the shared `SQLite` and the
-//! running engine picks them up on its next tick.
+//! running engine picks them up on its next tick. The `web` subcommand
+//! serves the browser front (BACKLOG #0) without touching the console or
+//! the store.
 
 mod agent_state;
 mod copy_mode;
@@ -100,6 +102,10 @@ struct Cli {
     /// Run the engine without the console (daemon mode)
     #[arg(long)]
     headless: bool,
+
+    /// Serve the browser front (same as `drover web`, file-config defaults)
+    #[arg(long)]
+    web: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -186,6 +192,17 @@ enum Cmd {
     },
     /// Dump the store as JSON (for scripts)
     Dump,
+    /// Serve the browser front (BACKLOG #0): the compiled `web/dist`
+    /// shell + /health. No engine API yet (stage 0.1) — and without a
+    /// token the server stays on loopback only.
+    Web {
+        /// Listen address (default: the `[web] listen` config / 127.0.0.1:7788)
+        #[arg(long)]
+        listen: Option<String>,
+        /// Access token; without one the server refuses non-loopback binds
+        #[arg(long)]
+        token: Option<String>,
+    },
 }
 
 mod cli;
@@ -287,7 +304,7 @@ async fn main() -> Result<()> {
     // RUST_LOG still controls the level. Subcommands & headless print as usual.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let subcommands = [
-        "arm", "send", "list", "approve", "cancel", "log", "inbox", "dump",
+        "arm", "send", "list", "approve", "cancel", "log", "inbox", "dump", "web",
     ];
     let has_sub = args.iter().any(|a| subcommands.contains(&a.as_str()));
     let is_headless = args.iter().any(|a| a == "--headless");
@@ -310,6 +327,23 @@ async fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
+
+    // BACKLOG #0 stage 0.1: the browser front — statics + health, no engine
+    // API yet. Both spellings (`--web`, `drover web`) land here; the store
+    // is NOT touched (the front has nothing to say to it this stage).
+    if cli.web || matches!(&cli.cmd, Some(Cmd::Web { .. })) {
+        let (listen, token) = match &cli.cmd {
+            Some(Cmd::Web { listen, token }) => (listen.clone(), token.clone()),
+            _ => (None, None),
+        };
+        let cdir = cli
+            .config_dir
+            .as_deref()
+            .map_or_else(drover_core::config::config_dir, Into::into);
+        let web = drover_core::config::WebConfig::load(&cdir, listen, token);
+        return drover_web::run(&web.listen, web.token.as_deref()).await;
+    }
+
     let cfg = Config::resolve(
         cli.relay.clone(),
         cli.room.clone(),
