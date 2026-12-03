@@ -52,9 +52,10 @@ fn missing_front_message() -> &'static str {
      RUST_LOG=info; a healthy boot logs `front is alive`"
 }
 
-/// The fleet the commands and the pusher read: the read-models plus the
-/// engine's `UiRequest` channel. Nobody here writes the board — the
-/// engine owns it (the console contract, mirrored).
+/// The fleet the commands and the pusher read: the read-models, the
+/// engine's `UiRequest` channel, and the engine's wake (a store decision
+/// — approve/cancel — must not wait out the tick). Nobody here writes
+/// the board — the engine owns it (the console contract, mirrored).
 #[derive(Clone)]
 struct Fleet {
     board: SharedBoard,
@@ -62,6 +63,9 @@ struct Fleet {
     panes: PaneCache,
     #[allow(dead_code)] // actions (0.4) send here; today it feeds the poller
     req: tokio::sync::mpsc::Sender<UiRequest>,
+    /// The console's wake channel: y/x write the store directly (the
+    /// console's own contract) and nudge the engine's tick.
+    wake: tokio::sync::mpsc::Sender<()>,
 }
 
 /// `state` — the snapshot as JSON (the same shape the axum front served).
@@ -117,6 +121,43 @@ async fn pane_scrollback(
         terminal::pane_scrollback(&fleet.board, &fleet.panes, &fleet.req, &target, history).await?;
     tracing::info!(target = %target, bytes = text.len(), "pane_scrollback");
     Ok(text)
+}
+
+/// `wf_approve` — the board's `y` (0.4): release a gate a human has read.
+/// The store IS the workflow truth and the write is LOCAL — exactly the
+/// console's `y` (no wire, no UiRequest; the engine ticks the row and
+/// dispatches). The wake saves the tick's wait; a row not parked at a
+/// gate answers an honest `false`.
+#[tauri::command]
+async fn wf_approve(fleet: tauri::State<'_, Fleet>, id: String) -> Result<bool, String> {
+    wf_approve_impl(&fleet, &id)
+}
+
+fn wf_approve_impl(fleet: &Fleet, id: &str) -> Result<bool, String> {
+    let ok = fleet.store.approve(id).map_err(|e| e.to_string())?;
+    if ok {
+        tracing::info!(id = %id, "wf approve — gate released, engine nudged");
+        let _ = fleet.wake.try_send(());
+    }
+    Ok(ok)
+}
+
+/// `wf_cancel` — the board's `x` (0.4): end a live workflow as
+/// `cancelled`. Same local-store contract as the console's `x` (the
+/// front confirms before this door opens); already-ended rows answer an
+/// honest `false` — idempotent per ending, the store's own rule.
+#[tauri::command]
+async fn wf_cancel(fleet: tauri::State<'_, Fleet>, id: String) -> Result<bool, String> {
+    wf_cancel_impl(&fleet, &id)
+}
+
+fn wf_cancel_impl(fleet: &Fleet, id: &str) -> Result<bool, String> {
+    let ok = fleet.store.cancel(id).map_err(|e| e.to_string())?;
+    if ok {
+        tracing::info!(id = %id, "wf cancel — ended:cancelled, engine nudged");
+        let _ = fleet.wake.try_send(());
+    }
+    Ok(ok)
 }
 
 /// The push loop: snapshot ~1 Hz, emit only on change — a quiet fleet
@@ -237,20 +278,27 @@ fn main() {
 
     // The console's channels: wake (console actions) and req (UiRequest
     // wire calls). The front never opens a private socket.
-    let (_wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
+    let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (req_tx, req_rx) = tokio::sync::mpsc::channel::<UiRequest>(64);
     let fleet = Fleet {
         board: board.clone(),
         store: store.clone(),
         panes: panes.clone(),
         req: req_tx.clone(),
+        wake: wake_tx,
     };
 
     tauri::Builder::default()
         .manage(fleet.clone())
         .manage(companion_slot.clone())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .invoke_handler(tauri::generate_handler![state, pane_send, pane_scrollback])
+        .invoke_handler(tauri::generate_handler![
+            state,
+            pane_send,
+            pane_scrollback,
+            wf_approve,
+            wf_cancel
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
             // The engine: the same loop the console and every front drive.
@@ -328,6 +376,88 @@ fn main() {
 #[cfg(test)]
 mod boot_tests {
     use super::*;
+
+    // --- the board's y/x (0.4): the store decisions, through the real
+    // --- command doors ------------------------------------------------------
+
+    fn fleet_with_store(tag: &str) -> (Fleet, Arc<Store>) {
+        let dir = std::env::temp_dir().join(format!("drover-app-test-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::load(dir.join("wf.db")));
+        let (wake, _wake_rx) = tokio::sync::mpsc::channel(4);
+        let (req, _req_rx) = tokio::sync::mpsc::channel(4);
+        let fleet = Fleet {
+            board: board::shared(),
+            store: store.clone(),
+            panes: PaneCache::default(),
+            req,
+            wake,
+        };
+        (fleet, store)
+    }
+
+    fn gated_row(id: &str, name: &str) -> drover_core::workflow::Workflow {
+        use drover_core::workflow::{Join, Workflow};
+        Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: vec![],
+            join: Join::All,
+            dst_agent: "local".into(),
+            prompt: "say the marker".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: drover_core::now_ms(),
+            state_changed_at: drover_core::now_ms(),
+            wake_at: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn wf_approve_releases_a_gate_and_refuses_an_ungated_row() {
+        let (fleet, store) = fleet_with_store("approve");
+        store.insert(&gated_row("w-a", "approve-me")).unwrap();
+        store.set_needs_human("w-a", "gate").unwrap();
+
+        let yes = wf_approve_impl(&fleet, "w-a").expect("the store write must not fail");
+        assert!(yes, "a gated row approves");
+        let state = store.get("w-a").unwrap().unwrap().state_of().unwrap();
+        assert!(
+            matches!(state, drover_core::workflow::WfState::Approved),
+            "the gate is released in the store: {state:?}"
+        );
+
+        let no = wf_approve_impl(&fleet, "w-a").expect("the store write must not fail");
+        assert!(!no, "approving twice is an honest false, not an error");
+    }
+
+    #[tokio::test]
+    async fn wf_cancel_ends_a_live_row_and_is_honest_about_ended_ones() {
+        let (fleet, store) = fleet_with_store("cancel");
+        store.insert(&gated_row("w-x", "cancel-me")).unwrap();
+
+        let yes = wf_cancel_impl(&fleet, "w-x").expect("the store write must not fail");
+        assert!(yes, "a live row cancels");
+        let state = store.get("w-x").unwrap().unwrap().state_of().unwrap();
+        assert!(
+            matches!(
+                state,
+                drover_core::workflow::WfState::Ended {
+                    ending: drover_core::workflow::Ending::Cancelled
+                }
+            ),
+            "the row is ended:cancelled: {state:?}"
+        );
+
+        let no = wf_cancel_impl(&fleet, "w-x").expect("the store write must not fail");
+        assert!(!no, "cancelling a dead row is an honest false");
+    }
 
     #[test]
     fn the_first_state_call_logs_once_and_the_second_is_quiet() {
