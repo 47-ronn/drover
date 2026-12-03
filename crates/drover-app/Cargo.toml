@@ -1,0 +1,33 @@
+[package]
+name = "drover-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "drover — the fleet orchestrator, as a desktop shell (Tauri 2 over drover-core)"
+
+[[bin]]
+name = "drover-app"
+path = "src/main.rs"
+
+[features]
+# The production asset embedding (`tauri build` turns this on by itself).
+# A plain `cargo build --release` needs it explicitly — without it the
+# webview serves nothing and the window is a white lie (found live).
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+drover-core = { path = "../drover-core" }
+tauri = { version = "2", features = [] }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+clap = { workspace = true }
+rustls = { workspace = true }

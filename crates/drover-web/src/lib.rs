@@ -318,8 +318,14 @@ pub async fn run(
         req_rx,
     ));
     // The fleet tree's dots: one poller, the console's bounds and cadence,
-    // dead when the server dies (the stop flag is the only exit).
-    let poller = tokio::spawn(panes::poll(st.clone(), st.panes.clone()));
+    // dead when the server dies (the stop flag is the only exit). The
+    // poller lives in core — the same loop the Tauri app runs.
+    let poller = tokio::spawn(panes::poll(
+        st.board.clone(),
+        st.req.clone(),
+        st.panes.clone(),
+        st.stop.clone(),
+    ));
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!(%listen, "drover-web listening (stage 0.2 — state pipeline)");
     // Ctrl-C OR SIGTERM — the same clean stop (wave 656: a bare SIGTERM
