@@ -13,6 +13,7 @@ import {
   mapSessions,
   mapSessionFacets,
   mapAttentionSummary,
+  windowManagerRevision,
   droverFetch,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 
@@ -199,4 +200,114 @@ test("no shell, no bridge: the plain browser keeps its own fetch", async () => {
   await assert.rejects(
     droverFetch("http://127.0.0.1:9/api/sessions", { method: "GET" }),
   );
+});
+
+// ---- the window-manager layer (0.6 chunk 3): the OS shell's desks. The
+// ---- shapes below are the wire's own (windowManagerSnapshotSchema /
+// ---- windowManagerClientViewSchema / parseWindowManagerLayoutApply) —
+// ---- strict objects: an extra or missing field is their parse failure.
+
+// Each bridged test installs the shell itself (node --test runs these in
+// order in one module; nothing leaks in or out).
+function shell() {
+  globalThis.__TAURI__ = {
+    core: { invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no such command"))) },
+  };
+}
+
+test("the snapshot is one empty desk at the store's revision", async () => {
+  shell();
+  const res = await droverFetch("http://local/api/workspaces/global/window-manager?profile=default");
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.version, 6);
+  assert.equal(body.workspace_id, "global"); // their id echoed, not rewritten
+  assert.equal(body.revision, windowManagerRevision());
+  assert.deepEqual(body.desktops, [
+    { id: "desk", name: "drover", order: 0, tabs: [], active_tab_id: "" },
+  ]);
+  assert.deepEqual(body.windows, {});
+  assert.equal(body.closed_entry_count, 0);
+  assert.deepEqual(body.overrides, {}); // every config key optional — the desk has none
+  assert.equal(body.migration, null);
+  assert.match(body.updated_at, /^20\d\d-/);
+  delete globalThis.__TAURI__;
+});
+
+test("a save advances the revision; the next read carries it; a stale one is refused their way", async () => {
+  shell();
+  const apply = (expected) =>
+    droverFetch("http://local/api/workspaces/global/window-manager/layout?profile=default", {
+      method: "PUT",
+      body: JSON.stringify({
+        workspace_id: "global",
+        expected_revision: expected,
+        actor: { kind: "web", id: "settings" },
+        origin: "web-settings",
+        document: { version: 6, workspace_id: "global", desktops: [] },
+      }),
+    });
+  const before = windowManagerRevision();
+  const first = await apply(before);
+  assert.equal(first.status, 200);
+  const body = await first.json();
+  assert.equal(body.applied, true);
+  assert.equal(body.snapshot.revision, before + 1);
+  assert.deepEqual(body.diagnostics, []);
+  const reread = await droverFetch("http://local/api/workspaces/global/window-manager?profile=default").then((r) => r.json());
+  assert.equal(reread.revision, before + 1); // the store keeps what it accepted
+  const stale = await apply(0); // behind the store on purpose
+  assert.equal(stale.status, 409);
+  const refused = await stale.json();
+  assert.equal(refused.code, "window_manager_revision_conflict");
+  assert.equal(refused.current_revision, windowManagerRevision());
+});
+
+test("registration answers who the client is, with the attachment token", async () => {
+  shell();
+  const res = await droverFetch("http://local/api/workspaces/global/window-manager/clients?profile=default", {
+    method: "POST",
+    body: JSON.stringify({
+      workspace_id: "global",
+      client_id: "c-abc",
+      kind: "shell",
+      context: { workspace_trusted: true },
+    }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.workspace_id, "global");
+  assert.equal(body.client_id, "c-abc");
+  assert.equal(body.kind, "shell"); // the request's own kind echoed
+  assert.equal(body.active_desktop_id, "desk");
+  assert.deepEqual(body.focus_order, []);
+  assert.deepEqual(body.active_tab, {});
+  assert.deepEqual(body.palette_context, {
+    window_focused: false,
+    window_in_split: false,
+    desktop_window_count: 0,
+    scope_global: true,
+    shell_desktop: true,
+    workspace_trusted: true,
+  });
+  assert.match(body.connected_at, /^20\d\d-/);
+  assert.deepEqual(body.global_shortcuts, []);
+  assert.equal(body.attachment_token, "tok-c-abc");
+});
+
+test("migration has nothing to migrate; the stream door stays honestly unmapped", async () => {
+  shell();
+  const migration = await droverFetch("http://local/api/workspaces/global/window-manager/migration?profile=default", {
+    method: "POST",
+    body: JSON.stringify({ action: "ack" }),
+  });
+  assert.equal(migration.status, 200);
+  const body = await migration.json();
+  assert.equal(body.state, "completed");
+  assert.equal(body.acknowledged, true);
+  // the WS cannot ride fetch: the bridge stays pull-based and says so
+  const stream = await droverFetch("http://local/api/workspaces/global/window-manager/stream?profile=default&after_revision=0&client_id=c-abc");
+  assert.equal(stream.status, 503);
+  const refused = await stream.json();
+  assert.match(refused.message, /not mapped/);
 });
