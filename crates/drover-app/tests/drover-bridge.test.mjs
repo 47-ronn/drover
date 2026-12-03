@@ -2509,7 +2509,7 @@ test("their stop verdicts are the fleet's truth: canceled, nothing-in-flight, un
   assert.equal(unknown.status, 404);
   assert.equal((await unknown.json()).error.code, "session_not_found");
   // a failed stop never claims a verdict
-  rememberDialogTask("ses_c", "k", "task-694");
+  rememberDialogTask("ses_c", "k", "task-694", "the words");
   globalThis.__TAURI__ = { core: { invoke: (cmd) => {
     if (cmd === "front_report") return Promise.resolve(null);
     if (cmd === "state") return Promise.resolve(STATE);
@@ -2531,8 +2531,268 @@ test("the verbs' envelope is their required shape, keyed by the dialog's words",
     assert.ok(key in env.prompt, `required field ${key} present`);
   }
   assert.equal(dialogTaskOf("nope"), null);
-  rememberDialogTask("ses_z", "key-1", "task-2");
-  assert.deepEqual(dialogTaskOf("ses_z"), { key: "key-1", task: "task-2" });
+  rememberDialogTask("ses_z", "key-1", "task-2", "carry the load");
+  assert.deepEqual(
+    { key: dialogTaskOf("ses_z")?.key, task: dialogTaskOf("ses_z")?.task, text: dialogTaskOf("ses_z")?.text },
+    { key: "key-1", task: "task-2", text: "carry the load" },
+  );
   resetDialogTasks();
   assert.equal(dialogTaskOf("ses_z"), null);
+});
+
+// ---- the queue strip (0.6 slice 19): their pending-input doors speak
+// ---- the handoff truth — one dispatching row from the app's memory. ----
+
+test("the queue strip speaks the handoff: one dispatching row from the app's memory, no wire", async () => {
+  resetDialogTasks();
+  let dialogInvokes = 0;
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "dialog_resume" || cmd === "dialog_steer" || cmd === "dialog_cancel") {
+          dialogInvokes += 1;
+          return Promise.resolve(cmd === "dialog_resume" ? "task-695" : null);
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  // before any send: their honest empty
+  const empty = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue", {
+    method: "GET",
+  });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), { inputs: [] });
+  // send, then the strip shows the ONE row — handed off, no completion news
+  await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  const list = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue", {
+    method: "GET",
+  });
+  assert.equal(list.status, 200);
+  const listBody = await list.json();
+  assert.equal(listBody.inputs.length, 1, "the fleet's queue is the app's own memory");
+  const row = listBody.inputs[0];
+  for (const key of ["delivery", "enqueued_at", "held", "id", "mode", "queue_generation", "session_id", "status", "text"]) {
+    assert.ok(key in row, `required field ${key} present`);
+  }
+  assert.equal(row.status, "dispatching", "handed off at once — the one honest state");
+  assert.equal(row.id, "task-695", "the row IS the fleet's task");
+  assert.equal(row.text, "continue the build fix", "the words the operator sent");
+  assert.equal(row.session_id, "ses_a");
+  assert.equal(row.held, false);
+  assert.equal(row.mode, "queue");
+  assert.equal(row.queue_generation, 0);
+  // a POLL reads no wire: two GETs, same stamp, zero dialog verbs
+  const again = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue", {
+    method: "GET",
+  });
+  const againRow = (await again.json()).inputs[0];
+  assert.equal(againRow.enqueued_at, row.enqueued_at, "a stamp the cache reads does not move without news");
+  assert.equal(dialogInvokes, 1, "only the send itself touched the wire");
+  // a dialog this app never sent: honest empty, never an invented row
+  const quiet = await droverFetch("http://local/api/workspaces/drover/sessions/ses_b/prompt/queue", {
+    method: "GET",
+  });
+  assert.deepEqual(await quiet.json(), { inputs: [] });
+  // unknown dialog: their 404 word, same as the reads
+  const unknown = await droverFetch("http://local/api/workspaces/drover/sessions/ses_x/prompt/queue", {
+    method: "GET",
+  });
+  assert.equal(unknown.status, 404);
+  assert.equal((await unknown.json()).error.code, "session_not_found");
+  delete globalThis.__TAURI__;
+});
+
+test("the clear-all trace keeps the dispatched entry — their ADR word, the generation stays still", async () => {
+  resetDialogTasks();
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "dialog_resume") return Promise.resolve("task-696");
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  const clear = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue", {
+    method: "DELETE",
+  });
+  assert.equal(clear.status, 200);
+  const trace = await clear.json();
+  assert.equal(trace.cleared_count, 0, "a dispatched row is never canceled implicitly");
+  assert.equal(trace.inputs.length, 1);
+  assert.equal(trace.inputs[0].status, "dispatching", "the cache keeps exactly what survived — which is it");
+  assert.equal(trace.queue_generation, 0, "no state change — the generation does not move");
+  // nothing queued anywhere: the same shape, empty
+  const quietClear = await droverFetch("http://local/api/workspaces/drover/sessions/ses_b/prompt/queue", {
+    method: "DELETE",
+  });
+  assert.deepEqual(await quietClear.json(), { cleared_count: 0, inputs: [], queue_generation: 0 });
+  delete globalThis.__TAURI__;
+});
+
+test("their per-entry verbs meet the fleet's one state: entry_dispatching, then not-found", async () => {
+  resetDialogTasks();
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "dialog_resume") return Promise.resolve("task-697");
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  // replace the dispatched entry: their own refusal, flat words
+  const put = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue/task-697", {
+    method: "PUT", body: JSON.stringify({ idempotency_key: "i", message_id: "m", text: "edited" }),
+  });
+  assert.equal(put.status, 409);
+  const putBody = await put.json();
+  assert.equal(putBody.code, "entry_dispatching");
+  assert.equal(putBody.error, "queued input is already dispatching");
+  // remove it: the same refusal — the stop door is the way to end it
+  const del = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue/task-697", {
+    method: "DELETE",
+  });
+  assert.equal(del.status, 409);
+  assert.equal((await del.json()).code, "entry_dispatching");
+  // an unknown entry: their flat 404
+  const ghost = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue/task-ghost", {
+    method: "DELETE",
+  });
+  assert.equal(ghost.status, 404);
+  assert.equal((await ghost.json()).error, "Queued input not found: task-ghost");
+  delete globalThis.__TAURI__;
+});
+
+test("their steer rides the fleet's TaskInput into the running task", async () => {
+  resetDialogTasks();
+  let steerArgs = null;
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "dialog_resume") return Promise.resolve("task-698");
+        if (cmd === "dialog_steer") { steerArgs = args; return Promise.resolve(null); }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt", {
+    method: "POST", body: THEIR_SEND_BODY,
+  });
+  // empty line: refused before the wire, the core's own word
+  const bare = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue/task-698/steer", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i9", message_id: "m9", text: "   " }),
+  });
+  assert.equal(bare.status, 400);
+  assert.equal((await bare.json()).error.code, "invalid_prompt");
+  assert.equal(steerArgs, null);
+  // the steer: their envelope words, the invoke carries the line
+  const steer = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue/task-698/steer", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i9", message_id: "m9", text: "skip the intro, answer the question" }),
+  });
+  assert.equal(steer.status, 200);
+  const steerBody = await steer.json();
+  assert.deepEqual(steerBody.prompt, {
+    delivery: "after_turn",
+    disposition: "steering",
+    idempotency_key: "i9",
+    message_id: "m9",
+    queue_entry_id: "task-698",
+    queue_position: 0,
+    replayed: false,
+    status: "steering",
+    steer_delivery: "injected",
+  }, "the line went into stdin NOW — their own injected word");
+  assert.deepEqual(steerArgs, {
+    agent: "kkk",
+    task: "task-698",
+    text: "skip the intro, answer the question",
+  }, "the invoke is the fleet's TaskInput door");
+  // the entry's journey is closed: the strip empties, more verbs 404
+  const after = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue", {
+    method: "GET",
+  });
+  assert.deepEqual(await after.json(), { inputs: [] }, "steered — the queue holds nothing");
+  const again = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue/task-698/steer", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i10", message_id: "m10", text: "more" }),
+  });
+  assert.equal(again.status, 404);
+  assert.equal((await again.json()).error, "Queued input not found: task-698");
+  // unknown entry: their flat 404, no wire
+  steerArgs = null;
+  const ghost = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/prompt/queue/task-nope/steer", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i", message_id: "m", text: "x" }),
+  });
+  assert.equal(ghost.status, 404);
+  assert.equal(steerArgs, null);
+  delete globalThis.__TAURI__;
+});
+
+test("a steer to a send-only host or a failed wire refuses without a fake verdict", async () => {
+  resetDialogTasks();
+  const sent = { ...STATE, agents: STATE.agents.map((a) => a.name === "relay-only"
+    ? { ...a, dialogs: [{ provider: "opencode", id: "ses_so", title: "mirror", updated: 1 }] }
+    : a) };
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(sent);
+        if (cmd === "dialog_resume") return Promise.resolve("task-699");
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  // queue on the send-only host is refused at the SEND door (692); steer
+  // into a remembered entry on a send-only host: the roster's word
+  const soSteer = await droverFetch("http://local/api/workspaces/drover/sessions/ses_so/prompt/queue/task-x/steer", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i", message_id: "m", text: "x" }),
+  });
+  assert.equal(soSteer.status, 404, "no remembered entry on that dialog — not found, no wire");
+  // a wire failure never claims the line went in
+  rememberDialogTask("ses_c", "k", "task-700", "the words");
+  globalThis.__TAURI__ = { core: { invoke: (cmd) => {
+    if (cmd === "front_report") return Promise.resolve(null);
+    if (cmd === "state") return Promise.resolve(STATE);
+    return Promise.reject(new Error("host went quiet"));
+  } } };
+  const failed = await droverFetch("http://local/api/workspaces/drover/sessions/ses_c/prompt/queue/task-700/steer", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: "i", message_id: "m", text: "x" }),
+  });
+  assert.equal(failed.status, 503);
+  const failedBody = await failed.json();
+  assert.ok(failedBody.message.includes("dialog steer failed"));
+  assert.ok(failedBody.message.includes("host went quiet"), "the wire's own words ride");
+  // the entry did NOT close — the strip still shows it (honest: nothing new happened)
+  globalThis.__TAURI__ = { core: { invoke: (cmd) => {
+    if (cmd === "front_report") return Promise.resolve(null);
+    if (cmd === "state") return Promise.resolve(STATE);
+    return Promise.reject(new Error("no such command"));
+  } } };
+  const still = await droverFetch("http://local/api/workspaces/drover/sessions/ses_c/prompt/queue", {
+    method: "GET",
+  });
+  assert.equal((await still.json()).inputs.length, 1, "a failed steer changed nothing");
+  delete globalThis.__TAURI__;
 });

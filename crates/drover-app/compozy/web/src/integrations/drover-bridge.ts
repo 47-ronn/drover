@@ -580,8 +580,8 @@ export function mapSessionOwner(snap: Snapshot, sessionId: string): Response {
     : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
 }
 
-// ---- the session page's verbs (0.6 slice 18): their composer send and
-// ---- stop — the fleet's dialog words. ----
+// ---- the session page's verbs (0.6 slices 18–19): their composer
+// ---- send, stop, and queue strip — the fleet's dialog words. ----
 // The send IS the console's resume: `dialog_resume` (SessionResume over
 // the engine's UiRequest channel) queues the host's own dialog as an
 // autonomous task — the console's ⏎, the 0.7 resume door. The one
@@ -590,7 +590,9 @@ export function mapSessionOwner(snap: Snapshot, sessionId: string): Response {
 // poll). The stop cancels THAT task (`dialog_cancel` → TaskCancel, the
 // engine's own cancel verb); a stop for a dialog this app never sent is
 // their nothing-in-flight verdict — never a cancellation of a stranger's
-// turn the fleet cannot see.
+// turn the fleet cannot see. The queue strip (slice 19) speaks the
+// handoff truth below: one dispatching row from the app's own memory,
+// per-entry mutations meet entry_dispatching, steer rides TaskInput.
 // The prompt text: their composer's words ride `messages[].parts[].text`
 // (their UI message shape); the thin `message` field is the fallback.
 export function promptTextOf(body: Record<string, unknown> | null): string {
@@ -638,22 +640,52 @@ export function queuedPromptEnvelopeOf(
 }
 
 // The app's own memory of the prompts it queued per dialog (their stop
-// reads it): dialog id → the idempotency key and the fleet's task id.
-// Module state like wmRevision — the bridge speaks for THIS app's
-// sends, not for the whole fleet's (a dialog resumed from the console
-// has no entry here, and their stop honestly says so).
-const dialogTasks = new Map<string, { key: string; task: string }>();
+// and their queue strip read it): dialog id → the idempotency key, the
+// fleet's task id, the text, the send moment, and whether the entry's
+// journey closed (steered into the running task). Module state like
+// wmRevision — the bridge speaks for THIS app's sends, not for the
+// whole fleet's (a dialog resumed from the console has no entry here,
+// and their strip honestly shows an empty queue).
+interface DialogTaskEntry {
+  key: string;
+  task: string;
+  text: string;
+  at: number;
+  closed?: boolean;
+}
 
-export function dialogTaskOf(sessionId: string): { key: string; task: string } | null {
+const dialogTasks = new Map<string, DialogTaskEntry>();
+
+export function dialogTaskOf(sessionId: string): DialogTaskEntry | null {
   return dialogTasks.get(sessionId) ?? null;
 }
 
-export function rememberDialogTask(sessionId: string, key: string, task: string): void {
-  dialogTasks.set(sessionId, { key, task });
+export function rememberDialogTask(sessionId: string, key: string, task: string, text: string): void {
+  dialogTasks.set(sessionId, { key, task, text, at: Date.now() });
 }
 
 export function resetDialogTasks(): void {
   dialogTasks.clear();
+}
+
+// Their SessionInputPayload for the fleet's one row. The fleet holds NO
+// send-queue of its own — a composer send is handed to the host at once
+// (SessionResume → TaskQueued) — so the row's only honest status is
+// "dispatching": handed off, no completion news. enqueued_at is the
+// send moment, stamped once; a stamp their cache reads must not move
+// without news (the 690 rule).
+export function sessionInputRowOf(entry: DialogTaskEntry, sessionId: string): Record<string, unknown> {
+  return {
+    delivery: "after_turn",
+    enqueued_at: iso(entry.at),
+    held: false,
+    id: entry.task,
+    mode: "queue",
+    queue_generation: 0,
+    session_id: sessionId,
+    status: "dispatching",
+    text: entry.text,
+  };
 }
 
 
@@ -2908,7 +2940,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
           if (taskId === "") {
             return errorPayload(503, "drover: dialog resume answered no task id");
           }
-          rememberDialogTask(sid, idem, taskId);
+          rememberDialogTask(sid, idem, taskId, text);
           report(key, "mapped");
           return json(202, queuedPromptEnvelopeOf(idem, mid, taskId, false));
         })
@@ -2950,6 +2982,149 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
         .catch((e) =>
           errorPayload(503, `drover: dialog stop failed: ${e instanceof Error ? e.message : String(e)}`)
         );
+    });
+  }
+
+  // The queue strip (0.6 slice 19): their pending-input doors. The
+  // fleet holds NO send-queue of its own — a composer send is handed to
+  // the host at once (SessionResume → TaskQueued) — so the strip's
+  // whole truth is ONE row, status "dispatching" (handed off, no
+  // completion news), answered from the app's own memory: a POLL reads
+  // no wire (the 676 rule — a quiet fleet must not burn polls). Their
+  // per-entry verbs meet the fleet's one state: a dispatched entry is
+  // never replaceable nor queue-cancellable (their own entry_dispatching
+  // refusal — the stop door above is the way to end it), and steer IS
+  // the fleet's word for injecting a line into the running turn
+  // (TaskInput — the line goes into the task's stdin NOW).
+  const sessionQueue = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/prompt\/queue$/.exec(path);
+  const sessionQueueEntry =
+    /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/prompt\/queue\/([^/]+)(\/steer)?$/.exec(path);
+  if (sessionQueue && method === "GET") {
+    const sid = decodeURIComponent(sessionQueue[2] ?? "");
+    return snapshot().then((s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      if (!findDialog(s, sid)) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      const seen = dialogTaskOf(sid);
+      const rows = seen && !seen.closed ? [sessionInputRowOf(seen, sid)] : [];
+      report(key, "mapped");
+      return json(200, { inputs: rows });
+    });
+  }
+  if (sessionQueue && method === "DELETE") {
+    const sid = decodeURIComponent(sessionQueue[2] ?? "");
+    return snapshot().then((s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      if (!findDialog(s, sid)) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      const seen = dialogTaskOf(sid);
+      const rows = seen && !seen.closed ? [sessionInputRowOf(seen, sid)] : [];
+      // The one entry is already dispatching — their ADR-003 word: a
+      // dispatched row is never canceled implicitly, the cache keeps
+      // exactly what survived (which is: it).
+      report(key, "mapped");
+      return json(200, { cleared_count: 0, inputs: rows, queue_generation: 0 });
+    });
+  }
+  if (sessionQueueEntry) {
+    const sid = decodeURIComponent(sessionQueueEntry[2] ?? "");
+    const entryId = decodeURIComponent(sessionQueueEntry[3] ?? "");
+    const steerSuffix = sessionQueueEntry[4] === "/steer";
+    // The queue-entry verbs' refusals speak their daemon's own flat
+    // words (their queue stories pin them): 404 `{error: "Queued input
+    // not found: <id>"}`, 409 `{code: "entry_dispatching", error:
+    // "queued input is already dispatching"}`.
+    const notFound = () =>
+      json(404, { error: `Queued input not found: ${entryId}` });
+    const dispatching = () =>
+      json(409, {
+        code: "entry_dispatching",
+        error: "queued input is already dispatching",
+      });
+    return snapshot().then((s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      const found = findDialog(s, sid);
+      if (!found) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      const seen = dialogTaskOf(sid);
+      const live = seen !== null && !seen.closed;
+      if (steerSuffix && method === "POST") {
+        // Steer: their "promote queued input to steering" is the
+        // fleet's TaskInput — a line into the running task's stdin.
+        const body = parseBody(init) ?? {};
+        const idem = typeof body.idempotency_key === "string" ? body.idempotency_key : "";
+        const mid = typeof body.message_id === "string" ? body.message_id : "";
+        if (!live || seen!.task !== entryId) return Promise.resolve(notFound());
+        // Their steer body carries the line at the top level (`text`);
+        // the composer's message shape stays the fallback.
+        const text =
+          typeof body.text === "string" && body.text !== "" ? body.text : promptTextOf(body);
+        if (text.trim() === "") {
+          return json(400, {
+            error: {
+              code: "invalid_prompt",
+              message: "drover: steer text is empty — what should the running task hear?",
+            },
+          });
+        }
+        const hostAgent = s.agents.find((a) => a.name === found.agentName);
+        if (hostAgent?.send_only) {
+          return json(409, {
+            error: {
+              code: "dialog_send_only",
+              message: `drover: ${found.agentName} is send-only (it runs nothing)`,
+            },
+          });
+        }
+        return tauri()!
+          .core.invoke("dialog_steer", {
+            agent: found.agentName,
+            task: seen!.task,
+            text,
+          })
+          .then(() => {
+            // The line went in NOW — the entry's journey is closed.
+            seen!.closed = true;
+            report(key, "mapped");
+            return json(200, {
+              prompt: {
+                delivery: "after_turn",
+                disposition: "steering",
+                idempotency_key: idem,
+                message_id: mid,
+                queue_entry_id: entryId,
+                queue_position: 0,
+                replayed: false,
+                status: "steering",
+                steer_delivery: "injected",
+              },
+            });
+          })
+          .catch((e) =>
+            errorPayload(503, `drover: dialog steer failed: ${e instanceof Error ? e.message : String(e)}`)
+          );
+      }
+      // Replace / remove a queued entry: the fleet's one entry is
+      // already dispatching — their own refusal word; anything else is
+      // honestly not found.
+      if (method === "PUT" || method === "DELETE") {
+        if (live && seen!.task === entryId) {
+          report(key, "mapped");
+          return Promise.resolve(dispatching());
+        }
+        report(key, "mapped");
+        return Promise.resolve(notFound());
+      }
+      return Promise.resolve(errorPayload(503, `drover: ${method} on the queue entry is not mapped yet`));
     });
   }
 
@@ -3182,10 +3357,9 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   // serves the terminal catalog (slice 7) and the session catalog (this
   // slice) off the app's own event bus, just as the EventSource shim
   // serves the computers/account doors and the dashboard's journal
-  // stream (slice 11). The session's send/stop verbs are fetch doors
-  // and live above (slice 18); the per-session queue/steer doors and
-  // the SSE transcript stream stay for later chunks (the queue strip's
-  // reads ride their catalog refetch today).
+  // stream (slice 11). The session's send/stop/queue verbs are fetch
+  // doors and live above (slices 18–19); the SSE transcript stream
+  // stays for a later chunk.
 
   // Everything else: the registry line + the wire's own error shape.
   // Their views render their own honest "unavailable" states — which is
@@ -3200,6 +3374,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s18)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s19)" })
     .catch(() => {});
 }
