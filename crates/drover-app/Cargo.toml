@@ -46,5 +46,8 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+# The mobile room file's parser (0.7 slice 2): the same toml the console's
+# config.toml speaks — one format across drover's surfaces.
+toml = { workspace = true }
 clap = { workspace = true }
 rustls = { workspace = true }

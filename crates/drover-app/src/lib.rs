@@ -803,6 +803,72 @@ impl std::io::Write for ReceiptWriter<'_> {
     }
 }
 
+/// The mobile config surface's pure half (0.7 slice 2): a phone has no
+/// argv and no per-app env — `am start` carries neither — so the room
+/// rides a file. Desktop never reads it (flags and env already speak
+/// there; a stray file must not change a desktop's behavior), which is
+/// why the helpers below are `allow(dead_code)` on desktop yet still
+/// TESTED there: the wire's half that can be pure must not drift.
+/// The token lives in this file on the phone — same rule as the room
+/// token in the E2E command line: never in logs, never in a commit.
+#[derive(Debug, Default, Clone, PartialEq)]
+#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
+struct RoomFile {
+    relay: Option<String>,
+    room: Option<String>,
+    token: Option<String>,
+    id: Option<String>,
+    name: Option<String>,
+}
+
+/// The `[room]` block out of a drover.toml body. Absent block or broken
+/// toml is `None` — the caller treats the file as if it were absent,
+/// never guesses. Blank values are dropped: `token = ""` is no token.
+#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
+fn parse_room_toml(text: &str) -> Option<RoomFile> {
+    let value: toml::Value = toml::from_str(text).ok()?;
+    let table = value.get("room")?.as_table()?;
+    let field = |k: &str| {
+        table
+            .get(k)
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    Some(RoomFile {
+        relay: field("relay"),
+        room: field("room"),
+        token: field("token"),
+        id: field("id"),
+        name: field("name"),
+    })
+}
+
+/// The app's own dirs on Android, derived WITHOUT JNI: the runtime sets
+/// TMPDIR to the app's cache dir (`/data/user/0/<pkg>/cache`), so the
+/// files dir — the app's private, persistent home — is its sibling.
+/// Returns (room-file path, files dir). Anything that does not look like
+/// an app cache dir answers `None` and the wire falls back honestly.
+#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
+fn app_dirs(tmpdir: &std::path::Path) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    if tmpdir.file_name()? != "cache" {
+        return None;
+    }
+    let pkg = tmpdir.parent()?;
+    let files = pkg.join("files");
+    Some((files.join("drover.toml"), files))
+}
+
+/// The store's mobile default: the app files dir is the honest place for
+/// a db that must survive restarts (cache can be cleared by the system
+/// any time — the wave-697 receipt watched the store fall back to
+/// in-memory when `./drover/workflows.db` would not open).
+#[allow(dead_code)] // same pure half
+fn mobile_db_default(files_dir: &std::path::Path) -> std::path::PathBuf {
+    files_dir.join("drover").join("workflows.db")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // rustls: exactly ONE CryptoProvider before the first TLS handshake
@@ -822,8 +888,97 @@ pub fn run() {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let cli = Cli::parse();
+    // Mobile wire (0.7 slice 2): the room file at the app files dir fills
+    // the fields the phone cannot carry (flag > env > file > default —
+    // the console's own order, the file slotting in before the default).
+    // The log carries WHICH keys were present, never a value: the token
+    // Mobile wire (0.7 slice 2): the room file at the app files dir fills
+    // the fields the phone cannot carry (flag > env > file > default —
+    // the console's own order, the file slotting in before the default).
+    // The log carries WHICH keys were present, never a value: the token
+    // lives in this file and must not leak into any receipt.
+    #[cfg(mobile)]
+    let mut cli = cli;
+    #[cfg(mobile)]
+    let db_from_file: Option<std::path::PathBuf> = {
+        let mut db_from_file = None;
+        match app_dirs(std::env::temp_dir().as_path()) {
+            Some((room_path, files_dir)) => {
+                match std::fs::read_to_string(&room_path) {
+                    Ok(text) => match parse_room_toml(&text) {
+                        Some(rf) => {
+                            tracing::info!(
+                                path = %room_path.display(),
+                                relay = rf.relay.is_some(),
+                                room = rf.room.is_some(),
+                                token = rf.token.is_some(),
+                                id = rf.id.is_some(),
+                                name = rf.name.is_some(),
+                                "room file: read (keys present, values never logged)"
+                            );
+                            if cli.relay.is_none() {
+                                cli.relay = rf.relay;
+                            }
+                            if cli.room.is_none() {
+                                cli.room = rf.room;
+                            }
+                            if cli.token.is_none() {
+                                cli.token = rf.token;
+                            }
+                            if cli.id.is_none() {
+                                cli.id = rf.id;
+                            }
+                            if cli.name.is_none() {
+                                cli.name = rf.name;
+                            }
+                            db_from_file = Some(mobile_db_default(&files_dir));
+                        }
+                        None => {
+                            tracing::warn!(
+                                path = %room_path.display(),
+                                "room file: unparsable — ignored (no [room] block or broken toml)"
+                            );
+                        }
+                    },
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        tracing::warn!(
+                            path = %room_path.display(),
+                            "room file: absent — the phone joins no room (push one with adb: \
+                             run-as dev.drover.app sh -c 'cat > files/drover.toml')"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(path = %room_path.display(), error = %e, "room file: unreadable");
+                    }
+                };
+            }
+            None => {
+                tracing::warn!(
+                    tmpdir = %std::env::temp_dir().display(),
+                    "app dirs: TMPDIR does not look like an app cache dir — no room file, no db dir"
+                );
+            }
+        }
+        db_from_file
+    };
+    #[cfg(not(mobile))]
+    let db_from_file: Option<std::path::PathBuf> = None;
     let cfg = Config::resolve(
-        cli.relay, cli.room, cli.token, cli.id, cli.name, None, None, cli.db,
+        cli.relay,
+        cli.room,
+        cli.token,
+        cli.id,
+        cli.name,
+        None,
+        None,
+        cli.db.or(db_from_file),
+    );
+    tracing::info!(
+        db = %cfg.db_path.display(),
+        relay = %cfg.relay_url,
+        room = %cfg.room,
+        has_token = !cfg.token.is_empty(),
+        "config resolved (the token's presence rides, never its value)"
     );
     let store = Arc::new(Store::load(cfg.db_path.clone()));
     let board = board::shared();
@@ -957,6 +1112,73 @@ pub fn run() {
     // A normal return (no exit event yet — window never opened): same
     // teardown, idempotent.
     companion_slot.tear_down();
+}
+
+// --- the mobile room file (0.7 slice 2): the pure half, tested on the
+// --- desktop (the wire is cfg(mobile); the parse and the dirs math
+// --- must not drift) ----------------------------------------------------
+
+#[cfg(test)]
+mod room_file_tests {
+    use super::*;
+
+    #[test]
+    fn parse_reads_the_room_block_and_drops_blank_values() {
+        let rf = parse_room_toml(
+            "[room]\nrelay = \"ws://10.0.0.9:4312\"\nroom = \"drover\"\n\
+             token = \"tok\"\nid = \"drover-phone\"\n\n[ui]\nnotify = \"off\"\n",
+        )
+        .expect("a healthy [room] block parses");
+        assert_eq!(rf.relay.as_deref(), Some("ws://10.0.0.9:4312"));
+        assert_eq!(rf.room.as_deref(), Some("drover"));
+        assert_eq!(rf.token.as_deref(), Some("tok"));
+        assert_eq!(rf.id.as_deref(), Some("drover-phone"));
+        assert_eq!(rf.name, None, "absent key stays absent");
+        // Blank values are no values: `token = ""` must not read as one.
+        let blank = parse_room_toml("[room]\ntoken = \"\"\nname = \"   \"\n")
+            .expect("blank fields still parse — as absences");
+        assert_eq!(blank.token, None);
+        assert_eq!(blank.name, None);
+    }
+
+    #[test]
+    fn parse_honestly_refuses_a_broken_or_roomless_file() {
+        assert_eq!(parse_room_toml("{ not toml"), None, "broken toml");
+        assert_eq!(
+            parse_room_toml("[ui]\nnotify = \"off\"\n"),
+            None,
+            "no [room] block — nothing to speak"
+        );
+        assert_eq!(parse_room_toml(""), None, "an empty file is no file");
+    }
+
+    #[test]
+    fn app_dirs_derive_the_files_dir_from_an_app_cache_tmpdir() {
+        let tmp = std::path::Path::new("/data/user/0/dev.drover.app/cache");
+        let (room, files) = app_dirs(tmp).expect("a real app cache dir derives its dirs");
+        assert_eq!(
+            room,
+            std::path::Path::new("/data/user/0/dev.drover.app/files/drover.toml")
+        );
+        assert_eq!(
+            files,
+            std::path::Path::new("/data/user/0/dev.drover.app/files")
+        );
+        // A bare /tmp (desktop, or a phone whose runtime did not set
+        // TMPDIR) is NOT an app dir — the wire falls back honestly.
+        assert_eq!(app_dirs(std::path::Path::new("/tmp")), None);
+        assert_eq!(app_dirs(std::path::Path::new("/")), None);
+    }
+
+    #[test]
+    fn the_mobile_db_default_lives_in_the_app_files_tree() {
+        let db = mobile_db_default(std::path::Path::new("/data/user/0/dev.drover.app/files"));
+        assert_eq!(
+            db,
+            std::path::Path::new("/data/user/0/dev.drover.app/files/drover/workflows.db"),
+            "files dir, drover subdir — cache would let the system wipe workflow state"
+        );
+    }
 }
 
 #[cfg(test)]
