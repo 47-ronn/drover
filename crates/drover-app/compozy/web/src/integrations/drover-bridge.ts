@@ -47,6 +47,13 @@ type Snapshot = {
     state: string;
     dst_agent: string;
     note: string | null;
+    iterations?: number;
+    max_iterations?: number;
+    require_gate?: boolean;
+    fired_task?: string;
+    created_at?: number;
+    state_changed_at?: number;
+    sources?: Array<{ agent: string; task: string }>;
   }>;
 };
 
@@ -1333,6 +1340,192 @@ export function mapLogs(
   return json(200, { events: rows.map(activityRow) });
 }
 
+// ---- the tasks dashboard (0.6 slice 12): the fleet's board IS their
+// ---- dashboard. ----
+// Their shell polls /api/observe/tasks/dashboard every second — the
+// loudest unmapped door in a real window (76 registry lines in two
+// minutes). The fleet HAS the numbers: a workflow IS a task, its live
+// dispatch IS a run, and the states already speak close words. The
+// mapping is workflow-level (a run = the workflow's current dispatch;
+// per-iteration history is not in the snapshot), every number derives
+// from the board, nothing clamps (the wave-154 rule).
+
+export function taskStateOf(state: string): string {
+  if (state === "armed") return "ready";
+  if (state === "approved" || state === "fired" || state === "verifying") return "in_progress";
+  if (state.startsWith("needs_human")) return "needs_attention";
+  if (state.startsWith("ended:")) {
+    const ending = state.slice("ended:".length);
+    if (ending === "done") return "completed";
+    if (ending === "failed") return "failed";
+    return "canceled"; // cancelled, stalled — every other ending is cancel-class
+  }
+  return "pending";
+}
+
+const TASK_STATES = ["ready", "in_progress", "needs_attention", "completed", "failed", "canceled"] as const;
+
+const QUEUE_BACKLOG_AFTER_MS = 60_000; // their daemon's own default threshold
+
+export function mapTaskDashboard(snap: Snapshot, query: URLSearchParams): Response {
+  // Selectors naming concepts the fleet has no rows for (worktrees,
+  // owners, origins) honestly aggregate nothing.
+  for (const key of ["worktree", "owner_kind", "owner_ref", "origin_kind"]) {
+    if ((query.get(key) ?? "").trim() !== "") return json(200, { dashboard: taskDashboardOf([], Date.now()) });
+  }
+  // Workspace/profile labels all name the one fleet — the same rows
+  // under every scope word.
+  return json(200, { dashboard: taskDashboardOf(snap.workflows, snap.updated_at) });
+}
+
+export function taskDashboardOf(
+  workflows: NonNullable<Snapshot["workflows"]>,
+  snapshotAt: number,
+  now: number = Date.now()
+): Record<string, unknown> {
+  const by = { ready: 0, in_progress: 0, needs_attention: 0, completed: 0, failed: 0, canceled: 0 };
+  let running = 0;
+  let runsTotal = 0;
+  let completedRuns = 0;
+  let failedRuns = 0;
+  let canceledRuns = 0;
+  let oldestArmed: number | null = null;
+  let latestActivity = snapshotAt;
+  const items: Record<string, unknown>[] = [];
+  for (const wf of workflows) {
+    const state = taskStateOf(wf.state);
+    if (state in by) by[state as keyof typeof by] += 1;
+    const liveDispatch = wf.state === "fired" || wf.state === "verifying";
+    if (liveDispatch) running += 1;
+    const iterations = wf.iterations ?? 0;
+    if (iterations > 0) runsTotal += 1;
+    if (wf.state === "ended:done") completedRuns += 1;
+    else if (wf.state === "ended:failed") failedRuns += 1;
+    else if (wf.state.startsWith("ended:")) canceledRuns += 1;
+    if (wf.state === "armed") {
+      const at = wf.created_at ?? snapshotAt;
+      if (oldestArmed === null || at < oldestArmed) oldestArmed = at;
+    }
+    if (liveDispatch && wf.fired_task) {
+      const changedAt = wf.state_changed_at ?? snapshotAt;
+      items.push({
+        age_ms: Math.max(0, now - changedAt),
+        attempt: Math.max(1, iterations),
+        health_status: "ok",
+        last_activity_at: iso(changedAt),
+        latest_event_seq: 0,
+        max_attempts: wf.max_iterations ?? 1,
+        run_id: wf.fired_task,
+        run_status: "running",
+        scope: "workspace",
+        stuck: false,
+        task_id: wf.id,
+        task_identifier: wf.name,
+        task_status: "in_progress",
+        task_title: wf.name,
+      });
+    }
+    const changedAt = wf.state_changed_at ?? 0;
+    if (changedAt > latestActivity) latestActivity = changedAt;
+  }
+  const tasksTotal = workflows.length;
+  const total = by.ready + by.in_progress + by.needs_attention + by.completed + by.failed + by.canceled;
+  const share = (count: number): number => (tasksTotal === 0 ? 0 : Math.round((count / tasksTotal) * 100));
+  const breakdown = TASK_STATES
+    .map((status) => ({ count: by[status], share_percent: share(by[status]), status }))
+    .filter((row) => row.count > 0);
+  const oldestQueueAgeMs = oldestArmed === null ? 0 : Math.max(0, now - oldestArmed);
+  const ageMs = Math.max(0, now - latestActivity);
+  const stale = ageMs > QUEUE_BACKLOG_AFTER_MS;
+  const backlogWarning = oldestQueueAgeMs > QUEUE_BACKLOG_AFTER_MS;
+  const zeroLatency = { average_ms: 0, maximum_ms: 0, samples: 0 };
+  return {
+    active_runs: {
+      claimed: 0, // the fleet dispatches synchronously — no claim phase
+      items,
+      queued: 0,
+      running,
+      starting: 0,
+      total: running,
+    },
+    cards: {
+      blocked: {
+        awaiting_approval: by.needs_attention,
+        awaiting_dependencies: 0, // sources are probes, not a dependency graph
+        health_status: by.needs_attention > 0 ? "warning" : "ok",
+        tasks: by.needs_attention,
+      },
+      failed: {
+        failed_runs: failedRuns,
+        forced_stops: 0,
+        health_status: by.failed > 0 ? "warning" : "ok",
+        tasks: by.failed,
+      },
+      in_progress: {
+        active_runs: running,
+        claimed_runs: 0,
+        health_status: "ok",
+        queued_runs: 0,
+        running_runs: running,
+        starting_runs: 0,
+        tasks: by.in_progress,
+      },
+      latency: {
+        // No claim/start latency exists to measure: the dispatch is one
+        // synchronous wire call. Honest zeros, not an invented sample.
+        claim_latency_ms: zeroLatency,
+        start_latency_ms: zeroLatency,
+      },
+    },
+    freshness: {
+      age_ms: ageMs,
+      has_live_work: running > 0 || by.needs_attention > 0,
+      latest_activity_at: iso(latestActivity),
+      observed_at: nowIso(),
+      stale,
+      stale_after_ms: QUEUE_BACKLOG_AFTER_MS,
+      status: stale ? "stale" : "fresh",
+    },
+    health: {
+      active_orphan_runs: 0, // a stall ENDS its workflow — nothing orphaned
+      queue_backlog: backlogWarning,
+      status: "ok",
+      stuck_runs: 0,
+    },
+    queue: {
+      backlog_status: backlogWarning ? "warning" : "ok",
+      backlog_threshold_ms: QUEUE_BACKLOG_AFTER_MS,
+      backlog_warning: backlogWarning,
+      oldest_queue_age_ms: oldestQueueAgeMs,
+      oldest_queued_at: iso(oldestArmed ?? now),
+      total: by.ready,
+    },
+    status_breakdown: breakdown,
+    totals: {
+      active_runs: running,
+      awaiting_approval_tasks: by.needs_attention,
+      blocked_tasks: 0, // blocked is a dependency word; the fleet parks at gates
+      canceled_runs: canceledRuns,
+      canceled_tasks: by.canceled,
+      claimed_runs: 0,
+      completed_runs: completedRuns,
+      completed_tasks: by.completed,
+      dependency_blocked_tasks: 0,
+      draft_tasks: 0,
+      failed_runs: failedRuns,
+      failed_tasks: by.failed,
+      in_progress_tasks: by.in_progress,
+      pending_tasks: 0,
+      queued_runs: 0,
+      ready_tasks: by.ready,
+      running_runs: running,
+      runs_total: runsTotal,
+      starting_runs: 0,
+      tasks_total: total,
+    },
+  };
+}
+
 // Their adapters open several streams with a NATIVE EventSource — and a
 // native EventSource BYPASSES the page's fetch entirely (a browser
 // primitive with its own network layer), so a fetch-Response door is
@@ -1713,6 +1906,15 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     );
   }
 
+  // The tasks dashboard (0.6 slice 12): the fleet's board as their
+  // dashboard aggregates — the shell's own 1 Hz poll.
+  if (method === "GET" && path === "/api/observe/tasks/dashboard") {
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? mapTaskDashboard(s, query) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+
   // The window-manager routes: /api/workspaces/{id}/window-manager[...].
   // The workspace id is echoed back wherever the wire names one — their
   // shell may bind "global" or any id it resolved, the fleet has one truth.
@@ -1847,6 +2049,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s11)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s12)" })
     .catch(() => {});
 }

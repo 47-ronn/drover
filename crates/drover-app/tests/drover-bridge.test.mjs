@@ -32,6 +32,8 @@ import {
   activityEventId,
   activityKind,
   activityRow,
+  taskStateOf,
+  taskDashboardOf,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
@@ -1528,4 +1530,135 @@ test("the shim takes the dashboard's logs stream — the profile variant stays n
     globalThis.EventSource = saved;
     delete globalThis.__TAURI__;
   }
+});
+
+// ---- the tasks dashboard (0.6 slice 12): the fleet's board as their
+// ---- dashboard aggregates. A workflow IS a task, its live dispatch IS
+// ---- a run; every number derives from the snapshot, nothing clamps.
+
+const WF = (id, name, state, extra = {}) => ({
+  id, name, lane: "active", state, dst_agent: "local", note: null,
+  iterations: 1, max_iterations: 1, require_gate: false,
+  created_at: 1764763000000, state_changed_at: 1764763100000, sources: [],
+  ...extra,
+});
+const SNAPSHOT_WF = {
+  ...STATE,
+  updated_at: 1764763200000,
+  workflows: [
+    WF("w1", "armed-one", "armed", { created_at: 1764763195000 }), // 5s young at NOW
+    WF("w2", "gated-one", "needs_human:gate", { require_gate: true }),
+    WF("w3", "fired-one", "fired", { fired_task: "t-1", iterations: 2, max_iterations: 3 }),
+    WF("w4", "done-one", "ended:done"),
+    WF("w5", "failed-one", "ended:failed"),
+    WF("w6", "stalled-one", "ended:stalled"),
+    WF("w7", "cancelled-one", "ended:cancelled"),
+  ],
+};
+
+test("the fleet's state words speak their dashboard statuses", () => {
+  assert.equal(taskStateOf("armed"), "ready");
+  assert.equal(taskStateOf("approved"), "in_progress");
+  assert.equal(taskStateOf("fired"), "in_progress");
+  assert.equal(taskStateOf("verifying"), "in_progress");
+  assert.equal(taskStateOf("needs_human:gate"), "needs_attention");
+  assert.equal(taskStateOf("ended:done"), "completed");
+  assert.equal(taskStateOf("ended:failed"), "failed");
+  assert.equal(taskStateOf("ended:cancelled"), "canceled");
+  assert.equal(taskStateOf("ended:stalled"), "canceled");
+});
+
+test("the dashboard aggregates are the board's own counts, nothing clamped", () => {
+  const NOW = 1764763200000;
+  const d = taskDashboardOf(SNAPSHOT_WF.workflows, SNAPSHOT_WF.updated_at, NOW);
+  const t = d.totals;
+  assert.equal(t.tasks_total, 7);
+  assert.equal(t.ready_tasks, 1); // armed
+  assert.equal(t.awaiting_approval_tasks, 1); // needs_human — the fleet's loud word
+  assert.equal(t.in_progress_tasks, 1); // fired
+  assert.equal(t.completed_tasks, 1);
+  assert.equal(t.failed_tasks, 1);
+  assert.equal(t.canceled_tasks, 2); // stalled + cancelled
+  assert.equal(t.blocked_tasks, 0, "blocked is a dependency word — the fleet parks at gates");
+  assert.equal(t.draft_tasks, 0);
+  assert.equal(t.pending_tasks, 0);
+  assert.equal(t.running_runs, 1);
+  assert.equal(t.runs_total, 7, "every workflow with an iteration counts a run");
+  assert.equal(t.completed_runs, 1);
+  assert.equal(t.failed_runs, 1);
+  assert.equal(t.canceled_runs, 2);
+  // the live dispatch is the one active run item, carrying its task id
+  assert.equal(d.active_runs.total, 1);
+  assert.equal(d.active_runs.running, 1);
+  assert.equal(d.active_runs.items.length, 1);
+  const item = d.active_runs.items[0];
+  assert.equal(item.run_id, "t-1");
+  assert.equal(item.task_id, "w3");
+  assert.equal(item.task_identifier, "fired-one");
+  assert.equal(item.run_status, "running");
+  assert.equal(item.attempt, 2);
+  assert.equal(item.max_attempts, 3);
+  assert.equal(d.cards.blocked.awaiting_approval, 1);
+  assert.equal(d.cards.blocked.health_status, "warning");
+  assert.equal(d.cards.failed.tasks, 1);
+  assert.equal(d.cards.failed.health_status, "warning");
+  assert.equal(d.cards.in_progress.tasks, 1);
+  assert.equal(d.cards.in_progress.running_runs, 1);
+  assert.deepEqual(d.cards.latency.claim_latency_ms, { average_ms: 0, maximum_ms: 0, samples: 0 });
+  // queue = the armed tail; backlog honest, threshold their default
+  assert.equal(d.queue.total, 1);
+  assert.equal(d.queue.backlog_warning, false);
+  assert.equal(d.queue.oldest_queue_age_ms, 5000);
+  assert.equal(d.queue.backlog_threshold_ms, 60000);
+  // a queue older than their threshold warns — that is the information
+  const staleQueue = taskDashboardOf([WF("w-old", "old-armed", "armed", { created_at: NOW - 61_000 })], NOW, NOW);
+  assert.equal(staleQueue.queue.backlog_warning, true);
+  assert.equal(staleQueue.queue.backlog_status, "warning");
+  assert.equal(staleQueue.health.queue_backlog, true);
+  // freshness speaks the newest state change
+  assert.equal(d.freshness.status, "fresh");
+  assert.equal(d.freshness.has_live_work, true);
+  assert.equal(d.health.status, "ok");
+  assert.equal(d.health.stuck_runs, 0);
+  // breakdown: only non-zero rows, shares of tasks_total
+  const rows = Object.fromEntries(d.status_breakdown.map((r) => [r.status, r]));
+  assert.equal(rows.ready.count, 1);
+  assert.equal(rows.ready.share_percent, Math.round((1 / 7) * 100));
+  assert.equal(rows.needs_attention.count, 1);
+  assert.ok(!("draft" in rows) && !("pending" in rows), "no rows for concepts the fleet lacks");
+});
+
+test("an empty board is an honest zero dashboard, never a failure", () => {
+  const d = taskDashboardOf([], 1764763200000, 1764763200000);
+  assert.equal(d.totals.tasks_total, 0);
+  assert.deepEqual(d.status_breakdown, []);
+  assert.equal(d.active_runs.total, 0);
+  assert.deepEqual(d.active_runs.items, []);
+  assert.equal(d.cards.blocked.health_status, "ok");
+  assert.equal(d.queue.total, 0);
+  assert.equal(d.freshness.has_live_work, false);
+});
+
+test("the tasks dashboard route answers mapped; concept filters aggregate nothing", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(SNAPSHOT_WF);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const res = await droverFetch("http://local/api/observe/tasks/dashboard?all_workspaces=true");
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.dashboard.totals.tasks_total, 7);
+  // a worktree selector names rows the fleet does not have — zeros
+  const filtered = await (await droverFetch("http://local/api/observe/tasks/dashboard?worktree=wt-1")).json();
+  assert.equal(filtered.dashboard.totals.tasks_total, 0);
+  delete globalThis.__TAURI__;
+  globalThis.__TAURI__ = { core: { invoke: () => Promise.reject(new Error("x")) } };
+  const dead = await droverFetch("http://local/api/observe/tasks/dashboard");
+  assert.equal(dead.status, 503);
+  delete globalThis.__TAURI__;
 });
