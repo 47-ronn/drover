@@ -1,0 +1,19 @@
+[Unit]
+Description=drover autonomous wave loop
+# Started at boot via linger; the loop itself is restart-safe (flock guard).
+
+[Service]
+Type=simple
+WorkingDirectory=/home/kkk/dev/drover
+Environment=PATH=/home/kkk/.opencode/bin:/home/kkk/.local/bin:/home/kkk/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# Survive reboots with the wave session context: /tmp is wiped on boot.
+Environment=DROVER_WAVE_SESSION_FILE=/home/kkk/.local/state/drover/wave-session.id
+ExecStart=/home/kkk/dev/drover/scripts/waves/loop.sh
+Restart=always
+RestartSec=20s
+# stop.sh lets the RUNNING wave finish (up to 14 min) before the loop exits —
+# give systemd time to wait for that instead of SIGKILLing mid-wave.
+TimeoutStopSec=1800s
+
+[Install]
+WantedBy=default.target

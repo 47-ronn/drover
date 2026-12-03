@@ -20,6 +20,26 @@ row; `wave.sh` keeps a `flock`, parks leftovers of a killed wave in a
 `wave-leftover-*` stash, and kills the agent at its budget (14 min by default —
 waves are sized for that, not for 30).
 
+## Surviving reboots (systemd user unit)
+
+A reboot kills the standalone loop AND wipes /tmp (log, status, session id).
+The waves now run as a systemd user unit, which starts at boot and restarts
+on any crash:
+
+```
+mkdir -p ~/.config/systemd/user
+cp scripts/waves/drover-waves.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now drover-waves.service
+loginctl enable-linger "$USER"     # user units start at BOOT, not at login
+```
+
+The unit points `DROVER_WAVE_SESSION_FILE` at `~/.local/state/drover/`
+wave-session.id — the persistent session survives reboots (copy an existing
+id there when migrating). `stop.sh` stops the unit the same way it stops a
+standalone loop: the running wave finishes first (TimeoutStopSec=1800).
+`scripts/waves/stop.sh` is the single stop verb for both worlds.
+
 ## Configuration (env)
 
 | var | default | meaning |
