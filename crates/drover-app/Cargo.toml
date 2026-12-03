@@ -11,6 +11,13 @@ description = "drover — the fleet orchestrator, as a desktop shell (Tauri 2 ov
 name = "drover-app"
 path = "src/main.rs"
 
+# The mobile package (0.7 slice 1): Android's gradle plugin builds this
+# lib for the NDK targets and loads it from the generated MainActivity;
+# the rlib keeps the tests and the desktop bin building as before.
+[lib]
+name = "drover_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [features]
 # The production asset embedding (`tauri build` turns this on by itself).
 # A plain `cargo build --release` needs it explicitly — without it the
