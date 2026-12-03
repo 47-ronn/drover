@@ -205,6 +205,29 @@ async fn dialog_cancel(
     Ok(())
 }
 
+/// `dialog_steer` — the queue strip's steer verb (0.6 slice 19): inject
+/// the operator's line into the RUNNING task the composer's send queued
+/// (`TaskInput` — a line to its stdin, the fleet's own steering word).
+/// The core refuses an empty line and a send-only host before the wire.
+/// The log carries the host, the task id and the byte count — never the
+/// line itself (what you tell an agent is the task's business).
+#[tauri::command]
+async fn dialog_steer(
+    fleet: tauri::State<'_, Fleet>,
+    agent: String,
+    task: String,
+    text: String,
+) -> Result<(), String> {
+    drover_core::tasks::dialog_steer(&fleet.board, &fleet.req, &agent, &task, &text).await?;
+    tracing::info!(
+        agent = %agent,
+        task = %task,
+        chars = text.len(),
+        "dialog_steer — the line rides into the running task's stdin"
+    );
+    Ok(())
+}
+
 /// `wf_approve` — the board's `y` (0.4): release a gate a human has read.
 /// The store IS the workflow truth and the write is LOCAL — exactly the
 /// console's `y` (no wire, no UiRequest; the engine ticks the row and
@@ -490,7 +513,8 @@ fn main() {
             wf_cancel,
             wf_transcript,
             dialog_resume,
-            dialog_cancel
+            dialog_cancel,
+            dialog_steer
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

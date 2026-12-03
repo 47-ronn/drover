@@ -140,6 +140,51 @@ pub async fn dialog_cancel(
     }
 }
 
+/// `dialog_steer` (0.6 slice 19, the queue strip's steer verb): their
+/// "promote queued input to steering" injects a line into the RUNNING
+/// turn — the fleet's word for that is `TaskInput`, a line to the stdin
+/// of the autonomous task the composer's send queued. The guards are
+/// its verbatim: an empty line is refused BEFORE the wire (a steer with
+/// nothing to say is a wasted wake), a send-only host is never asked
+/// (roster check, no wire), and the reply bound is the console's
+/// user-verb 30 s. `Ok` is the host's only honest answer (the line went
+/// into stdin; whether the agent reads it is the agent's business).
+pub async fn dialog_steer(
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    agent: &str,
+    task_id: &str,
+    text: &str,
+) -> Result<(), String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("steer text is empty — what should the running task hear?".to_string());
+    }
+    {
+        let b = board.read().await;
+        if let Some(a) = b.agents.iter().find(|a| a.name == agent) {
+            if !crate::panes::pollable(a.accepts_commands) {
+                return Err(format!("{} is send-only (it runs nothing)", a.name));
+            }
+        }
+    }
+    match crate::models::run_bounded_async(
+        req,
+        agent,
+        crate::remote_agents_shared::Command::TaskInput {
+            id: task_id.to_string(),
+            input: text.to_string(),
+        },
+        crate::models::CMD_REPLY_TIMEOUT,
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::Ok) => Ok(()),
+        Ok(other) => Err(format!("unexpected answer: {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The verify journal's pure layer (P1.4 dobór): every recorded verify
 /// pass of the workflow's run journal as rendered lines — the blank
 /// separator, the `── verify journal ──` header, then each pass's
@@ -533,6 +578,87 @@ mod tests {
         assert!(
             e.contains("unexpected answer"),
             "a stop door answered with something else: {e}"
+        );
+    }
+
+    // --- the steer door (0.6 slice 19): a line into the running task -------
+
+    #[tokio::test]
+    async fn dialog_steer_injects_the_line_into_the_running_task() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { agent, cmd, reply }) = rx.recv().await {
+                assert_eq!(agent, "local");
+                match cmd {
+                    Command::TaskInput { id, input } => {
+                        assert_eq!(id, "task-777");
+                        assert_eq!(input, "skip the tests, ship it", "the line rides trimmed");
+                    }
+                    other => panic!("expected TaskInput, got {other:?}"),
+                }
+                let _ = reply.send(Ok(CommandResult::Ok));
+            }
+        });
+        dialog_steer(&b, &tx, "local", "task-777", "  skip the tests, ship it  ")
+            .await
+            .expect("Ok is the host's honest steer answer");
+    }
+
+    #[tokio::test]
+    async fn dialog_steer_refuses_an_empty_line_before_the_wire() {
+        let b = crate::board::shared();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        for text in ["", "   "] {
+            let err = dialog_steer(&b, &tx, "local", "task-777", text)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("steer text is empty"),
+                "the console's own refusal: {err}"
+            );
+        }
+        assert!(rx.try_recv().is_err(), "an empty line never asks the wire");
+    }
+
+    #[tokio::test]
+    async fn dialog_steer_refuses_a_send_only_host_before_the_wire() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-id", "so", false));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = dialog_steer(&b, &tx, "so", "task-777", "go")
+            .await
+            .unwrap_err();
+        assert!(err.contains("send-only"), "{err}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    #[tokio::test]
+    async fn dialog_steer_carries_a_mismatched_reply_as_an_honest_error() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Ok(CommandResult::TaskQueued { id: "t".into() }));
+            }
+        });
+        let e = dialog_steer(&b, &tx, "local", "task-777", "go")
+            .await
+            .unwrap_err();
+        assert!(
+            e.contains("unexpected answer"),
+            "a steer door answered with something else: {e}"
         );
     }
 
