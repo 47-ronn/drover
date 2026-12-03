@@ -40,8 +40,11 @@ export function fmtAge(ts, now) {
 
 // { header: string[], body: string } — the header facts the console
 // paints above the raw sections; the body carries the output/error
-// sections verbatim (ANSI gone, CRs gone).
-export function formatTask(task, now) {
+// sections verbatim (ANSI gone, CRs gone). verify — the core-built
+// verify-journal lines (the WHY behind the verdict, the console's
+// `── verify journal ──` words) — rides below the task's own sections;
+// no journal → nothing appended.
+export function formatTask(task, now, verify = []) {
   const cell = (ts) => (ts === null || ts === undefined ? "—" : `${fmtAge(ts, now)} ago`);
   const header = [
     `task     ${task.id}`,
@@ -63,5 +66,6 @@ export function formatTask(task, now) {
     body.push("── error ──", err);
   }
   if (body.length === 0) body.push("(no output)");
+  if (verify && verify.length > 0) body.push(...verify);
   return { header, body: body.join("\n") };
 }

@@ -87,7 +87,7 @@ test("paste is ctrl+shift+v and shift+Insert — never plain ctrl+v", () => {
   );
   assert.equal(isPaste({ key: "v", shiftKey: true }), false);
   assert.equal(isPaste({ key: "Insert" }), false, "bare Insert is the pane's IC");
-  assert.equal(
+  assert.deepEqual(
     translate({ ...base, ctrlKey: true, key: "v" }),
     { keys: "C-v" },
     "ctrl+v rides translate like any other key",

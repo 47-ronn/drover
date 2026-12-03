@@ -49,6 +49,38 @@ pub async fn wf_transcript(
     }
 }
 
+/// The verify journal's pure layer (P1.4 dobór): every recorded verify
+/// pass of the workflow's run journal as rendered lines — the blank
+/// separator, the `── verify journal ──` header, then each pass's
+/// command / exit / output tail. This is the WHY behind the board
+/// verdict; the fired task's own output can't show it. One detector,
+/// two fronts: the console's `t` and the app's transcript card both
+/// ride these words. No verify events → no section.
+pub fn verify_journal_lines(events: &[crate::store::Event]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in events.iter().filter(|e| e.kind == "verify") {
+        if out.is_empty() {
+            out.push(String::new());
+            out.push("── verify journal ──".into());
+        } else {
+            out.push(String::new());
+        }
+        out.extend(e.detail.lines().map(str::to_string));
+    }
+    out
+}
+
+/// The transcript's verify section at open time: the workflow's run
+/// journal read from the store — a local read, no wire. A store miss
+/// degrades to an empty journal (the console's own fallback): the task
+/// truth is the wired half, the journal is the evidence already held.
+pub fn verify_journal(store: &Store, id: &str) -> Vec<String> {
+    match store.events(id) {
+        Ok(events) => verify_journal_lines(&events),
+        Err(_) => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +261,78 @@ mod tests {
         assert!(
             e.contains("unexpected reply"),
             "a transcript door answered with something else: {e}"
+        );
+    }
+
+    // --- the verify journal (0.4): the WHY behind the verdict ---------------
+
+    fn ev(kind: &str, detail: &str, at: u64) -> crate::store::Event {
+        crate::store::Event {
+            at,
+            kind: kind.into(),
+            reference: "w-v".into(),
+            detail: detail.into(),
+        }
+    }
+
+    #[test]
+    fn verify_journal_lines_render_the_recorded_passes() {
+        let none = vec![ev("fired", "task t1", 1)];
+        assert!(
+            verify_journal_lines(&none).is_empty(),
+            "no verify events — no section, not an empty header"
+        );
+
+        let one = vec![
+            ev("fired", "task t1", 1),
+            ev("verify", "$ test -f /nope\nexit 1\nstderr: missing", 2),
+        ];
+        let lines = verify_journal_lines(&one);
+        assert_eq!(lines.len(), 5, "blank + header + the pass's lines");
+        assert_eq!(lines[1], "── verify journal ──");
+        assert!(lines.iter().any(|l| l.contains("exit 1")));
+        assert!(lines.iter().any(|l| l.contains("stderr: missing")));
+
+        let two = vec![
+            ev("verify", "$ ls\nexit 0\nout", 1),
+            ev("verify", "$ ls /nope\nexit 2", 2),
+        ];
+        let lines2 = verify_journal_lines(&two);
+        assert_eq!(lines2.len(), 8, "each pass rides after a blank line");
+        assert_eq!(lines2[1], "── verify journal ──");
+        assert!(lines2[7].contains("exit 2"), "the second pass is its own");
+    }
+
+    #[test]
+    fn verify_journal_reads_the_store_and_a_miss_stays_empty() {
+        let wf = fired_wf("w-v", "local", Some("task-9"));
+        let store = store_with(&wf);
+        store
+            .record(
+                "verify",
+                "w-v",
+                "$ echo MARKER-669-VERIFY\nexit 0\nMARKER-669-VERIFY",
+            )
+            .unwrap();
+        store
+            .record("verify", "w-v", "$ test -f /nope\nexit 1")
+            .unwrap();
+        let lines = verify_journal(&store, "w-v");
+        assert_eq!(
+            lines[1], "── verify journal ──",
+            "the header is the console's word"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("MARKER-669-VERIFY")),
+            "the pass's evidence rides verbatim"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("exit 1")),
+            "every recorded pass rides, oldest first"
+        );
+        assert!(
+            verify_journal(&store, "w-ghost").is_empty(),
+            "a workflow without a journal reads empty — honest, not an error"
         );
     }
 }

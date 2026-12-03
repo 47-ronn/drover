@@ -247,9 +247,11 @@ function boardStatus(msg, warn) {
 }
 
 // The transcript door (0.4): the fired task's full truth rides TaskGet
-// from the destination (the console's `t`, the same 30 s bound). The
-// card opens at once with an honest loading word; a stalled host ends
-// it with the wire's own words. Output is never logged anywhere.
+// from the destination (the console's `t`, the same 30 s bound), and
+// the verify journal rides beside it — the WHY behind the verdict, the
+// console's words. The card opens at once with an honest loading word;
+// a stalled host ends it with the wire's own words. Output is never
+// logged anywhere.
 function closeTranscript() {
   taskOpen = null;
   document.getElementById("task-card").hidden = true;
@@ -264,9 +266,9 @@ async function openTranscript(w) {
   body.textContent = "fetching the transcript…";
   card.hidden = false;
   try {
-    const task = await tauri.core.invoke("wf_transcript", { id: w.id });
+    const { task, verify } = await tauri.core.invoke("wf_transcript", { id: w.id });
     if (taskOpen !== w.id) return; // the card moved on mid-read
-    const { header, body: text } = formatTask(task, Date.now());
+    const { header, body: text } = formatTask(task, Date.now(), verify);
     title.textContent = `${w.name} · ${task.status}`;
     body.textContent = `${header.join("\n")}\n\n${text}`;
   } catch (err) {
