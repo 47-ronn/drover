@@ -11,6 +11,7 @@
 import { dotChar, dotClass, orderPanes } from "./panes.mjs";
 import { applyFrame, screenOf, screenOrFrozen, SCROLLBACK_LINES } from "./terminal.mjs";
 import { translate, Typer, isPaste } from "./keys.mjs";
+import { actionsFor, decisionMessage } from "./board.mjs";
 
 const EMPTY = {
   room: "",
@@ -32,6 +33,10 @@ const typer = new Typer(); // coalesces text; a named key flushes first
 // The scrolled view (0.3 slice 3): null = live; a string = the fetched
 // history the view froze on (the buffer keeps truth underneath).
 let frozen = null;
+// The board's decisions (0.4): one selected row, y/x answer it — the
+// console's keys. confirmingCancel = the id asked before x fires.
+let selectedWf = null;
+let confirmingCancel = null;
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
@@ -117,29 +122,107 @@ function render() {
   } else {
     const rows = el("ul", "rows");
     for (const w of state.workflows) {
-      const row = el("li", "row workflow");
-      row.append(el("span", "mono name", w.name));
-      const stateSpan = el(
-        "span",
-        "mono state",
-        w.lane === "needs_you" ? "NEEDS YOU" : w.state
-      );
-      stateSpan.setAttribute("data-lane", w.lane);
-      row.append(stateSpan);
-      row.append(
-        el(
-          "span",
-          "muted",
-          `→ ${w.dst_agent}${w.max_iterations > 1 ? ` · ${w.iterations}/${w.max_iterations}` : ""}`
-        )
-      );
-      if (w.note) row.append(el("span", "note", w.note));
-      rows.append(row);
+      rows.append(workflowRow(w));
     }
     flows.append(rows);
   }
 
   renderTerminal();
+}
+
+// One workflow row: the truth (name, state, holder, note) + its decision
+// doors (0.4). needs_you carries the loud approve — the product's one
+// loud element is one click away; x asks before it fires (the console's
+// Confirm, inline).
+function workflowRow(w) {
+  const row = el("li", "row workflow" + (w.id === selectedWf ? " selected" : ""));
+  row.dataset.id = w.id;
+  row.append(el("span", "mono name", w.name));
+  const stateSpan = el(
+    "span",
+    "mono state",
+    w.lane === "needs_you" ? "NEEDS YOU" : w.state
+  );
+  stateSpan.setAttribute("data-lane", w.lane);
+  row.append(stateSpan);
+  row.append(
+    el(
+      "span",
+      "muted",
+      `→ ${w.dst_agent}${w.max_iterations > 1 ? ` · ${w.iterations}/${w.max_iterations}` : ""}`
+    )
+  );
+  if (w.note) row.append(el("span", "note", w.note));
+
+  const acts = actionsFor(w.lane);
+  const actions = el("span", "wf-actions");
+  if (w.id === confirmingCancel) {
+    actions.append(el("span", "confirm-question", "cancel?"));
+    const yes = el("button", "chip small danger", "yes");
+    yes.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      wfDecide("cancel", w);
+    });
+    const no = el("button", "chip small", "no");
+    no.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      confirmingCancel = null;
+      render();
+    });
+    actions.append(yes, no);
+  } else {
+    if (acts.approve) {
+      const y = el("button", "chip small approve", "y approve");
+      y.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        wfDecide("approve", w);
+      });
+      actions.append(y);
+    }
+    if (acts.cancel && w.id === selectedWf) {
+      const x = el("button", "chip small", "x cancel");
+      x.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        confirmingCancel = w.id;
+        render();
+      });
+      actions.append(x);
+    }
+  }
+  if (actions.childNodes.length > 0) row.append(actions);
+
+  row.addEventListener("click", () => {
+    selectedWf = selectedWf === w.id ? null : w.id;
+    confirmingCancel = null;
+    render();
+  });
+  return row;
+}
+
+// The decision door (0.4): invoke the store verb, SAY the result, and
+// refresh now — the engine may have already ticked; the 1 Hz push is
+// the backup, not the wait.
+async function wfDecide(kind, w) {
+  confirmingCancel = null;
+  try {
+    const ok = await tauri.core.invoke(kind === "approve" ? "wf_approve" : "wf_cancel", {
+      id: w.id,
+    });
+    boardStatus(decisionMessage(kind, w.name, ok), !ok);
+    if (ok && kind === "approve") selectedWf = null;
+    boot();
+  } catch (err) {
+    console.error(`${kind} failed:`, err);
+    boardStatus("the board refused — the app log says why", true);
+  }
+}
+
+function boardStatus(msg, warn) {
+  const chip = document.getElementById("board-status");
+  if (chip) {
+    chip.textContent = msg;
+    chip.className = warn ? "muted board-warn" : "muted";
+  }
 }
 
 // The screen card: the watched pane's terminal. Live shows the buffer's
@@ -153,6 +236,7 @@ function renderTerminal() {
     card.hidden = true;
     return;
   }
+  const wasHidden = card.hidden;
   const { text, live } = screenOrFrozen(frozen, termBuf, termTarget);
   document.getElementById("screen-target").textContent = termTarget;
   const mode = document.getElementById("screen-mode");
@@ -170,7 +254,13 @@ function renderTerminal() {
     screen.textContent = text;
   }
   card.hidden = false;
-  screen.focus({ preventScroll: true }); // the terminal takes the keyboard
+  // The terminal takes the keyboard when it OPENS (and keeps it while it
+  // holds it) — a re-render never steals focus back: clicking the board
+  // must leave the board answering (found by the board harness: y on a
+  // selected workflow was swallowed by the re-focused screen forever).
+  if (wasHidden || document.activeElement === screen) {
+    screen.focus({ preventScroll: true });
+  }
 }
 
 // --- the wiring -----------------------------------------------------------
@@ -298,6 +388,39 @@ screenEl.addEventListener("blur", () => {
   if (!termTarget) return;
   const send = typer.flush();
   if (send) firePaneSend(termTarget, send);
+});
+
+// The board's keys (0.4): y/x answer the SELECTED workflow row — the
+// console's own keys — except when the terminal has the focus: the
+// screen is the agent's keyboard, y and x belong to the pane there.
+// Escape leaves the selection (and retracts a pending cancel question).
+document.addEventListener("keydown", (e) => {
+  if (document.activeElement === screenEl) return; // the pane owns its keys
+  if (confirmingCancel) {
+    if (e.key === "Escape") {
+      confirmingCancel = null;
+      render();
+    }
+    return; // a pending cancel answers through its buttons or Esc
+  }
+  if (!selectedWf) return;
+  const w = state.workflows.find((x) => x.id === selectedWf);
+  if (!w) {
+    selectedWf = null;
+    return;
+  }
+  const acts = actionsFor(w.lane);
+  if (e.key === "y" && acts.approve) {
+    e.preventDefault();
+    wfDecide("approve", w);
+  } else if (e.key === "x" && acts.cancel) {
+    e.preventDefault();
+    confirmingCancel = w.id;
+    render();
+  } else if (e.key === "Escape") {
+    selectedWf = null;
+    render();
+  }
 });
 
 boot();

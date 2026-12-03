@@ -22,16 +22,17 @@
     <section class="card">
       <h2>Fleet</h2>
       <div id="fleet"><p class="empty">Reaching the room…</p></div>
-      <h2>Workflows</h2>
+      <h2>Workflows <span class="muted" id="board-status"></span></h2>
       <div id="workflows"><p class="empty">…</p></div>
     </section>
     <p class="honest">
       State flows from the same engine the console drives — inside the app
       now. Click a pane to watch its screen and type into it; PPage reads
-      its scrollback (ctrl+e back to live), ctrl+shift+v pastes. The pane
-      grid's resize waits on the wire protocol (remote-agents-mcp), xterm.js
-      waits on ANSI frames — capture-pane speaks plain text, which a pre
-      shows honestly.
+      its scrollback (ctrl+e back to live), ctrl+shift+v pastes. Click a
+      workflow to select it: y approves its gate (NEEDS YOU), x cancels —
+      it asks first. The pane grid's resize waits on the wire protocol
+      (remote-agents-mcp), xterm.js waits on ANSI frames — capture-pane
+      speaks plain text, which a pre shows honestly.
     </p>
   </main>
 </div>
