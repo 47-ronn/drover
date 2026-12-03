@@ -30,4 +30,4 @@ jobs:
       - name: front pure layer (node --test)
         # Files, not the directory: node ≥ 23 executes an explicit
         # directory arg as a module (found live on the runner's node 24).
-        run: node --test crates/drover-app/frontend/panes.test.mjs crates/drover-app/frontend/terminal.test.mjs crates/drover-app/frontend/app.test.mjs
+        run: node --test crates/drover-app/frontend/panes.test.mjs crates/drover-app/frontend/terminal.test.mjs crates/drover-app/frontend/keys.test.mjs crates/drover-app/frontend/app.test.mjs

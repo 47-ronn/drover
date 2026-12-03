@@ -73,6 +73,35 @@ async fn state(fleet: tauri::State<'_, Fleet>) -> Result<state::ApiState, String
     Ok(state::snapshot(&fleet.board, &fleet.store, &fleet.panes).await)
 }
 
+/// `pane_send` — the terminal's typing door (0.3 slice 2): the front's
+/// keys ride the engine's UiRequest channel to the pane. The core
+/// resolves the owning agent and guards send-only; the log carries the
+/// target and the byte counts, never the typed text (a screen's
+/// privacy is a screen's privacy).
+#[tauri::command]
+async fn pane_send(
+    fleet: tauri::State<'_, Fleet>,
+    target: String,
+    text: String,
+    keys: Option<String>,
+) -> Result<(), String> {
+    tracing::info!(
+        target = %target,
+        chars = text.len(),
+        keys = keys.as_deref().unwrap_or(""),
+        "pane_send"
+    );
+    terminal::pane_send(
+        &fleet.board,
+        &fleet.panes,
+        &fleet.req,
+        &target,
+        &text,
+        keys.as_deref(),
+    )
+    .await
+}
+
 /// The push loop: snapshot ~1 Hz, emit only on change — a quiet fleet
 /// must not tickle the webview every second. Exits with the stop flag.
 async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
@@ -203,7 +232,7 @@ fn main() {
     tauri::Builder::default()
         .manage(fleet.clone())
         .manage(companion_slot.clone())
-        .invoke_handler(tauri::generate_handler![state])
+        .invoke_handler(tauri::generate_handler![state, pane_send])
         .setup(move |app| {
             let handle = app.handle().clone();
             // The engine: the same loop the console and every front drive.

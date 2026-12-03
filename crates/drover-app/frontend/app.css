@@ -364,6 +364,16 @@ button.chip.notify:focus-visible {
   max-height: 420px;
 }
 
+.screen:focus {
+  outline: 1px solid var(--color-line-focus);
+  outline-offset: 1px;
+}
+
+#screen-status {
+  margin-left: auto;
+  font-size: 12px;
+}
+
 /* Dots — one meaning per color, the console's marks: waiting is the ONLY
    loud dot (destructive: a human is wanted), working is the brand (on the
    move), idle and dead stay quiet, unseen is a bare mark. */

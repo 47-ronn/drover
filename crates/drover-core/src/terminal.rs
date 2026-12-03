@@ -6,6 +6,7 @@
 //! emits on change only, the webview renders what arrives — no second
 //! poller anywhere, no private sockets.
 
+use crate::{board::SharedBoard, panes::PaneCache, UiRequest};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -69,9 +70,197 @@ pub fn output_frames(
     frames
 }
 
+/// The terminal's typing door (0.3 slice 2 — input): keys for a pane go
+/// to its agent through the UiRequest channel — the console's contract,
+/// never a socket of our own. The agent resolves from the roster + cache
+/// by the pane's target, and the pollable guard applies twice: a
+/// send-only host runs nothing, and a target nobody polls is an honest
+/// error, not a wire call into the void. The bound is the console's
+/// user-verb bound (2 s, BACKLOG #15) — a stalled host drops the keys,
+/// the caller hears about it.
+pub async fn pane_send(
+    board: &SharedBoard,
+    panes: &PaneCache,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    target: &str,
+    text: &str,
+    keys: Option<&str>,
+) -> Result<(), String> {
+    let b = board.read().await;
+    let agent = b
+        .agents
+        .iter()
+        .filter(|a| crate::panes::pollable(a.accepts_commands))
+        .find_map(|a| {
+            panes
+                .panes_of(&a.id)
+                .iter()
+                .find(|p| p.target == target)
+                .map(|_| a.name.clone())
+        });
+    let agent = agent.ok_or_else(|| {
+        format!("unknown pane {target} — not polled (send-only hosts run nothing)")
+    })?;
+    drop(b);
+    match crate::models::run_bounded_async(
+        req,
+        &agent,
+        crate::remote_agents_shared::Command::PaneSend {
+            target: target.to_string(),
+            text: text.to_string(),
+            enter: false,
+            keys: keys.map(String::from),
+        },
+        std::time::Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::Ok) => Ok(()),
+        Ok(_) => Err(format!("unexpected reply for {target}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote_agents_shared::{AgentInfo, AgentMode, Command, CommandResult};
+
+    fn agent(id: &str, name: &str, cmds: bool) -> AgentInfo {
+        AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "kkk".into(),
+            tags: vec![],
+            platform: Default::default(),
+            autonomous: false,
+            accepts_commands: cmds,
+            connected_at: 1,
+            version: String::new(),
+            session_id: None,
+            update_available: None,
+            connections: None,
+        }
+    }
+
+    fn cached(target: &str) -> crate::panes::CachedPane {
+        crate::panes::CachedPane {
+            target: target.into(),
+            window: "ra:0.0".into(),
+            command: "bash".into(),
+            state: None,
+            last_text: None,
+            last_change: None,
+        }
+    }
+
+    /// One responder: asserts the request's shape, answers `Ok`.
+    async fn expect_pane_send(
+        mut rx: tokio::sync::mpsc::Receiver<UiRequest>,
+        want_agent: &str,
+        want_target: &str,
+        want_text: &str,
+        want_keys: Option<&str>,
+    ) {
+        let req = rx.recv().await.expect("the wire call must arrive");
+        match req {
+            UiRequest::Cmd { agent, cmd, reply } => {
+                assert_eq!(agent, want_agent, "the request rides to the OWNER by name");
+                match cmd {
+                    Command::PaneSend {
+                        target,
+                        text,
+                        enter,
+                        keys,
+                    } => {
+                        assert_eq!(target, want_target);
+                        assert_eq!(text, want_text);
+                        assert!(!enter, "the front's Enter is the tmux key name");
+                        assert_eq!(keys.as_deref(), want_keys);
+                    }
+                    other => panic!("expected PaneSend, got {other:?}"),
+                }
+                let _ = reply.send(Ok(CommandResult::Ok));
+            }
+            _other => panic!("expected a Cmd, not another request kind"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pane_send_addresses_the_owning_agent_by_name() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        pc.set("local-id", vec![cached("ra:0.0")]);
+        let reader = tokio::spawn(expect_pane_send(
+            rx,
+            "local",
+            "ra:0.0",
+            "ls -l",
+            Some("BSpace"),
+        ));
+        let r = pane_send(&b, &pc, &tx, "ra:0.0", "ls -l", Some("BSpace")).await;
+        reader.await.expect("the responder must not panic");
+        assert!(r.is_ok(), "an Ok reply is Ok: {r:?}");
+    }
+
+    #[tokio::test]
+    async fn pane_send_refuses_an_unknown_target_without_touching_the_wire() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let r = pane_send(&b, &pc, &tx, "ghost:0.0", "x", None).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(r.unwrap_err().contains("ghost:0.0"));
+        assert!(
+            rx.try_recv().is_err(),
+            "an unknown pane never produces a wire call"
+        );
+    }
+
+    #[tokio::test]
+    async fn pane_send_refuses_send_only_hosts_even_with_cached_rows() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-id", "so", false));
+        }
+        pc.set("so-id", vec![cached("so:0.0")]);
+        let r = pane_send(&b, &pc, &tx, "so:0.0", "x", None).await;
+        assert!(r.is_err(), "{r:?}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    #[tokio::test]
+    async fn pane_send_carries_the_peer_error_verbatim() {
+        let b = crate::board::shared();
+        let pc = PaneCache::default();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        pc.set("local-id", vec![cached("ra:0.0")]);
+        let err = "engine busy (agent local's request lane is full)";
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Err(err.into()));
+            }
+        });
+        let r = pane_send(&b, &pc, &tx, "ra:0.0", "x", None).await;
+        assert_eq!(r.unwrap_err(), err, "the wire's words are not renamed");
+    }
+
+    // --- the frame layer (0.3 slice 1) --------------------------------------
 
     fn seen(target: &str, text: Option<&str>) -> (String, Option<String>) {
         (target.into(), text.map(String::from))
