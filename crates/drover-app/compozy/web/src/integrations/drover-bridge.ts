@@ -422,6 +422,164 @@ export function mapProfiles(snap: Snapshot): Response {
   ]);
 }
 
+// ---- the session page (0.6 slice 17): their detail reads open on the
+// ---- fleet's dialog row. ----
+// Clicking a catalog row deep-links /agents/{host}/sessions/{id}; the
+// loader proves ownership (GET /api/sessions/{id} by-id), reads the
+// workspace detail (GET /api/workspaces/{ws}/sessions/{id}), fetches
+// the owner projection for foreign links, and pages the transcript —
+// then the live-tail stream mounts beside them. The fleet's dialog row
+// is four honest words (provider, id, title, updated + the live mark):
+// the detail says exactly that and nothing invented — badge rides the
+// live mark ("idle" is their alive-but-quiet word; "running" would
+// claim a spinner the fleet cannot see), the transcript is honestly
+// EMPTY (no structured conversation lives in the fleet — the live
+// screen already speaks through the terminals doors, slice 5), and the
+// prompt/stop doors stay unmapped (the fleet's send-word for a dialog
+// — dialog_resume — is a later slice).
+export function findDialog(
+  snap: Snapshot,
+  sessionId: string
+): { agentName: string; dialog: Dialog } | null {
+  for (const agent of snap.agents) {
+    const dialog = (agent.dialogs ?? []).find((d) => d.id === sessionId);
+    if (dialog) return { agentName: agent.name, dialog };
+  }
+  return null;
+}
+
+export function sessionDetailOf(
+  snap: Snapshot,
+  workspaceId: string,
+  sessionId: string
+): Record<string, unknown> | null {
+  const found = findDialog(snap, sessionId);
+  if (!found) return null;
+  const { agentName, dialog } = found;
+  const at = iso(dialog.updated || 0);
+  const live = dialog.live;
+  return {
+    id: dialog.id,
+    // The index has no birth time — the required field carries the same
+    // last-activity word (the catalog's own rule, slice 2).
+    created_at: at,
+    updated_at: at,
+    archived_at: null,
+    name: dialog.title,
+    agent_name: agentName,
+    profile_id: SESSION_PROFILE_ID,
+    profile_name: SESSION_PROFILE_NAME,
+    // Their closed sets. state/badge: the live mark is the fleet's
+    // whole word — alive-but-quiet is "idle" (their own word for an
+    // open session not visibly working); "running" would claim an
+    // activity the fleet cannot see behind the host's pane.
+    state: live ? "active" : "stopped",
+    badge: live ? "idle" : "stopped",
+    board_column: live ? "in_review" : "done",
+    // The fleet carries no permission model for dialogs — their own
+    // fixtures' empty words.
+    scope: "local",
+    effective_permissions: "",
+    effective_workspace_access: "",
+    attachable: false,
+    available_commands: [],
+    pending_interactions: [],
+    permission_mode_degraded: false,
+    runtime: { status: live ? "ready" : "stopped", selection_revision: 0 },
+    supervision: null,
+    pull_request: null,
+    pull_request_lookup: null,
+    // view_only rides where their wire carries it (a mirror-only
+    // session cannot take prompts).
+    view_only: dialog.view_only ?? false,
+  };
+}
+
+export function sessionOwnerOf(
+  snap: Snapshot,
+  sessionId: string
+): Record<string, unknown> | null {
+  const found = findDialog(snap, sessionId);
+  if (!found) return null;
+  // The ownership projection is three fields by contract — no agent,
+  // provider, or transcript words ride this surface.
+  return {
+    session_id: sessionId,
+    workspace_id: SESSION_WORKSPACE_ID,
+    workspace_name: SESSION_WORKSPACE_ID,
+  };
+}
+
+// The transcript: the fleet has no structured conversation for a
+// dialog — entries honestly empty. Their schema wants the paging frame
+// around the emptiness (epoch/generation/max_sequence zero — nothing
+// was ever sequenced; limit echoes the ask, 0 when unasked).
+export function sessionTranscriptOf(query: URLSearchParams): Record<string, unknown> {
+  const askedLimit = Number(query.get("limit") ?? 0);
+  const frame: Record<string, unknown> = {
+    entries: [],
+    epoch: 0,
+    generation: 0,
+    has_older: false,
+    max_sequence: 0,
+  };
+  frame.limit = Number.isFinite(askedLimit) && askedLimit > 0 ? askedLimit : 0;
+  return frame;
+}
+
+// The live-tail stream lives on the NATIVE EventSource surface (their
+// session-stream-source uses the plain ticketed facade, no websocket
+// option) — so the door rides the EventSource shim, one transport up
+// from fetch (slice 7's lesson).
+export function sessionStreamScope(pathname: string): { sessionId: string } | null {
+  const m = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/stream$/.exec(pathname);
+  return m ? { sessionId: decodeURIComponent(m[2] ?? "") } : null;
+}
+
+// The one connect frame: their snapshot vocabulary, the fleet's whole
+// transcript truth (empty, reset — nothing was ever sequenced).
+export function sessionStreamSnapshotFrame(sessionId: string): { event: string; data: unknown } {
+  return {
+    event: "transcript_snapshot",
+    data: {
+      entries: [],
+      epoch: 0,
+      generation: 0,
+      has_older: false,
+      max_sequence: 0,
+      reset: true,
+      session_id: sessionId,
+      reason: "boot",
+    },
+  };
+}
+
+export function mapSessionDetail(
+  snap: Snapshot,
+  workspaceId: string,
+  sessionId: string
+): Response {
+  const detail = sessionDetailOf(snap, workspaceId, sessionId);
+  return detail
+    ? json(200, detail)
+    : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
+}
+
+export function mapSessionById(snap: Snapshot, sessionId: string): Response {
+  const detail = sessionDetailOf(snap, SESSION_WORKSPACE_ID, sessionId);
+  return detail
+    ? json(200, { session: detail })
+    : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
+}
+
+export function mapSessionOwner(snap: Snapshot, sessionId: string): Response {
+  const owner = sessionOwnerOf(snap, sessionId);
+  return owner
+    ? json(200, owner)
+    : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
+}
+
+
 // ---- the window-manager layer (0.6 chunk 3): the OS shell's desks. ----
 // Their shell asks four questions on boot and on every change: "what does
 // the workspace look like" (GET snapshot), "save this layout" (PUT
@@ -2181,6 +2339,21 @@ function eventSourceDoor(
   if (pathname === "/api/account/stream") {
     return Promise.resolve(() => {});
   }
+  // The session live-tail (0.6 slice 17): the stream opens and speaks
+  // the transcript's WHOLE truth once — an honest empty snapshot
+  // (reset: no structured conversation lives in the fleet; the live
+  // screen already speaks through the terminals doors, slice 5) — then
+  // stays quiet: nothing ever sequences under this shell (the 676
+  // rule). Their transport chip comes off "Reconnecting" because the
+  // stream IS live — truthfully carrying no news.
+  const sessionStream = sessionStreamScope(pathname);
+  if (sessionStream) {
+    return (async () => {
+      const frame = sessionStreamSnapshotFrame(sessionStream.sessionId);
+      emit(frame.event, frame.data);
+      return () => {};
+    })();
+  }
   // The dashboard's live feed (0.6 slice 11): new journal lines arrive
   // on the app's own "journal" event — one unnamed message per row (the
   // SSE grammar their EventSource surface speaks; unnamed = onmessage).
@@ -2313,11 +2486,13 @@ export function installEventSourceShim(): void {
       const logsVariant =
         pathname === "/api/logs/stream" &&
         new URL(raw, "http://drover.local").searchParams.get("component") !== "profile";
+      const sessionStream = pathname !== null ? sessionStreamScope(pathname) : null;
       if (
         pathname !== null &&
         shell !== null &&
         (pathname === "/api/computers/stream" ||
           pathname === "/api/account/stream" ||
+          sessionStream !== null ||
           logsVariant)
       ) {
         report(`ES ${pathname}`, "mapped");
@@ -2537,6 +2712,43 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   if (method === "GET" && path === "/api/sessions/attention-summary") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapAttentionSummary(s) : errorPayload(503, "drover: no snapshot")));
+  }
+
+  // The session page's reads (0.6 slice 17): the detail, the by-id
+  // ownership proof, the owner projection, and the transcript — the
+  // catalog row's own words, nothing invented. The live-tail stream
+  // (…/stream?frames=transcript) stays unmapped this slice: a native
+  // EventSource that fails honestly keeps their fallback poll beat.
+  const wsSessionDetail = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)$/.exec(path);
+  if (wsSessionDetail && method === "GET") {
+    const sid = decodeURIComponent(wsSessionDetail[2] ?? "");
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? mapSessionDetail(s, decodeURIComponent(wsSessionDetail[1] ?? ""), sid) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+  const sessionById = /^\/api\/sessions\/([^/]+)$/.exec(path);
+  const SESSION_BY_ID_RESERVED = new Set(["catalog-stream", "facets", "attention-summary"]);
+  if (sessionById && method === "GET" && !SESSION_BY_ID_RESERVED.has(sessionById[1] ?? "")) {
+    const sid = decodeURIComponent(sessionById[1] ?? "");
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? mapSessionById(s, sid) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+  const sessionOwner = /^\/api\/sessions\/([^/]+)\/owner$/.exec(path);
+  if (sessionOwner && method === "GET") {
+    const sid = decodeURIComponent(sessionOwner[1] ?? "");
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? mapSessionOwner(s, sid) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+  const sessionTranscript =
+    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/transcript$/.exec(path);
+  if (sessionTranscript && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, sessionTranscriptOf(query)));
   }
 
   // The activity list (0.6 slice 11): the board's journal tail through
@@ -2784,6 +2996,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s16)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s17)" })
     .catch(() => {});
 }

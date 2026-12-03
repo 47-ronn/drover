@@ -49,6 +49,14 @@ import {
   usageReadyFrame,
   usageStreamScope,
   DroverUsageSocket,
+  sessionDetailOf,
+  sessionOwnerOf,
+  sessionTranscriptOf,
+  mapSessionDetail,
+  mapSessionById,
+  mapSessionOwner,
+  sessionStreamScope,
+  sessionStreamSnapshotFrame,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
@@ -2202,4 +2210,92 @@ test("the provider-usage routes answer mapped with the fleet's truth", async () 
   });
   assert.equal(patch.status, 503, "a lying 200 would pretend a save that never happened");
   delete globalThis.__TAURI__;
+});
+
+// ---- the session page (0.6 slice 17): their detail reads speak the
+// ---- dialog row's own words — nothing invented. ----
+
+test("the session detail is the dialog row, dressed in their required fields", async () => {
+  const detail = sessionDetailOf(STATE, "drover", "ses_a");
+  assert.ok(detail, "a known dialog maps");
+  // every required SessionPayload field carries a value (their schema's
+  // required set — the view renders from these)
+  for (const key of [
+    "id", "created_at", "updated_at", "archived_at", "agent_name", "attachable",
+    "available_commands", "badge", "board_column", "effective_permissions",
+    "effective_workspace_access", "pending_interactions", "permission_mode_degraded",
+    "profile_id", "profile_name", "pull_request", "pull_request_lookup", "runtime",
+    "scope", "state", "supervision",
+  ]) {
+    assert.ok(key in detail, `required field ${key} present`);
+  }
+  assert.equal(detail.id, "ses_a");
+  assert.equal(detail.name, "fix the build", "the title is the dialog's own");
+  assert.equal(detail.agent_name, "kkk", "the host is the agent_name word");
+  assert.equal(detail.state, "active", "live → active");
+  assert.equal(detail.badge, "idle", "alive-but-quiet is their idle word — running would claim a spinner the fleet cannot see");
+  const stopped = sessionDetailOf(STATE, "drover", "ses_b");
+  assert.equal(stopped.state, "stopped");
+  assert.equal(stopped.badge, "stopped");
+  assert.equal(stopped.board_column, "done");
+  assert.equal(stopped.archived_at, null);
+  assert.deepEqual(stopped.available_commands, []);
+  assert.deepEqual(stopped.pending_interactions, []);
+  assert.equal(stopped.runtime.status, "stopped");
+  // created_at carries the last-activity word, not an invented birth date
+  assert.equal(detail.created_at, detail.updated_at);
+});
+
+test("unknown sessions 404 in their error word, everywhere", async () => {
+  assert.equal(sessionDetailOf(STATE, "drover", "ses_x"), null);
+  const detail = await mapSessionDetail(STATE, "drover", "ses_x");
+  assert.equal(detail.status, 404);
+  const byId = await mapSessionById(STATE, "ses_x");
+  assert.equal(byId.status, 404);
+  const owner = await mapSessionOwner(STATE, "ses_x");
+  assert.equal(owner.status, 404);
+  const body = await byId.json();
+  assert.equal(body.error.code, "session_not_found");
+});
+
+test("the by-id proof wraps the same detail; the owner projection is three fields", async () => {
+  const byId = await mapSessionById(STATE, "ses_c");
+  assert.equal(byId.status, 200);
+  const body = await byId.json();
+  assert.equal(body.session.id, "ses_c", "their by-id read answers {session}");
+  assert.equal(body.session.name, "w674 dialogs");
+  const owner = await mapSessionOwner(STATE, "ses_d");
+  const ownerBody = await owner.json();
+  assert.deepEqual(ownerBody, {
+    session_id: "ses_d",
+    workspace_id: "drover",
+    workspace_name: "drover",
+  }, "the ownership surface carries no agent/provider/transcript words");
+});
+
+test("the transcript is honestly empty inside their paging frame", () => {
+  const asked = sessionTranscriptOf(new URLSearchParams("limit=50"));
+  assert.deepEqual(asked.entries, [], "no structured conversation lives in the fleet");
+  assert.equal(asked.epoch, 0);
+  assert.equal(asked.generation, 0);
+  assert.equal(asked.has_older, false);
+  assert.equal(asked.max_sequence, 0, "nothing was ever sequenced");
+  assert.equal(asked.limit, 50, "the ask echoes back");
+  const unasked = sessionTranscriptOf(SP);
+  assert.equal(unasked.limit, 0);
+});
+
+test("the live-tail stream is one honest snapshot at open, then quiet", () => {
+  const scope = sessionStreamScope("/api/workspaces/drover/sessions/ses_a/stream");
+  assert.ok(scope, "the session stream path is the shim's door");
+  assert.equal(scope.sessionId, "ses_a");
+  assert.equal(sessionStreamScope("/api/workspaces/drover/sessions/ses_a/prompt"), null,
+    "the prompt door is a fetch, not a stream");
+  const frame = sessionStreamSnapshotFrame("ses_a");
+  assert.equal(frame.event, "transcript_snapshot");
+  assert.equal(frame.data.reset, true, "the snapshot IS the whole truth");
+  assert.deepEqual(frame.data.entries, []);
+  assert.equal(frame.data.max_sequence, 0);
+  assert.equal(frame.data.session_id, "ses_a");
+  assert.equal(frame.data.has_older, false);
 });
