@@ -83,3 +83,12 @@ export function isPaste(e) {
   // `undefined === false` is red under node:assert/strict).
   return Boolean(e.ctrlKey && e.shiftKey && (e.key === "v" || e.key === "V"));
 }
+
+// The copy gesture (0.7 parity, the console's copy mode reason to
+// exist): ctrl+shift+c — the same school as paste. Plain ctrl+c is NOT
+// copy: C-c belongs to the pane (the agent's interrupt), it rides
+// translate() like any other key. Shift+letter alone is a typed
+// uppercase letter, not a gesture.
+export function isCopy(e) {
+  return Boolean(e.ctrlKey && e.shiftKey && (e.key === "c" || e.key === "C"));
+}

@@ -31,18 +31,23 @@
     <section class="card">
       <h2>Fleet</h2>
       <div id="fleet"><p class="empty">Reaching the room…</p></div>
-      <h2>Workflows <span class="muted" id="board-status"></span></h2>
+      <h2>Workflows <span class="muted" id="board-status"></span><span class="muted" id="wf-count" hidden></span></h2>
+      <input id="wf-filter" class="mono" type="text" spellcheck="false" autocomplete="off"
+             placeholder="/ filter — name · agent · note (Esc clears)" />
       <div id="workflows"><p class="empty">…</p></div>
     </section>
     <p class="honest">
       State flows from the same engine the console drives — inside the app
       now. Click a pane to watch its screen and type into it; PPage reads
-      its scrollback (ctrl+e back to live), ctrl+shift+v pastes. Click a
-      workflow to select it: y approves its gate (NEEDS YOU), x cancels —
-      it asks first; t opens the fired task's full transcript (Esc closes).
-      The pane grid's resize waits on the wire protocol
-      (remote-agents-mcp), xterm.js waits on ANSI frames — capture-pane
-      speaks plain text, which a pre shows honestly.
+      its scrollback (ctrl+e back to live), ctrl+shift+v pastes,
+      ctrl+shift+c copies (a selection, or the whole seen screen — plain
+      ctrl+c stays the pane's interrupt). The filter box narrows the board
+      (`/` jumps into it, Esc clears). Click a workflow to select it:
+      y approves its gate (NEEDS YOU), x cancels — it asks first; t opens
+      the fired task's full transcript (Esc closes). The pane grid's
+      resize waits on the wire protocol (remote-agents-mcp), xterm.js
+      waits on ANSI frames — capture-pane speaks plain text, which a pre
+      shows honestly.
     </p>
   </main>
 </div>

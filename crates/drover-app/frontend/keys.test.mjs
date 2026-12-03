@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { translate, Typer, isPaste } from "./keys.mjs";
+import { translate, Typer, isPaste, isCopy } from "./keys.mjs";
 
 const base = { ctrlKey: false, altKey: false, metaKey: false, shiftKey: false };
 
@@ -91,5 +91,27 @@ test("paste is ctrl+shift+v and shift+Insert — never plain ctrl+v", () => {
     translate({ ...base, ctrlKey: true, key: "v" }),
     { keys: "C-v" },
     "ctrl+v rides translate like any other key",
+  );
+});
+
+test("copy is ctrl+shift+c — never plain ctrl+c", () => {
+  assert.equal(isCopy({ key: "c", ctrlKey: true, shiftKey: true }), true);
+  assert.equal(
+    isCopy({ key: "C", ctrlKey: true, shiftKey: true }),
+    true,
+    "caps-lock must not hide the copy gesture",
+  );
+  assert.equal(
+    isCopy({ key: "c", ctrlKey: true, shiftKey: false }),
+    false,
+    "plain ctrl+c belongs to the pane (the interrupt), not to copy",
+  );
+  assert.equal(isCopy({ key: "c", shiftKey: true }), false, "shift+c is a typed letter");
+  assert.equal(isCopy({ key: "c", ctrlKey: false, shiftKey: true, metaKey: false }), false);
+  assert.equal(isCopy({ key: "v", ctrlKey: true, shiftKey: true }), false, "paste owns ctrl+shift+v");
+  assert.deepEqual(
+    translate({ ...base, ctrlKey: true, shiftKey: true, key: "c" }),
+    { keys: "C-c" },
+    "translate still normalises the combination — the app routes copy BEFORE the pane sees it",
   );
 });

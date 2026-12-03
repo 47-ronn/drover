@@ -10,8 +10,8 @@
 
 import { dotChar, dotClass, orderPanes } from "./panes.mjs";
 import { applyFrame, screenOf, screenOrFrozen, SCROLLBACK_LINES } from "./terminal.mjs";
-import { translate, Typer, isPaste } from "./keys.mjs";
-import { actionsFor, contractLines, decisionMessage, needsYouCount } from "./board.mjs";
+import { translate, Typer, isPaste, isCopy } from "./keys.mjs";
+import { actionsFor, contractLines, decisionMessage, filterWorkflows, needsYouCount } from "./board.mjs";
 import { formatTask } from "./transcript.mjs";
 
 const EMPTY = {
@@ -41,6 +41,9 @@ let confirmingCancel = null;
 // The transcript card (0.4): the workflow id whose task truth is open,
 // or null. One card at a time; Esc closes it before board keys run.
 let taskOpen = null;
+// The board's live filter (0.7, the console's `/`): the typed query
+// narrows the rows; the board's order and the selection are untouched.
+let wfQuery = "";
 
 // --- tiny DOM helpers (text nodes only — fleet names are external data) --
 
@@ -127,14 +130,27 @@ function render() {
 
   const flows = document.getElementById("workflows");
   flows.replaceChildren();
-  if (state.workflows.length === 0) {
+  const all = state.workflows ?? [];
+  const visible = filterWorkflows(all, wfQuery);
+  const count = document.getElementById("wf-count");
+  if (count) {
+    // The console's "N of M" — said only while the filter actually
+    // narrows, hidden when the whole board is on display.
+    count.hidden = wfQuery === "";
+    count.textContent = `${visible.length} of ${all.length}`;
+  }
+  if (all.length === 0) {
     const empty = el("p", "empty", "No workflows yet — arm one: ");
     const code = el("code", "mono", "drover --db … arm --name w --dst local --prompt '…'");
     empty.append(code);
     flows.append(empty);
+  } else if (visible.length === 0) {
+    flows.append(
+      el("p", "empty", `Nothing matches "${wfQuery}" — no row carries it in name, agent or note. Esc in the filter clears.`)
+    );
   } else {
     const rows = el("ul", "rows");
-    for (const w of state.workflows) {
+    for (const w of visible) {
       rows.append(workflowRow(w));
     }
     flows.append(rows);
@@ -385,6 +401,37 @@ function status(msg) {
   if (chip) chip.textContent = msg;
 }
 
+// The copy gesture (0.7, the console's copy mode reason to exist): text
+// leaves the window. The screen card copies WHAT YOU SEE — a selection
+// if the mouse made one, the whole seen frame otherwise; anywhere else a
+// selection from the transcript/contract cards rides as-is. The write
+// goes through the clipboard plugin on the Rust side (the paste's twin
+// door, now two-way). An empty copy sends nothing (the OSC52 lesson).
+async function copyText(text, note) {
+  if (!text) return;
+  try {
+    await tauri.core.invoke("plugin:clipboard-manager|write_text", { text });
+    boardStatus(`${text.length} chars copied — ${note}`, false);
+  } catch (err) {
+    console.error("write_text failed:", err);
+    boardStatus("copy failed — the clipboard stayed shut", true);
+  }
+}
+
+function copyGesture() {
+  const picked = window.getSelection().toString();
+  if (picked) {
+    copyText(picked, "the selection");
+    return;
+  }
+  if (termTarget) {
+    const { text } = screenOrFrozen(frozen, termBuf, termTarget);
+    if (typeof text === "string") copyText(text, "the whole seen screen");
+    return;
+  }
+  boardStatus("nothing selected — drag over the words first, then ctrl+shift+c", true);
+}
+
 // Paste (0.3 slice 3): the clipboard rides the Rust side
 // (clipboard-manager, read-only permission). Order is truth: keys typed
 // before the paste flush first, then the clipboard text leaves as ONE
@@ -437,6 +484,13 @@ async function fetchScrollback() {
 const screenEl = document.getElementById("screen");
 screenEl.addEventListener("keydown", (e) => {
   if (!termTarget) return;
+  // Copy leaves BEFORE the pane sees keys: ctrl+shift+c is the window's
+  // gesture; plain ctrl+c still rides the pane (the agent's interrupt).
+  if (isCopy(e)) {
+    e.preventDefault();
+    copyGesture();
+    return;
+  }
   if (isPaste(e)) {
     e.preventDefault();
     paste();
@@ -466,9 +520,38 @@ screenEl.addEventListener("blur", () => {
 // console's own keys — except when the terminal has the focus: the
 // screen is the agent's keyboard, y and x belong to the pane there.
 // Escape closes the transcript card first, then leaves the selection
-// (and retracts a pending cancel question).
+// (and retracts a pending cancel question). The filter box (0.7) takes
+// `/` like the console's board, and a copy away from the screen carries
+// a selection from any card.
+const filterEl = document.getElementById("wf-filter");
+filterEl.addEventListener("input", () => {
+  wfQuery = filterEl.value;
+  render();
+});
+filterEl.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    // The console's Esc: the query clears AND typing exits — the board
+    // is whole again, the keyboard goes back to the board's keys.
+    wfQuery = "";
+    filterEl.value = "";
+    filterEl.blur();
+    render();
+  }
+});
+
 document.addEventListener("keydown", (e) => {
   if (document.activeElement === screenEl) return; // the pane owns its keys
+  if (isCopy(e)) {
+    e.preventDefault();
+    copyGesture();
+    return;
+  }
+  if (e.key === "/" && document.activeElement !== filterEl) {
+    // The console's `/` on the board: the filter takes the keyboard.
+    e.preventDefault();
+    filterEl.focus();
+    return;
+  }
   if (taskOpen && e.key === "Escape") {
     closeTranscript();
     return;
@@ -501,10 +584,13 @@ document.addEventListener("keydown", (e) => {
 });
 
 // The badge answers one question — where is the human wanted? Clicking
-// it jumps to the first row that holds the next step.
+// it jumps to the first row that holds the next step (a narrowed filter
+// would hide it — the jump clears the filter first).
 document.getElementById("needs-chip").addEventListener("click", () => {
   const first = state.workflows.find((w) => w.lane === "needs_you");
   if (!first) return;
+  wfQuery = "";
+  filterEl.value = "";
   selectedWf = first.id;
   confirmingCancel = null;
   render();

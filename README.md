@@ -97,6 +97,34 @@ cargo run --release -p drover-app --features drover-app/custom-protocol -- \
   --relay wss://… --room … --token …
 ```
 
+The window shows the same truth as the console, in desktop form:
+
+- **Fleet** — every host with its panes (`●` working · `◐` waiting · `✓`
+  idle); click a pane to watch its screen. The header carries the link
+  state and the single loud element: `!! N needs you` (click jumps to the
+  row that holds the step, clearing a filter that would hide it).
+- **Workflows board** — rows with state, holder and note. Click selects;
+  `y` approves a gate (NEEDS YOU), `x` cancels (asks first), `t` opens the
+  fired task's full transcript with the verify journal; the selected
+  row's **contract card** shows the whole truth the console's right pane
+  shows. `Esc` closes cards / leaves the selection.
+- **Screen card** — the watched pane's terminal: typing rides
+  `PaneSend` (the console's direct mode), `PPage` fetches scrollback and
+  freezes the view (`ctrl+e` back to live), `ctrl+shift+v` / `shift+Insert`
+  pastes (plain `ctrl+v` stays the pane's key), and **`ctrl+shift+c`
+  copies** — a selection if you made one, the whole seen screen otherwise
+  (plain `ctrl+c` stays the agent's interrupt). Copy works with a
+  selection from the transcript and contract cards too.
+- **Filter** — the input above the board (the console's `/`): type to
+  narrow by name / destination agent / note, `N of M` counts what
+  remains, `Esc` in the field clears and exits, `/` outside the terminal
+  jumps into it. The filter only narrows — it never reorders the board.
+
+What stays console-only for now (0.7 parity is gradual): the hosts tree
+with dialogs and BM25 history search, the event journal (`F3`), the arm
+form and the palette — arm via the CLI or `workflows.d` files; the app
+drives the same store.
+
 ## Install
 
 ```bash
