@@ -163,15 +163,20 @@ fn wf_cancel_impl(fleet: &Fleet, id: &str) -> Result<bool, String> {
 /// `wf_transcript` — the `t` door (0.4): a fired workflow's full task
 /// truth (output / error / exit) read with `TaskGet` from its
 /// destination — the console's transcript, the same 30 s user-verb
-/// bound. The log carries the workflow id and byte counts, never the
-/// task's output.
-#[tauri::command]
-async fn wf_transcript(
-    fleet: tauri::State<'_, Fleet>,
-    id: String,
-) -> Result<drover_core::remote_agents_shared::AutonomousTask, String> {
+/// bound. The verify journal rides beside the task (store read, no
+/// wire): the WHY behind the verdict, the same words the console paints
+/// below the output. The log carries the workflow id and byte counts,
+/// never the task's output.
+#[derive(serde::Serialize)]
+pub struct TranscriptReply {
+    pub task: drover_core::remote_agents_shared::AutonomousTask,
+    pub verify: Vec<String>,
+}
+
+async fn wf_transcript_impl(fleet: &Fleet, id: &str) -> Result<TranscriptReply, String> {
     let task =
-        drover_core::tasks::wf_transcript(&fleet.store, &fleet.board, &fleet.req, &id).await?;
+        drover_core::tasks::wf_transcript(&fleet.store, &fleet.board, &fleet.req, id).await?;
+    let verify = drover_core::tasks::verify_journal(&fleet.store, id);
     tracing::info!(
         wf = %id,
         task = %task.id,
@@ -179,7 +184,15 @@ async fn wf_transcript(
             + task.error.as_deref().map_or(0, |s| s.len()),
         "wf_transcript"
     );
-    Ok(task)
+    Ok(TranscriptReply { task, verify })
+}
+
+#[tauri::command]
+async fn wf_transcript(
+    fleet: tauri::State<'_, Fleet>,
+    id: String,
+) -> Result<TranscriptReply, String> {
+    wf_transcript_impl(&fleet, &id).await
 }
 
 /// The push loop: snapshot ~1 Hz, emit only on change — a quiet fleet
@@ -480,6 +493,114 @@ mod boot_tests {
 
         let no = wf_cancel_impl(&fleet, "w-x").expect("the store write must not fail");
         assert!(!no, "cancelling a dead row is an honest false");
+    }
+
+    // --- the t door's reply (0.4): task truth + the verify journal ---------
+
+    fn agent_cmd(id: &str, name: &str) -> drover_core::remote_agents_shared::AgentInfo {
+        use drover_core::remote_agents_shared::{AgentInfo, AgentMode};
+        AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "kkk".into(),
+            tags: vec![],
+            platform: Default::default(),
+            autonomous: false,
+            accepts_commands: true,
+            connected_at: 1,
+            version: String::new(),
+            session_id: None,
+            update_available: None,
+            connections: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn wf_transcript_reply_carries_the_task_and_the_verify_journal() {
+        use drover_core::remote_agents_shared::{Command, CommandResult};
+        use drover_core::UiRequest;
+
+        let dir = std::env::temp_dir().join("drover-app-test-transcript");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::load(dir.join("wf.db")));
+        let (wake, _wake_rx) = tokio::sync::mpsc::channel(4);
+        let (req, mut req_rx) = tokio::sync::mpsc::channel(4);
+        let fleet = Fleet {
+            board: board::shared(),
+            store: store.clone(),
+            panes: PaneCache::default(),
+            req,
+            wake,
+        };
+
+        let mut wf = gated_row("w-tr", "transcript-me");
+        wf.require_gate = false;
+        wf.state = "fired".into();
+        wf.iterations = 1;
+        wf.fired_task = Some("task-669".into());
+        store.insert(&wf).unwrap();
+        store
+            .record(
+                "verify",
+                "w-tr",
+                "$ echo MARKER-669-VERIFY\nexit 0\nMARKER-669-VERIFY",
+            )
+            .unwrap();
+        store
+            .record("message", "w-tr", "unrelated noise stays out")
+            .unwrap();
+        {
+            let mut b = fleet.board.write().await;
+            b.agents.push(agent_cmd("local-id", "local"));
+        }
+
+        let responder = tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { agent, cmd, reply }) = req_rx.recv().await {
+                assert_eq!(agent, "local", "the read rides to the destination");
+                assert!(
+                    matches!(cmd, Command::TaskGet { .. }),
+                    "the console's wired read"
+                );
+                let _ = reply.send(Ok(CommandResult::Task {
+                    task: serde_json::from_value(serde_json::json!({
+                        "id": "task-669",
+                        "prompt": "say the marker",
+                        "status": "done",
+                        "result": "MARKER-669-DONE\n",
+                        "exit_code": 0,
+                        "created_at": 1
+                    }))
+                    .unwrap(),
+                }));
+            }
+        });
+
+        let reply = wf_transcript_impl(&fleet, "w-tr")
+            .await
+            .expect("the live door");
+        responder.await.expect("the responder must not panic");
+        assert_eq!(reply.task.id, "task-669");
+        assert!(
+            reply.verify.len() >= 3,
+            "the journal rides beside the task, not after a second ask: {:?}",
+            reply.verify
+        );
+        assert_eq!(
+            reply.verify[1], "── verify journal ──",
+            "the console's header word"
+        );
+        assert!(
+            reply.verify.iter().any(|l| l.contains("MARKER-669-VERIFY")),
+            "the WHY rides verbatim"
+        );
+        assert!(
+            !reply.verify.iter().any(|l| l.contains("unrelated")),
+            "only verify events ride"
+        );
     }
 
     #[test]

@@ -1755,11 +1755,9 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         return;
     }
     // The verify journal rides at open time (store read, no wire): the
-    // WHY behind the verdict, below the task's own output.
-    let verify = match ui.store.events(&wf.id) {
-        Ok(events) => crate::transcript::verify_journal_lines(&events),
-        Err(_) => Vec::new(),
-    };
+    // WHY behind the verdict, below the task's own output. The core door
+    // is the one detector both fronts share.
+    let verify = drover_core::tasks::verify_journal(&ui.store, &wf.id);
     let job = next_job_id();
     let tx = ui.job_tx.clone();
     let req = ui.req.clone();

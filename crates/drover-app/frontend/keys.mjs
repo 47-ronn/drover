@@ -78,5 +78,8 @@ export class Typer {
 // as their own), it rides translate() like any other key.
 export function isPaste(e) {
   if (e.shiftKey && e.key === "Insert" && !e.ctrlKey) return true;
-  return e.ctrlKey && e.shiftKey && (e.key === "v" || e.key === "V");
+  // A predicate answers with a verdict: Boolean coerces the short-
+  // circuit (absent ctrlKey used to leak `undefined` as the answer —
+  // `undefined === false` is red under node:assert/strict).
+  return Boolean(e.ctrlKey && e.shiftKey && (e.key === "v" || e.key === "V"));
 }

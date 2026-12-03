@@ -94,7 +94,7 @@ async fn owner_of(board: &SharedBoard, panes: &PaneCache, target: &str) -> Resul
 /// to its agent through the UiRequest channel — the console's contract,
 /// never a socket of our own. The bound is the console's user-verb bound
 /// (2 s, BACKLOG #15) — a stalled host drops the keys, the caller hears
-/// about it. The guards are [`owner_of`]'s: a send-only host is never
+/// about it. The guards are `owner_of`'s: a send-only host is never
 /// addressed, and a target nobody polls is an honest error, not a wire
 /// call into the void.
 pub async fn pane_send(

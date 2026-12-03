@@ -38,6 +38,12 @@ test("the front's entry module parses over a mocked __TAURI__", async () => {
     getElementById: () => fakeEl(),
     createElement: () => fakeEl(),
     querySelectorAll: () => [],
+    // the board's keydown rides a top-level listener (0.4) — the import
+    // must find it, or the parser gate rejects a healthy module
+    addEventListener() {},
   };
+  // the boot retry is runtime, not import truth — a live interval would
+  // keep the event loop (and this pin) alive forever
+  globalThis.setInterval = () => 0;
   await assert.doesNotReject(() => import("./app.js"));
 });
