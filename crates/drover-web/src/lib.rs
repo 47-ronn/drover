@@ -13,6 +13,7 @@
 //! incident, not a feature.
 
 pub mod api;
+pub mod panes;
 
 use axum::{
     extract::{State, WebSocketUpgrade},
@@ -42,10 +43,17 @@ struct Dist;
 pub struct AppState {
     pub board: SharedBoard,
     pub store: Arc<Store>,
+    /// The engine's UiRequest channel — the ONLY wire path (the console
+    /// contract). The pane poller and the board actions (0.4) send here;
+    /// no private sockets, ever.
+    pub req: tokio::sync::mpsc::Sender<drover_core::UiRequest>,
     /// The `[web]` token; `None` = no auth YET (the bind guard keeps the
     /// server on loopback). Some(non-empty) → /api/* and /ws must present
     /// it; statics and /health stay open (no secrets ride in the bundle).
     pub token: Option<String>,
+    /// The pane dots the poller maintains (stage 0.2, slice 2) — read by
+    /// every snapshot, written only by the poller.
+    pub panes: panes::PaneCache,
     /// The shared stop flag: the WS handler exits when it flips — an open
     /// browser tab must not hold a graceful shutdown hostage (wave 656).
     pub stop: drover_core::signals::StopFlag,
@@ -240,7 +248,7 @@ async fn ws(ws: WebSocketUpgrade, State(st): State<AppState>) -> Response {
                 let _ = tx.send(axum::extract::ws::Message::Close(None)).await;
                 break;
             }
-            let snap = api::snapshot(&st.board, &st.store).await;
+            let snap = api::snapshot(&st.board, &st.store, &st.panes).await;
             let json = serde_json::to_string(&snap).unwrap_or_default();
             if changed(prev.as_deref(), &json) {
                 if tx
@@ -287,10 +295,21 @@ pub async fn run(
     let companion = drover_core::localagent::spawn(&cfg, local_runner, no_local_agent)?;
     let board = drover_core::board::shared();
     // The console's channels: wake (console actions) and req (UiRequest
-    // wire calls). The web front adds none of its own yet (0.4 brings the
-    // board actions); the channels keep the engine's contract whole.
+    // wire calls). The web front sends over req too (the pane poller
+    // today; the board actions in 0.4) — always through the engine's
+    // channel, never its own sockets.
     let (_wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (req_tx, req_rx) = tokio::sync::mpsc::channel::<drover_core::UiRequest>(64);
+    let st = AppState {
+        board: board.clone(),
+        store: store.clone(),
+        req: req_tx.clone(),
+        token: token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty()),
+        panes: panes::PaneCache::default(),
+        stop: drover_core::signals::install_stop_flag(),
+    };
     let engine = tokio::spawn(drover_core::engine::run(
         cfg.clone(),
         store.clone(),
@@ -298,14 +317,9 @@ pub async fn run(
         wake_rx,
         req_rx,
     ));
-    let st = AppState {
-        board,
-        store: store.clone(),
-        token: token
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty()),
-        stop: drover_core::signals::install_stop_flag(),
-    };
+    // The fleet tree's dots: one poller, the console's bounds and cadence,
+    // dead when the server dies (the stop flag is the only exit).
+    let poller = tokio::spawn(panes::poll(st.clone(), st.panes.clone()));
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!(%listen, "drover-web listening (stage 0.2 — state pipeline)");
     // Ctrl-C OR SIGTERM — the same clean stop (wave 656: a bare SIGTERM
@@ -315,6 +329,7 @@ pub async fn run(
         .with_graceful_shutdown(shutdown)
         .await;
     engine.abort();
+    poller.abort();
     drop(req_tx);
     drop(companion);
     served.map_err(Into::into)
@@ -343,7 +358,9 @@ mod tests {
         router(AppState {
             board: drover_core::board::shared(),
             store,
+            req: tokio::sync::mpsc::channel(64).0,
             token: token.map(|t| t.to_string()),
+            panes: panes::PaneCache::default(),
             stop: drover_core::signals::install_stop_flag(),
         })
     }

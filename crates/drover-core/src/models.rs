@@ -82,6 +82,32 @@ pub fn run_bounded(
     recv_reply(rx, timeout)
 }
 
+/// The async twin of [`run_bounded`] — for async callers (the web front's
+/// pane poller; the 0.4 board actions next). The sync [`recv_bounded`]
+/// blocks the calling thread ON PURPOSE (the console's event loop is sync
+/// and off the runtime); the same call from async code starved the
+/// runtime instead: the poller's 2-s block stalled the very task that
+/// should have served the request — dispatch began the instant the block
+/// ended, every tick (wave 658's invisible-panes bug). Async callers
+/// await, never block.
+pub async fn run_bounded_async(
+    req: &tokio::sync::mpsc::Sender<crate::engine::UiRequest>,
+    agent: &str,
+    cmd: Command,
+    timeout: std::time::Duration,
+) -> Result<CommandResult> {
+    let (msg, rx) = crate::engine::UiRequest::cmd(agent, cmd);
+    send_bounded(req, msg)?;
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(reply)) => reply.map_err(anyhow::Error::msg),
+        Ok(Err(_lost)) => Err(anyhow::anyhow!("drover engine is gone (no reply)")),
+        Err(_) => Err(anyhow::anyhow!(
+            "no reply within {}ms — peer silent, call abandoned",
+            timeout.as_millis()
+        )),
+    }
+}
+
 /// Put a [`crate::engine::UiRequest`] into the engine's channel WITHOUT ever
 /// parking the caller (BACKLOG #16). The send side was the last unbounded
 /// park: an engine stalled on a dead-but-rostered peer stops draining its
@@ -699,6 +725,57 @@ mod tests {
         );
         // The request itself WAS handed to the engine.
         assert!(rx.try_recv().is_ok(), "request reached the engine");
+    }
+
+    #[tokio::test]
+    async fn run_bounded_async_awaits_instead_of_blocking_the_runtime() {
+        // The async twin (wave 658): the sync recv_bounded blocked the
+        // calling thread — from async code that starved the runtime, and
+        // the engine task serving the request woke only when the block
+        // ended. The awaited form must (a) still hand the request over,
+        // (b) come back inside its bound, and (c) let the runtime RUN
+        // while the bound elapses.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::engine::UiRequest>(1);
+        // The engine: takes the request, holds the reply (a stalled peer).
+        let holder = tokio::spawn(async move {
+            if let Some(crate::engine::UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                drop(reply);
+            }
+        });
+        // A bystander task proves the runtime stays live while we wait.
+        let (bystander_tx, bystander_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let _ = bystander_tx.send(());
+        });
+        let t0 = std::time::Instant::now();
+        let res = super::run_bounded_async(
+            &tx,
+            "host",
+            remote_agents_shared::Command::PaneList,
+            std::time::Duration::from_millis(150),
+        )
+        .await;
+        let took = t0.elapsed();
+        assert!(res.is_err(), "silent peer must not wedge the caller");
+        assert!(
+            format!("{res:?}").contains("no reply"),
+            "names the timeout, got {res:?}"
+        );
+        assert!(
+            took < std::time::Duration::from_secs(1),
+            "returned in {took:?}, not the engine's 60 s wire timeout"
+        );
+        // THE pin: the bystander ran DURING our bounded wait — the runtime
+        // was never blocked.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(1), bystander_rx)
+                .await
+                .is_ok(),
+            "the runtime must keep running while a bounded wire call waits"
+        );
+        holder.abort();
     }
 
     #[test]

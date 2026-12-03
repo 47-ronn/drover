@@ -277,6 +277,80 @@ button.chip.notify:focus-visible {
   outline-offset: 1px;
 }
 
+/* --- the fleet tree (stage 0.2, slice 2) --------------------------------- */
+
+/* The tree: host rows, panes indented under them behind one hairline —
+   the web's honest equivalent of the console's ├─/└─, not ASCII décor. */
+.hosts {
+  list-style: none;
+  margin: 0 0 26px;
+  padding: 0;
+}
+
+.host {
+  border-top: 1px solid var(--color-line-soft);
+  padding: 6px 0 4px;
+}
+
+.host:first-child {
+  border-top: none;
+}
+
+.host-row {
+  border-bottom: none;
+  padding: 6px 0;
+}
+
+.panes {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0 0 0 14px;
+  border-left: 1px solid var(--color-line-soft);
+}
+
+.pane {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.panes-empty {
+  margin: 0 0 10px 14px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--color-muted-foreground);
+}
+
+/* Dots — one meaning per color, the console's marks: waiting is the ONLY
+   loud dot (destructive: a human is wanted), working is the brand (on the
+   move), idle and dead stay quiet, unseen is a bare mark. */
+.dot {
+  width: 1.1em;
+  text-align: center;
+  color: var(--color-muted-foreground);
+}
+
+.dot.working {
+  color: var(--color-brand);
+}
+
+.dot.waiting {
+  color: var(--color-destructive);
+  font-weight: 700;
+}
+
+.dot.dead {
+  color: var(--color-line-strong);
+}
+
+.state-word {
+  margin-left: auto;
+  font-size: 12px;
+}
+
 /* The token gate: one small card, one input, one action. */
 .card.auth {
   max-width: 44ch;

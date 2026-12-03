@@ -9,6 +9,7 @@ import {
   type ApiState,
 } from "./api";
 import { decideNotifications, type NotifyFlow, type SeenLanes } from "./notify";
+import { dotChar, dotClass, orderPanes } from "./panes";
 
 /**
  * Stage 0.5 (slice 1) — token auth. When the server demands a token the
@@ -161,15 +162,41 @@ export default function App() {
           <h2>Fleet</h2>
           {up ? (
             state.agents.length > 0 ? (
-              <ul className="rows">
+              <ul className="hosts">
                 {state.agents.map((a) => (
-                  <li key={a.id} className="row">
-                    <span className="mono name">{a.name}</span>
-                    <span className="muted">
-                      {a.hostname} · {a.os}
-                    </span>
-                    {a.send_only && <span className="tag">send-only</span>}
-                    {a.autonomous && <span className="tag">autonomous</span>}
+                  <li key={a.id} className="host">
+                    <div className="row host-row">
+                      <span className="mono name">{a.name}</span>
+                      <span className="muted">
+                        {a.hostname} · {a.os}
+                      </span>
+                      {a.send_only && <span className="tag">send-only</span>}
+                      {a.autonomous && <span className="tag">autonomous</span>}
+                    </div>
+                    {a.send_only ? (
+                      <p className="empty panes-empty">
+                        send-only: it runs nothing
+                      </p>
+                    ) : a.panes.length > 0 ? (
+                      <ul className="panes">
+                        {orderPanes(a.panes).map((p) => (
+                          <li key={p.target} className="pane">
+                            <span className={dotClass(p.state)}>
+                              {dotChar(p.state)}
+                            </span>
+                            <span className="mono">{p.window}</span>
+                            <span className="muted">{p.command}</span>
+                            <span className="muted state-word">
+                              {p.state ?? "unseen"}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="empty panes-empty">
+                        no panes on this host
+                      </p>
+                    )}
                   </li>
                 ))}
               </ul>
