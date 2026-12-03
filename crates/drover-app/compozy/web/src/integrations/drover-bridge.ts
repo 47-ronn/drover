@@ -1807,6 +1807,152 @@ export function runPayloadOf(
   };
 }
 
+// ---- their settings ring and the loop door (0.6 slice 15): the loudest
+// ---- unmapped tail of the real window (loop-requests ×20, settings
+// ---- sections ×36 in four minutes). The settings sections answer the
+// ---- fleet's defaults — truth about what the app actually does; the
+// ---- loop-requests door speaks the gates in their request words (a
+// ---- gate parked at a human IS a pending ask). ----
+
+// Their breadth query polls this every beat: the fleet's parked gates as
+// their pending asks. kind "ask", state "pending", the prompt is the WHY
+// (the console's rule), decisions ["respond"] — their own verb for an
+// ask. The fleet's own fields ride in context. The respond door itself
+// needs their loop-run view (later piece) — the list is what their
+// breadth query reads.
+export function loopRequestsOf(
+  snap: Snapshot,
+  query: URLSearchParams,
+  now: number = Date.now()
+): Record<string, unknown> {
+  const parked = snap.workflows.filter((w) => w.state.startsWith("needs_human"));
+  const state = (query.get("state") ?? "pending").trim();
+  const run = (query.get("run_id") ?? "").trim();
+  let items = parked.map((w, index) => ({
+    workspace_id: SESSION_WORKSPACE_ID,
+    kind: "ask", // a gate asks the operator — their word for it
+    loop_run_id: w.id,
+    node_id: w.id,
+    loop_name: w.name,
+    state: "pending",
+    prompt: w.note ?? "", // the WHY — the console's own rule
+    context: {
+      fleet_state: w.state,
+      dst_agent: w.dst_agent,
+      sources: w.sources ?? [],
+    },
+    decisions: ["respond"],
+    agents: "allow",
+    opened_at: iso(w.state_changed_at ?? snap.updated_at),
+    generation: 0,
+    item_index: index,
+    profile_id: SESSION_PROFILE_ID,
+  }));
+  // The fleet CAN filter by its own run: a workflow id is a loop_run_id.
+  if (run !== "") items = items.filter((r) => r.loop_run_id === run);
+  // Answered history is not in the board snapshot — an answered/state
+  // selector honestly matches nothing (their precedent: mapSessions).
+  if (state !== "" && state !== "pending") items = [];
+  const limit = Number(query.get("limit") ?? 0);
+  if (Number.isFinite(limit) && limit > 0) items = items.slice(0, limit);
+  // The board serves whole: no pages behind this door (next_cursor "").
+  return { aggregates: { pending: parked.length }, items, next_cursor: "" };
+}
+
+// The settings sections: their shapes, the fleet's defaults. Nothing
+// drover overrides yet (the same word as the mapped settings/shell).
+// PATCH doors stay unmapped on purpose — the fleet's settings live in
+// config.toml; a lying 200 would pretend a save that never happened.
+export function settingsAutomationSection(): Response {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  return json(200, {
+    section: "automation",
+    scope: "user",
+    available_scopes: ["user"],
+    config: {
+      // The fleet runs no automation scheduler: disabled and empty —
+      // their runtime.available false renders the section unavailable.
+      enabled: false,
+      timezone: tz,
+      max_concurrent_jobs: 0,
+      default_fire_limit: { max: 0, window: "1m" },
+    },
+    runtime: {
+      host_timezone: tz,
+      available: false,
+      running: false,
+      scheduler_running: false,
+      job_enabled: 0,
+      job_total: 0,
+      trigger_enabled: 0,
+      trigger_total: 0,
+    },
+    links: [],
+  });
+}
+
+export function settingsAttentionSection(): Response {
+  // The app's own notification truth: it fires SYSTEM notifications at
+  // needs-you (slice 0.5, heard live as "drover: w688 needs you"); no
+  // sounds, no extra toasts, nothing muted.
+  return json(200, {
+    section: "attention",
+    scope: "user",
+    available_scopes: ["user"],
+    workspace_id: SESSION_WORKSPACE_ID,
+    config: { toasts: false, sound: false, system: true, muted_workspaces: [] },
+  });
+}
+
+export function settingsProvidersSection(): Response {
+  // The app serves no provider catalog yet (the console's models/keys
+  // live in the TUI) — an empty catalog is the fleet's own word here.
+  return json(200, {
+    scope: "user",
+    available_scopes: ["user"],
+    collection: "providers",
+    providers: [],
+  });
+}
+
+export function settingsWindowManagerSection(): Response {
+  // The fleet's window manager is the one empty desk (slice 677): their
+  // daemon's own default config, zero commands, zero diagnostics.
+  return json(200, {
+    section: "window-manager",
+    scope: "workspace",
+    workspace_id: SESSION_WORKSPACE_ID,
+    available_scopes: ["user", "workspace"],
+    commands: [],
+    aliases: {},
+    extension_defaults: [],
+    diagnostics: [],
+    global_shortcuts: [],
+    defaults: {},
+    effective_shortcuts: {},
+    config: {
+      new_window_policy: "beside_focus",
+      small_viewport_policy: "stack",
+      focus_policy: "click_directional",
+      focus_wrap: true,
+      focus_follows_pointer: false,
+      raise_on_focus: false,
+      drag_away_policy: "window",
+      group_move_modifier: "none",
+      swap_modifier: "shift",
+      history_limit: 100,
+      nav_stack_limit: 50,
+      closed_entry_limit: 20,
+      desktop_transition: "slide",
+      gaps: { inner: 0, top: 0, right: 0, bottom: 0, left: 0 },
+      snap: { edge_band: 0, corner_reach: 0, exit_slack: 0, repeat_ratios: [] },
+      bindings: { top_center: "none", bottom_center: "none" },
+      shortcuts: {},
+      global_shortcuts: {},
+    },
+  });
+}
+
 // Their adapters open several streams with a NATIVE EventSource — and a
 // native EventSource BYPASSES the page's fetch entirely (a browser
 // primitive with its own network layer), so a fetch-Response door is
@@ -2159,6 +2305,40 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     );
   }
 
+  // The settings sections (0.6 slice 15): their shapes, the fleet's
+  // defaults — the loudest unmapped tail of the real window goes quiet.
+  // PATCH doors stay unmapped: the fleet's settings live in config.toml.
+  if (method === "GET" && path === "/api/settings/automation") {
+    report(key, "mapped");
+    return Promise.resolve(settingsAutomationSection());
+  }
+  if (method === "GET" && path === "/api/settings/attention") {
+    report(key, "mapped");
+    return Promise.resolve(settingsAttentionSection());
+  }
+  if (method === "GET" && path === "/api/settings/providers") {
+    report(key, "mapped");
+    return Promise.resolve(settingsProvidersSection());
+  }
+  if (method === "GET" && path === "/api/settings/window-manager") {
+    report(key, "mapped");
+    return Promise.resolve(settingsWindowManagerSection());
+  }
+
+  // The loop-requests door (0.6 slice 15): the gates speak their request
+  // words — a gate parked at a human IS a pending ask. The aggregate is
+  // the fleet's !! N. The workspace-scoped variant answers the same rows
+  // (one fleet under every scope label).
+  if (method === "GET" && path === "/api/loop-requests") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? json(200, loopRequestsOf(s, query)) : errorPayload(503, "drover: no snapshot")));
+  }
+  const wsLoop = /^\/api\/workspaces\/([^/]+)\/loop-requests$/.exec(path);
+  if (wsLoop && method === "GET") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? json(200, loopRequestsOf(s, query)) : errorPayload(503, "drover: no snapshot")));
+  }
+
   if (method === "GET" && path === "/api/sessions") {
     report(key, "mapped");
     return snapshot().then((s) =>
@@ -2419,6 +2599,6 @@ export function installDroverBridge(): void {
   installTerminalSocket();
   installEventSourceShim();
   void tauri()!.core
-    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s14)" })
+    .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s15)" })
     .catch(() => {});
 }

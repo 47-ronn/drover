@@ -38,6 +38,7 @@ import {
   endingOutcome,
   taskPayloadOf,
   runPayloadOf,
+  loopRequestsOf,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
@@ -1970,4 +1971,87 @@ test("the gate payloads speak the wire's required shape without inventing words"
   const fired = runPayloadOf({ ...wf, fired_task: "t-9" }, now);
   assert.equal(fired.id, "t-9");
   assert.equal(fired.status, "running");
+});
+
+// ---- the loop door and the settings ring (0.6 slice 15): the loudest
+// ---- unmapped tail of the real window answers the fleet's truth.
+
+test("the loop-requests door speaks the gates in their request words", () => {
+  const q = new URLSearchParams();
+  const body = loopRequestsOf(HOME_SNAP, q, HOME_NOW);
+  assert.equal(body.aggregates.pending, 2, "the fleet's !! N is their pending aggregate");
+  assert.equal(body.items.length, 2);
+  assert.equal(body.next_cursor, "", "the board serves whole — no pages behind this door");
+  const ask = body.items[0];
+  assert.equal(ask.kind, "ask", "a gate asks the operator — their word");
+  assert.equal(ask.state, "pending");
+  assert.equal(ask.loop_run_id, "wg1");
+  assert.equal(ask.node_id, "wg1");
+  assert.equal(ask.loop_name, "gate-me");
+  assert.equal(ask.prompt, "join met (1 source): approve to dispatch", "the WHY rides as the prompt");
+  assert.deepEqual(ask.decisions, ["respond"], "their own verb for an ask");
+  assert.equal(ask.agents, "allow");
+  assert.equal(ask.profile_id, "drover");
+  assert.deepEqual(ask.context.dst_agent, "local", "the fleet's own fields ride in context");
+  assert.deepEqual(ask.context.sources, []);
+  // the fleet CAN filter by its own run
+  const one = loopRequestsOf(HOME_SNAP, new URLSearchParams("run_id=wg2"), HOME_NOW);
+  assert.equal(one.items.length, 1);
+  assert.equal(one.items[0].loop_name, "recheck-me");
+  // answered history is not in the board snapshot — honest nothing
+  const answered = loopRequestsOf(HOME_SNAP, new URLSearchParams("state=answered"), HOME_NOW);
+  assert.deepEqual(answered.items, []);
+  assert.equal(answered.aggregates.pending, 2, "the aggregate stays the fleet's truth");
+  // limit slices the page
+  const paged = loopRequestsOf(HOME_SNAP, new URLSearchParams("limit=1"), HOME_NOW);
+  assert.equal(paged.items.length, 1);
+});
+
+test("the settings ring answers the fleet's defaults through mapped doors", async () => {
+  globalThis.__TAURI__ = {
+    core: { invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no")) ) },
+  };
+  const automation = await (await droverFetch("http://local/api/settings/automation")).json();
+  assert.equal(automation.section, "automation");
+  assert.equal(automation.runtime.available, false, "the fleet runs no automation scheduler");
+  assert.equal(automation.config.enabled, false);
+  assert.equal(automation.runtime.job_total, 0);
+  const attention = await (await droverFetch("http://local/api/settings/attention")).json();
+  assert.deepEqual(attention.config, { toasts: false, sound: false, system: true, muted_workspaces: [] },
+    "the app's own truth: system notifications fire at needs-you, no sounds");
+  const providers = await (await droverFetch("http://local/api/settings/providers")).json();
+  assert.equal(providers.collection, "providers");
+  assert.deepEqual(providers.providers, [], "the app serves no provider catalog yet — its own word");
+  const wm = await (await droverFetch("http://local/api/settings/window-manager")).json();
+  assert.equal(wm.section, "window-manager");
+  assert.deepEqual(wm.commands, [], "the fleet's window manager is the one empty desk");
+  assert.deepEqual(wm.diagnostics, []);
+  assert.equal(wm.config.focus_policy, "click_directional", "their daemon's own default values");
+  assert.deepEqual(wm.config.gaps, { inner: 0, top: 0, right: 0, bottom: 0, left: 0 });
+  delete globalThis.__TAURI__;
+});
+
+test("the loop-requests route answers mapped; the workspace variant names the one fleet", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(HOME_SNAP);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const res = await droverFetch("http://local/api/loop-requests?state=pending");
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.aggregates.pending, 2);
+  const scoped = await (await droverFetch("http://local/api/workspaces/drover/loop-requests")).json();
+  assert.equal(scoped.aggregates.pending, 2, "one fleet under every scope label");
+  assert.deepEqual(scoped.items[0].context.fleet_state.startsWith("needs_human"), true);
+  // no snapshot: the honest failure
+  delete globalThis.__TAURI__;
+  globalThis.__TAURI__ = { core: { invoke: () => Promise.reject(new Error("x")) } };
+  const dead = await droverFetch("http://local/api/loop-requests");
+  assert.equal(dead.status, 503);
+  delete globalThis.__TAURI__;
 });
