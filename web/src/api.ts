@@ -4,6 +4,14 @@
 
 export type Lane = "needs_you" | "active" | "armed" | "done" | "ended";
 
+export interface ApiPane {
+  target: string;
+  window: string;
+  command: string;
+  /** working | waiting | idle | dead — or null: alive per tmux, unseen. */
+  state: string | null;
+}
+
 export interface ApiAgent {
   id: string;
   name: string;
@@ -11,6 +19,7 @@ export interface ApiAgent {
   os: string;
   send_only: boolean;
   autonomous: boolean;
+  panes: ApiPane[];
 }
 
 export interface ApiWorkflow {

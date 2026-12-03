@@ -40,6 +40,25 @@ pub struct ApiAgent {
     pub send_only: bool,
     /// Runs autonomous AI tasks with its own credentials.
     pub autonomous: bool,
+    /// This host's panes with their detected dots (stage 0.2, slice 2).
+    /// Send-only hosts carry none — they run nothing, and the page says
+    /// so instead of pretending silence.
+    pub panes: Vec<ApiPane>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ApiPane {
+    /// The tmux target (`session:window.pane`) — the same word `PaneRead`
+    /// addresses, and the 0.3 terminal's future address.
+    pub target: String,
+    /// Window name (the agent's working surface).
+    pub window: String,
+    /// Current pane process (`opencode`, `claude`, `bash`, …).
+    pub command: String,
+    /// `working` | `waiting` | `idle` | `dead` — the console's labels,
+    /// from the SAME detector (moved to core in this slice). `None` =
+    /// alive per tmux, screen not seen yet: no dot until the truth is in.
+    pub state: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -108,31 +127,47 @@ fn api_workflow(wf: &Workflow) -> ApiWorkflow {
     }
 }
 
-/// The snapshot: board (live fleet) + store (workflow truth). The routes
-/// and the WS push both serve exactly this.
-pub async fn snapshot(board: &SharedBoard, store: &Arc<Store>) -> ApiState {
+/// The snapshot: board (live fleet) + store (workflow truth) + the pane
+/// dots the poller maintains. The routes and the WS push both serve
+/// exactly this.
+pub async fn snapshot(
+    board: &SharedBoard,
+    store: &Arc<Store>,
+    panes: &crate::panes::PaneCache,
+) -> ApiState {
     let b = board.read().await;
     // The store's order is insertion — the console's board shows newest
     // first, match it.
     let mut wfs = store.list().unwrap_or_default();
     wfs.sort_by_key(|w| std::cmp::Reverse(w.created_at));
     let workflows: Vec<ApiWorkflow> = wfs.iter().map(api_workflow).collect();
+    let agents: Vec<ApiAgent> = b
+        .agents
+        .iter()
+        .map(|a| ApiAgent {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            hostname: a.hostname.clone(),
+            os: a.os.clone(),
+            send_only: !a.accepts_commands,
+            autonomous: a.autonomous,
+            panes: panes
+                .panes_of(&a.id)
+                .iter()
+                .map(|p| ApiPane {
+                    target: p.target.clone(),
+                    window: p.window.clone(),
+                    command: p.command.clone(),
+                    state: p.state.map(super::panes::state_str).map(String::from),
+                })
+                .collect(),
+        })
+        .collect();
     ApiState {
         room: b.room.clone(),
         connected: b.connected,
         me: b.me.clone(),
-        agents: b
-            .agents
-            .iter()
-            .map(|a| ApiAgent {
-                id: a.id.clone(),
-                name: a.name.clone(),
-                hostname: a.hostname.clone(),
-                os: a.os.clone(),
-                send_only: !a.accepts_commands,
-                autonomous: a.autonomous,
-            })
-            .collect(),
+        agents,
         workflows,
         updated_at: b.updated_at,
     }
@@ -142,7 +177,7 @@ pub async fn snapshot(board: &SharedBoard, store: &Arc<Store>) -> ApiState {
 pub async fn state(
     axum::extract::State(st): axum::extract::State<super::AppState>,
 ) -> Json<ApiState> {
-    Json(snapshot(&st.board, &st.store).await)
+    Json(snapshot(&st.board, &st.store, &st.panes).await)
 }
 
 #[cfg(test)]
@@ -225,10 +260,14 @@ mod tests {
         }
     }
 
+    fn cache() -> crate::panes::PaneCache {
+        crate::panes::PaneCache::default()
+    }
+
     #[tokio::test]
     async fn offline_snapshot_tells_the_truth_about_the_link_and_the_store() {
         let st = store_with(&[wf("id1", "w1", "armed", 10)]);
-        let snap = snapshot(&board(), &st).await;
+        let snap = snapshot(&board(), &st, &cache()).await;
         assert!(!snap.connected, "a fresh board never claims a live link");
         assert_eq!(
             snap.agents.len(),
@@ -250,7 +289,7 @@ mod tests {
             wf("old", "older", "needs_human:gate", 10),
             wf("new", "newer", "ended:done", 20),
         ]);
-        let snap = snapshot(&board(), &st).await;
+        let snap = snapshot(&board(), &st, &cache()).await;
         assert_eq!(snap.workflows[0].id, "new", "newest first");
         assert_eq!(snap.workflows[0].lane, Lane::Done);
         assert_eq!(
@@ -284,12 +323,69 @@ mod tests {
                 update_available: None,
                 connections: None,
             });
-        let snap = snapshot(&b, &st).await;
+        let snap = snapshot(&b, &st, &cache()).await;
         assert_eq!(snap.agents.len(), 1);
         assert!(
             snap.agents[0].send_only,
             "accepts_commands:false is send-only"
         );
         assert!(snap.agents[0].autonomous);
+        assert!(
+            snap.agents[0].panes.is_empty(),
+            "a send-only host runs nothing — no fabricated panes"
+        );
+    }
+
+    #[tokio::test]
+    async fn pane_dots_ride_the_snapshot_for_polled_hosts() {
+        let st = store_with(&[]);
+        let b = board();
+        let pc = cache();
+        // One capable host with a peeked pane, one send-only with none.
+        pc.set(
+            "local-id",
+            vec![crate::panes::CachedPane {
+                target: "ra:0.0".into(),
+                window: "build".into(),
+                command: "opencode".into(),
+                state: Some(drover_core::agent_state::AgentState::Working),
+                last_text: Some("esc to interrupt".into()),
+                last_change: Some(1),
+            }],
+        );
+        {
+            let mut w = b.write().await;
+            let mk = |id: &str, name: &str, cmds: bool| remote_agents_shared::AgentInfo {
+                id: id.into(),
+                name: name.into(),
+                mode: remote_agents_shared::AgentMode::Bypass,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                hostname: "kkk".into(),
+                tags: vec![],
+                platform: Default::default(),
+                autonomous: true,
+                accepts_commands: cmds,
+                connected_at: 1,
+                version: String::new(),
+                session_id: None,
+                update_available: None,
+                connections: None,
+            };
+            w.agents.push(mk("local-id", "local", true));
+            w.agents.push(mk("drover-id", "drover", false));
+        }
+        let snap = snapshot(&b, &st, &pc).await;
+        assert_eq!(snap.agents.len(), 2);
+        let local = snap.agents.iter().find(|a| a.name == "local").unwrap();
+        assert_eq!(local.panes.len(), 1);
+        assert_eq!(local.panes[0].command, "opencode");
+        assert_eq!(
+            local.panes[0].state.as_deref(),
+            Some("working"),
+            "the wire word is the console's label"
+        );
+        let drover = snap.agents.iter().find(|a| a.name == "drover").unwrap();
+        assert!(drover.panes.is_empty(), "send-only never grows panes");
     }
 }

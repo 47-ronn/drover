@@ -8,6 +8,7 @@
 //! [`peer::Peer`] in production, a fake in tests). [`board`] is the shared
 //! read-model the console renders.
 
+pub mod agent_state;
 pub mod board;
 pub mod config;
 pub mod declare;
