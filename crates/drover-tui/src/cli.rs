@@ -243,12 +243,17 @@ pub(crate) async fn manage(
                 let age = drover_core::engine::fmt_age(
                     drover_core::now_ms().saturating_sub(e.created_at),
                 );
-                let tail = e
-                    .reply
-                    .clone()
-                    .unwrap_or_else(|| e.state.clone())
-                    .replace('\n', " ");
-                let tail = drover_core::workflow::truncate(&tail, 60);
+                // The row is a quick-scan surface: the reply's ANSI styling is
+                // garbage here (the wave-720 live find: raw `[91m[1m` rode
+                // the print), newlines would tear the one-row table, and the
+                // truncation marker rides the line — `…`, not `truncate`'s
+                // newline-marked suffix. The verbatim reply is
+                // `drover inbox --full <id>`'s job.
+                let raw = e.reply.clone().unwrap_or_else(|| e.state.clone());
+                let tail = crate::ui::shorten(
+                    &crate::workflows::note_oneline(&drover_core::workflow::strip_ansi(&raw)),
+                    60,
+                );
                 println!(
                     "{:<38} {:<10} → {:<14} {:>6}  {}",
                     e.id, e.topic, e.to_agent, age, tail
