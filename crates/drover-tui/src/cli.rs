@@ -16,6 +16,32 @@ fn age_stamp(at: u64) -> String {
     format!("[d{date:05} {h:02}:{m:02}:{s:02}]")
 }
 
+/// One `drover list` row — the quick state check stays tabular for EVERY
+/// real state. A parked workflow's state is the whole park reason
+/// (`needs_human:no sources — the join is vacuously met: approve to
+/// dispatch`), and a long name both blew past their column widths and pushed
+/// every later column off its layout (the 715 note fix cured one column;
+/// this cures the row). Clips: name 14, state 24, note 60 (collapsed — 715).
+/// The full reason lives in the UI detail and `drover log <id>`.
+fn list_row(w: &Workflow) -> String {
+    let note = w
+        .note
+        .as_deref()
+        .map(|n| crate::ui::shorten(&crate::workflows::note_oneline(n), 60))
+        .unwrap_or_default();
+    format!(
+        "{:<38} {:<14} {:<24} iters {}/{} dst {} fired {} note {}",
+        w.id,
+        crate::ui::shorten(&w.name, 14),
+        crate::ui::shorten(&w.state, 24),
+        w.iterations,
+        w.max_iterations,
+        w.dst_agent,
+        w.fired_task.as_deref().unwrap_or("-"),
+        note,
+    )
+}
+
 use drover_core::config::Config;
 use drover_core::store::Store;
 use drover_core::workflow::Workflow;
@@ -281,26 +307,7 @@ pub(crate) async fn manage(
                 return Ok(());
             }
             for w in all {
-                // The note collapses to one line (a failure's cause rides the
-                // note's second line — raw printing broke the one-row-per-
-                // workflow table, wave 714) and clips: the verbatim text is
-                // `drover log <id>`'s job, not the quick state check's.
-                let note = w
-                    .note
-                    .as_deref()
-                    .map(|n| crate::ui::shorten(&crate::workflows::note_oneline(n), 60))
-                    .unwrap_or_default();
-                println!(
-                    "{:<38} {:<14} {:<8} iters {}/{} dst {} fired {} note {}",
-                    w.id,
-                    w.name,
-                    w.state,
-                    w.iterations,
-                    w.max_iterations,
-                    w.dst_agent,
-                    w.fired_task.as_deref().unwrap_or("-"),
-                    note,
-                );
+                println!("{}", list_row(&w));
             }
             Ok(())
         }
@@ -343,10 +350,91 @@ pub(crate) async fn manage(
 
 #[cfg(test)]
 mod cli_tests {
+    use super::list_row;
     use super::manage;
     use super::resolve_wf;
     use crate::{Cmd, Config};
     use drover_core::store::Store;
+    use drover_core::workflow::Workflow;
+
+    #[test]
+    fn list_row_stays_tabular_on_a_parked_state_and_a_long_name() {
+        // The wave-716 live shape: a PARKED workflow's state is the whole
+        // park reason — one raw print pushed every later column off its
+        // layout. The row keeps one line, the layout lands ` iters ` after
+        // the clipped state, the long name clips, short names stay verbatim.
+        let mut w = Workflow {
+            id: "6c85dafb-f2f1-4a34-ae20-4e900039e399".into(),
+            name: "a-very-long-operator-workflow-name".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "reply ok".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:no sources — the join is vacuously met: approve to dispatch".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        };
+        let row = list_row(&w);
+        assert!(!row.contains('\n'), "one line: {row}");
+        let state_pos = row
+            .find("needs_human:no sources …")
+            .expect("clipped state head");
+        let iters_pos = row.find(" iters 0/1 dst ").expect("layout intact");
+        assert!(
+            state_pos < iters_pos,
+            "the clipped state sits in its column: {row}"
+        );
+        assert!(row.contains("a-very-long-o…"), "the long name clips: {row}");
+        assert_eq!(
+            row.split(" iters ").count(),
+            2,
+            "exactly one iters column — the state did not spill: {row}"
+        );
+        // A short name and a short state ride verbatim.
+        w.name = "w716".into();
+        w.state = "ended:failed".into();
+        let row = list_row(&w);
+        assert!(row.contains(" w716 "), "short name verbatim: {row}");
+        assert!(
+            row.contains(" ended:failed "),
+            "short state verbatim: {row}"
+        );
+    }
+
+    #[test]
+    fn list_row_keeps_the_715_note_collapse() {
+        let w = Workflow {
+            id: "d-2".into(),
+            name: "w715".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "reply ok".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:failed".into(),
+            iterations: 1,
+            fired_task: Some("t-1".into()),
+            note: Some("follow-up failed: \nError: quota".into()),
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        };
+        let row = list_row(&w);
+        assert!(!row.contains('\n'), "the note rides one line: {row}");
+        assert!(
+            row.contains("note follow-up failed: Error: quota"),
+            "collapsed note inline: {row}"
+        );
+    }
 
     /// The CLI send's payload honesty (the wave-68 contract on the CLI
     /// side): an empty explicit payload errors and queues NOTHING — the
