@@ -66,7 +66,15 @@ pub fn run(
             // Mouse: click a host / a workflow row, wheel to scroll. Capture
             // is best-effort — a dumb terminal must not break the console.
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
+            // Bracketed paste (wave 728): the terminal wraps a paste in
+            // DCS 200/201 and crossterm delivers it as ONE Event::Paste —
+            // without this a paste arrived as a burst of keys (a newline
+            // inside submitted the form / fired the compose line halfway
+            // through, a Tab switched views). Best-effort like mouse
+            // capture: a dumb terminal must not break the console.
+            let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste);
             let result = app(&mut terminal, board, store, wake, req, cfg, boot);
+            let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
             match result {
@@ -1343,6 +1351,50 @@ impl Ui {
         }
         self.refresh_screen();
     }
+
+    /// One paste into the compose line (wave 728): the chunk is folded into
+    /// ONE line (the compose input is a line widget) and lands whole — a
+    /// pasted `\n` used to tear the text across separate sends. Typing
+    /// while scrolled means you want to write: snap to live first, exactly
+    /// like the typed-char branch of `screen_keys`.
+    pub(crate) fn paste_compose(&mut self, text: &str) {
+        let line = crate::text_editor::normalize_inline(text);
+        if line.is_empty() {
+            return;
+        }
+        if self.scroll > 0 {
+            self.scroll_by(-i32::from(self.max_scroll()));
+        }
+        self.input.push_str(&line);
+    }
+
+    /// One paste, direct mode (wave 728): the chunk rides as ONE PaneSend
+    /// (text literal, newlines intact — the pane's shell treats them as
+    /// Enter), after anything already typed. This is the same
+    /// "one atomic send per delivery" discipline the E2E driver follows:
+    /// a paste is a delivery, not a burst of keys.
+    pub(crate) fn paste_direct(&mut self, text: &str) {
+        self.flush_direct();
+        let Some(p) = self.pane() else {
+            return;
+        };
+        let name = self.agent_name();
+        match self.cmd_bg(
+            &name,
+            drover_core::remote_agents_shared::Command::PaneSend {
+                target: p.target.clone(),
+                text: text.to_string(),
+                enter: false,
+                keys: None,
+            },
+        ) {
+            Ok(_) => {}
+            Err(e) => {
+                toast(self, format!("paste: {e}"), true);
+                self.direct = false;
+            }
+        }
+    }
 }
 
 /// The live-reload source (wave 197): the config file's dir + the CLI
@@ -1517,6 +1569,9 @@ fn app(
                     handle_key(&mut ui, &snapshot, key)?;
                 }
                 Event::Mouse(m) => crate::mouse::handle_mouse(&mut ui, &snapshot, m),
+                // Bracketed paste (wave 728): one chunk, routed like a
+                // delivery — never as a burst of key events.
+                Event::Paste(text) => crate::paste::paste_text(&mut ui, &text)?,
                 _ => {}
             }
         } else {
@@ -8607,5 +8662,223 @@ mod hosts_verb_tests {
             s.contains("m model"),
             "a drivable host advertises its verbs: {s}"
         );
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    //! Wave 728: a paste is ONE delivery. With bracketed paste enabled the
+    //! chunk arrives as a single `Event::Paste` and lands whole where TYPING
+    //! lands — never as a burst of keys (a pasted newline used to fire the
+    //! compose line or submit a form halfway through; a pasted Tab/digit
+    //! switched views). Guards: the routing (compose / board filter /
+    //! direct / form fields / copy search) and the invariants (a paste
+    //! never closes a modal, refuses over the cap whole, says honestly
+    //! where it landed nowhere).
+
+    use super::*;
+    use crate::paste::paste_text;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+
+    fn arm_form(field: usize) -> Modal {
+        Modal::ArmForm(ArmFormData {
+            field,
+            name: TextEditor::new("w", true),
+            dst: TextEditor::new("local", true),
+            prompt: TextEditor::new("", true),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
+            join_any: false,
+            src: TextEditor::new("", true),
+            gate: false,
+        })
+    }
+
+    #[test]
+    fn paste_into_compose_lands_whole_on_one_line_and_never_fires() {
+        let (mut ui, cap) = ui_with_engine();
+        paste_text(&mut ui, "echo one\ntwo\tthree\n2").unwrap();
+        assert_eq!(
+            ui.input, "echo one two three 2",
+            "folded to ONE line, whole"
+        );
+        assert!(ui.modal.is_none());
+        assert!(
+            matches!(cap.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "a paste never presses Enter on the compose line"
+        );
+    }
+
+    #[test]
+    fn pasted_digits_and_tabs_carry_no_key_semantics_in_compose() {
+        let (mut ui, _cap) = ui_with_engine();
+        paste_text(&mut ui, "12\t3").unwrap();
+        assert_eq!(ui.view, View::Screen, "a paste is text, not the view arm");
+        assert_eq!(ui.input, "12 3");
+    }
+
+    #[test]
+    fn paste_into_the_board_filter_lands_in_the_query() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.view = View::Workflows;
+        ui.wf_filter.typing = true;
+        paste_text(&mut ui, "w72\n6").unwrap();
+        assert_eq!(ui.wf_filter.query, "w72 6");
+        assert!(ui.wf_filter.typing, "the filter stays open");
+        assert_eq!(ui.view, View::Workflows, "no view jump mid-filter");
+    }
+
+    #[test]
+    fn paste_outside_typing_says_nowhere_and_never_jumps_views() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.view = View::Workflows;
+        paste_text(&mut ui, "1").unwrap();
+        assert_eq!(
+            ui.view,
+            View::Workflows,
+            "a pasted `1` must not arm the view switch"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("nowhere to paste")),
+            "honest feedback: {:?}",
+            ui.toasts
+        );
+        ui.view = View::Hosts;
+        paste_text(&mut ui, "d").unwrap();
+        assert_eq!(ui.view, View::Hosts);
+    }
+
+    #[test]
+    fn direct_paste_is_one_atomic_pane_send() {
+        let (mut ui, cap) = ui_with_engine();
+        ui.direct = true;
+        paste_text(&mut ui, "echo one\ntwo").unwrap();
+        let (text, enter, keys) = cap.recv().unwrap();
+        assert_eq!(
+            text, "echo one\ntwo",
+            "the chunk rides whole, newlines intact"
+        );
+        assert!(!enter, "a paste never presses Enter");
+        assert!(keys.is_none());
+        assert!(
+            matches!(cap.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)),
+            "ONE send, not a burst"
+        );
+    }
+
+    #[test]
+    fn direct_paste_rides_after_the_typed_burst() {
+        let (mut ui, cap) = ui_with_engine();
+        ui.direct = true;
+        ui.direct_buf = "typed ".into();
+        paste_text(&mut ui, "pasted").unwrap();
+        assert_eq!(cap.recv().unwrap().0, "typed ", "the burst flushes first");
+        assert_eq!(cap.recv().unwrap().0, "pasted");
+    }
+
+    #[test]
+    fn paste_in_the_arm_form_lands_in_the_focused_editor_only() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(arm_form(2));
+        paste_text(&mut ui, "deploy\nnow").unwrap();
+        let Modal::ArmForm(f) = ui.modal.as_ref().unwrap() else {
+            panic!("the form survives the paste");
+        };
+        assert_eq!(f.prompt.as_str(), "deploy now");
+        assert_eq!(
+            f.name.as_str(),
+            "w",
+            "only the focused field took the paste"
+        );
+        assert_eq!(f.dst.as_str(), "local");
+    }
+
+    #[test]
+    fn paste_on_a_toggle_row_of_the_arm_form_is_honest() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(arm_form(9)); // the gate row is a checkbox, no editor
+        paste_text(&mut ui, "x").unwrap();
+        let Modal::ArmForm(f) = ui.modal.as_ref().unwrap() else {
+            panic!("the form survives the paste");
+        };
+        assert_eq!(f.prompt.as_str(), "", "a toggle row takes no text");
+        assert!(ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("nowhere to paste")));
+    }
+
+    #[test]
+    fn paste_into_the_send_form_lands_in_its_focused_field() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: TextEditor::from("local"),
+            topic: TextEditor::new("t", true),
+            payload: TextEditor::new("", true),
+        });
+        paste_text(&mut ui, "line one\nline two").unwrap();
+        let Modal::SendForm { payload, topic, .. } = ui.modal.as_ref().unwrap() else {
+            panic!("the form survives the paste");
+        };
+        assert_eq!(payload.as_str(), "line one line two");
+        assert_eq!(topic.as_str(), "t", "only the focused field took the paste");
+    }
+
+    #[test]
+    fn paste_never_closes_a_modal_without_a_text_field() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(Modal::Confirm {
+            question: "kill pane?".into(),
+            then_do: Box::new(Action::CancelWorkflow { id: "x".into() }),
+        });
+        paste_text(&mut ui, "y").unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Confirm { .. })),
+            "a paste may never close (let alone recreate) a modal"
+        );
+        assert!(ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("nowhere to paste")));
+    }
+
+    #[test]
+    fn copy_paste_goes_to_the_search_prompt_only() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.copy = Some(crate::copy_mode::CopyState::default());
+        ui.copy_search = Some("err".into());
+        paste_text(&mut ui, "or\nfail").unwrap();
+        assert_eq!(ui.copy_search.as_deref(), Some("error fail"));
+        assert!(ui.copy.is_some(), "copy mode stays open");
+        // No prompt open → honest, and copy mode stays intact.
+        ui.copy_search = None;
+        paste_text(&mut ui, "x").unwrap();
+        assert!(ui.copy.is_some());
+        assert!(ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("nowhere to paste")));
+    }
+
+    #[test]
+    fn paste_over_the_cap_is_refused_whole() {
+        let (mut ui, cap) = ui_with_engine();
+        let big = "x".repeat(crate::paste::PASTE_MAX + 1);
+        paste_text(&mut ui, &big).unwrap();
+        assert!(ui.input.is_empty(), "refused at the border, whole");
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("paste dropped")),
+            "the refusal says so: {:?}",
+            ui.toasts
+        );
+        assert!(matches!(
+            cap.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
     }
 }
