@@ -51,14 +51,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: build (the console binary lives in the drover-tui package)
         run: cargo build --release --target x86_64-unknown-linux-musl -p drover-tui
-      - name: "the binary is static (file: statically linked)"
+      - name: "the binary is static (ldd: statically linked — the BACKLOG's
+          own word; ldd no longer says not-a-dynamic-executable for
+          static-pie, found live on the runner)"
         run: |
           B=target/x86_64-unknown-linux-musl/release/drover
           LDD=$(ldd "$B" 2>&1 || true)
           FIL=$(file "$B")
           echo "::error::LDD SAID: $LDD"
           echo "::error::FILE SAID: $FIL"
-          echo "$FIL" | grep -q "statically linked"
+          echo "$LDD" | grep -q "statically linked"
 
   android-apk:
     name: android debug apk (aarch64)
@@ -97,8 +99,9 @@ jobs:
         run: |
           set -o pipefail
           tauri android build --apk --target aarch64 --debug 2>&1 | tee /tmp/apk-build.log || {
-            echo "::error::ANDROID BUILD FAILED — the tail:"
-            tail -25 /tmp/apk-build.log | while IFS= read -r line; do echo "::error::$line"; done
+            echo "::error::ANDROID BUILD FAILED"
+            grep -m 10 -iE "^error(\[|:)|error: |panicked at|warning: .*linker" /tmp/apk-build.log | while IFS= read -r line; do echo "::error::$line"; done
+            tail -8 /tmp/apk-build.log | while IFS= read -r line; do echo "::error::tail| $line"; done
             exit 1
           }
       - name: the apk exists and is not a stub
