@@ -125,7 +125,7 @@ mod tests {
 /// Every send path (CLI flag, console form) funnels through
 /// `Store::queue_envelope`, which calls this — the form refuses
 /// earlier (UX, its own toasts), the boundary refuses ALWAYS.
-pub fn validate_spine(to_agent: &str, payload: &str) -> anyhow::Result<()> {
+pub fn validate_spine(to_agent: &str, topic: &str, payload: &str) -> anyhow::Result<()> {
     if to_agent.trim().is_empty() {
         anyhow::bail!("envelope to is empty — who receives this?");
     }
@@ -135,6 +135,17 @@ pub fn validate_spine(to_agent: &str, payload: &str) -> anyhow::Result<()> {
     // long (the inbox detail carries them as rows).
     if to_agent.contains('\n') || to_agent.contains('\r') {
         anyhow::bail!("envelope to must be one line — it targets one agent");
+    }
+    // The `topic` has the same one-line nature: it rides the dispatched
+    // prompt's header (`[message … | topic: … | from: …]`), the inbox rows
+    // and the CLI echo — a multi-line topic breaks the header's line and
+    // lets the rest masquerade as the body. An EMPTY topic stays legal
+    // (a routing tag; the console form defaults it, the CLI makes it a
+    // required flag — the operator's explicit `--topic ''` is their choice).
+    if topic.contains('\n') || topic.contains('\r') {
+        anyhow::bail!(
+            "envelope topic must be one line — it rides the message header and the inbox rows"
+        );
     }
     if payload.trim().is_empty() {
         anyhow::bail!("envelope payload is empty — nothing to send");
@@ -149,15 +160,18 @@ mod spine_tests {
     #[test]
     fn the_mail_spine_refuses_blanks() {
         assert!(
-            validate_spine("local", "hi").is_ok(),
+            validate_spine("local", "review", "hi").is_ok(),
             "a real letter passes"
         );
         assert!(
-            validate_spine("local", "  ").is_err(),
+            validate_spine("local", "review", "  ").is_err(),
             "an empty payload refuses"
         );
-        assert!(validate_spine("  ", "hi").is_err(), "an empty to refuses");
-        let err = validate_spine("", "").unwrap_err().to_string();
+        assert!(
+            validate_spine("  ", "review", "hi").is_err(),
+            "an empty to refuses"
+        );
+        let err = validate_spine("", "review", "").unwrap_err().to_string();
         assert!(err.contains("to is empty"), "the to fires first: {err}");
     }
 
@@ -166,12 +180,41 @@ mod spine_tests {
         // The `to` targets ONE agent and rides single-line surfaces (inbox
         // rows, delivery logs) — a pasted multi-line to is a spine defect
         // (the 715–720 class). The payload is a letter: multi-line legal.
-        let err = validate_spine("local\nvm", "hi").unwrap_err().to_string();
+        let err = validate_spine("local\nvm", "review", "hi")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("to must be one line"), "{err}");
-        assert!(validate_spine("local\r\nvm", "hi").is_err(), "\\r too");
         assert!(
-            validate_spine("local", "line one\nline two").is_ok(),
+            validate_spine("local\r\nvm", "review", "hi").is_err(),
+            "\\r too"
+        );
+        assert!(
+            validate_spine("local", "review", "line one\nline two").is_ok(),
             "a multi-line letter rides"
+        );
+    }
+
+    #[test]
+    fn a_multiline_topic_refuses_and_an_empty_one_rides() {
+        // The topic rides the dispatched prompt's header and the inbox rows
+        // (single-line surfaces, wave 723): a multi-line topic would break
+        // the header's line and let the rest masquerade as the body. An
+        // EMPTY topic stays legal — a routing tag, the form defaults it.
+        let err = validate_spine("local", "review\nurgent", "hi")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("topic must be one line"),
+            "the why names the topic: {err}"
+        );
+        assert!(err.contains("header"), "the why names the surface: {err}");
+        assert!(
+            validate_spine("local", "review\r\nurgent", "hi").is_err(),
+            "\\r too"
+        );
+        assert!(
+            validate_spine("local", "", "hi").is_ok(),
+            "an empty topic is a routing-tag choice, not a spine defect"
         );
     }
 }
