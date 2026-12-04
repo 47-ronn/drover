@@ -945,6 +945,29 @@ mod tests {
         assert!(store.insert(&w2).is_ok());
     }
 
+    #[test]
+    fn insert_refuses_a_multiline_name_or_dst_and_a_multiline_prompt_rides() {
+        // The 715–720 display class at the border: name/dst ride single-line
+        // surfaces (board row span, list column, toasts) — a pasted
+        // multi-line name is a spine defect. The PROMPT is operator text,
+        // multi-line legal (the contract's detail carries it as rows, 721).
+        let store = tmp_store("spine-lines");
+        let mut w = wf("spine-lines");
+        w.name = "two\nlines".into();
+        let err = store.insert(&w).unwrap_err().to_string();
+        assert!(err.contains("name must be one line"), "{err}");
+        w.name = "ok".into();
+        w.dst_agent = "local\nvm".into();
+        let err = store.insert(&w).unwrap_err().to_string();
+        assert!(err.contains("dst must be one line"), "{err}");
+        w.dst_agent = "local".into();
+        w.prompt = "first\nsecond".into();
+        assert!(
+            store.insert(&w).is_ok(),
+            "a multi-line prompt is a contract, not a defect"
+        );
+    }
+
     fn wf(id: &str) -> Workflow {
         Workflow {
             id: id.into(),
