@@ -504,10 +504,10 @@ impl Store {
         payload: &str,
         from: &str,
     ) -> Result<crate::envelope::Envelope> {
-        // The boundary guard: a recipient and something to say (every
-        // send path — CLI flag, console form — funnels here; the form
-        // refuses earlier, the boundary refuses always).
-        crate::envelope::validate_spine(to_agent, payload)?;
+        // The boundary guard: a recipient, a routing tag and something to
+        // say (every send path — CLI flag, console form — funnels here;
+        // the form refuses earlier, the boundary refuses always).
+        crate::envelope::validate_spine(to_agent, topic, payload)?;
         let env = crate::envelope::Envelope {
             id: uuid::Uuid::new_v4().to_string(),
             to_agent: to_agent.to_string(),
@@ -965,6 +965,38 @@ mod tests {
         assert!(
             store.insert(&w).is_ok(),
             "a multi-line prompt is a contract, not a defect"
+        );
+    }
+
+    #[test]
+    fn queue_refuses_a_multiline_topic_and_a_multiline_letter_rides() {
+        // The 723 sibling: the topic rides the dispatched prompt's header
+        // and the inbox rows (single-line surfaces) — a pasted multi-line
+        // topic would break the header's line and let the rest masquerade
+        // as the body. The PAYLOAD stays the letter: multi-line legal.
+        let store = tmp_store("mail-lines");
+        let err = store
+            .queue_envelope("local", "review\nurgent", "hi", "me")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("topic must be one line"), "{err}");
+        assert!(
+            store.envelopes().unwrap().is_empty(),
+            "nothing reached the store"
+        );
+        assert!(
+            store
+                .queue_envelope("local", "review\r\nurgent", "hi", "me")
+                .is_err(),
+            "\\r too"
+        );
+        store
+            .queue_envelope("local", "", "first\nsecond", "me")
+            .unwrap();
+        assert_eq!(
+            store.envelopes().unwrap().len(),
+            1,
+            "an empty topic + a multi-line letter ride (the routing tag is optional)"
         );
     }
 
