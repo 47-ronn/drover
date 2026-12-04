@@ -3,7 +3,7 @@
 //! and the submits. The P5 slices: the forms' interactivity lives apart
 //! from the modal dispatch.
 
-use crate::text_editor::TextEditor;
+use crate::text_editor::{viewport_slice, TextEditor};
 use crate::ui::{
     cli_label, cursor_mark, form3, form_line, shorten, toast, ArmFormData, Modal, Ui,
     CLI_TEMPLATES, PAL,
@@ -131,7 +131,11 @@ pub(crate) fn search_form_key(
 }
 
 /// The message form: to/topic/payload; Enter submits with the honest
-/// validation (an empty payload would waste the agent's run).
+/// validation (an empty payload would waste the agent's run). The payload
+/// is a LETTER: ctrl+j breaks a line inside it (Enter still sends), and
+/// the paste router feeds it verbatim — the spine carries multi-line
+/// payload (envelope.rs) and the inbox detail rows it, so the form is not
+/// the one surface that silently folds it (the wave-730 live find).
 pub(crate) fn send_form_key(
     ui: &mut Ui,
     field: usize,
@@ -141,6 +145,20 @@ pub(crate) fn send_form_key(
     key: &KeyEvent,
 ) -> Result<()> {
     let mut f = field;
+
+    // ctrl+j in the payload: a line break INSIDE the letter. Intercepted
+    // before form3 (whose Enter = submit; ctrl+j is unhandled by the
+    // single-line editor). Anywhere else ctrl+j stays what it was.
+    if f == 2 && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('j') {
+        pl.insert_verbatim("\n");
+        ui.modal = Some(Modal::SendForm {
+            field: f,
+            to: t,
+            topic: tp,
+            payload: pl,
+        });
+        return Ok(());
+    }
 
     let mut fields: [&mut TextEditor; 3] = [&mut t, &mut tp, &mut pl];
     match form3(&mut f, &mut fields[..], key) {
@@ -835,27 +853,78 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
     )
 }
 
-/// The send form's rows: to/topic/payload and the hint.
+/// One payload LINE for the form: (line text, line-local cursor when the
+/// cursor lives on this line). The split is on `\n` — `insert_verbatim`
+/// normalizes the `\r` family on the way in, so stored text never carries
+/// a bare `\r`. Empty text = one empty line (the blank field must render).
+pub(crate) fn payload_lines(text: &str, cursor: usize) -> Vec<(String, Option<usize>)> {
+    let mut out: Vec<(String, Option<usize>)> = Vec::new();
+    let mut base = 0usize;
+    let mut rest = text;
+    loop {
+        match rest.find('\n') {
+            Some(off) => {
+                let end = base + off;
+                let local = (cursor >= base && cursor <= end).then(|| cursor - base);
+                out.push((rest[..off].to_string(), local));
+                base = end + 1;
+                rest = &rest[off + 1..];
+            }
+            None => {
+                let end = base + rest.len();
+                let local = (cursor >= base && cursor <= end).then(|| cursor - base);
+                out.push((rest.to_string(), local));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The send form's rows: to/topic single-line, then the payload as ONE ROW
+/// PER LETTER LINE — the form shows the multi-line truth it now writes
+/// (the fold window keeps the cursor's line visible, `form_height` sizes
+/// by the wrap math). The cursor's line windows line-locally (herdr's
+/// viewport follow); the other lines ride whole.
 pub(crate) fn send_form_rows(
     field: usize,
     to: &TextEditor,
     topic: &TextEditor,
     payload: &TextEditor,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
-    (
-        " message a working agent ",
-        vec![
-            form_line("to", to, field == 0),
-            form_line("topic", topic, field == 1),
-            form_line("payload", payload, field == 2),
-            Line::from(""),
-            Line::from(Span::styled(
-                "tab next · ⏎ send · esc cancel",
-                Style::new().fg(PAL.subtext),
-            )),
-        ],
-        field,
-    )
+    let lines = payload_lines(payload.as_str(), payload.cursor());
+    let mut rows = vec![
+        form_line("to", to, field == 0),
+        form_line("topic", topic, field == 1),
+    ];
+    let mut focus = field.min(1);
+    for (i, (text, cur)) in lines.iter().enumerate() {
+        let focused_line = field == 2 && cur.is_some();
+        let style = if focused_line {
+            Style::new().fg(PAL.accent).bold()
+        } else {
+            Style::new().fg(PAL.subtext)
+        };
+        let label = if i == 0 { "payload" } else { "" };
+        let vis = match cur {
+            Some(c) => viewport_slice(text, *c, 34).0,
+            None => text.clone(),
+        };
+        if focused_line {
+            focus = 2 + i;
+        }
+        rows.push(Line::from(vec![
+            Span::styled(format!("{label:<10}"), style),
+            Span::styled(vis, Style::new().fg(PAL.text)),
+            cursor_mark(focused_line),
+        ]));
+    }
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        "tab next · ⏎ send · ctrl+j newline · esc cancel",
+        Style::new().fg(PAL.subtext),
+    )));
+    (" message a working agent ", rows, focus)
 }
 
 /// The model form's rows (no live list — free text): the kind header and
@@ -1077,6 +1146,102 @@ mod rows_tests {
             "the editor row: {}",
             rows[2]
         );
+    }
+
+    #[test]
+    fn the_letter_rides_as_rows_and_the_cursor_line_is_marked() {
+        // The payload is the one multi-line field: the form shows the
+        // multi-line truth it writes (one row per letter line), and the
+        // focus row is the CURSOR's line so the fold keeps it visible.
+        // (The letter goes in VERBATIM — `from`/`insert` fold newlines;
+        // that fold is exactly what the payload no longer suffers.)
+        let mut pl = TextEditor::new("", false);
+        pl.insert_verbatim("first\nsecond\nthird");
+        pl.set_cursor("first\nsecond".len()); // start of "second"
+        let (_, rows, focus) =
+            send_form_rows(2, &TextEditor::from("local"), &TextEditor::from("t"), &pl);
+        assert_eq!(focus, 3, "2 (to) + row for line 1 — the cursor's line");
+        assert!(rows[2].to_string().contains("first"));
+        assert!(rows[3].to_string().contains("second"));
+        assert!(rows[4].to_string().contains("third"));
+        // The cursor bar rides ONLY the cursor's line.
+        assert!(
+            rows[3].to_string().contains('▏'),
+            "the cursor line: {}",
+            rows[3]
+        );
+        assert!(!rows[2].to_string().contains('▏'), "no bar on line 0");
+        assert!(!rows[4].to_string().contains('▏'), "no bar on line 2");
+    }
+
+    #[test]
+    fn an_empty_payload_still_renders_one_blank_row() {
+        let (_, rows, focus) = send_form_rows(
+            2,
+            &TextEditor::from("local"),
+            &TextEditor::from(""),
+            &TextEditor::from(""),
+        );
+        assert_eq!(
+            rows.len(),
+            5,
+            "to, topic, ONE blank payload row, blank, hint"
+        );
+        assert_eq!(focus, 2, "the blank row is the focus");
+        assert!(rows[2].to_string().contains("payload"), "{}", rows[2]);
+        assert!(rows[3].to_string().trim().is_empty(), "no phantom lines");
+    }
+
+    #[test]
+    fn the_cursor_line_windows_and_the_rest_ride_whole() {
+        let long = "y".repeat(60);
+        let mut pl = TextEditor::new("", false);
+        pl.insert_verbatim(&format!("{long}\n{long}"));
+        pl.set_cursor(long.len()); // end of line 0
+        let (_, rows, _) =
+            send_form_rows(2, &TextEditor::from("local"), &TextEditor::from(""), &pl);
+        // The cursor's line windows line-locally (the bar stays at the
+        // edge); the untouched line rides whole — the wrap math and the
+        // fold window carry it.
+        assert!(rows[2].to_string().contains('…'), "windowed: {}", rows[2]);
+        assert!(rows[3].to_string().contains(&long), "whole: no window");
+    }
+
+    #[test]
+    fn payload_lines_split_inclusive_of_the_final_line() {
+        assert_eq!(
+            payload_lines("a\nb", 0),
+            vec![("a".to_string(), Some(0)), ("b".to_string(), None)]
+        );
+        // A trailing \n: the cursor past the break sits on the empty final
+        // line (ctrl+j at the end = an empty letter line).
+        assert_eq!(
+            payload_lines("a\n", 2),
+            vec![("a".to_string(), None), ("".to_string(), Some(0))]
+        );
+        assert_eq!(payload_lines("", 0), vec![("".to_string(), Some(0))]);
+    }
+
+    #[test]
+    fn unfocused_fields_keep_their_rows_and_focus() {
+        // to/topic are still single-line rows 0/1; the payload rows don't
+        // steal the focus when another field is focused.
+        let (_, rows, focus) = send_form_rows(
+            0,
+            &TextEditor::from("l"),
+            &TextEditor::from(""),
+            &TextEditor::from("x"),
+        );
+        assert_eq!(focus, 0);
+        assert!(rows[0].to_string().contains('▏'), "to is focused");
+        let (_, rows, focus) = send_form_rows(
+            1,
+            &TextEditor::from("l"),
+            &TextEditor::from("t"),
+            &TextEditor::from("x"),
+        );
+        assert_eq!(focus, 1);
+        assert!(rows[1].to_string().contains("t"), "topic row: {}", rows[1]);
     }
 }
 

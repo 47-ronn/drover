@@ -8825,8 +8825,105 @@ mod paste_tests {
         let Modal::SendForm { payload, topic, .. } = ui.modal.as_ref().unwrap() else {
             panic!("the form survives the paste");
         };
-        assert_eq!(payload.as_str(), "line one line two");
+        // The payload is a LETTER: the paste rides verbatim (the spine
+        // carries multi-line payload; the wave-730 find was this fold).
+        assert_eq!(payload.as_str(), "line one\nline two");
         assert_eq!(topic.as_str(), "t", "only the focused field took the paste");
+    }
+
+    #[test]
+    fn paste_into_the_send_form_still_folds_the_one_line_fields() {
+        // to/topic ride single-line surfaces (the delivery header, the
+        // inbox rows — the spine refuses a multi-line to): their fold is
+        // the contract, only the payload's verbatim is new.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(Modal::SendForm {
+            field: 0,
+            to: TextEditor::from("local"),
+            topic: TextEditor::new("t", true),
+            payload: TextEditor::new("", true),
+        });
+        paste_text(&mut ui, "vm\nextra").unwrap();
+        let Modal::SendForm { to, payload, .. } = ui.modal.as_ref().unwrap() else {
+            panic!("the form survives the paste");
+        };
+        assert_eq!(to.as_str(), "localvm extra", "the paste folds to ONE line");
+        assert!(!to.as_str().contains('\n'));
+        assert_eq!(
+            payload.as_str(),
+            "",
+            "only the focused field took the paste"
+        );
+    }
+
+    #[test]
+    fn ctrl_j_breaks_a_line_inside_the_payload_only() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: TextEditor::from("local"),
+            topic: TextEditor::new("t", true),
+            payload: TextEditor::from("one"),
+        });
+        let b = ui.board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &b,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        let Modal::SendForm { payload, .. } = ui.modal.as_ref().unwrap() else {
+            panic!("the form survives the break");
+        };
+        assert_eq!(payload.as_str(), "one\n", "ctrl+j = a letter's newline");
+        // The `to` field is one-line: ctrl+j is not a break there (the
+        // editor drops it; the form rides intact).
+        ui.modal = Some(Modal::SendForm {
+            field: 0,
+            to: TextEditor::from("local"),
+            topic: TextEditor::new("t", true),
+            payload: TextEditor::new("", true),
+        });
+        handle_key(
+            &mut ui,
+            &b,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        let Modal::SendForm { to, .. } = ui.modal.as_ref().unwrap() else {
+            panic!("the form survives");
+        };
+        assert_eq!(to.as_str(), "local", "no newline in the one-line field");
+    }
+
+    #[test]
+    fn the_submitted_letter_rides_the_store_verbatim() {
+        // The whole path: the form's Enter queues the envelope — the
+        // multi-line payload must reach the store exactly as written
+        // (delivery embeds it in the prompt; a fold here would be a
+        // silent meaning change).
+        let (mut ui, _cap) = ui_with_engine();
+        let mut payload = TextEditor::new("", false);
+        payload.insert_verbatim("line one\nline two\nline three");
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: TextEditor::from("local"),
+            topic: TextEditor::new("review", true),
+            payload,
+        });
+        let b = ui.board.blocking_read().clone();
+        handle_key(
+            &mut ui,
+            &b,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "a valid submit closes the form");
+        let envs = ui.store.envelopes().unwrap();
+        let env = envs.iter().find(|e| e.payload.contains('\n')).unwrap();
+        assert_eq!(env.payload, "line one\nline two\nline three");
+        assert_eq!(env.to_agent, "local");
+        assert_eq!(env.topic, "review");
     }
 
     #[test]
