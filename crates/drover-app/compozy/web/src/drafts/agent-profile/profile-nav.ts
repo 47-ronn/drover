@@ -1,0 +1,10 @@
+import { protoHref } from "@protohq/cli";
+
+/** Reaches a profile state from any prototype that shows the agent page. */
+export function goToProfile(state: string) {
+  window.location.assign(protoHref("agent-profile", state));
+}
+
+export function goToAgents() {
+  window.location.assign(protoHref("always-on-agents-list", "cards"));
+}

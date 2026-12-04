@@ -1,0 +1,169 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { useDocumentVisible } from "@/hooks/use-document-visible";
+
+import { dashboardKeys } from "@/systems/dashboard";
+import {
+  acknowledgeAttentionNotifications,
+  attentionNotificationsOptions,
+  notificationKeys,
+  type AttentionNotification,
+} from "@/systems/notifications";
+import { useProfileReadScope } from "@/systems/profiles";
+import { getSessionDisplayTitle, toSessionBadge } from "@/systems/session";
+import type { OsAttentionRow, OsAttentionSections } from "../lib/attention-model";
+
+const BELL_REFETCH_INTERVAL_MS = 5_000;
+const BELL_HIDDEN_OR_ERROR_REFETCH_INTERVAL_MS = 30_000;
+
+export function useBellNotifications(mutedWorkspaceIds: ReadonlySet<string>) {
+  const { destination } = useProfileReadScope();
+  const queryClient = useQueryClient();
+  const documentVisible = useDocumentVisible();
+  const query = useQuery({
+    ...attentionNotificationsOptions(destination),
+    // The notification count also owns the tab title while the document is hidden,
+    // where nobody reads the bell itself, so the hidden cadence only keeps that title.
+    refetchInterval: query =>
+      query.state.status === "error" || !documentVisible
+        ? BELL_HIDDEN_OR_ERROR_REFETCH_INTERVAL_MS
+        : BELL_REFETCH_INTERVAL_MS,
+    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const mutation = useMutation({
+    mutationFn: ({ snapshot, id, profile }: { snapshot: string; id?: string; profile: string }) =>
+      acknowledgeAttentionNotifications(
+        { surface: "bell", profile, receipt_profile: profile },
+        { snapshot, id }
+      ),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: notificationKeys.attentionRoot() }),
+        queryClient.invalidateQueries({ queryKey: dashboardKeys.overviewRoot() }),
+      ]),
+  });
+  const sections: OsAttentionSections = { needsYou: [], finished: [] };
+  const stale = query.isError || query.data === undefined;
+  for (const item of query.data?.items ?? []) {
+    const row = notificationRow(item, mutedWorkspaceIds, stale);
+    // The daemon marks what asks nothing of the operator finished; only those kinds go there.
+    if (item.finished && (row.kind === "session" || row.kind === "layout-upgrade")) {
+      sections.finished.push(row);
+    } else sections.needsYou.push(row);
+  }
+  return {
+    sections,
+    count: stale ? 0 : (query.data?.needs_you ?? 0),
+    total: query.data?.total ?? 0,
+    snapshot: query.data?.snapshot,
+    stale,
+    loading: query.isLoading,
+    pending: mutation.isPending,
+    error: mutation.error?.message ?? null,
+    acknowledge: (row?: OsAttentionRow) => {
+      const snapshot = query.data?.snapshot;
+      if (!snapshot || stale || mutation.isPending || (row && !row.notificationId)) return;
+      mutation.mutate({ snapshot, id: row?.notificationId, profile: destination });
+    },
+  };
+}
+
+function notificationRow(
+  item: AttentionNotification,
+  muted: ReadonlySet<string>,
+  stale: boolean
+): OsAttentionRow {
+  const common = {
+    id: item.source_id,
+    notificationId: item.id,
+    title: item.title,
+    workspaceId: item.workspace_id,
+    workspaceLabel: item.workspace_label,
+  };
+  switch (item.kind) {
+    case "operator-notice":
+      return {
+        ...common,
+        kind: "operator-notice",
+        id: item.id,
+        sessionId: item.source_id,
+        reason: item.detail,
+        occurredAt: item.occurred_at,
+        stale,
+      };
+    case "automation-job-failure":
+    case "automation-trigger-failure":
+      return {
+        ...common,
+        kind: "automation-failure",
+        id: item.run_id ?? item.source_id,
+        automationId: item.source_id,
+        automationKind: item.kind === "automation-job-failure" ? "job" : "trigger",
+        reason: item.detail,
+        occurredAt: item.occurred_at,
+        stale,
+      };
+    case "session":
+      return {
+        ...common,
+        kind: "session",
+        // The daemon titles an untitled session by its id; show it as its window does, naming
+        // an automation or always-on origin rather than "New session".
+        title: getSessionDisplayTitle({
+          id: item.source_id,
+          name: item.title,
+          agent_name: item.agent_name,
+          type: item.session_type,
+          instance_id: item.instance_id,
+        }),
+        badge: toSessionBadge(item.badge),
+        agentName: item.agent_name ?? "",
+        reason: item.detail,
+        changedAt: item.occurred_at,
+        muted: muted.has(item.workspace_id),
+        stale,
+      };
+    case "loop-request":
+      return {
+        ...common,
+        kind: "loop-request",
+        runId: item.run_id ?? "",
+        nodeId: item.node_id ?? "",
+        itemIndex: item.item_index,
+        loopName: item.loop_name ?? "",
+        openedAt: item.occurred_at,
+        requestKind: item.request_kind === "review" ? "review" : "ask",
+        stale,
+      };
+    case "loop-node":
+      return {
+        ...common,
+        kind: "loop-node",
+        runId: item.run_id,
+        state: item.detail === "waiting" ? "waiting" : "attention",
+      };
+    case "terminal-input":
+      return {
+        ...common,
+        kind: "terminal-input",
+        agentName: item.agent_name ?? "",
+        terminalId: item.terminal_id ?? "",
+        reason: item.detail,
+        requestedAt: item.occurred_at,
+        redacted: item.redacted,
+        stale,
+      };
+    case "layout-upgrade":
+      return {
+        ...common,
+        kind: "layout-upgrade",
+        reason: item.detail ?? "",
+        occurredAt: item.occurred_at,
+        stale,
+      };
+    default:
+      return { ...common, kind: "task", reason: item.detail };
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "drover-compozy-front",
+  "private": true,
+  "workspaces": ["web", "packages/ui", "packages/client", "packages/brand"],
+  "devDependencies": {
+    "shadcn": "4.22.1"
+  },
+  "patchedDependencies": {
+    "@assistant-ui/core@0.3.31": "patches/@assistant-ui%2Fcore@0.3.31.patch",
+    "@hey-api/openapi-ts@0.99.0": "patches/@hey-api%2Fopenapi-ts@0.99.0.patch",
+    "@interfere/landmines@0.0.0": "patches/@interfere%2Flandmines@0.0.0.patch",
+    "swr@2.5.1": "patches/swr@2.5.1.patch"
+  }
+}

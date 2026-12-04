@@ -1,0 +1,479 @@
+import { SessionBoardCardTitle } from "./session-board-card-title";
+import { useContext, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import {
+  ArrowRightLeft,
+  CornerDownRight,
+  GitBranch,
+  GitFork,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  ListTree,
+  type LucideIcon,
+  PencilLine,
+} from "@compozy/ui/icons";
+
+import {
+  formatAbsoluteTime,
+  formatRelativeTime,
+  Pill,
+  StateGlyph,
+  Time,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@compozy/ui";
+
+import { isRemoteComputerId, type ComputerId } from "@/lib/computer-scope";
+import { cn } from "@/lib/utils";
+import { ComputerMetaLabel } from "@/systems/computers/components/computer-chip";
+import {
+  lookupSessionComputer,
+  SessionListComputerContext,
+  type SessionRowComputerInfo,
+} from "../../lib/session-list-computer";
+import { sessionComputerOf } from "../../lib/session-row-ref";
+
+import type { SessionRuntimeLabel } from "../../hooks/use-session-runtime-label";
+import { ENDED_EARLY_ATTENTION, sessionAttentionReason } from "../../lib/session-attention-reason";
+import {
+  sessionBoardCardLineage,
+  sessionBoardCardMeta,
+  sessionBoardCardRollup,
+  sessionBoardCardStatus,
+  sessionBoardCardUnread,
+  sessionBoardCardWaiting,
+  type SessionBoardCardLineage,
+  type SessionBoardCardMeta,
+  type SessionBoardCardRollup,
+  type SessionBoardCardStatus,
+  type SessionBoardPrShape,
+} from "../../lib/session-board-card";
+import type { SessionBoardPayload } from "../../lib/session-board-contract";
+import { getSessionDisplayTitle, UNTITLED_SESSION_TITLE } from "../../lib/session-display-title";
+import { sessionLaterDetails, sessionLaterSpoken } from "../../lib/session-later";
+import { SessionLaterDetails } from "../session-later-details";
+import { SessionListProviderMark } from "../session-list/session-list-provider-mark";
+import {
+  SESSION_BOARD_CARD_FOOTER_ROW,
+  SESSION_BOARD_CARD_FRAME,
+  SESSION_BOARD_CARD_META_ROW,
+} from "./sessions-board-frame";
+import { AgentMark } from "@/systems/agent/components/agent-mark";
+import { useAgentIdentityView } from "@/systems/agent/hooks/use-agent-identity-view";
+
+const SHAPE_ICON: Record<SessionBoardPrShape | "branch", LucideIcon> = {
+  open: GitPullRequest,
+  draft: GitPullRequestDraft,
+  merged: GitMerge,
+  closed: GitPullRequestClosed,
+  branch: GitBranch,
+};
+
+/** A child nests under its parent; a fork or continuation names its source with the origin pill's glyph. */
+const LINEAGE_ICON: Record<SessionBoardCardLineage["kind"], LucideIcon> = {
+  child: CornerDownRight,
+  fork: GitFork,
+  continue: ArrowRightLeft,
+};
+
+type CardIntentHandlers = Pick<
+  ComponentProps<"button">,
+  "onPointerEnter" | "onPointerLeave" | "onFocus" | "onBlur" | "onTouchStart"
+>;
+
+export interface SessionBoardCardViewProps extends CardIntentHandlers {
+  session: SessionBoardPayload;
+  /** The computer owning this card; omitted falls back to context lookup. */
+  computerId?: ComputerId;
+  /** All projects: the workspace name, shown in the meta row when the card has no PR. */
+  workspaceName?: string | null;
+  current?: boolean;
+  archived?: boolean;
+  /** Follows the PR number in the meta row. */
+  metaExtra?: ReactNode;
+  /** `metaExtra` in words, for the card's accessible name. */
+  linkedMore?: string;
+  /** Who started a spawned session; the live card supplies it. */
+  creatorBadge?: ReactNode;
+  /** The provider mark and model label shown beside the agent name. */
+  runtime: SessionRuntimeLabel;
+  /** The composer holds unsent text for this session (#1052). */
+  draft?: boolean;
+  onOpen: (session: SessionBoardPayload) => void;
+  /**
+   * The board selection (`SessionBoardCard`): the card can be selected, so the footer
+   * keeps a checkbox's place where the provider mark sits; `mode` while any card is.
+   */
+  selection?: { selected: boolean; mode: boolean };
+  /** Replaces the plain open: a selection gesture, or `onOpen` when the click is not one. */
+  onActivate?: (event: MouseEvent<HTMLButtonElement>) => void;
+}
+
+/** The card's accessible name: the title, then every fact its rows show, in reading order. */
+function sessionBoardCardLabel({
+  session,
+  lineage,
+  title,
+  status,
+  waiting,
+  rollup,
+  draft,
+  linkedMore,
+}: {
+  session: SessionBoardPayload;
+  lineage: SessionBoardCardLineage | null;
+  title: string;
+  status: SessionBoardCardStatus | null;
+  waiting: ReturnType<typeof sessionBoardCardWaiting>;
+  rollup: SessionBoardCardRollup | null;
+  draft: boolean;
+  linkedMore: string | undefined;
+}): string {
+  return [
+    title,
+    linkedMore,
+    status?.label,
+    waiting?.word,
+    lineage ? `${lineage.verb} ${lineage.title}` : null,
+    rollup ? `${rollup.total} child ${rollup.total === 1 ? "session" : "sessions"}` : null,
+    rollup?.needsYou ? "A child needs you" : null,
+    draft ? "Unsent draft" : null,
+    sessionLaterSpoken(sessionLaterDetails(session), formatAbsoluteTime),
+    formatRelativeTime(session.updated_at),
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * The presentational board card (`_uiux.md` S5): meta + one status, title, then
+ * owner, lineage and time, as one button that opens the session. It takes the
+ * runtime label and intent-preload handlers as props, so it renders without the
+ * query layer; `SessionBoardCard` binds them for the live board.
+ */
+export function SessionBoardCardView({
+  session,
+  computerId,
+  workspaceName = null,
+  current = false,
+  archived = false,
+  runtime,
+  draft = false,
+  onOpen,
+  selection,
+  onActivate,
+  creatorBadge,
+  metaExtra,
+  linkedMore,
+  ...intentHandlers
+}: SessionBoardCardViewProps) {
+  const selected = selection?.selected === true;
+  const effectiveComputerId = computerId ?? sessionComputerOf(session);
+  const computer = lookupSessionComputer(
+    useContext(SessionListComputerContext),
+    session.id,
+    effectiveComputerId
+  );
+  const title = getSessionDisplayTitle(session);
+  const untitled = title === UNTITLED_SESSION_TITLE;
+  const status = sessionBoardCardStatus(session);
+  const attention =
+    session.attention === ENDED_EARLY_ATTENTION
+      ? sessionAttentionReason(session, session.badge)
+      : null;
+  const meta = sessionBoardCardMeta(session, workspaceName);
+  const waiting = sessionBoardCardWaiting(session);
+  const rollup = sessionBoardCardRollup(session);
+  const lineage = sessionBoardCardLineage(session);
+  const label = sessionBoardCardLabel({
+    session,
+    lineage,
+    title,
+    status,
+    waiting,
+    rollup,
+    draft,
+    linkedMore,
+  });
+  return (
+    <button
+      aria-current={current ? "true" : undefined}
+      aria-label={label}
+      // While a selection is open, activating the card toggles its membership,
+      // so the card reads as a toggle button; otherwise it only opens.
+      aria-pressed={selection?.mode ? selected : undefined}
+      className={cn(
+        SESSION_BOARD_CARD_FRAME,
+        "cursor-pointer text-left transition-colors duration-base ease-out outline-none hover:bg-surface-2 focus-visible:shadow-focus-ring",
+        current && "bg-selected shadow-inset-strong",
+        archived && "bg-transparent shadow-hairline-inset",
+        selected && "bg-selected shadow-inset-strong hover:bg-selected",
+        computer?.offline && "opacity-70"
+      )}
+      data-archived={archived ? "true" : undefined}
+      data-agent-name={session.agent_name}
+      data-board-column={session.board_column}
+      data-computer-id={remoteDataComputerId(effectiveComputerId)}
+      data-computer-offline={computer?.offline ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
+      data-session-id={session.id}
+      data-testid={`session-board-card-${session.id}`}
+      data-workspace-id={session.workspace_id ?? ""}
+      onClick={event => (onActivate ? onActivate(event) : onOpen(session))}
+      {...intentHandlers}
+      title={attention?.detail}
+      type="button"
+    >
+      <SessionBoardCardMetaRow
+        computer={computer}
+        extra={metaExtra}
+        meta={meta}
+        sessionId={session.id}
+        status={status}
+      />
+      <SessionBoardCardTitle
+        archived={archived}
+        sessionId={session.id}
+        title={title}
+        unread={sessionBoardCardUnread(session)}
+        untitled={untitled}
+      />
+      <SessionLaterDetails session={session} />
+      <SessionBoardCardFooter
+        creatorBadge={creatorBadge}
+        draft={draft}
+        lineage={lineage}
+        rollup={rollup}
+        runtime={runtime}
+        selection={selection}
+        session={session}
+        waiting={waiting}
+      />
+    </button>
+  );
+}
+
+function remoteDataComputerId(computerId: ComputerId) {
+  return isRemoteComputerId(computerId) ? computerId : undefined;
+}
+
+function SessionBoardCardMetaRow({
+  computer,
+  sessionId,
+  meta,
+  status,
+  extra,
+}: {
+  computer?: SessionRowComputerInfo;
+  sessionId: string;
+  meta: SessionBoardCardMeta;
+  status: SessionBoardCardStatus | null;
+  extra?: ReactNode;
+}) {
+  if (
+    !computer &&
+    meta.shape === null &&
+    meta.workspaceName === null &&
+    status === null &&
+    !extra
+  ) {
+    return null;
+  }
+  const Icon = meta.shape ? SHAPE_ICON[meta.shape] : null;
+  return (
+    <span className={SESSION_BOARD_CARD_META_ROW}>
+      <span
+        className="flex min-w-0 flex-1 items-center gap-1.25 font-mono text-mono-id tracking-mono-id whitespace-nowrap text-faint tabular-nums"
+        data-testid={`session-board-card-meta-${sessionId}`}
+      >
+        {meta.workspaceName !== null ? (
+          <span className="min-w-0 truncate font-sans text-eyebrow tracking-eyebrow text-muted-foreground">
+            {meta.workspaceName}
+          </span>
+        ) : null}
+        {computer ? (
+          <ComputerMetaLabel
+            iconKind={computer.iconKind}
+            name={computer.name}
+            offline={computer.offline}
+            platform={computer.platform}
+          />
+        ) : null}
+        {Icon ? <Icon aria-hidden="true" className="size-3 shrink-0 text-subtle" /> : null}
+        {meta.branch ? (
+          <span className="min-w-0 truncate" title={meta.branch}>
+            {meta.branch}
+          </span>
+        ) : null}
+        {meta.number !== null ? (
+          <>
+            {meta.branch ? <span aria-hidden="true">·</span> : null}
+            <span className="shrink-0 text-fg-2">#{meta.number}</span>
+          </>
+        ) : null}
+        {extra}
+      </span>
+      {status ? (
+        <Pill
+          className="ml-auto shrink-0"
+          data-testid={`session-board-card-status-${sessionId}`}
+          form="plain"
+          tone={status.tone}
+        >
+          <Pill.Dot />
+          {status.label}
+        </Pill>
+      ) : null}
+    </span>
+  );
+}
+
+/** `↳ Parent` for a child; `⑂ Source` for a fork, which is top-level and only names its origin. */
+function SessionBoardCardLineageMark({
+  lineage,
+  sessionId,
+}: {
+  lineage: SessionBoardCardLineage;
+  sessionId: string;
+}) {
+  const Icon = LINEAGE_ICON[lineage.kind];
+  return (
+    <span
+      className="flex min-w-0 flex-auto items-center gap-1 overflow-hidden"
+      data-lineage={lineage.kind}
+      data-testid={`session-board-card-parent-${sessionId}`}
+      title={`${lineage.verb} ${lineage.title}`}
+    >
+      <Icon aria-hidden="true" className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{lineage.title}</span>
+    </span>
+  );
+}
+
+function SessionBoardCardFooter({
+  creatorBadge,
+  session,
+  lineage,
+  runtime,
+  rollup,
+  waiting,
+  selection,
+  draft,
+}: {
+  session: SessionBoardPayload;
+  lineage: SessionBoardCardLineage | null;
+  draft: boolean;
+  runtime: SessionRuntimeLabel;
+  rollup: SessionBoardCardRollup | null;
+  waiting: ReturnType<typeof sessionBoardCardWaiting>;
+  selection: SessionBoardCardViewProps["selection"];
+  creatorBadge: ReactNode;
+}) {
+  const agent = useAgentIdentityView(session.agent_name, {
+    workspace: session.workspace_id,
+    profile: session.profile_name,
+  });
+  const mark = <SessionListProviderMark runtime={runtime} sessionId={session.id} />;
+  return (
+    <span className={SESSION_BOARD_CARD_FOOTER_ROW}>
+      <span className="flex max-w-28 min-w-0 shrink-0 items-center gap-1.25 overflow-hidden">
+        {selection ? (
+          // The checkbox's place (`SESSION_BOARD_CARD_CHECKBOX`): the mark gives way to it on
+          // hover or focus, and while a selection is open, as a list row's badge does.
+          <span
+            className={cn(
+              "grid size-4 shrink-0 place-items-center transition-opacity duration-fast group-focus-within/session-card:opacity-0 group-hover/session-card:opacity-0 motion-reduce:transition-none",
+              selection.mode && "opacity-0"
+            )}
+            data-testid={`session-board-card-mark-slot-${session.id}`}
+          >
+            {mark}
+          </span>
+        ) : (
+          mark
+        )}
+        {session.agent_name ? (
+          <AgentMark
+            aria-hidden="true"
+            appearance={agent.appearance}
+            data-testid={`session-agent-mark-${session.id}`}
+            label={agent.label}
+            quietIdle
+            size={16}
+            state="unknown"
+          />
+        ) : null}
+        <span className="min-w-0 truncate font-medium text-muted-foreground">
+          {session.agent_name ? agent.label : null}
+        </span>
+        {creatorBadge}
+      </span>
+      {rollup ? <SessionBoardCardRollupMark rollup={rollup} sessionId={session.id} /> : null}
+      {lineage ? <SessionBoardCardLineageMark lineage={lineage} sessionId={session.id} /> : null}
+      {waiting ? (
+        <span
+          className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-muted-foreground"
+          data-testid={`session-board-card-waiting-${session.id}`}
+        >
+          <StateGlyph size="sm" state={waiting.glyph} />
+          {waiting.word}
+        </span>
+      ) : null}
+      {draft ? (
+        <span
+          className="flex shrink-0 items-center gap-1 text-muted-foreground"
+          data-testid={`session-board-card-draft-${session.id}`}
+        >
+          <PencilLine aria-hidden="true" className="size-3 text-subtle" />
+          Draft
+        </span>
+      ) : null}
+      <Time
+        className="ml-auto shrink-0 font-mono text-mono-id tracking-mono-id text-faint tabular-nums"
+        iso={session.updated_at}
+        mode="compact"
+      />
+    </span>
+  );
+}
+
+function SessionBoardCardRollupMark({
+  sessionId,
+  rollup,
+}: {
+  sessionId: string;
+  rollup: SessionBoardCardRollup;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            className="relative z-10 inline-flex shrink-0 items-center gap-1 text-muted-foreground tabular-nums"
+            data-needs-you={rollup.needsYou ? "true" : undefined}
+            data-testid={`session-board-card-children-${sessionId}`}
+          />
+        }
+      >
+        <ListTree aria-hidden="true" className="size-3 text-subtle" />
+        {rollup.total}
+        {rollup.needsYou ? <Pill.Dot className="ml-px" tone="attn" /> : null}
+      </TooltipTrigger>
+      <TooltipContent className="flex-col items-stretch gap-0">
+        <div>
+          {rollup.total} child {rollup.total === 1 ? "session" : "sessions"}
+        </div>
+        <div className="mt-1.5 grid gap-0.5">
+          {rollup.breakdown.map(row => (
+            <div className="flex justify-between gap-4 whitespace-nowrap" key={row.label}>
+              <span className="font-normal text-subtle">{row.label}</span>
+              <span className="tabular-nums">{row.count}</span>
+            </div>
+          ))}
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  );
+}

@@ -1,0 +1,377 @@
+import { ComposerPrimitive } from "@assistant-ui/react";
+import { LexicalComposerInput } from "@assistant-ui/react-lexical";
+import { SessionComposerLinkPlugin } from "./session-composer-link-plugin";
+import { use, type ReactNode } from "react";
+import { SessionMessageEditContext } from "./session-message-edit-context";
+
+import { Button, InputGroup } from "@compozy/ui";
+
+import { notifyUser } from "@/lib/user-feedback";
+import { cn } from "@/lib/utils";
+import {
+  SessionQueueStrip,
+  useSessionPromptRefusal,
+  type QueuedPrompt,
+  type SessionBusyInputMode,
+  type SessionSendOutcome,
+  type UnconfirmedSend,
+} from "@/systems/session";
+import { SESSION_FOCUS_TARGET } from "@/systems/session/lib/session-focus-target";
+import type { SessionPromptCapability } from "@/systems/session/lib/session-prompt-capability";
+import { commandItemPresentation } from "./session-command-menu-model";
+import { SessionComposerDirectiveChip } from "./session-composer-chip";
+import { SessionComposerMentionMenu } from "./session-composer-mention-menu";
+import { MENTION_DIRECTIVE_TYPE } from "./session-mention-model";
+import {
+  SessionComposerCommandMenu,
+  type SessionComposerCommandCatalog,
+} from "./session-composer-command-menu";
+import {
+  SessionBusyEnterPlugin,
+  SessionCommandScopePlugin,
+  SessionComposerFocusClaimPlugin,
+  SessionComposerHandleBridge,
+  SessionComposerPastePlugin,
+  SessionDirectiveBoundaryPlugin,
+  SessionMentionTriggerPlugin,
+} from "./session-composer-lexical-plugins";
+import { SessionAttachmentStrip } from "./session-attachment-strip";
+import { SessionComposerDropRoot } from "./session-attachment-drop-overlay";
+import { SessionComposerActionRow } from "./session-composer-action-row";
+import { SessionComposerFeedbackNote } from "./session-composer-feedback-note";
+import {
+  useSessionComposerActionsContext,
+  useSessionComposerMetaContext,
+  useSessionComposerStateContext,
+} from "./hooks/use-session-composer-context";
+import type { SessionBusyInputHandler } from "./hooks/use-session-busy-input-actions";
+import type { SessionComposerState } from "./hooks/use-session-composer-state";
+import { useMentionWorkspaceId } from "./hooks/use-mention-workspace-id";
+import { ThreadContentRail, type SessionThreadContentInset } from "./session-thread-content-rail";
+import { SESSION_THREAD_CONTENT_INSET_DEFAULT } from "./session-thread-content-rail-constants";
+import { SessionComposerProvider } from "./session-composer-provider";
+
+export type { SessionBusyInputHandler } from "./hooks/use-session-busy-input-actions";
+
+/**
+ * Where the composer stands in a stop: `stopping` from the first activation
+ * until the daemon confirms the stop landed (US-009.AC-1); `idle` otherwise.
+ */
+export type SessionComposerStopPhase = "idle" | "stopping";
+
+/**
+ * Claims a submission before it reaches this session (`/side <question>`, `_uiux.md` S1): idle
+ * Enter, the busy verbs, and the Send control all ask it first, so a claimed text never becomes a
+ * message in this session's thread.
+ */
+export interface SessionComposerSubmitInterceptor {
+  claims: (text: string) => boolean;
+  /** Resolves whether the composer clears; `false` keeps the text where it was typed. */
+  submit: (submission: { text: string; attachmentCount: number }) => boolean | Promise<boolean>;
+}
+
+export interface SessionComposerProps {
+  commandCatalog?: SessionComposerCommandCatalog;
+  commandCatalogStatus?: "loading" | "ready";
+  onCommandCatalogOpen?: () => void;
+  onCommandAction?: (token: string) => boolean;
+  submitInterceptor?: SessionComposerSubmitInterceptor;
+  canPrompt: boolean;
+  onCancelPrompt: () => void;
+  onQueuePrompt?: SessionBusyInputHandler;
+  onSteerPrompt?: SessionBusyInputHandler;
+  isBusyInputPending?: boolean;
+  isSessionRunning?: boolean;
+  /**
+   * While `stopping`, the primary control reads "Stopping…" and drops a second
+   * activation; a steer cannot be honored, a queued follow-up still can.
+   */
+  stopPhase?: SessionComposerStopPhase;
+  allowBusyInput?: boolean;
+  /** The daemon-owned follow-up default Enter performs during a turn (ADR-002). */
+  busyInputDefaultMode?: SessionBusyInputMode;
+  queuedPrompts?: QueuedPrompt[];
+  onRemoveQueuedPrompt?: (id: string) => void;
+  onReplaceQueuedPrompt?: (prompt: QueuedPrompt, message: string) => Promise<unknown>;
+  onSteerQueuedPrompt?: (prompt: QueuedPrompt) => void;
+  /** Explicit clear-all (`DELETE …/prompt/queue`); the strip offers it only when present. */
+  onClearQueue?: () => Promise<unknown>;
+  /** The daemon's queue cap once a refusal named it; at cap the queue affordances are absent. */
+  queueCap?: number | null;
+  /** Client-local sends whose acknowledgment was lost; Retry replays the same identity. */
+  unconfirmedSends?: UnconfirmedSend[];
+  onRetryUnconfirmedSend?: (id: string) => Promise<SessionSendOutcome | void>;
+  onDiscardUnconfirmedSend?: (id: string) => void;
+  contentInset?: SessionThreadContentInset;
+  inactivePlaceholder?: string;
+  decisionDock?: ReactNode;
+  /** Docked on the editor's top edge (the subagent waiting banner, S5). */
+  editorBanner?: ReactNode;
+  runtimeControl?: ReactNode;
+  environmentControl?: ReactNode;
+  contextControl?: ReactNode;
+  /** After the context ring: the MCP servers this session can use. */
+  mcpControl?: ReactNode;
+  /** After the context ring, before the attach button: this session's subagents. */
+  subagentControl?: ReactNode;
+  /** Beside the attach button: the monitors still waiting to wake this session. */
+  monitorControl?: ReactNode;
+  processControl?: ReactNode;
+  promptImageCapability?: SessionPromptCapability;
+  promptEmbeddedContextCapability?: SessionPromptCapability;
+  sessionId: string;
+  quoteSlot?: ReactNode;
+  /** Replaces the idle placeholder, for hosts without the command catalog. */
+  placeholder?: string;
+  /** `false` removes every way to attach files (button, drop, paste), for hosts that carry text only. */
+  attachments?: boolean;
+  /** `false` drops the pane fill around the composer, for hosts that sit on the desk wallpaper. */
+  backdrop?: boolean;
+  /** Focuses the editor when the composer mounts, for hosts that open onto it (the side chat panel). */
+  autoFocus?: boolean;
+}
+
+export type { SessionComposerCommandCatalog } from "./session-composer-command-menu";
+
+export function SessionComposer(
+  props: SessionComposerProps & { composerState: SessionComposerState }
+) {
+  const edit = use(SessionMessageEditContext);
+  return (
+    <SessionComposerProvider
+      {...props}
+      canPrompt={!edit?.pending && (props.canPrompt || Boolean(edit?.active))}
+      isSessionRunning={!edit?.active && props.isSessionRunning}
+      stopPhase={edit?.active ? "idle" : props.stopPhase}
+      allowBusyInput={!edit?.active && props.allowBusyInput}
+    >
+      <SessionComposerSurface />
+    </SessionComposerProvider>
+  );
+}
+
+function SessionComposerSurface() {
+  const state = useSessionComposerStateContext();
+  const meta = useSessionComposerMetaContext();
+  return (
+    <div className={meta.backdrop ? "bg-canvas" : undefined} data-testid="composer-shell">
+      <ThreadContentRail
+        inset={meta.contentInset ?? SESSION_THREAD_CONTENT_INSET_DEFAULT}
+        className="pt-2 pb-5"
+      >
+        <div className="group/composer relative flex min-w-0 flex-col gap-2">
+          {meta.decisionDock}
+          {state.showQueuedStrip ? <SessionComposerQueue /> : null}
+          <div className="flex min-w-0 flex-col">
+            {meta.editorBanner}
+            <SessionComposerEditor />
+          </div>
+        </div>
+      </ThreadContentRail>
+    </div>
+  );
+}
+
+function SessionComposerQueue() {
+  const actions = useSessionComposerActionsContext();
+  const meta = useSessionComposerMetaContext();
+  return (
+    <SessionQueueStrip
+      prompts={meta.queuedPrompts}
+      unconfirmedSends={meta.unconfirmedSends}
+      queueCap={meta.queueCap}
+      onSteer={meta.onSteerQueuedPrompt!}
+      onRemove={actions.handleRemoveQueuedPrompt}
+      onSaveEdit={meta.onReplaceQueuedPrompt ? actions.handleSaveQueuedPromptEdit : undefined}
+      onClear={meta.onClearQueue}
+      onRetryUnconfirmed={
+        meta.onRetryUnconfirmedSend ? actions.handleRetryUnconfirmedSend : undefined
+      }
+      onDiscardUnconfirmed={meta.onDiscardUnconfirmedSend}
+      disabled={meta.isBusyInputPending}
+    />
+  );
+}
+
+function SessionComposerEditor() {
+  const edit = use(SessionMessageEditContext);
+  const state = useSessionComposerStateContext();
+  const meta = useSessionComposerMetaContext();
+  const mentionWorkspaceId = useMentionWorkspaceId();
+  const refusal = useSessionPromptRefusal(meta.sessionId);
+  return (
+    <ComposerPrimitive.Unstable_TriggerPopoverRoot>
+      <SessionComposerCommandMenu
+        catalog={meta.commandCatalog}
+        scope={state.commandScope}
+        isCatalogLoading={meta.commandCatalogStatus === "loading"}
+        onOpen={meta.onCommandCatalogOpen}
+      />
+      {mentionWorkspaceId ? (
+        <SessionComposerMentionMenu
+          workspaceId={mentionWorkspaceId}
+          sessionId={meta.sessionId}
+          trigger={meta.canPrompt ? state.mentionTrigger : null}
+          recents={state.mentionRecents}
+        />
+      ) : null}
+      <SessionComposerDropRoot disabled={!meta.canPrompt || !meta.attachments}>
+        <InputGroup variant="composer">
+          <ComposerPrimitive.Root
+            className="flex min-w-0 flex-col gap-transcript-inline-gap"
+            data-testid="session-composer-stack"
+            onSubmit={event => {
+              if (!edit?.active) return;
+              event.preventDefault();
+              void edit.submit();
+            }}
+            onKeyDown={event => {
+              if (event.key !== "Escape" || !edit?.active) return;
+              event.preventDefault();
+              event.stopPropagation();
+              edit.cancel();
+            }}
+          >
+            {edit?.active ? (
+              <div
+                className="flex items-center gap-2 text-caption text-muted-foreground"
+                role="status"
+              >
+                <span className="flex-1">
+                  Editing message · Sending replaces this message and later replies. Files and tool
+                  effects stay.
+                </span>
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  disabled={edit.pending}
+                  onClick={edit.cancel}
+                  type="button"
+                >
+                  Cancel edit
+                </Button>
+              </div>
+            ) : null}
+            {meta.quoteSlot}
+            <SessionAttachmentStrip
+              promptEmbeddedContextCapability={meta.promptEmbeddedContextCapability}
+              promptImageCapability={meta.promptImageCapability}
+            />
+            <SessionComposerInput />
+            {refusal ? (
+              <SessionComposerFeedbackNote
+                feedback={{ kind: "prompt-refusal", message: refusal }}
+              />
+            ) : state.feedback ? (
+              <SessionComposerFeedbackNote feedback={state.feedback} />
+            ) : null}
+            <SessionComposerControls />
+          </ComposerPrimitive.Root>
+        </InputGroup>
+      </SessionComposerDropRoot>
+    </ComposerPrimitive.Unstable_TriggerPopoverRoot>
+  );
+}
+
+function SessionComposerInput() {
+  const edit = use(SessionMessageEditContext);
+  const state = useSessionComposerStateContext();
+  const actions = useSessionComposerActionsContext();
+  const meta = useSessionComposerMetaContext();
+  const mentionsAvailable = useMentionWorkspaceId() !== "";
+  return (
+    <LexicalComposerInput
+      autoFocus={Boolean(edit?.active) || meta.autoFocus}
+      aria-label="Session prompt"
+      data-testid="composer-input"
+      data-focus-target={SESSION_FOCUS_TARGET.composer}
+      inert={!meta.canPrompt}
+      placeholder={
+        meta.canPrompt
+          ? (meta.placeholder ?? "Send a message — type / for commands, @ to mention")
+          : meta.inactivePlaceholder
+      }
+      submitMode="enter"
+      formatter={state.commandFormatter}
+      directiveChip={SessionComposerDirectiveChip}
+      directivePluginProps={{
+        onDirectiveSelect: item => {
+          if (item.type === MENTION_DIRECTIVE_TYPE) {
+            actions.recordMentionPick(item);
+            return;
+          }
+          const token = commandItemPresentation(item).token;
+          if (!meta.onCommandAction?.(token)) return;
+          actions.recordPendingCommandAction(token, state.composerText);
+        },
+      }}
+      className={cn(
+        "max-h-72 min-h-6 w-full text-body leading-relaxed text-fg",
+        !meta.canPrompt ? "opacity-60" : null
+      )}
+    >
+      <SessionComposerHandleBridge onHandle={actions.setComposerInputElement} />
+      <SessionComposerFocusClaimPlugin
+        sessionId={meta.sessionId}
+        enabled={meta.canPrompt && !edit?.active}
+      />
+      <SessionBusyEnterPlugin
+        active={Boolean(edit?.active) || state.busyEnterActive || state.intercepting}
+        blocker={state.sendBlocker}
+        onBlocked={reason => notifyUser({ message: reason, tone: "warning" })}
+        onEnter={
+          edit?.active
+            ? () => {
+                void edit.submit();
+              }
+            : actions.handleEnterAction
+        }
+      />
+      <SessionCommandScopePlugin setScope={actions.setCommandScope} />
+      <SessionDirectiveBoundaryPlugin />
+      <SessionComposerLinkPlugin />
+      <SessionMentionTriggerPlugin
+        onTrigger={actions.observeMentionTrigger}
+        onEscape={() => mentionsAvailable && actions.dismissMentionTrigger()}
+      />
+      {meta.attachments ? <SessionComposerPastePlugin /> : null}
+    </LexicalComposerInput>
+  );
+}
+
+function SessionComposerControls() {
+  const state = useSessionComposerStateContext();
+  const actions = useSessionComposerActionsContext();
+  const meta = useSessionComposerMetaContext();
+  return (
+    <SessionComposerActionRow
+      attachments={meta.attachments}
+      hasStagedQuote={state.hasStagedQuote}
+      sessionId={meta.sessionId}
+      actionState={{
+        prompt: meta.canPrompt ? "enabled" : "disabled",
+        enterHint: state.enterHint,
+        controls: state.showBusyControls
+          ? {
+              kind: "busy",
+              stopping: state.stopping,
+            }
+          : { kind: "send" },
+      }}
+      environmentControl={meta.environmentControl}
+      contextControl={meta.contextControl}
+      mcpControl={meta.mcpControl}
+      subagentControl={meta.subagentControl}
+      monitorControl={meta.monitorControl}
+      processControl={meta.processControl}
+      handleDisconnectedSend={
+        state.transportDisconnected ? actions.handleDisconnectedSend : undefined
+      }
+      handleInterceptedSend={state.intercepting ? actions.submitIntercepted : undefined}
+      onCancelPrompt={meta.onCancelPrompt}
+      promptEmbeddedContextCapability={meta.promptEmbeddedContextCapability}
+      promptImageCapability={meta.promptImageCapability}
+      runtimeControl={meta.runtimeControl}
+    />
+  );
+}

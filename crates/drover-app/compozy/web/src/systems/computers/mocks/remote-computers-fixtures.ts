@@ -1,0 +1,475 @@
+/**
+ * Shared Remote Computers fixtures (spec: `.compozy/tasks/remote-computers/`).
+ *
+ * Canonical preset accounts, devices, pending approvals, computers, SSH hosts,
+ * hosted peers, and unified sessions shared across all 7 prototype screens.
+ */
+import { OWNER_EMAIL } from "./remote-computers-account-fixtures";
+import { buildScaleComputers } from "./remote-computers-scale";
+import {
+  ALL_REMOTE_SCOPES,
+  type ComputerFixture,
+  type ComputerRouteFixture,
+  type LocalComputerFixture,
+} from "./remote-computers-types";
+
+export * from "./remote-computers-types";
+export * from "./remote-computers-account-fixtures";
+export {
+  HOSTED_PEERS,
+  SSH_HOST_SUGGESTIONS,
+  UNIFIED_SESSIONS,
+  UPGRADE_NOTICE_FIXTURE,
+} from "./remote-computers-scale";
+
+const GB = 1024 * 1024 * 1024;
+
+export const LOCAL_COMPUTER: LocalComputerFixture = {
+  id: "local",
+  name: "MacBook Pro",
+  platform: "darwin_arm64",
+  iconKind: "laptop",
+  version: "0.8.0",
+  localRunAgents: true,
+  activeLocalSessions: 2,
+  remoteEnabled: true,
+  hostedRouteEnabled: true,
+  hostedRouteState: "ready",
+  hostedUrl: "macbook-2m8x.compozy.run",
+  requireDeviceApproval: true,
+  load: {
+    cpuCount: 12,
+    cpuUtil: 0.18,
+    memTotalBytes: 36 * GB,
+    memAvailableBytes: 19.2 * GB,
+    sampledAt: "2026-11-22T20:44:40Z",
+    sampledAgoLabel: "4s ago",
+  },
+  loadBalancingWeight: 50,
+  projects: ["compozy", "api"],
+};
+
+const STUDIO_ROUTES: readonly ComputerRouteFixture[] = [
+  {
+    id: "rt_studio_lan",
+    kind: "direct",
+    address: "192.168.1.14:47823",
+    label: "via LAN",
+    inUse: true,
+    learned: true,
+    lastError: null,
+  },
+  {
+    id: "rt_studio_cloud",
+    kind: "cloud",
+    address: "studio-1c9d.compozy.run",
+    label: "via hosted route",
+    inUse: false,
+    learned: false,
+    lastError: null,
+  },
+];
+
+const DEVBOX_ROUTES: readonly ComputerRouteFixture[] = [
+  {
+    id: "rt_devbox_ssh",
+    kind: "ssh",
+    address: "pedro@10.0.0.42",
+    label: "via SSH pedro@10.0.0.42",
+    inUse: true,
+    learned: false,
+    lastError: null,
+  },
+  {
+    id: "rt_devbox_lan",
+    kind: "direct",
+    address: "10.0.0.42:47823",
+    label: "via LAN",
+    inUse: false,
+    learned: true,
+    lastError: null,
+  },
+  {
+    id: "rt_devbox_cloud",
+    kind: "cloud",
+    address: "devbox-7f3k.compozy.run",
+    label: "via hosted route",
+    inUse: false,
+    learned: false,
+    lastError: null,
+  },
+];
+
+const MINI_BUILD_ROUTES: readonly ComputerRouteFixture[] = [
+  {
+    id: "rt_mini_lan",
+    kind: "direct",
+    address: "192.168.1.22:47823",
+    label: "via LAN",
+    inUse: true,
+    learned: true,
+    lastError: null,
+  },
+];
+
+const WORKSTATION_ROUTES: readonly ComputerRouteFixture[] = [
+  {
+    id: "rt_ws_ssh",
+    kind: "ssh",
+    address: "pedro@10.0.0.55",
+    label: "via SSH pedro@10.0.0.55",
+    inUse: false,
+    learned: false,
+    lastError: "Dial timed out on 10.0.0.55:22",
+  },
+  {
+    id: "rt_ws_lan",
+    kind: "direct",
+    address: "192.168.1.40:47823",
+    label: "via LAN",
+    inUse: false,
+    learned: true,
+    lastError: "Different computer at this address",
+    identityMismatch: true,
+  },
+];
+
+export const COMPUTERS_PRO: readonly ComputerFixture[] = [
+  {
+    id: "cmp_9r5k3n7q",
+    name: "mini-build",
+    platform: "linux_x86_64",
+    iconKind: "server",
+    version: "0.8.0",
+    protocol: { min: 1, max: 1 },
+    status: "needs_attention",
+    enabled: true,
+    planState: "ok",
+    originKind: "ssh",
+    sshTarget: "pedro@192.168.1.22",
+    routeInUse: MINI_BUILD_ROUTES[0]!,
+    routes: MINI_BUILD_ROUTES,
+    scopes: ALL_REMOTE_SCOPES,
+    load: {
+      cpuCount: 10,
+      cpuUtil: 0.68,
+      memTotalBytes: 24 * GB,
+      memAvailableBytes: 6.2 * GB,
+      sampledAt: "2026-11-22T20:44:38Z",
+      sampledAgoLabel: "6s ago",
+    },
+    loadBalancingWeight: 50,
+    attentionReason: {
+      kind: "linger_off",
+      summary: "Runs only while you're logged in on mini-build",
+      detail: "Enable user lingering so agents keep running after SSH closes.",
+      command: "sudo loginctl enable-linger pedro",
+      actionLabel: "Details",
+    },
+    diagnosis: null,
+    providers: [
+      { id: "claude", name: "Claude Code", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "codex", name: "Codex", status: "signed_out" },
+      { id: "cursor", name: "Cursor", status: "ready", accountLabel: OWNER_EMAIL },
+    ],
+    projects: ["compozy", "api"],
+    addedAt: "2026-10-20T09:30:00Z",
+    lastConnectedAt: "2026-11-22T20:44:38Z",
+    lastConnectedLabel: "just now",
+  },
+  {
+    id: "cmp_1c9d0a2b",
+    name: "studio",
+    platform: "darwin_arm64",
+    iconKind: "desktop",
+    version: "0.8.0",
+    protocol: { min: 1, max: 1 },
+    status: "connected",
+    enabled: true,
+    planState: "ok",
+    originKind: "account",
+    routeInUse: STUDIO_ROUTES[0]!,
+    routes: STUDIO_ROUTES,
+    scopes: ALL_REMOTE_SCOPES,
+    load: {
+      cpuCount: 24,
+      cpuUtil: 0.12,
+      memTotalBytes: 128 * GB,
+      memAvailableBytes: 104 * GB,
+      sampledAt: "2026-11-22T20:44:41Z",
+      sampledAgoLabel: "3s ago",
+    },
+    loadBalancingWeight: 100,
+    diagnosis: null,
+    providers: [
+      { id: "claude", name: "Claude Code", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "codex", name: "Codex", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "cursor", name: "Cursor", status: "ready", accountLabel: OWNER_EMAIL },
+    ],
+    projects: ["compozy", "api"],
+    addedAt: "2026-10-12T15:00:00Z",
+    lastConnectedAt: "2026-11-22T20:44:41Z",
+    lastConnectedLabel: "just now",
+    hostedUrl: "studio-1c9d.compozy.run",
+  },
+  {
+    id: "cmp_7f3k2q9x",
+    name: "devbox",
+    platform: "linux_x86_64",
+    iconKind: "server",
+    version: "0.8.0",
+    protocol: { min: 1, max: 1 },
+    status: "connected",
+    enabled: true,
+    planState: "ok",
+    originKind: "ssh",
+    sshTarget: "pedro@10.0.0.42",
+    routeInUse: DEVBOX_ROUTES[0]!,
+    routes: DEVBOX_ROUTES,
+    scopes: ["sessions:operate", "terminal:operate", "files:read", "files:write", "tasks:operate"],
+    load: {
+      cpuCount: 16,
+      cpuUtil: 0.41,
+      memTotalBytes: 32 * GB,
+      memAvailableBytes: 18.4 * GB,
+      sampledAt: "2026-11-22T20:44:39Z",
+      sampledAgoLabel: "5s ago",
+    },
+    loadBalancingWeight: 50,
+    diagnosis: null,
+    providers: [
+      { id: "claude", name: "Claude Code", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "codex", name: "Codex", status: "signed_out" },
+      { id: "cursor", name: "Cursor", status: "not_installed" },
+    ],
+    projects: ["api", "billing-worker"],
+    addedAt: "2026-10-15T11:20:00Z",
+    lastConnectedAt: "2026-11-22T20:44:39Z",
+    lastConnectedLabel: "just now",
+    hostedUrl: "devbox-7f3k.compozy.run",
+  },
+  {
+    id: "cmp_3v8q1z4m",
+    name: "hetzner-eu",
+    platform: "linux_arm64",
+    iconKind: "server",
+    version: "0.8.0",
+    protocol: { min: 1, max: 1 },
+    status: "connecting",
+    enabled: true,
+    planState: "ok",
+    originKind: "ssh",
+    sshTarget: "deploy@hetzner-eu.internal",
+    routeInUse: null,
+    routes: [
+      {
+        id: "rt_hetzner_ssh",
+        kind: "ssh",
+        address: "deploy@hetzner-eu.internal",
+        label: "via SSH deploy@hetzner-eu.internal",
+        inUse: false,
+        learned: false,
+        lastError: null,
+      },
+    ],
+    scopes: ALL_REMOTE_SCOPES,
+    load: null,
+    loadBalancingWeight: 50,
+    diagnosis: null,
+    providers: [
+      { id: "claude", name: "Claude Code", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "codex", name: "Codex", status: "not_installed" },
+      { id: "cursor", name: "Cursor", status: "not_installed" },
+    ],
+    projects: ["infra"],
+    addedAt: "2026-11-01T14:00:00Z",
+    lastConnectedAt: "2026-11-22T20:39:00Z",
+    lastConnectedLabel: "5m ago",
+  },
+  {
+    id: "cmp_4b2m9x1p",
+    name: "workstation",
+    platform: "linux_x86_64",
+    iconKind: "server",
+    version: "0.8.0",
+    protocol: { min: 1, max: 1 },
+    status: "offline",
+    enabled: true,
+    planState: "ok",
+    originKind: "ssh",
+    sshTarget: "pedro@10.0.0.55",
+    routeInUse: null,
+    routes: WORKSTATION_ROUTES,
+    scopes: ALL_REMOTE_SCOPES,
+    load: null,
+    loadBalancingWeight: 25,
+    diagnosis: {
+      failingStep: "route",
+      code: "route_timeout",
+      message: "Couldn't reach pedro@10.0.0.55",
+      at: "2026-11-22T20:06:00Z",
+      retryInSeconds: 14,
+      attempt: 3,
+      whatToTry: [
+        "Check that workstation is powered on and reachable on your network.",
+        "Run `ssh pedro@10.0.0.55` from a terminal to verify SSH access.",
+        "Turn on Hosted route on workstation to reach it from outside your LAN.",
+      ],
+      steps: [
+        {
+          step: "cloud",
+          label: "Compozy Cloud",
+          status: "done",
+          message: "Account verified",
+          at: "14s ago",
+        },
+        {
+          step: "route",
+          label: "Route",
+          status: "failed",
+          message: "Dial timed out on 10.0.0.55:22",
+          at: "14s ago",
+        },
+        { step: "computer", label: "Computer", status: "skipped", message: "Not checked" },
+        { step: "sign_in", label: "Sign-in", status: "skipped", message: "Not checked" },
+      ],
+    },
+    providers: [
+      { id: "claude", name: "Claude Code", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "codex", name: "Codex", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "cursor", name: "Cursor", status: "not_installed" },
+    ],
+    projects: ["trainer"],
+    addedAt: "2026-10-18T17:10:00Z",
+    lastConnectedAt: "2026-11-22T20:06:00Z",
+    lastConnectedLabel: "38m ago",
+  },
+  {
+    id: "cmp_8e7f6d5c",
+    name: "gpu-vm",
+    platform: "linux_x86_64",
+    iconKind: "gpu",
+    version: "0.7.9",
+    protocol: { min: 0, max: 0 },
+    status: "incompatible",
+    enabled: true,
+    planState: "ok",
+    originKind: "ssh",
+    sshTarget: "ubuntu@10.0.0.88",
+    routeInUse: null,
+    routes: [
+      {
+        id: "rt_gpu_ssh",
+        kind: "ssh",
+        address: "ubuntu@10.0.0.88",
+        label: "via SSH ubuntu@10.0.0.88",
+        inUse: false,
+        learned: false,
+        lastError: null,
+      },
+    ],
+    scopes: ALL_REMOTE_SCOPES,
+    load: null,
+    loadBalancingWeight: 0,
+    diagnosis: {
+      failingStep: "computer",
+      code: "computer_incompatible",
+      message: "gpu-vm runs CompozyOS 0.7.9. Update it to connect.",
+      at: "2026-11-22T20:43:00Z",
+      whatToTry: ["Click Update to install CompozyOS 0.8.0 over SSH and restart its service."],
+      steps: [
+        {
+          step: "cloud",
+          label: "Compozy Cloud",
+          status: "done",
+          message: "Account verified",
+          at: "1m ago",
+        },
+        {
+          step: "route",
+          label: "Route",
+          status: "done",
+          message: "SSH tunnel ready",
+          at: "1m ago",
+        },
+        {
+          step: "computer",
+          label: "Computer",
+          status: "failed",
+          message: "Runs CompozyOS 0.7.9 (this app requires 0.8.0+)",
+          at: "1m ago",
+        },
+        { step: "sign_in", label: "Sign-in", status: "skipped", message: "Not checked" },
+      ],
+    },
+    providers: [
+      { id: "claude", name: "Claude Code", status: "ready", accountLabel: OWNER_EMAIL },
+      { id: "codex", name: "Codex", status: "not_installed" },
+      { id: "cursor", name: "Cursor", status: "not_installed" },
+    ],
+    projects: ["trainer", "evals"],
+    addedAt: "2026-09-28T08:00:00Z",
+    lastConnectedAt: "2026-11-21T16:20:00Z",
+    lastConnectedLabel: "1d ago",
+  },
+  {
+    id: "cmp_6w4p2c8k",
+    name: "old-nuc",
+    platform: "linux_x86_64",
+    iconKind: "server",
+    version: "0.8.0",
+    protocol: { min: 1, max: 1 },
+    status: "disabled",
+    enabled: false,
+    planState: "ok",
+    originKind: "ssh",
+    sshTarget: "pedro@10.0.0.19",
+    routeInUse: null,
+    routes: [
+      {
+        id: "rt_nuc_ssh",
+        kind: "ssh",
+        address: "pedro@10.0.0.19",
+        label: "via SSH pedro@10.0.0.19",
+        inUse: false,
+        learned: false,
+        lastError: null,
+      },
+    ],
+    scopes: ["sessions:operate", "files:read"],
+    load: null,
+    loadBalancingWeight: 0,
+    diagnosis: null,
+    providers: [
+      { id: "claude", name: "Claude Code", status: "not_installed" },
+      { id: "codex", name: "Codex", status: "not_installed" },
+      { id: "cursor", name: "Cursor", status: "not_installed" },
+    ],
+    projects: ["archive"],
+    addedAt: "2026-09-10T10:00:00Z",
+    lastConnectedAt: "2026-11-10T09:00:00Z",
+    lastConnectedLabel: "12d ago",
+  },
+];
+
+export const COMPUTERS_FREE: readonly ComputerFixture[] = [COMPUTERS_PRO[2]!];
+
+export const COMPUTERS_DOWNGRADED: readonly ComputerFixture[] = [
+  COMPUTERS_PRO[1]!,
+  { ...COMPUTERS_PRO[2]!, status: "needs_pro", planState: "limited", routeInUse: null, load: null },
+  { ...COMPUTERS_PRO[5]!, status: "needs_pro", planState: "limited", routeInUse: null, load: null },
+];
+
+export function makeComputerFixture(
+  overrides: Partial<ComputerFixture> & { id: string; name: string }
+): ComputerFixture {
+  return {
+    ...COMPUTERS_PRO[2]!,
+    ...overrides,
+  };
+}
+
+/** Builds a deterministic flat list of `count` computers for scale testing (50 rows). */
+export function makeScaleComputers(count: number): ComputerFixture[] {
+  return buildScaleComputers(COMPUTERS_PRO, count);
+}

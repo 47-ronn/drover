@@ -1,0 +1,726 @@
+// Suite: OS session-window content
+// Invariant: recovery preserves durable lineage, composer cancellation never
+// stops the session, and the window's notice slot surfaces the daemon's
+// runtime and stop truth with the one action that exists for each — a quiet
+// supervision episode is never a window notice. Shown in the Kanban board's drawer (#1052) the
+// content omits the sessions rail: the board beside it is the list. An always-on agent's main
+// session (#1303) drops the transcript's message trail and the composer's context meter. The
+// composer's context meter is the one toggle for the Context rail (#1487): pressed while open.
+// Owning layer: the session-window recovery and stop-attention actions.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { UIProvider } from "@compozy/ui";
+import { act, fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
+import { createContext, type ReactNode, Suspense, useState } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ComputerScopeContext } from "@/lib/computer-scope-context";
+import { SessionWindowPresentationContext, type SessionPayload } from "@/systems/session";
+
+// The real drawer consumes the application query/UI providers even when closed.
+// Keep the recovery/stop invariants in this canonical suite with its normal host boundaries.
+function TestProviders({ children }: { children: ReactNode }) {
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  return (
+    <QueryClientProvider client={queryClient}>
+      <UIProvider>{children}</UIProvider>
+    </QueryClientProvider>
+  );
+}
+function render(ui: ReactNode) {
+  return renderUI(ui, { wrapper: TestProviders });
+}
+
+const mocks = vi.hoisted(() => ({
+  cancelPrompt: vi.fn(),
+  controls: {
+    canPrompt: false,
+    canRetryStop: true,
+    handleCancelPrompt: vi.fn(),
+    handleStop: vi.fn(),
+    isBusyInputPending: false,
+    isSessionRunning: false,
+    isStopping: false,
+    isStopRetrying: false,
+    queuedPrompts: [],
+    stopAttention: null as string | null,
+    stopCompletionNote: false,
+  },
+  alwaysOnMain: false,
+  forkMutation: { isPending: false, mutate: vi.fn() },
+  selectSession: vi.fn(),
+  sessionThreadProps: vi.fn(),
+  toastError: vi.fn(),
+}));
+
+vi.mock("../session-window-module-loader", () => ({
+  loadSessionThread: async () => ({
+    SessionThread: (props: Record<string, unknown>) => {
+      mocks.sessionThreadProps(props);
+      // The composer slot the real thread renders: the window's production context control.
+      return (props.contextControl as ReactNode) ?? null;
+    },
+  }),
+  // The Context rail's content is the inspector suite's; here it only marks that the rail opened.
+  loadSessionInspector: async () => ({
+    SessionInspector: () => <aside data-testid="session-context-rail" />,
+  }),
+}));
+
+vi.mock("../use-session-window-controller", async () => {
+  const { useSessionInspectorState } =
+    await import("@/systems/session/hooks/use-session-inspector-state");
+  const { deriveSessionContext } = await import("@/systems/session/lib/session-context");
+  const { sessionContextFixture } = await import("@/systems/session/mocks/context-fixtures");
+  return {
+    useSessionWindowController: ({ sessionId }: { sessionId: string }) => ({
+      alwaysOnMain: mocks.alwaysOnMain,
+      clearDialog: { open: false },
+      commandCatalog: [],
+      commandCatalogStatus: "ready",
+      controls: mocks.controls,
+      // The production per-session inspector preference the composer's context control toggles.
+      inspector: useSessionInspectorState(sessionId),
+      review: { open: false },
+      sessionContext: { context: deriveSessionContext(sessionContextFixture) },
+      sessionUsageTurns: {},
+      activityGoal: null,
+      inspectorUsage: null,
+      refreshCommandCatalog: vi.fn(),
+      promptRuntimeSnapshot: null,
+      sidebar: {
+        collapsedThreadIds: [],
+        subagentThreadIds: [],
+        disconnected: false,
+        onNewSession: vi.fn(),
+        onSelectSession: mocks.selectSession,
+        onThreadBranchChange: vi.fn(),
+        open: false,
+        rowProcessDialog: { open: false },
+        rowRenameDialog: { open: false },
+        rowLaterDialog: { open: false },
+        sessionActions: {},
+        sessions: [],
+        toggle: vi.fn(),
+        view: {},
+      },
+    }),
+  };
+});
+
+vi.mock("../use-session-window-derive", () => ({
+  useSessionWindowDerive: () => ({
+    deriveHost: {},
+    openInNewWindow: vi.fn(),
+    origin: null,
+    originContext: null,
+    onOpenOriginSource: vi.fn(),
+  }),
+}));
+
+vi.mock("@/systems/session", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/systems/session")>()),
+  // The stop-attention notice is under test here: the real composite, not a stand-in.
+  ...(await import("@/systems/session/components/session-stop-attention-notice")),
+  hasUnrecoverableRuntime: (session: SessionPayload) =>
+    session.failure?.kind === "process_exit" && session.health?.health === "dead",
+  SessionEnvironmentControl: () => null,
+  SessionComposerSubagents: () => null,
+  // The rail's activity reads the transcript the stubbed thread would provide.
+  useSessionContextActivity: () => null,
+  SessionComposerMonitors: () => null,
+  SessionPromptRuntimeSelector: () => null,
+  SessionResumeFailure: ({ onRetry, retryLabel }: { onRetry: () => void; retryLabel?: string }) => (
+    <button type="button" onClick={onRetry}>
+      {retryLabel}
+    </button>
+  ),
+  SessionRuntimeRecoveryNotice: ({
+    attempt,
+    maxAttempts,
+    reason,
+  }: {
+    attempt?: number;
+    maxAttempts?: number;
+    reason?: string;
+  }) => (
+    <div data-reason={reason} role="status">
+      Reconnecting to the agent… · Attempt {attempt} of {maxAttempts}
+    </div>
+  ),
+  SessionSidebar: () => null,
+  SessionSidebarLayout: ({ children }: { children: ReactNode }) => (
+    <div data-testid="session-rail-layout">{children}</div>
+  ),
+  SessionDeriveHost: ({ children }: { children: ReactNode }) => children,
+  SessionOriginContext: createContext(null),
+  SessionClearContext: (await import("@/systems/session/contexts/session-clear-context-value"))
+    .SessionClearContext,
+  useCreateSession: () => mocks.forkMutation,
+}));
+
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError } }));
+
+import { SessionWindowContent } from "../session-window-content";
+import { sessionInspectorFocusStore } from "@/systems/session/hooks/use-session-inspector-focus";
+import { sessionInspectorStore } from "@/systems/session/hooks/use-session-inspector-state";
+import { sessionPermissionDefaults } from "@/systems/session/mocks/fixtures";
+
+const deadSession: SessionPayload = {
+  board_column: "done",
+  pull_request: null,
+  pull_request_lookup: null,
+  profile_id: "00000000000000000000000000",
+  profile_name: "default",
+  scope: "workspace",
+  ...sessionPermissionDefaults,
+  effective_workspace_access: "",
+  agent_name: "codex-agent",
+  archived_at: null,
+  attachable: false,
+  available_commands: [],
+  pending_interactions: [],
+  badge: "stopped",
+  created_at: "2026-08-13T12:00:00Z",
+  failure: { kind: "process_exit", summary: "Codex exited" },
+  health: {
+    active_prompt: false,
+    agent_name: "codex-agent",
+    attachable: false,
+    eligible_for_wake: false,
+    health: "dead",
+    session_id: "sess-dead",
+    state: "stopped",
+    updated_at: "2026-08-13T12:01:00Z",
+    workspace_id: "ws-alpha",
+  },
+  id: "sess-dead",
+  runtime: { selection_revision: 0, status: "unbound" },
+  state: "stopped",
+  supervision: null,
+  updated_at: "2026-08-13T12:01:00Z",
+  workspace_id: "ws-alpha",
+};
+
+const quietSupervision = {
+  quiet_warning: {
+    quiet_since: "2026-09-06T10:00:00Z",
+    stop_at: "2026-09-06T10:40:00Z",
+    warned_at: "2026-09-06T10:30:00Z",
+  },
+  sources: [],
+  work_signals: [],
+} satisfies SessionPayload["supervision"];
+
+const quietSession = {
+  ...deadSession,
+  badge: "idle",
+  failure: undefined,
+  health: undefined,
+  id: "sess-quiet",
+  runtime: { effective: { provider: "codex" }, selection_revision: 0, status: "ready" },
+  state: "active",
+  supervision: quietSupervision,
+} satisfies SessionPayload;
+
+function renderContent(session: SessionPayload) {
+  return (
+    <Suspense fallback={null}>
+      <SessionWindowContent
+        agentName="codex-agent"
+        liveDataEnabled={false}
+        session={session}
+        sessionId={session.id}
+        windowId={`session:${session.id}`}
+        workspaceId="ws-alpha"
+      />
+    </Suspense>
+  );
+}
+
+const unverifiedStopSession = {
+  ...deadSession,
+  attention: "stop_verification_failed",
+  badge: "needs-attention",
+  escalated: true,
+  failure: undefined,
+  health: undefined,
+  id: "sess-unverified",
+  runtime: { effective: { provider: "codex" }, selection_revision: 0, status: "ready" },
+  state: "stopping",
+} satisfies SessionPayload;
+
+function renderUnverifiedStop() {
+  return render(
+    <Suspense fallback={null}>
+      <SessionWindowContent
+        agentName="codex-agent"
+        liveDataEnabled={false}
+        session={unverifiedStopSession}
+        sessionId={unverifiedStopSession.id}
+        windowId={`session:${unverifiedStopSession.id}`}
+        workspaceId="ws-alpha"
+      />
+    </Suspense>
+  );
+}
+
+describe("SessionWindowContent", () => {
+  beforeEach(() => {
+    mocks.cancelPrompt.mockReset();
+    mocks.controls.canRetryStop = true;
+    mocks.controls.handleCancelPrompt = mocks.cancelPrompt;
+    mocks.controls.handleStop.mockReset();
+    mocks.controls.isStopping = false;
+    mocks.controls.isStopRetrying = false;
+    mocks.controls.stopAttention = null;
+    mocks.alwaysOnMain = false;
+    mocks.forkMutation.isPending = false;
+    mocks.forkMutation.mutate.mockReset();
+    mocks.selectSession.mockReset();
+    mocks.sessionThreadProps.mockReset();
+    mocks.toastError.mockReset();
+  });
+
+  // Invariant (#958): the window names no element for view transitions. A permanently named
+  // pane is captured by every transition anywhere on the desktop; the session switch animates
+  // through the keyed boundary in `SessionWindowView` instead.
+  it("Should not carry a permanent view-transition name on any element", async () => {
+    const { container } = render(renderContent(deadSession));
+    await waitFor(() => expect(mocks.sessionThreadProps).toHaveBeenCalled());
+
+    expect(container.querySelector('[style*="view-transition-name"]')).toBeNull();
+  });
+
+  it("Should land the waiting banner's show-all on the inspector's Subagents section (m19)", async () => {
+    const session = {
+      ...deadSession,
+      failure: undefined,
+      health: undefined,
+      runtime: { effective: { provider: "codex" }, selection_revision: 0, status: "ready" },
+      state: "active",
+    } satisfies SessionPayload;
+    render(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={session}
+          sessionId={session.id}
+          windowId={`session:${session.id}`}
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+    await waitFor(() => expect(mocks.sessionThreadProps).toHaveBeenCalled());
+    const props = mocks.sessionThreadProps.mock.lastCall?.[0] as {
+      subagentNavigation: { showSubagents: () => void };
+    };
+    act(() => props.subagentNavigation.showSubagents());
+    expect(sessionInspectorFocusStore.getSnapshot().context.request).toEqual({
+      sessionId: session.id,
+      section: "subagents",
+    });
+  });
+
+  it("Should bind Stop generation to prompt cancellation instead of session stopping", async () => {
+    const session = {
+      ...deadSession,
+      failure: undefined,
+      health: undefined,
+      runtime: {
+        effective: { provider: "codex" },
+        selection_revision: 0,
+        status: "ready",
+      },
+      state: "active",
+    } satisfies SessionPayload;
+
+    render(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={session}
+          sessionId={session.id}
+          windowId={`session:${session.id}`}
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+
+    await waitFor(() => expect(mocks.sessionThreadProps).toHaveBeenCalled());
+    const props = mocks.sessionThreadProps.mock.lastCall?.[0] as {
+      onCancelPrompt: () => void;
+      statusSession: unknown;
+      stopCompletionNote: boolean;
+    };
+    act(() => props.onCancelPrompt());
+
+    expect(mocks.cancelPrompt).toHaveBeenCalledOnce();
+    expect(mocks.controls.handleStop).not.toHaveBeenCalled();
+    // The status row reads the session resource and the stop verdict from the controls.
+    expect(props.statusSession).toBe(session);
+    expect(props.stopCompletionNote).toBe(false);
+  });
+
+  // Invariant (US-009.AC-3, ADR-004 invariant 3): a stop the daemon could not
+  // verify surfaces in the notice slot as a warning that stays while the
+  // session reads stopping; Retry is the session stop action itself.
+  it("Should surface an unverified stop and retry it through the session stop action", async () => {
+    mocks.controls.stopAttention = "stop_verification_failed";
+
+    renderUnverifiedStop();
+
+    const notice = await screen.findByTestId("session-stop-attention");
+    expect(notice).toHaveAttribute("role", "alert");
+    expect(notice).toHaveAttribute("data-attention", "stop_verification_failed");
+    expect(screen.getByTestId("session-stop-attention-title")).toHaveTextContent(
+      "Couldn’t confirm the agent stopped."
+    );
+    // The attention code rides on data-attention; it never reads on screen.
+    expect(notice).not.toHaveTextContent("stop_verification_failed");
+    expect(screen.queryByRole("button", { name: "Restart in a new session" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry stop" }));
+
+    expect(mocks.controls.handleStop).toHaveBeenCalledOnce();
+    expect(mocks.cancelPrompt).not.toHaveBeenCalled();
+    // The thread still reads the stop in progress: the composer pill holds.
+    await waitFor(() =>
+      expect(mocks.sessionThreadProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sessionState: "stopping" })
+      )
+    );
+  });
+
+  it("Should hold Retry while a retry is landing and omit it for a managed session", async () => {
+    mocks.controls.stopAttention = "stop_verification_failed";
+    mocks.controls.isStopRetrying = true;
+
+    const { rerender } = renderUnverifiedStop();
+
+    // The button keeps its name while waiting: the spinner is decorative, the state is aria-busy.
+    const retry = await screen.findByRole("button", { name: "Retry stop" });
+    expect(retry).toBeDisabled();
+    expect(retry).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(retry);
+    expect(mocks.controls.handleStop).not.toHaveBeenCalled();
+
+    mocks.controls.isStopRetrying = false;
+    mocks.controls.canRetryStop = false;
+    rerender(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={{ ...unverifiedStopSession, type: "system" }}
+          sessionId={unverifiedStopSession.id}
+          windowId={`session:${unverifiedStopSession.id}`}
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+
+    expect(screen.getByTestId("session-stop-attention")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry stop" })).toBeNull();
+  });
+
+  // Invariant: a quiet supervision episode is never a session-level notice. The
+  // window's notice slot stays empty and the episode reaches the thread only
+  // through the session resource its status row reads ("quiet for {d}").
+  it("Should raise no window notice for a quiet episode and hand it to the thread status", async () => {
+    render(renderContent(quietSession));
+
+    await waitFor(() =>
+      expect(mocks.sessionThreadProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          statusSession: expect.objectContaining({ supervision: quietSupervision }),
+        })
+      )
+    );
+    expect(screen.getByTestId("session-window-notice-rail")).toBeEmptyDOMElement();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop now" })).toBeNull();
+    expect(mocks.controls.handleStop).not.toHaveBeenCalled();
+  });
+
+  it("Should lay the rail beside the session in a window but never in the board drawer", async () => {
+    const { unmount } = render(renderContent(quietSession));
+    expect(await screen.findByTestId("session-rail-layout")).toBeInTheDocument();
+    unmount();
+
+    render(
+      <SessionWindowPresentationContext value="board-drawer">
+        {renderContent(quietSession)}
+      </SessionWindowPresentationContext>
+    );
+    await waitFor(() => expect(mocks.sessionThreadProps).toHaveBeenCalled());
+    expect(screen.queryByTestId("session-rail-layout")).toBeNull();
+  });
+
+  it("Should drop the message trail and context meter only for an always-on main (#1303)", async () => {
+    const { unmount } = render(renderContent(quietSession));
+    await waitFor(() => expect(mocks.sessionThreadProps).toHaveBeenCalled());
+    expect(mocks.sessionThreadProps.mock.lastCall?.[0]).toMatchObject({ messageTrail: true });
+    expect(mocks.sessionThreadProps.mock.lastCall?.[0].contextControl).toBeDefined();
+    unmount();
+
+    mocks.sessionThreadProps.mockReset();
+    mocks.alwaysOnMain = true;
+    render(renderContent(quietSession));
+    await waitFor(() => expect(mocks.sessionThreadProps).toHaveBeenCalled());
+    const props = mocks.sessionThreadProps.mock.lastCall?.[0] as Record<string, unknown>;
+    expect(props).toMatchObject({ messageTrail: false });
+    expect(props.contextControl).toBeUndefined();
+    // The composer keeps the agent and activity controls the operator uses.
+    expect(props.subagentControl).toBeDefined();
+    expect(props.monitorControl).toBeDefined();
+  });
+
+  it("Should open and close the Context rail from the composer's context control (#1487)", async () => {
+    const session = { ...quietSession, id: "sess-context-toggle" } satisfies SessionPayload;
+    // The per-session preference is a module store: start closed even on a retried attempt.
+    sessionInspectorStore.trigger.inspectorClosed({ sessionId: session.id });
+    render(renderContent(session));
+
+    const control = await screen.findByTestId("composer-context-button");
+    expect(control).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByTestId("session-context-rail")).toBeNull();
+
+    fireEvent.click(control);
+    await waitFor(() => expect(control).toHaveAttribute("aria-pressed", "true"));
+    expect(await screen.findByTestId("session-context-rail")).toBeInTheDocument();
+
+    fireEvent.click(control);
+    await waitFor(() => expect(control).toHaveAttribute("aria-pressed", "false"));
+    expect(screen.queryByTestId("session-context-rail")).toBeNull();
+  });
+
+  it("Should restart a dead session as a recovery child in its workspace and select it", async () => {
+    render(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={deadSession}
+          sessionId="sess-dead"
+          windowId="session:sess-dead"
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Restart in a new session" }));
+
+    expect(mocks.forkMutation.mutate).toHaveBeenCalledWith(
+      {
+        agent_name: "codex-agent",
+        parent_session_id: "sess-dead",
+        lineage_kind: "recovery",
+        workspace: "ws-alpha",
+      },
+      expect.objectContaining({ onError: expect.any(Function), onSuccess: expect.any(Function) })
+    );
+    const callbacks = mocks.forkMutation.mutate.mock.calls[0]?.[1];
+    const child = { ...deadSession, failure: undefined, health: undefined, id: "sess-child" };
+    callbacks?.onSuccess(child);
+
+    expect(mocks.selectSession).toHaveBeenCalledWith(child);
+  });
+
+  it("Should show automatic recovery progress while the runtime is recovering", async () => {
+    const recoveringSession = {
+      ...deadSession,
+      failure: undefined,
+      health: undefined,
+      runtime: {
+        generation: 3,
+        recovery: {
+          attempt: 2,
+          generation: 3,
+          last_attempt_at: "2026-08-22T16:00:02Z",
+          max_attempts: 3,
+          started_at: "2026-08-22T16:00:00Z",
+        },
+        selection_revision: 0,
+        status: "recovering",
+      },
+      state: "active",
+    } satisfies SessionPayload;
+
+    render(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={recoveringSession}
+          sessionId={recoveringSession.id}
+          windowId={`session:${recoveringSession.id}`}
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Reconnecting to the agent… · Attempt 2 of 3"
+    );
+    expect(screen.getByRole("status")).not.toHaveAttribute("data-reason");
+    expect(
+      screen.queryByRole("button", { name: "Restart in a new session" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("Should tell the recovery notice when the turn waits for a provider sign-in", async () => {
+    const waitingSession = {
+      ...deadSession,
+      failure: undefined,
+      health: undefined,
+      runtime: {
+        generation: 1,
+        recovery: {
+          attempt: 3,
+          generation: 2,
+          last_attempt_at: "2026-11-03T18:11:45Z",
+          max_attempts: 11,
+          reason: "provider_auth",
+          started_at: "2026-11-03T18:11:00Z",
+        },
+        selection_revision: 0,
+        status: "recovering",
+      },
+      state: "active",
+    } satisfies SessionPayload;
+
+    render(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={waitingSession}
+          sessionId={waitingSession.id}
+          windowId={`session:${waitingSession.id}`}
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+
+    expect(await screen.findByRole("status")).toHaveAttribute("data-reason", "provider_auth");
+  });
+
+  it("Should treat absent ACP capabilities as unknown", async () => {
+    const session = {
+      ...deadSession,
+      failure: undefined,
+      health: undefined,
+      runtime: {
+        effective: { model: "active-model", provider: "codex" },
+        selected: { model: "active-model", provider: "codex" },
+        selection_revision: 1,
+        status: "ready",
+      },
+      state: "active",
+    } satisfies SessionPayload;
+
+    render(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={session}
+          sessionId={session.id}
+          windowId={`session:${session.id}`}
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+
+    await waitFor(() => {
+      expect(mocks.sessionThreadProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          promptEmbeddedContextCapability: "unknown",
+          promptImageCapability: "unknown",
+        })
+      );
+    });
+  });
+
+  it("Should treat stale ACP capabilities as unknown", async () => {
+    const session = {
+      ...deadSession,
+      failure: undefined,
+      health: undefined,
+      runtime: {
+        acp_caps: {
+          prompt_audio: false,
+          prompt_embedded_context: false,
+          prompt_image: false,
+          supports_fork_session: false,
+          supports_load_session: false,
+          supports_resume_session: false,
+        },
+        effective: { model: "previous-model", provider: "codex" },
+        selected: { model: "next-model", provider: "codex" },
+        selection_revision: 1,
+        status: "ready",
+      },
+      state: "active",
+    } satisfies SessionPayload;
+
+    render(
+      <Suspense fallback={null}>
+        <SessionWindowContent
+          agentName="codex-agent"
+          liveDataEnabled={false}
+          session={session}
+          sessionId={session.id}
+          windowId={`session:${session.id}`}
+          workspaceId="ws-alpha"
+        />
+      </Suspense>
+    );
+
+    await waitFor(() => {
+      expect(mocks.sessionThreadProps).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          promptEmbeddedContextCapability: "unknown",
+          promptImageCapability: "unknown",
+        })
+      );
+    });
+  });
+
+  // Regression test for AST-008: the rendered environment control in a remote session window must
+  // receive the owning computer ID so worktree actions target `/c/{computerId}`.
+  it("AST-008: Should pass the owning remote computer ID into SessionEnvironmentControl", async () => {
+    render(
+      <ComputerScopeContext value="cmp_remote_window">
+        <Suspense fallback={null}>
+          <SessionWindowContent
+            agentName="codex-agent"
+            liveDataEnabled={false}
+            session={quietSession}
+            sessionId={quietSession.id}
+            windowId={`session:${quietSession.id}`}
+            workspaceId="ws-alpha"
+          />
+        </Suspense>
+      </ComputerScopeContext>
+    );
+
+    await waitFor(() => {
+      expect(mocks.sessionThreadProps).toHaveBeenCalled();
+    });
+    const lastThreadProps = mocks.sessionThreadProps.mock.lastCall?.[0] as
+      | { environmentControl?: { props?: Record<string, unknown> } }
+      | undefined;
+    expect(lastThreadProps?.environmentControl?.props).toEqual(
+      expect.objectContaining({
+        computerId: "cmp_remote_window",
+        sessionId: quietSession.id,
+        workspaceId: "ws-alpha",
+      })
+    );
+  });
+});

@@ -1,0 +1,417 @@
+// Suite: the agent's home
+// Invariant: an on-demand agent shows no Always-on sections (UT-074), no route behind activity
+//   reads as unknown, never as no activity, and the Model row is the runtime selector itself.
+// Boundary IN: `AgentProfileHome` from its view model. Boundary OUT: the side panels and the plan
+//   card, which read their own daemon routes.
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { TooltipProvider, UIProvider } from "@compozy/ui";
+
+import type { UseAgentProfile } from "../../hooks/use-agent-profile";
+import type { UseAgentRuntimeEditorResult } from "../../hooks/use-agent-runtime-editor";
+import { agentPlaceFromInstance } from "../../lib/agent-team";
+import { agentInstanceFixture } from "../../mocks/instance-fixtures";
+import { activityFixture } from "../../mocks/team-fixtures";
+import { AgentProfileHome } from "../agent-profile/agent-profile-home";
+
+vi.mock("../agent-profile/agent-profile-panels", () => ({ AgentProfilePanels: () => null }));
+vi.mock("@/systems/dashboard", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/systems/dashboard")>()),
+  HomePulseHeatmap: () => null,
+}));
+vi.mock("@/systems/provider-usage", () => ({
+  ProviderUsageRow: () => null,
+  useProviderUsage: () => ({ viewModel: null }),
+  useUsageClock: () => 0,
+}));
+vi.mock("@/systems/profiles", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/systems/profiles")>()),
+  useProfileReadScope: () => ({ destination: "default" }),
+}));
+
+function modelFixture(
+  overrides: Partial<UseAgentRuntimeEditorResult> = {}
+): UseAgentRuntimeEditorResult {
+  return {
+    value: { provider: "claude", model: "opus", reasoning_effort: "" },
+    speed: "normal",
+    overridden: false,
+    onChange: vi.fn(),
+    onSpeedChange: vi.fn(),
+    onUseDefault: vi.fn(),
+    providerOptions: [{ id: "claude", name: "Claude", runtime_provider: "claude" }],
+    providersLoading: false,
+    providerSourceError: null,
+    onRetryProviderSource: vi.fn(),
+    runtimeModels: [
+      {
+        id: "opus",
+        provider: "claude",
+        name: "Opus",
+        efforts: [],
+        availability: "live",
+        curated: true,
+      },
+      {
+        id: "sonnet",
+        provider: "claude",
+        name: "Sonnet",
+        efforts: [],
+        availability: "live",
+        curated: true,
+      },
+    ],
+    modelCatalogLoading: false,
+    modelCatalogRefreshing: false,
+    modelCatalogError: null,
+    onRefreshCatalog: vi.fn(),
+    onOpenProviderSettings: vi.fn(),
+    isPending: false,
+    error: null,
+    conflictMessage: null,
+    onReload: null,
+    onDismissError: vi.fn(),
+    ...overrides,
+  };
+}
+
+function renderHome(page: UseAgentProfile) {
+  return render(
+    <UIProvider reducedMotion="never" skipAnimations>
+      <TooltipProvider delay={0}>
+        <AgentProfileHome page={page} />
+      </TooltipProvider>
+    </UIProvider>
+  );
+}
+
+function pageFixture(overrides: Partial<UseAgentProfile> = {}): UseAgentProfile {
+  return {
+    identity: {
+      name: "triage",
+      label: "Triage Lead",
+      description: "Watches issues",
+      appearance: { avatar: "generated", seed: "triage" },
+      provider: "claude",
+      alwaysOn: true,
+      readOnly: false,
+    },
+    places: [agentPlaceFromInstance(agentInstanceFixture(), new Map())],
+    state: "idle",
+    panel: null,
+    setPanel: vi.fn(),
+    activity: activityFixture(),
+    findings: [],
+    work: [],
+    diagnostics: [],
+    headline: "Resting in 1 project",
+    fresh: false,
+    capacity: { limit: 10, active: 2, reached: false },
+    add: {
+      capacity: { limit: 10, active: 2, reached: false },
+      onAdd: vi.fn(),
+      onSignIn: vi.fn(),
+      places: [],
+      signedOut: new Map(),
+    },
+    newSessionDisabled: false,
+    model: modelFixture(),
+    summaries: {
+      behavior: "",
+      checkIns: "Off",
+      memory: "",
+      tools: "",
+      permissions: "Accept edits",
+    },
+    placeActions: {
+      onArchive: vi.fn(),
+      onOpen: vi.fn(),
+      onToggle: vi.fn(),
+      onSkillAutoApprove: vi.fn(),
+      savingSkillAutoApprove: [],
+    },
+    onResumeAll: vi.fn(),
+    onSaveIdentity: vi.fn(),
+    onNewSession: vi.fn(),
+    onOpenFinding: vi.fn(),
+    onOpenSession: vi.fn(),
+    onOpenWhere: vi.fn(),
+    onOpenEditor: vi.fn(),
+    ...overrides,
+  };
+}
+
+/** The top-level setup rows; controls inside a row (the Model selector) carry their own IDs. */
+function setupRows() {
+  return screen
+    .getAllByTestId(/^agent-setup-/)
+    .filter(row => !row.parentElement?.closest('[data-testid^="agent-setup-"]'));
+}
+
+/** The setup rows in order, each by its visible title. */
+function setupTitles() {
+  return setupRows().map(row => row.querySelector(".truncate")?.textContent);
+}
+
+describe("AgentProfileHome", () => {
+  it("Should show where an always-on agent works and its setup rows", () => {
+    render(<AgentProfileHome page={pageFixture()} />);
+    expect(screen.getByText("Where it's working")).toBeVisible();
+    expect(screen.getByText("Setup")).toBeVisible();
+    expect(setupTitles()).toEqual([
+      "Instructions",
+      "Model",
+      "Heartbeat",
+      "Memory",
+      "Tools",
+      "Permissions",
+    ]);
+  });
+
+  it("Should keep the setup labels on a read-only agent and lock what it can't edit", () => {
+    render(
+      <AgentProfileHome
+        page={pageFixture({ identity: { ...pageFixture().identity, readOnly: true } })}
+      />
+    );
+    expect(setupTitles()).toEqual([
+      "Instructions",
+      "Model",
+      "Heartbeat",
+      "Memory",
+      "Tools",
+      "Permissions",
+    ]);
+    const locked = setupRows()
+      .filter(row => row.querySelector(".lucide-lock"))
+      .map(row => row.dataset.testid);
+    // Memory stays open: its notes are the agent's own, not the definition's. The Model row is
+    // the runtime selector itself, so it locks by disabling the selector instead of a lock icon.
+    expect(locked).toEqual([
+      "agent-setup-behavior",
+      "agent-setup-check-ins",
+      "agent-setup-tools",
+      "agent-setup-permissions",
+    ]);
+    expect(screen.getByTestId("agent-setup-model-select")).toHaveAttribute("aria-disabled", "true");
+    expect(within(screen.getByTestId("agent-setup-memory")).getByText("Memory")).toBeVisible();
+  });
+
+  it("Should omit every Always-on section for an on-demand agent", () => {
+    render(
+      <AgentProfileHome
+        page={pageFixture({
+          identity: { ...pageFixture().identity, alwaysOn: false },
+          places: [],
+        })}
+      />
+    );
+    expect(screen.queryByText("Where it's working")).not.toBeInTheDocument();
+    expect(setupTitles()).toEqual(["Instructions", "Model", "Tools", "Permissions"]);
+    expect(screen.getByTestId("agent-page-new-session")).toBeVisible();
+    expect(screen.getByTestId("agent-profile-kind")).toHaveTextContent("On-demand");
+  });
+
+  it("Should say activity is unavailable when no route answers", () => {
+    render(<AgentProfileHome page={pageFixture({ activity: null })} />);
+    expect(screen.getByText("Activity isn't available yet")).toBeVisible();
+    expect(screen.queryByText("What it cost")).not.toBeInTheDocument();
+  });
+
+  it("Should read unpriced usage in tokens without claiming a plan [UT-080]", () => {
+    const activity = activityFixture();
+    render(
+      <AgentProfileHome
+        page={pageFixture({
+          activity: {
+            ...activity,
+            cost_by_project: activity.cost_by_project.map(row => ({ ...row, usd_estimate: 0 })),
+          },
+        })}
+      />
+    );
+    expect(screen.getByText("3.1M tokens")).toBeVisible();
+    expect(screen.getByText("No price available")).toBeVisible();
+    // A long project name truncates in the narrow label column and keeps its full name.
+    expect(screen.getByTitle("compozy")).toHaveTextContent("compozy");
+    expect(screen.getByText("2.1M")).toBeInTheDocument();
+    expect(screen.queryByText(/\$0\.00|in your plan/)).not.toBeInTheDocument();
+  });
+
+  it("Should offer Resume, never Pause, for a paused place holding a failure report", async () => {
+    const instance = agentInstanceFixture({
+      state: "paused",
+      pause_reason: "fatigue",
+      needs_attention: true,
+    });
+    const place = agentPlaceFromInstance(instance, new Map());
+    const onToggle = vi.fn();
+    render(
+      <AgentProfileHome
+        page={pageFixture({
+          places: [place],
+          state: "needs-you",
+          placeActions: {
+            onArchive: vi.fn(),
+            onOpen: vi.fn(),
+            onToggle,
+            onSkillAutoApprove: vi.fn(),
+            savingSkillAutoApprove: [],
+          },
+        })}
+      />
+    );
+    expect(place.state).toBe("needs-you");
+    expect(screen.queryByRole("button", { name: "Pause" })).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Resume" }));
+    expect(onToggle).toHaveBeenCalledWith(place);
+  });
+
+  it("Should turn on skill auto-approve for one place with only that field", async () => {
+    const place = agentPlaceFromInstance(agentInstanceFixture(), new Map());
+    const onSkillAutoApprove = vi.fn();
+    renderHome(
+      pageFixture({
+        places: [place],
+        placeActions: {
+          onArchive: vi.fn(),
+          onOpen: vi.fn(),
+          onToggle: vi.fn(),
+          onSkillAutoApprove,
+          savingSkillAutoApprove: [],
+        },
+      })
+    );
+    const toggle = screen.getByRole("switch", { name: "Auto-approve skills" });
+    expect(toggle).not.toBeChecked();
+
+    await userEvent.setup().click(toggle);
+
+    expect(onSkillAutoApprove).toHaveBeenCalledWith(place, true);
+  });
+
+  it("Should show skill auto-approve on and hold the switch while it saves", () => {
+    const place = agentPlaceFromInstance(
+      agentInstanceFixture({ skill_auto_approve: true }),
+      new Map()
+    );
+    renderHome(
+      pageFixture({
+        places: [place],
+        placeActions: {
+          onArchive: vi.fn(),
+          onOpen: vi.fn(),
+          onToggle: vi.fn(),
+          onSkillAutoApprove: vi.fn(),
+          savingSkillAutoApprove: [place.instance.id],
+        },
+      })
+    );
+    const toggle = screen.getByRole("switch", { name: "Auto-approve skills" });
+    expect(toggle).toBeChecked();
+    // The @compozy/ui Switch (base-ui) marks a disabled switch with aria-disabled, not `disabled`.
+    expect(toggle).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("Should say it can't resume when a failure report holds a deleted definition's place", () => {
+    const place = agentPlaceFromInstance(
+      agentInstanceFixture({
+        state: "paused",
+        pause_reason: "definition_missing",
+        needs_attention: true,
+      }),
+      new Map()
+    );
+    render(<AgentProfileHome page={pageFixture({ places: [place], state: "needs-you" })} />);
+    expect(screen.getByText("Can't resume")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Pause" })).not.toBeInTheDocument();
+  });
+
+  it("Should explain a place that can't resume, and offer no Resume", () => {
+    const stopped = agentPlaceFromInstance(
+      agentInstanceFixture({ state: "paused", pause_reason: "definition_missing" }),
+      new Map()
+    );
+    render(<AgentProfileHome page={pageFixture({ places: [stopped], state: "paused" })} />);
+    expect(screen.getByTestId("agent-profile-stopped")).toHaveTextContent("It can't resume");
+    expect(screen.queryByRole("button", { name: "Resume" })).not.toBeInTheDocument();
+  });
+
+  it("Should pick the model in the Model row and apply it with no panel or Save", async () => {
+    const onChange = vi.fn();
+    renderHome(pageFixture({ model: modelFixture({ onChange }) }));
+    const row = screen.getByTestId("agent-setup-model");
+    expect(row).toHaveTextContent("Uses your default");
+    expect(within(row).queryByRole("button", { name: "Use default" })).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(within(row).getByTestId("agent-setup-model-select"));
+    const popup = await screen.findByTestId("runtime-selector-popup");
+    await waitFor(() => expect(popup).toBeVisible());
+    const sonnet = popup.querySelector<HTMLElement>('[data-model="sonnet"]');
+    if (!sonnet) throw new Error("Missing Sonnet row");
+    await user.click(sonnet);
+
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "claude", model: "sonnet" }),
+      undefined
+    );
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Command")).not.toBeInTheDocument();
+  });
+
+  it("Should go back to the default from an overridden model and show its error inline", async () => {
+    const onUseDefault = vi.fn();
+    renderHome(
+      pageFixture({
+        model: modelFixture({
+          overridden: true,
+          onUseDefault,
+          error: "Couldn't update the model",
+        }),
+      })
+    );
+    const row = screen.getByTestId("agent-setup-model");
+    expect(row).not.toHaveTextContent("Uses your default");
+    expect(within(row).getByRole("alert")).toHaveTextContent("Couldn't update the model");
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Use default" }));
+    expect(onUseDefault).toHaveBeenCalledOnce();
+  });
+
+  it("Should offer Retry for a failed provider load even beside a save message", async () => {
+    const onRetryProviderSource = vi.fn();
+    renderHome(
+      pageFixture({
+        model: modelFixture({
+          providerOptions: [],
+          providerSourceError: "Couldn't load providers",
+          conflictMessage: "This agent changed somewhere else. Pick the model again.",
+          onRetryProviderSource,
+        }),
+      })
+    );
+    const row = screen.getByTestId("agent-setup-model");
+    expect(within(row).getByTestId("agent-setup-model-error")).toHaveTextContent(
+      "This agent changed somewhere else."
+    );
+    expect(within(row).getByTestId("agent-setup-model-provider-error")).toHaveTextContent(
+      "Couldn't load providers"
+    );
+    await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
+    expect(onRetryProviderSource).toHaveBeenCalledOnce();
+  });
+
+  it("Should keep a package-owned agent's model visible but unchangeable", () => {
+    renderHome(
+      pageFixture({
+        identity: { ...pageFixture().identity, readOnly: true, owner: "Acme kit" },
+        model: modelFixture({ overridden: true }),
+      })
+    );
+    const row = screen.getByTestId("agent-setup-model");
+    expect(within(row).getByTestId("agent-setup-model-select")).toHaveTextContent("Opus");
+    expect(within(row).queryByRole("button", { name: "Use default" })).not.toBeInTheDocument();
+  });
+});

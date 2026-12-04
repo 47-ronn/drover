@@ -1,0 +1,120 @@
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type NotifyOnChangeProps,
+} from "@tanstack/react-query";
+
+import type { ComputerId } from "@/lib/computer-scope";
+import {
+  createWorkspace,
+  setWorkspaceArchived,
+  deleteWorkspace,
+  resolveWorkspace,
+  type CreateWorkspaceParams,
+  type ResolveWorkspaceParams,
+} from "@/systems/workspace/adapters/workspace-api";
+import { sessionKeys } from "@/systems/session";
+import { workspaceKeys } from "@/systems/workspace/lib/query-keys";
+import {
+  workspaceDetailOptions,
+  workspacesListOptions,
+} from "@/systems/workspace/lib/query-options";
+import type { WorkspacePayload } from "@/systems/workspace/types";
+
+import { reconcileWorkspaceList } from "../lib/workspace-list-reconciliation";
+
+interface UseWorkspaceOptions {
+  enabled?: boolean;
+  computerId?: ComputerId;
+}
+
+interface UseWorkspacesOptions extends UseWorkspaceOptions {
+  /**
+   * The result fields whose change re-renders the caller. The catalog polls, so
+   * a caller that reads nothing during render must say so: with no read field,
+   * every refresh, even an unchanged one, re-renders it.
+   */
+  notifyOnChangeProps?: NotifyOnChangeProps;
+}
+
+/** The registered workspace catalog, polled every 10 s while observed. */
+export function useWorkspaces(options: UseWorkspacesOptions = {}) {
+  return useQuery({
+    ...workspacesListOptions(options.enabled ?? true, false, options.computerId),
+    notifyOnChangeProps: options.notifyOnChangeProps,
+  });
+}
+
+export function useWorkspace(workspaceID: string, options?: UseWorkspaceOptions) {
+  return useQuery({
+    ...workspaceDetailOptions(workspaceID, options?.computerId),
+    enabled: options?.enabled ?? Boolean(workspaceID),
+  });
+}
+
+export function useResolveWorkspace() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: ResolveWorkspaceParams) => resolveWorkspace(params),
+    onSuccess: workspace => {
+      queryClient.setQueryData<WorkspacePayload[]>(workspaceKeys.list(), current =>
+        reconcileWorkspaceList(current, workspace)
+      );
+      queryClient.invalidateQueries({ queryKey: workspaceKeys.lists() });
+    },
+  });
+}
+
+export function useCreateWorkspace() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (params: CreateWorkspaceParams) => createWorkspace(params),
+    onSuccess: workspace => {
+      queryClient.setQueryData<WorkspacePayload[]>(workspaceKeys.list(), current =>
+        reconcileWorkspaceList(current, workspace)
+      );
+      queryClient.invalidateQueries({ queryKey: workspaceKeys.lists() });
+    },
+  });
+}
+
+export function useDeleteWorkspace() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (workspaceID: string) => deleteWorkspace(workspaceID),
+    onSuccess: (_data, workspaceID) => {
+      queryClient.setQueryData<WorkspacePayload[]>(workspaceKeys.list(), current =>
+        current?.filter(workspace => workspace.id !== workspaceID)
+      );
+      queryClient.removeQueries({ queryKey: workspaceKeys.detail(workspaceID) });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: workspaceKeys.lists() }),
+        queryClient.invalidateQueries({ queryKey: sessionKeys.lists() }),
+      ]);
+    },
+  });
+}
+
+export function useArchivedWorkspaces(options: UseWorkspaceOptions = {}) {
+  return useQuery(workspacesListOptions(options.enabled ?? true, true, options.computerId));
+}
+
+export function useSetWorkspaceArchived() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, archived }: { id: string; archived: boolean }) =>
+      setWorkspaceArchived(id, archived),
+    onSuccess: async workspace => {
+      queryClient.setQueryData<WorkspacePayload[]>(workspaceKeys.list(), current =>
+        workspace.archived_at
+          ? current?.filter(item => item.id !== workspace.id)
+          : reconcileWorkspaceList(current, workspace)
+      );
+      await queryClient.invalidateQueries();
+    },
+  });
+}
