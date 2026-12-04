@@ -36,7 +36,9 @@ drover — the console
               j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
               R re-arm an ENDED workflow (pre-fills the arm form) ·
               s message — the form refuses an empty payload/to (an empty
-              prompt would waste an agent run) · ⏎ details
+              prompt would waste an agent run); the payload is a letter:
+              ctrl+j breaks a line, a paste keeps its newlines ·
+              ⏎ details
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc)
               / live filter (type to narrow by name/agent/note, Enter keeps,

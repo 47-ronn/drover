@@ -125,7 +125,17 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 1 => &mut topic,
                 _ => &mut payload,
             };
-            ed.insert(&line);
+            if field == 2 {
+                // The payload is a LETTER: the paste rides verbatim — its
+                // newlines are the letter's rows (the spine carries them,
+                // the inbox detail rows them; the wave-730 live find was
+                // exactly this fold). `insert_verbatim` normalizes the
+                // \r family. to/topic stay one-line folds (spine: one
+                // line — the header and the inbox rows are theirs).
+                ed.insert_verbatim(raw);
+            } else {
+                ed.insert(&line);
+            }
             ui.modal = Some(Modal::SendForm {
                 field,
                 to,

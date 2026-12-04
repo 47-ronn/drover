@@ -43,6 +43,16 @@ impl From<&str> for TextEditor {
     }
 }
 
+/// Normalize the newline FAMILY for a verbatim field: `\r\n` / `\r` become
+/// `\n` (the family `clean_lines` reads), everything else — tabs included —
+/// rides untouched. This is the letter-body fold: the payload keeps its
+/// rows (the spine carries multi-line payload; the inbox detail rows it),
+/// it only never carries a bare `\r`.
+#[must_use]
+pub fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Fold a pasted chunk into ONE line for single-line surfaces: `\r\n` / `\r`
 /// / `\n` / `\t` become a space (the compose line and the form fields are
 /// line widgets; a literal newline inside would tear or submit early).
@@ -68,6 +78,31 @@ pub fn normalize_inline(text: &str) -> String {
     normalized
 }
 
+/// The herdr viewport follow, one source of truth: the visible slice of ONE
+/// line of text with the cursor kept at the edge (`┌…mid…▏`). `TextEditor::
+/// viewport` rides this for the whole field; the send form's payload rows
+/// ride it line-locally (the letter's cursor line windows, the rest ride
+/// whole and let the wrap math carry them).
+#[must_use]
+pub fn viewport_slice(text: &str, cursor: usize, width: u16) -> (String, u16) {
+    if text.len() <= width as usize {
+        return (text.to_owned(), cursor.min(text.len()) as u16);
+    }
+    let w = width.max(3) as usize;
+    let tail = w.saturating_sub(1);
+    let start = cursor.saturating_sub(tail);
+    let mut end = start + w;
+    if end > text.len() {
+        end = text.len();
+    }
+    let mut s = String::new();
+    if start > 0 {
+        s.push('…');
+    }
+    s.push_str(&text[start..end]);
+    (s, (cursor - start + usize::from(start > 0)).min(w) as u16)
+}
+
 impl TextEditor {
     #[must_use]
     pub fn new(text: &str, replace_on_type: bool) -> Self {
@@ -85,6 +120,14 @@ impl TextEditor {
     #[must_use]
     pub fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    /// Place the cursor at a byte offset (clamped to a char boundary).
+    /// The send form's payload renderer and its tests position the cursor
+    /// to pin which letter line the fold must keep visible.
+    pub fn set_cursor(&mut self, byte: usize) {
+        self.cursor = byte.min(self.text.len());
+        self.repair_cursor();
     }
 
     pub fn clear(&mut self) {
@@ -125,7 +168,20 @@ impl TextEditor {
     }
 
     pub fn insert(&mut self, text: &str) -> bool {
-        let normalized = normalize_inline(text);
+        self.insert_with(&normalize_inline(text))
+    }
+
+    /// Insert text VERBATIM — a letter's body: newlines survive as `\n`
+    /// (`\r\n`/`\r` normalize to `\n`), tabs ride untouched. The single-line
+    /// `insert` folds that family to spaces; the payload is the one field
+    /// whose contract is multi-line (envelope.rs validate_spine: the
+    /// payload stays multi-line-legal). The replace-on-type prefill
+    /// semantics are the same as `insert`'s.
+    pub fn insert_verbatim(&mut self, text: &str) -> bool {
+        self.insert_with(&normalize_newlines(text))
+    }
+
+    fn insert_with(&mut self, normalized: &str) -> bool {
         if normalized.is_empty() {
             return false;
         }
@@ -135,7 +191,7 @@ impl TextEditor {
             self.cursor = 0;
             self.replace_on_type = false;
         }
-        self.text.insert_str(self.cursor, &normalized);
+        self.text.insert_str(self.cursor, normalized);
         self.cursor += normalized.len();
         changed
     }
@@ -281,24 +337,7 @@ impl TextEditor {
     /// Visible window: (visible text, cursor offset within it) for `width`.
     #[must_use]
     pub fn viewport(&self, width: u16) -> (String, u16) {
-        let text = &self.text;
-        let cursor = self.cursor;
-        if text.len() <= width as usize {
-            return (text.to_owned(), cursor.min(text.len()) as u16);
-        }
-        let w = width.max(3) as usize;
-        let tail = w.saturating_sub(1);
-        let start = cursor.saturating_sub(tail);
-        let mut end = start + w;
-        if end > text.len() {
-            end = text.len();
-        }
-        let mut s = String::new();
-        if start > 0 {
-            s.push('…');
-        }
-        s.push_str(&text[start..end]);
-        (s, (cursor - start + usize::from(start > 0)).min(w) as u16)
+        viewport_slice(&self.text, self.cursor, width)
     }
 }
 
@@ -321,6 +360,48 @@ mod tests {
             "keep \u{e9}moji \u{1F600}"
         );
         assert_eq!(normalize_inline(""), "");
+    }
+
+    #[test]
+    fn verbatim_insert_keeps_the_letter_rows() {
+        // The payload is the one multi-line field (the spine carries it):
+        // its newlines survive, the \r family normalizes to \n, tabs ride.
+        let mut e = TextEditor::new("", true);
+        e.insert_verbatim("one\ntwo\nthree");
+        assert_eq!(e.as_str(), "one\ntwo\nthree");
+        e.clear();
+        e.insert_verbatim("a\r\nb\rc");
+        assert_eq!(e.as_str(), "a\nb\nc", "\\r family → \\n, nothing folded");
+        e.clear();
+        e.insert_verbatim("a\tb");
+        assert_eq!(e.as_str(), "a\tb", "a letter may carry tabs");
+    }
+
+    #[test]
+    fn verbatim_insert_keeps_replace_on_type_and_cursor() {
+        // The prefill semantics are insert's: the first verbatim insert
+        // replaces, the cursor rides to the end.
+        let mut e = TextEditor::new("stale", true);
+        e.insert_verbatim("letter");
+        assert_eq!(e.as_str(), "letter");
+        assert_eq!(e.cursor(), "letter".len());
+        e.insert_verbatim("\nmore");
+        assert_eq!(e.as_str(), "letter\nmore", "append after the first");
+        assert_eq!(e.cursor(), "letter\nmore".len());
+    }
+
+    #[test]
+    fn viewport_slice_windows_one_line() {
+        // The line-local window (the payload's cursor line): short rides
+        // whole; a long line windows so the cursor stays at the edge.
+        let (vis, cur) = viewport_slice("hi", 1, 34);
+        assert_eq!(vis, "hi");
+        assert_eq!(cur, 1);
+        let long = "x".repeat(60);
+        let (vis, cur) = viewport_slice(&long, 59, 34);
+        assert!(vis.starts_with('…'), "the head is cut: {vis}");
+        assert_eq!(vis.chars().count(), 35, "… + the 34-char window");
+        assert_eq!(cur, 34, "the cursor rides the window's edge");
     }
 
     fn key(code: KeyCode) -> KeyEvent {
