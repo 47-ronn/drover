@@ -3235,8 +3235,10 @@ test("the palette speaks the fleet's verbs in their required key-set", () => {
     if (c.id === "palette.open") {
       assert.equal(c.action.kind, "client_op");
       assert.equal(c.action.op, "palette.open");
-      // the chord is a DECLARATION their keydown engine matches (event.code)
-      assert.deepEqual(c.bindings, ["ctrl+KeyK", "ctrl+shift+KeyP"]);
+      // the chord is a DECLARATION their keydown engine matches (event.code) —
+      // in THEIR grammar: modifiers spelled out (meta|control|alt|shift —
+      // "ctrl" parses to null and the chord silently vanishes, 708)
+      assert.deepEqual(c.bindings, ["control+KeyK", "control+shift+KeyP"]);
     } else {
       assert.equal(c.action.kind, "tool");
       assert.equal(c.action.tool, c.id);
@@ -3292,6 +3294,52 @@ test("the revision moves when the fleet's targets move (a live catalog)", () => 
   assert.notEqual(paletteRevisionOf(STATE), paletteRevisionOf(null));
   const catalog = paletteCatalogOf(null);
   assert.equal(catalog.status, 200);
+});
+
+test("every declared chord parses in THEIR chord grammar (ctrl never existed)", () => {
+  // their parseShortcutChord, mirrored word for word (window-manager-shortcuts.ts):
+  // modifiers are spelled out — "ctrl" is not a word, and a binding that fails
+  // to parse is a binding their keydown engine never sees (the 708 root: our
+  // ctrl+KeyK silently vanished, the palette never opened on a real chord).
+  const MODIFIER_ORDER = ["meta", "control", "alt", "shift"];
+  const KEY_CODE_PATTERN =
+    /^(?:Key[A-Z]|Digit[0-9]|Arrow(?:Left|Right|Up|Down)|Bracket(?:Left|Right)|Comma|Period|Slash|Semicolon|Quote|Backquote|Minus|Equal|Backslash|Enter|Space|Tab|Escape|Backspace|Delete|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/;
+  const parseShortcutChord = (value) => {
+    const tokens = value.split("+").map((t) => t.trim());
+    if (tokens.length < 2 || tokens.some((t) => t === "")) return null;
+    const code = tokens.at(-1) ?? "";
+    if (!KEY_CODE_PATTERN.test(code)) return null;
+    const rawModifiers = tokens.slice(0, -1).map((t) => t.toLowerCase());
+    if (
+      new Set(rawModifiers).size !== rawModifiers.length ||
+      rawModifiers.some((m) => !MODIFIER_ORDER.includes(m))
+    ) {
+      return null;
+    }
+    const modifiers = new Set(rawModifiers);
+    const ordered = MODIFIER_ORDER.filter((m) => modifiers.has(m));
+    return { modifiers, code, canonical: [...ordered, code].join("+") };
+  };
+  const commands = paletteCommandsOf(STATE);
+  const bound = commands.filter((c) => c.bindings.length > 0);
+  assert.ok(bound.length > 0, "the catalog declares chords at all");
+  for (const c of bound) {
+    for (const binding of c.bindings) {
+      const parsed = parseShortcutChord(binding);
+      assert.ok(
+        parsed !== null,
+        `${c.id}: binding ${binding} parses in their grammar — a null is a chord their engine never fires`,
+      );
+    }
+  }
+  const opener = bound.find((c) => c.id === "palette.open");
+  assert.equal(
+    parseShortcutChord(opener.bindings[0]).canonical,
+    "control+KeyK",
+    "the opener's primary chord is their canonical control+KeyK",
+  );
+  // the old words must stay dead: a regression to "ctrl+…" parses to null
+  assert.equal(parseShortcutChord("ctrl+KeyK"), null);
 });
 
 function paletteShell(invoke) {
