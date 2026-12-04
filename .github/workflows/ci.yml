@@ -54,13 +54,11 @@ jobs:
       - name: "the binary is static (file: statically linked)"
         run: |
           B=target/x86_64-unknown-linux-musl/release/drover
-          {
-            echo '### ldd says'
-            ldd "$B" 2>&1 || true
-            echo '### file says'
-            file "$B"
-          } >> "$GITHUB_STEP_SUMMARY"
-          file "$B" | grep -q "statically linked"
+          LDD=$(ldd "$B" 2>&1 || true)
+          FIL=$(file "$B")
+          echo "::error::LDD SAID: $LDD"
+          echo "::error::FILE SAID: $FIL"
+          echo "$FIL" | grep -q "statically linked"
 
   android-apk:
     name: android debug apk (aarch64)
@@ -99,8 +97,8 @@ jobs:
         run: |
           set -o pipefail
           tauri android build --apk --target aarch64 --debug 2>&1 | tee /tmp/apk-build.log || {
-            echo '### android build failed — the tail:' >> "$GITHUB_STEP_SUMMARY"
-            tail -50 /tmp/apk-build.log >> "$GITHUB_STEP_SUMMARY" || true
+            echo "::error::ANDROID BUILD FAILED — the tail:"
+            tail -25 /tmp/apk-build.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
       - name: the apk exists and is not a stub
