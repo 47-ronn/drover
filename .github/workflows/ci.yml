@@ -73,8 +73,12 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - name: the NDK + JAVA paths (the runner ships both)
+      - name: the NDK + JAVA paths (the runner ships both — and gradle's
+          Kotlin compile reads JAVA_HOME, null without us: "Kotlin
+          compilation 'jdkHome' argument: null", found live)
         run: |
+          JDK=$(dirname "$(dirname "$(readlink -f "$(which javac)")")")
+          echo "JAVA_HOME=$JDK" >> "$GITHUB_ENV"
           NDK="$ANDROID_HOME/ndk/$(ls "$ANDROID_HOME/ndk" | sort -V | tail -1)"
           echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
           {
