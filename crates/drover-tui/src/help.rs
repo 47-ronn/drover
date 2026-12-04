@@ -18,6 +18,8 @@ drover — the console
               panes = what the host's agent hosts — ctrl+p asks it to
                 start one (drover's own companion hosts them in its
                 private tmux; panes from your own terminal don't show)
+              agents strip: ↻ autonomous (acts on its own) · · plain —
+                capability, not state: ● ◐ ✓ ✝ are per-pane glyphs
               agent state per pane (read off its screen, 1 Hz):
                 ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
@@ -256,6 +258,22 @@ mod info_tests {
         assert!(
             HELP.contains("private tmux"),
             "the local companion's isolation is stated"
+        );
+    }
+
+    #[test]
+    fn help_splits_capability_from_state_glyphs() {
+        // Wave 703 (live find): the strip's `↻` must be documented as
+        // capability, and the ● ◐ ✓ ✝ alphabet must stay per-pane state —
+        // one glyph, one meaning (the strip wore ● as "autonomous" while
+        // HELP taught ● = working).
+        assert!(
+            HELP.contains("agents strip: ↻ autonomous"),
+            "the strip mark is documented where the states are"
+        );
+        assert!(
+            HELP.contains("capability, not state"),
+            "the line says ↻ is NOT part of the state language"
         );
     }
 

@@ -13,6 +13,21 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
+/// Wave 703 (live find): the strip's mark said capability with the STATE
+/// language's loudest glyph — HELP teaches `● working` (per pane, wave 2),
+/// and the same `●` on an agents row read as "this agent is working" while
+/// it had zero panes and an empty screen (it was the autonomous FLAG).
+/// One glyph, one meaning: capability gets `↻` (acts on its own), which is
+/// outside the ● ◐ ✓ ✝ state alphabet; capability itself stays visible in
+/// the host card (`caps autonomous …`).
+pub(crate) fn strip_dot(autonomous: bool) -> &'static str {
+    if autonomous {
+        "↻"
+    } else {
+        "·"
+    }
+}
+
 pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect) {
     let [side, main] = Layout::horizontal([Constraint::Length(26), Constraint::Min(8)]).areas(area);
 
@@ -27,7 +42,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                let dot = if a.autonomous { "●" } else { "·" };
+                let dot = strip_dot(a.autonomous);
                 let selected = i == ui.agent_idx;
                 let style = if selected {
                     Style::new().fg(PAL.accent).bold()
@@ -387,6 +402,27 @@ mod render_tests {
     use super::*;
     use crate::copy_mode::CopyState;
     use crate::ui::direct_mode_tests::ui_with_engine;
+
+    /// Wave 703 (live find): the strip mark must stay OUTSIDE the wave-2
+    /// state alphabet — `●` means working on every pane row, so the agents
+    /// strip (capability: autonomous) wears `↻` instead. Pin the glyph and
+    /// the cross-language guard.
+    #[test]
+    fn the_agents_strip_dot_is_not_the_state_language() {
+        assert_eq!(
+            strip_dot(true),
+            "↻",
+            "autonomous is a capability, not a state"
+        );
+        assert_eq!(strip_dot(false), "·", "a plain peer carries no mark");
+        for state_glyph in ["●", "◐", "✓", "✝"] {
+            assert_ne!(
+                strip_dot(true),
+                state_glyph,
+                "one glyph, one meaning: {state_glyph} is a per-pane STATE — the strip must not borrow it"
+            );
+        }
+    }
 
     /// Wave 650 (live find, NEEDS YOU under load): the box is 26 columns and
     /// the constant gloss "(2: workflows, y)" clipped its tail — four parked
