@@ -94,6 +94,14 @@ jobs:
           printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the compozy front is not built — run <code>cd crates/drover-app/compozy/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/compozy/web/dist/index.html
       - name: tauri cli (the npm prebuilt — cargo install would eat the job)
         run: npm install -g @tauri-apps/cli
+      - name: rust compile for aarch64 (direct cargo — the error words go
+          straight to the annotations instead of gradle's banner)
+        run: |
+          cargo build -p drover-app --target aarch64-linux-android --lib --features tauri/custom-protocol 2>&1 | tee /tmp/rust-aarch64.log || {
+            echo "::error::RUST AARCH64 FAILED"
+            grep -m 12 -iE "^error|error\[|panicked" /tmp/rust-aarch64.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
       - name: build the debug apk
         working-directory: crates/drover-app
         run: |
