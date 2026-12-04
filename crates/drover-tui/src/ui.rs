@@ -79,6 +79,14 @@ pub fn run(
             ratatui::restore();
             match result {
                 Err(ref e) if is_quit(e) => Ok(()),
+                Err(ref e) => {
+                    // A console death must leave WORDS in the log — the
+                    // stderr one-liner never reached the redirected log as
+                    // evidence (the wave-732 lesson), and the full chain is
+                    // what the next session reads first.
+                    tracing::error!("drover console exited: {e:#}");
+                    result
+                }
                 other => other,
             }
         })
@@ -91,6 +99,96 @@ pub fn run(
 const QUIT: &str = "__drover_quit__";
 fn is_quit(e: &anyhow::Error) -> bool {
     e.to_string().contains(QUIT)
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    //! The watchdog's one decision, pinned: speak on the TRANSITION into a
+    //! stall only — not on every 5 s check while stalled, and not on a
+    //! healthy loop (the wave-732 instrumentation: the next freeze must
+    //! leave a LOG LINE, not /proc archaeology).
+
+    use super::stall_speaks;
+
+    #[test]
+    fn a_fresh_stall_speaks_exactly_once() {
+        assert!(
+            stall_speaks(16_000, false),
+            "first observation over the line"
+        );
+        assert!(
+            !stall_speaks(16_000, true),
+            "the same stall must not flood: already spoken"
+        );
+    }
+
+    #[test]
+    fn a_healthy_loop_never_speaks() {
+        assert!(!stall_speaks(0, false));
+        assert!(
+            !stall_speaks(5_000, false),
+            "one missed breath is not a stall"
+        );
+        assert!(
+            !stall_speaks(15_000, false),
+            "AT the line is still breathing"
+        );
+    }
+
+    #[test]
+    fn recovery_re_arms_the_voice() {
+        // Spoken, then the loop breathes (age back under the line), then it
+        // stalls AGAIN — the second stall must speak too.
+        let mut spoken = stall_speaks(20_000, false);
+        assert!(spoken);
+        spoken = stall_speaks(200, spoken); // recovered — the voice re-arms
+        assert!(!spoken);
+        assert!(stall_speaks(30_000, spoken), "the next stall speaks");
+    }
+}
+
+/// A watchdog's one decision (pure): speak only on the TRANSITION into a
+/// stall — a stalled loop must not flood the log on every 5 s check, and a
+/// loop that breathes again re-arms the voice.
+fn stall_speaks(breath_age_ms: u64, already_spoken: bool) -> bool {
+    breath_age_ms > CONSOLE_STALL_MS && !already_spoken
+}
+
+/// The console loop cycles at ~250 ms; fifteen silent seconds is 60 missed
+/// breaths — a real stall, not a slow frame.
+const CONSOLE_STALL_MS: u64 = 15_000;
+
+/// The console's watchdog: every 5 s it reads the liveness stamp the loop
+/// breathes on (`boot.liveness`); a loop that stopped drawing speaks ONCE
+/// in the log (the wave-732 live find: a frozen console left zero words —
+/// the frame on screen was the only "evidence"). Exits when the process
+/// does; the stamp lives with the boot.
+pub(crate) fn spawn_watchdog(liveness: std::sync::Arc<std::sync::atomic::AtomicU64>) {
+    std::thread::Builder::new()
+        .name("drover-watchdog".into())
+        .spawn(move || {
+            let mut spoken = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let age = drover_core::now_ms()
+                    .saturating_sub(liveness.load(std::sync::atomic::Ordering::Relaxed));
+                if stall_speaks(age, spoken) {
+                    spoken = true;
+                    tracing::error!(
+                        "drover console: no draw for {}s — the loop is STALLED; \
+                         the frame on screen is stale (ctrl+q still quits)",
+                        age / 1000
+                    );
+                } else if age <= CONSOLE_STALL_MS && spoken {
+                    spoken = false;
+                    tracing::info!(
+                        "drover console: the loop breathes again after {}s",
+                        age / 1000
+                    );
+                }
+            }
+        })
+        .expect("spawn watchdog thread");
 }
 
 /// Reply bound for BACKGROUND wire reads (the 1 Hz pane/screen peeks, pane
@@ -1409,6 +1507,9 @@ pub(crate) struct ConsoleBoot {
     pub boot_notes: Vec<String>,
     pub reload: Option<ConfigReload>,
     pub stop: drover_core::signals::StopFlag,
+    /// The console loop breathes on this every iteration; the watchdog
+    /// reads it. A stalled loop becomes a log line, not archaeology.
+    pub liveness: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Has config.toml changed since the last check? Updates the tracker.
@@ -1504,6 +1605,10 @@ fn app(
     ui.refresh_panes();
     ui.refresh_screen();
     loop {
+        // The liveness breath (the watchdog's heart): first thing every
+        // iteration — a stall between breaths is what it exists to catch.
+        boot.liveness
+            .store(drover_core::now_ms(), std::sync::atomic::Ordering::Relaxed);
         // SIGTERM == ctrl+q: the same clean quit (terminal restored, mouse
         // released, companion dropped by the caller) — never a mid-flight
         // murder (wave 656).
