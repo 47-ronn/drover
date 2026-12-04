@@ -15,6 +15,7 @@ mod modal_tests;
 mod model_picker;
 mod notify;
 mod palette;
+mod paste;
 mod settings;
 mod src_picker;
 mod text_editor;

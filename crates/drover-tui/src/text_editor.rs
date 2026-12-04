@@ -43,6 +43,31 @@ impl From<&str> for TextEditor {
     }
 }
 
+/// Fold a pasted chunk into ONE line for single-line surfaces: `\r\n` / `\r`
+/// / `\n` / `\t` become a space (the compose line and the form fields are
+/// line widgets; a literal newline inside would tear or submit early).
+/// This is the same fold `TextEditor::insert` always did — extracted so the
+/// paste router can feed the plain-`String` buffers (compose input, filter
+/// and query modals) the same way the editors are fed.
+#[must_use]
+pub fn normalize_inline(text: &str) -> String {
+    let mut normalized = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                normalized.push(' ');
+            }
+            '\n' | '\t' => normalized.push(' '),
+            _ => normalized.push(ch),
+        }
+    }
+    normalized
+}
+
 impl TextEditor {
     #[must_use]
     pub fn new(text: &str, replace_on_type: bool) -> Self {
@@ -100,20 +125,7 @@ impl TextEditor {
     }
 
     pub fn insert(&mut self, text: &str) -> bool {
-        let mut normalized = String::new();
-        let mut chars = text.chars().peekable();
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\r' => {
-                    if chars.peek() == Some(&'\n') {
-                        chars.next();
-                    }
-                    normalized.push(' ');
-                }
-                '\n' | '\t' => normalized.push(' '),
-                _ => normalized.push(ch),
-            }
-        }
+        let normalized = normalize_inline(text);
         if normalized.is_empty() {
             return false;
         }
@@ -294,6 +306,22 @@ impl TextEditor {
 mod tests {
     use super::*;
     use crossterm::event::KeyEvent;
+
+    #[test]
+    fn normalize_inline_folds_a_paste_into_one_line() {
+        // The paste router feeds plain-String buffers with this fold: every
+        // newline family and tab becomes a space, text stays whole.
+        assert_eq!(normalize_inline("a\r\nb"), "a b");
+        assert_eq!(normalize_inline("a\rb"), "a b");
+        assert_eq!(normalize_inline("a\nb"), "a b");
+        assert_eq!(normalize_inline("a\tb"), "a b");
+        // Non-ASCII passes through untouched (UTF-8 is paste-safe).
+        assert_eq!(
+            normalize_inline("keep \u{e9}moji \u{1F600}"),
+            "keep \u{e9}moji \u{1F600}"
+        );
+        assert_eq!(normalize_inline(""), "");
+    }
 
     fn key(code: KeyCode) -> KeyEvent {
         let mut k = KeyEvent::new(code, KeyModifiers::NONE);
