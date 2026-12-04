@@ -14,6 +14,7 @@ set -uo pipefail
 
 LOG="${DROVER_WAVE_LOG:-/tmp/drover-wave.log}"
 STOP="${DROVER_WAVES_STOP:-/tmp/drover-waves.stop}"
+HEALTHLOG="${DROVER_WAVES_HEALTHLOG:-$HOME/.local/state/drover/health.log}"
 
 notes=()
 sev=OK   # OK < FIXED < ALERT
@@ -82,4 +83,10 @@ if ! ssh -o ConnectTimeout=5 -o BatchMode=yes my-vm \
 fi
 
 echo "STATUS: $sev | loop=$loop wave_age=${age_min}min${sleeping:+ ($sleeping)} | ${notes[*]:-all good}"
+# The pulse journal: every 15-min tick appends one line here — visible
+# proof the automation fires even when all is healthy (silent by design).
+line="[$(date '+%F %T')] STATUS: $sev | loop=$loop wave_age=${age_min}min | ${notes[*]:-all good}"
+mkdir -p "$(dirname "$HEALTHLOG")"
+echo "$line" >>"$HEALTHLOG"
+tail -n 2000 "$HEALTHLOG" >"$HEALTHLOG.tmp" && mv "$HEALTHLOG.tmp" "$HEALTHLOG"
 [ "$sev" != "ALERT" ]
