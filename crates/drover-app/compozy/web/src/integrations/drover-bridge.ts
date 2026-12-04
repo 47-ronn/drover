@@ -537,6 +537,13 @@ export function sessionStreamScope(pathname: string): { sessionId: string } | nu
   return m ? { sessionId: decodeURIComponent(m[2] ?? "") } : null;
 }
 
+// The palette's catalog-invalidation stream: one path, the query is a
+// lens (workspace / all_profiles / profile) over the same fleet truth,
+// never a different answer (the session-catalog scope's rule).
+export function paletteStreamScope(pathname: string): boolean {
+  return pathname === "/api/cmd-palette/stream";
+}
+
 // The one connect frame: their snapshot vocabulary, the fleet's whole
 // transcript truth (empty, reset — nothing was ever sequenced).
 export function sessionStreamSnapshotFrame(sessionId: string): { event: string; data: unknown } {
@@ -3000,6 +3007,40 @@ function eventSourceDoor(
   if (pathname === "/api/account/stream") {
     return Promise.resolve(() => {});
   }
+  // The palette's catalog-invalidation stream (0.8, the 710 finding):
+  // their hook (use-cmd-palette-stream) opens /api/cmd-palette/stream
+  // and refetches the catalog on the OPEN event itself and on every
+  // `cmd_palette.catalog.changed` frame. Without this door the catalog
+  // froze at the boot fetch: a workflow armed AFTER boot never entered
+  // the cancel/approve dropdowns — their empty-options free-text trap
+  // (707) in its natural habitat, seen live in 710's cancel attempt.
+  // The frame's news is the fleet's own revision word
+  // (paletteRevisionOf: parked/live/hosts counts), so a park or a fire
+  // wakes their invalidateQueries and the arg-bar options rebuild
+  // before the palette is even opened. A push that moves no count is
+  // silence (the 676 rule), and the OPEN event carries no frame —
+  // their handler reconciles on open by itself. The payload speaks
+  // their parseCatalogChanged field rules verbatim (workspace +
+  // catalog_revision, both non-empty; a frame for another workspace is
+  // dropped on their side) — one desk, one truth under every lens the
+  // query names (workspace / all_profiles / profile ride the URL, the
+  // fleet answers the same way to all of them).
+  if (paletteStreamScope(pathname)) {
+    return (async () => {
+      const s = (await t.core.invoke("state").catch(() => null)) as Snapshot | null;
+      let last = paletteRevisionOf(s);
+      return await listen("state", (e) => {
+        if (e.payload === null || typeof e.payload !== "object") return;
+        const revision = paletteRevisionOf(e.payload as Snapshot);
+        if (revision === last) return;
+        last = revision;
+        emit("cmd_palette.catalog.changed", {
+          workspace: SESSION_WORKSPACE_ID,
+          catalog_revision: revision,
+        });
+      });
+    })();
+  }
   // The session live-tail (0.6 slice 17): the stream opens and speaks
   // the transcript's WHOLE truth once — an honest empty snapshot
   // (reset: no structured conversation lives in the fleet; the live
@@ -3153,6 +3194,7 @@ export function installEventSourceShim(): void {
         shell !== null &&
         (pathname === "/api/computers/stream" ||
           pathname === "/api/account/stream" ||
+          pathname === "/api/cmd-palette/stream" ||
           sessionStream !== null ||
           logsVariant)
       ) {
