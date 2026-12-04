@@ -29,6 +29,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 drover-core = { path = "../drover-core" }
+# The arm verb's workflow id (0.8 «палитра»): the CLI's own generator,
+# one source of id truth across fronts.
+uuid.workspace = true
 tauri = { version = "2", features = [] }
 # The clipboard read behind ctrl+shift+v (0.3 slice 3): the paste
 # gesture reads on the Rust side — deterministic, no webview clipboard

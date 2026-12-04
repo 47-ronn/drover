@@ -69,6 +69,14 @@ import {
   wmSnapshotFrame,
   wmHeartbeatFrame,
   DroverWindowManagerSocket,
+  paletteWorkflowLabel,
+  parkedWorkflows,
+  liveWorkflows,
+  paletteWorkflowRef,
+  paletteRevisionOf,
+  paletteCommandsOf,
+  paletteCatalogOf,
+  paletteInvokeOf,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // Their wm refusal enum (packages/client/src/generated/openapi/
 // compozy-openapi.d.ts → ContractWindowManagerErrorPayload.code): a word
@@ -1795,7 +1803,24 @@ test("the honest small tail: definitions, folders, palette — truth or empty, n
   const folders = await (await droverFetch("http://local/api/workspace-folders")).json();
   assert.deepEqual(folders, { folders: [], placements: [] }, "one workspace needs no folder tree");
   const palette = await (await droverFetch("http://local/api/cmd-palette/commands")).json();
-  assert.deepEqual(palette.commands, []);
+  // The palette carries their chrome's toggle (the opener) + the fleet's
+  // verbs as rows (0.8 «палитра»); with the engine unreachable the rows
+  // stay, the source says "unavailable" and the invoke door refuses —
+  // truth at every layer, never an empty lie.
+  assert.equal(palette.commands.length, 5);
+  assert.deepEqual(
+    palette.commands.map((c) => c.id),
+    [
+      "palette.open",
+      "drover.workflow.approve",
+      "drover.workflow.cancel",
+      "drover.workflow.arm",
+      "drover.fleet.rescan",
+    ],
+  );
+  assert.equal(palette.sources[0].source, "drover");
+  assert.equal(palette.sources[0].status, "unavailable");
+  assert.match(palette.sources[0].reason, /not reachable/);
   assert.equal(palette.profile_lens.profile_id ?? palette.profile_lens.profile_lens_id, "drover");
   delete globalThis.__TAURI__;
 });
@@ -3164,5 +3189,200 @@ test("every wm refusal word we serve comes from their error enum", async () => {
     "their conflict word, their current_revision rider");
   assert.equal(typeof stale.current_revision, "number");
   assert.equal(THEIR_WM_ERROR_CODES.includes(stale.code), true);
+  delete globalThis.__TAURI__;
+});
+
+// ---- the command palette (0.8 «палитра», compozy era): their ⌘K carries
+// ---- the fleet's verbs. The contract pins: their OpenAPI's REQUIRED
+// ---- CmdPaletteCommand keys present on every row (an extra key set they
+// ---- never declared is drift, a missing one is their parse failure);
+// ---- targets mirror the snapshot's own rows; the invoke door validates
+// ---- BEFORE the shell and refuses in their error words.
+
+const THEIR_PALETTE_REQUIRED_KEYS = [
+  "action",
+  "alias",
+  "arguments",
+  "availability_exempt",
+  "available",
+  "bindings",
+  "destructive",
+  "execution",
+  "icon",
+  "id",
+  "section",
+  "source",
+  "title",
+];
+
+test("the palette speaks the fleet's verbs in their required key-set", () => {
+  const commands = paletteCommandsOf(STATE);
+  assert.deepEqual(
+    commands.map((c) => c.id),
+    [
+      "palette.open",
+      "drover.workflow.approve",
+      "drover.workflow.cancel",
+      "drover.workflow.arm",
+      "drover.fleet.rescan",
+    ],
+  );
+  for (const c of commands) {
+    for (const key of THEIR_PALETTE_REQUIRED_KEYS) {
+      assert.ok(key in c, `${c.id} carries their required key ${key}`);
+    }
+    // the toggle is their chrome's client_op; the fleet verbs are tools
+    if (c.id === "palette.open") {
+      assert.equal(c.action.kind, "client_op");
+      assert.equal(c.action.op, "palette.open");
+      // the chord is a DECLARATION their keydown engine matches (event.code)
+      assert.deepEqual(c.bindings, ["ctrl+KeyK", "ctrl+shift+KeyP"]);
+    } else {
+      assert.equal(c.action.kind, "tool");
+      assert.equal(c.action.tool, c.id);
+      assert.deepEqual(c.bindings, []);
+    }
+    assert.equal(c.section, "drover");
+    assert.equal(c.source, "drover");
+    // honesty in the declaration: the fleet enforces no single-flight,
+    // so it declares none; the re-scan and the toggle are safe to retry
+    assert.equal(c.execution.single_flight, false);
+    assert.equal(
+      c.execution.retry_safe,
+      c.id === "drover.fleet.rescan" || c.id === "palette.open",
+    );
+  }
+  // the destructive verb carries its own confirmation copy (their rule)
+  const cancel = commands.find((c) => c.id === "drover.workflow.cancel");
+  assert.equal(cancel.destructive, true);
+  assert.equal(cancel.confirmation.confirm, "Cancel");
+  assert.equal(commands.find((c) => c.id === "drover.workflow.approve").destructive, false);
+});
+
+test("palette targets mirror the snapshot: parked approve, live cancel, capable hosts", () => {
+  assert.deepEqual(
+    parkedWorkflows(STATE).map(paletteWorkflowLabel),
+    ["ship-release · w1"], // needs_human:gate — the NEEDS YOU row
+  );
+  assert.deepEqual(
+    liveWorkflows(STATE).map(paletteWorkflowLabel),
+    ["carry · w3"], // fired — an x candidate; ended:Done is neither
+  );
+  const arm = paletteCommandsOf(STATE).find((c) => c.id === "drover.workflow.arm");
+  const dst = arm.arguments.find((a) => a.name === "dst");
+  assert.deepEqual(dst.options, ["kkk", "my-vm"]); // relay-only is send-only — the roster says so
+  const rescan = paletteCommandsOf(STATE).find((c) => c.id === "drover.fleet.rescan");
+  assert.deepEqual(rescan.arguments, []);
+});
+
+test("a label, a bare uuid or a bare name resolve; ambiguity refuses", () => {
+  assert.equal(paletteWorkflowRef(STATE, "ship-release · w1").row.id, "w1");
+  assert.equal(paletteWorkflowRef(STATE, "w1").row.id, "w1");
+  assert.equal(paletteWorkflowRef(STATE, "carry").row.id, "w3");
+  assert.equal(paletteWorkflowRef(STATE, "").error, "invalid_arguments");
+  assert.equal(paletteWorkflowRef(STATE, "nope").error, "task_not_found");
+});
+
+test("the revision moves when the fleet's targets move (a live catalog)", () => {
+  const parkedGone = {
+    ...STATE,
+    workflows: STATE.workflows.filter((w) => w.id !== "w1"),
+  };
+  assert.notEqual(paletteRevisionOf(STATE), paletteRevisionOf(parkedGone));
+  assert.notEqual(paletteRevisionOf(STATE), paletteRevisionOf(null));
+  const catalog = paletteCatalogOf(null);
+  assert.equal(catalog.status, 200);
+});
+
+function paletteShell(invoke) {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        return invoke(cmd, args);
+      },
+    },
+  };
+}
+
+test("the invoke door approves through wf_approve with the FULL id", async () => {
+  const seen = [];
+  paletteShell((cmd, args) => {
+    seen.push([cmd, args]);
+    return Promise.resolve(true);
+  });
+  const res = await paletteInvokeOf("drover.workflow.approve", { workflow: "ship-release · w1" }, STATE);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, "done");
+  assert.equal(body.result.workflow, "w1");
+  assert.equal(body.result.decision, "approved");
+  assert.deepEqual(seen, [["wf_approve", { id: "w1" }]]);
+  delete globalThis.__TAURI__;
+});
+
+test("the invoke door refuses off-gate rows and unknown commands in their words", async () => {
+  paletteShell(() => Promise.resolve(false));
+  const notParked = await paletteInvokeOf("drover.workflow.approve", { workflow: "carry · w3" }, STATE);
+  assert.equal(notParked.status, 409);
+  assert.equal((await notParked.json()).error, "task_not_actionable");
+  const noShell = await paletteInvokeOf("drover.workflow.approve", { workflow: "ship-release · w1" }, null);
+  assert.equal(noShell.status, 503);
+  const unknown = await paletteInvokeOf("drover.nope", {}, STATE);
+  assert.equal(unknown.status, 404);
+  assert.equal((await unknown.json()).error, "command_not_found");
+  delete globalThis.__TAURI__;
+});
+
+test("arm validates the contract at the door, before the shell", async () => {
+  const seen = [];
+  paletteShell((cmd, args) => {
+    seen.push([cmd, args]);
+    return Promise.resolve("wf-77");
+  });
+  const missing = await paletteInvokeOf(
+    "drover.workflow.arm",
+    { name: "", dst: "", prompt: "  " },
+    STATE,
+  );
+  assert.equal(missing.status, 422);
+  const missingBody = await missing.json();
+  assert.equal(missingBody.error, "invalid_arguments");
+  assert.equal(missingBody.fields.name, "required");
+  assert.equal(missingBody.fields.dst, "required");
+  assert.equal(missingBody.fields.prompt, "required");
+  const badHost = await paletteInvokeOf(
+    "drover.workflow.arm",
+    { name: "w", dst: "relay-only", prompt: "p" },
+    STATE,
+  );
+  const badHostBody = await badHost.json();
+  assert.match(badHostBody.fields.dst, /no command-capable host 'relay-only'/);
+  const ok = await paletteInvokeOf(
+    "drover.workflow.arm",
+    { name: " w707 ", dst: "kkk", prompt: " look around ", gate: true },
+    STATE,
+  );
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).result.workflow, "wf-77");
+  assert.deepEqual(seen, [
+    ["wf_arm", { name: "w707", dst: "kkk", prompt: "look around", gate: true }],
+  ]);
+  delete globalThis.__TAURI__;
+});
+
+test("rescan rides fleet_rescan; the route decodes the id and serves the catalog", async () => {
+  paletteShell(() => Promise.resolve("re-scanned 2 of 2 command-capable host(s)"));
+  const res = await droverFetch(
+    "http://local/api/cmd-palette/commands/drover.fleet.rescan/invoke",
+    { method: "POST", body: JSON.stringify({ workspace: "global", args: {} }) },
+  );
+  assert.equal(res.status, 200);
+  assert.match((await res.json()).result.summary, /re-scanned 2 of 2/);
+  const catalog = await (await droverFetch("http://local/api/cmd-palette/commands")).json();
+  assert.equal(catalog.commands.length, 5);
+  assert.equal(catalog.sources[0].status, "ready");
+  assert.equal(catalog.profile_lens.profile_lens_id, "drover");
   delete globalThis.__TAURI__;
 });

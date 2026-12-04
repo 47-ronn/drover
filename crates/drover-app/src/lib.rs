@@ -550,6 +550,137 @@ fn wf_cancel_impl(fleet: &Fleet, id: &str) -> Result<bool, String> {
     Ok(ok)
 }
 
+/// `wf_arm` — the palette's arm verb (0.8 «палитра», compozy era): the
+/// CLI's arm path through the same boundary. The store's insert IS the
+/// contract guard (validate_spine — an empty name/dst/prompt refuses at
+/// the boundary; the front's arg bar refuses even earlier and the invoke
+/// door validates before this shell is ever called). The wake saves the
+/// tick's wait. The log carries the name, the destination and the
+/// prompt's LENGTH — never the prompt itself (what you tell an agent is
+/// the task's business).
+#[tauri::command]
+async fn wf_arm(
+    fleet: tauri::State<'_, Fleet>,
+    name: String,
+    dst: String,
+    prompt: String,
+    gate: Option<bool>,
+) -> Result<String, String> {
+    wf_arm_impl(&fleet, &name, &dst, &prompt, gate.unwrap_or(false))
+}
+
+fn wf_arm_impl(
+    fleet: &Fleet,
+    name: &str,
+    dst: &str,
+    prompt: &str,
+    gate: bool,
+) -> Result<String, String> {
+    let now = drover_core::now_ms();
+    let wf = drover_core::workflow::Workflow {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: name.trim().to_string(),
+        sources: Vec::new(),
+        join: drover_core::Join::All,
+        dst_agent: dst.trim().to_string(),
+        prompt: prompt.trim().to_string(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: gate,
+        state: "armed".into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at: now,
+        state_changed_at: now,
+        wake_at: None,
+    };
+    let id = wf.id.clone();
+    fleet.store.insert(&wf).map_err(|e| e.to_string())?;
+    tracing::info!(
+        id = %id,
+        name = %name,
+        dst = %dst,
+        gate,
+        prompt_chars = prompt.trim().len(),
+        "wf arm — the palette armed the contract, engine nudged"
+    );
+    let _ = fleet.wake.try_send(());
+    Ok(id)
+}
+
+/// `fleet_rescan` — the palette's `d`, fleet-wide: one engine Rescan per
+/// command-capable host (send-only peers run nothing — the roster says
+/// so, not an assumption; the engine's rescan_gate refuses the rest).
+/// Sends are bounded (`send_bounded`, the wave-24 rule: a stalled engine
+/// drops the scan at the door, never parks the caller) and each reply
+/// waits a bounded beat — the board updates when the scans land. The log
+/// carries counts only.
+#[tauri::command]
+async fn fleet_rescan(fleet: tauri::State<'_, Fleet>) -> Result<String, String> {
+    fleet_rescan_impl(&fleet).await
+}
+
+async fn fleet_rescan_impl(fleet: &Fleet) -> Result<String, String> {
+    let targets: Vec<String> = {
+        let b = fleet.board.read().await;
+        b.agents
+            .iter()
+            .filter(|a| drover_core::panes::pollable(a.accepts_commands))
+            .map(|a| a.name.clone())
+            .collect()
+    };
+    if targets.is_empty() {
+        return Err("no command-capable host in the roster".to_string());
+    }
+    let mut rxs = Vec::new();
+    let mut dropped = 0usize;
+    for name in &targets {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let msg = drover_core::engine::UiRequest::Rescan {
+            agent: name.clone(),
+            reply: tx,
+        };
+        match drover_core::models::send_bounded(&fleet.req, msg) {
+            Ok(()) => rxs.push((name.clone(), rx)),
+            Err(_) => dropped += 1,
+        }
+    }
+    let wait = std::time::Duration::from_secs(10);
+    let mut ok = 0usize;
+    let mut refused = Vec::new();
+    let mut late = 0usize;
+    for (name, rx) in rxs {
+        match tokio::time::timeout(wait, rx).await {
+            Ok(Ok(Ok(()))) => ok += 1,
+            Ok(Ok(Err(e))) => refused.push(format!("{name}: {e}")),
+            Ok(Err(_)) => late += 1, // the engine is gone
+            Err(_) => late += 1,     // still scanning — the board gets it when it lands
+        }
+    }
+    let mut summary = format!(
+        "re-scanned {ok} of {} command-capable host(s)",
+        targets.len()
+    );
+    if late > 0 {
+        summary.push_str(&format!(", {late} still landing"));
+    }
+    if dropped > 0 {
+        summary.push_str(&format!(", {dropped} dropped (engine busy)"));
+    }
+    if !refused.is_empty() {
+        summary.push_str(&format!(" — {}", refused.join("; ")));
+    }
+    tracing::info!(
+        ok,
+        late,
+        dropped,
+        hosts = targets.len(),
+        "fleet rescan — the palette asked for a fresh look"
+    );
+    Ok(summary)
+}
+
 /// `wf_transcript` — the `t` door (0.4): a fired workflow's full task
 /// truth (output / error / exit) read with `TaskGet` from its
 /// destination — the console's transcript, the same 30 s user-verb
@@ -1062,6 +1193,8 @@ pub fn run() {
             pane_scrollback,
             wf_approve,
             wf_cancel,
+            wf_arm,
+            fleet_rescan,
             wf_transcript,
             dialog_resume,
             dialog_cancel,
