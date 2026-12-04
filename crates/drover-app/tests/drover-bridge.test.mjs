@@ -77,6 +77,9 @@ import {
   paletteCommandsOf,
   paletteCatalogOf,
   paletteInvokeOf,
+  ACTIVE_WORKSPACE_KEY,
+  deskFocusEnvelope,
+  seedDeskFocus,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // Their wm refusal enum (packages/client/src/generated/openapi/
 // compozy-openapi.d.ts → ContractWindowManagerErrorPayload.code): a word
@@ -448,14 +451,16 @@ test("identity and update-check stamps are ONE process — stable across answers
 const decoder = new TextDecoder();
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
-test("terminal rows are the fleet's panes, host as workspace", async () => {
+test("terminal rows are the fleet's panes, the desk as workspace", async () => {
   const rows = terminalRows(STATE);
-  // 3 panes on kkk + 1 on my-vm; the send-only host has none
+  // 3 panes on kkk + 1 on my-vm; the send-only host has none.
+  // Every row belongs to the ONE workspace the catalog serves (709):
+  // host-named workspaces were phantoms a scoped read could never match.
   assert.equal(rows.length, 4);
   const bash = rows.find((r) => r.id === "kkk:bash.0");
   assert.deepEqual(bash, {
     id: "kkk:bash.0",
-    workspace_id: "kkk",
+    workspace_id: "drover",
     profile_id: "drover",
     profile_name: "kkk",
     title: "bash",
@@ -471,16 +476,18 @@ test("terminal rows are the fleet's panes, host as workspace", async () => {
   });
 });
 
-test("the terminals doors answer: aggregate, per workspace, single, ticket", async () => {
+test("the terminals doors answer: aggregate, per desk, single, ticket", async () => {
   shell(STATE);
   const all = await droverFetch("http://local/api/terminals?all_workspaces=true&workspace_ids=kkk").then((r) => r.json());
   assert.equal(all.terminals.length, 4); // one pool — query ids don't split the fleet
-  const perHost = await droverFetch("http://local/api/workspaces/kkk/terminals").then((r) => r.json());
-  assert.equal(perHost.terminals.length, 3);
-  assert.ok(perHost.terminals.every((t) => t.workspace_id === "kkk"));
-  const one = await droverFetch("http://local/api/workspaces/kkk/terminals/kkk%3Abash.0").then((r) => r.json());
+  const perDesk = await droverFetch("http://local/api/workspaces/drover/terminals").then((r) => r.json());
+  assert.equal(perDesk.terminals.length, 4); // the desk IS the fleet — the focused desk reads everything
+  assert.ok(perDesk.terminals.every((t) => t.workspace_id === "drover"));
+  const phantom = await droverFetch("http://local/api/workspaces/kkk/terminals").then((r) => r.json());
+  assert.equal(phantom.terminals.length, 0); // a workspace the catalog never served reads empty, honestly
+  const one = await droverFetch("http://local/api/workspaces/drover/terminals/kkk%3Abash.0").then((r) => r.json());
   assert.equal(one.terminal.id, "kkk:bash.0");
-  const missing = await droverFetch("http://local/api/workspaces/kkk/terminals/nowhere");
+  const missing = await droverFetch("http://local/api/workspaces/drover/terminals/nowhere");
   assert.equal(missing.status, 404);
   const refused = await missing.json();
   assert.equal(refused.error.code, "terminal_not_found");
@@ -853,13 +860,13 @@ test("a workspace-scoped catalog stream carries only that host's truth", async (
       },
     },
   };
-  const sock = new DroverCatalogSocket("kkk", t);
+  const sock = new DroverCatalogSocket("drover", t);
   sock.onmessage = (e) => frames.push(e.data);
   await flush(); await flush(); await flush();
   const snapshot = JSON.parse(sseDecode(frames[0]).data);
-  assert.equal(snapshot.terminals.length, 3);
-  assert.ok(snapshot.terminals.every((r) => r.workspace_id === "kkk"));
-  // a pane on ANOTHER host never crosses this stream
+  assert.equal(snapshot.terminals.length, 4); // the desk-scoped stream IS the fleet
+  assert.ok(snapshot.terminals.every((r) => r.workspace_id === "drover"));
+  // every pane — every host — is the desk's news (one pool, one workspace)
   const myVmPane = {
     ...STATE,
     agents: STATE.agents.map((a) =>
@@ -869,7 +876,24 @@ test("a workspace-scoped catalog stream carries only that host's truth", async (
     ),
   };
   listeners["state"]({ payload: myVmPane });
-  assert.equal(frames.length, 1, "foreign panes are not this stream's news");
+  await flush(); await flush(); await flush();
+  const created = JSON.parse(sseDecode(frames[1]).data);
+  assert.equal(created.terminal.id, "my-vm:new.0", "every fleet pane is the desk's news");
+  sock.close();
+});
+
+test("a workspace the catalog never served reads empty in the catalog stream", async () => {
+  const frames = [];
+  const listeners = {};
+  const t = {
+    core: { invoke: () => Promise.resolve(STATE) },
+    event: { listen: (name, cb) => { listeners[name] = cb; return Promise.resolve(() => { delete listeners[name]; }); } },
+  };
+  const sock = new DroverCatalogSocket("kkk", t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  const snapshot = JSON.parse(sseDecode(frames[0]).data);
+  assert.equal(snapshot.terminals.length, 0); // honest empty: "kkk" is a host, not a workspace
   sock.close();
 });
 
@@ -3433,4 +3457,83 @@ test("rescan rides fleet_rescan; the route decodes the id and serves the catalog
   assert.equal(catalog.sources[0].status, "ready");
   assert.equal(catalog.profile_lens.profile_lens_id, "drover");
   delete globalThis.__TAURI__;
+});
+
+// ---- the desk focus (709): the palette's tool verbs bind to the FOCUSED
+// ---- project; their untouched default (All projects + User) leaves
+// ---- workspaceId null and the seam refuses before the wire. The seed
+// ---- focuses the ONE desk on first contact and never touches a picked
+// ---- envelope again.
+
+const storageOf = (initial) => {
+  const map = new Map(Object.entries(initial ?? {}));
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, v),
+    _map: map,
+  };
+};
+
+test("the seed focuses the desk on a fresh profile — their envelope, their schema", () => {
+  const s = storageOf();
+  assert.equal(seedDeskFocus(s), true);
+  const raw = s.getItem(ACTIVE_WORKSPACE_KEY);
+  const stored = JSON.parse(raw);
+  // their persist envelope: { context: PersistedActiveWorkspace, version: 2 }
+  assert.equal(stored.version, 2);
+  assert.deepEqual(stored.context, {
+    breadthMode: "focused",
+    focus: { kind: "project", workspaceId: "drover" },
+    selectedWorkspaceId: "drover",
+    worktreeByScope: {},
+    worktreePartitionByScope: {},
+    legacySessionsScopeApplied: null,
+  });
+  // the fields resolveActiveWorkspace reads for a non-null runtimeWorkspaceId
+  assert.equal(stored.context.breadthMode, "focused");
+  assert.equal(stored.context.selectedWorkspaceId, "drover");
+});
+
+test("the seed rewrites only the untouched default — live off this machine", () => {
+  // the envelope their chrome persisted here before any project was picked
+  const untouched = storageOf({
+    [ACTIVE_WORKSPACE_KEY]: JSON.stringify({
+      context: {
+        breadthMode: "all",
+        focus: { kind: "user" },
+        selectedWorkspaceId: null,
+        worktreeByScope: {},
+        worktreePartitionByScope: {},
+        legacySessionsScopeApplied: 0,
+      },
+      version: 2,
+    }),
+  });
+  assert.equal(seedDeskFocus(untouched), true);
+  assert.equal(JSON.parse(untouched.getItem(ACTIVE_WORKSPACE_KEY)).context.selectedWorkspaceId, "drover");
+});
+
+test("the seed never overrides a picked project", () => {
+  const picked = storageOf({
+    [ACTIVE_WORKSPACE_KEY]: JSON.stringify({
+      context: {
+        breadthMode: "focused",
+        focus: { kind: "project", workspaceId: "my-project" },
+        selectedWorkspaceId: "my-project",
+        worktreeByScope: { shell: "wt-1" },
+        worktreePartitionByScope: { shell: "my-project" },
+        legacySessionsScopeApplied: 7,
+      },
+      version: 2,
+    }),
+  });
+  assert.equal(seedDeskFocus(picked), false);
+  assert.equal(JSON.parse(picked.getItem(ACTIVE_WORKSPACE_KEY)).context.selectedWorkspaceId, "my-project");
+});
+
+test("a corrupt envelope is left alone — their migration owns repair", () => {
+  const broken = storageOf({ [ACTIVE_WORKSPACE_KEY]: "{not json" });
+  assert.equal(seedDeskFocus(broken), false);
+  assert.equal(broken.getItem(ACTIVE_WORKSPACE_KEY), "{not json");
+  assert.equal(seedDeskFocus(null), false);
 });

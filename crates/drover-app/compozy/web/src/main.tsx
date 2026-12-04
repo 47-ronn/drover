@@ -4,8 +4,9 @@ import ReactDOM from "react-dom/client";
 
 import { TooltipProvider, UIProvider } from "@compozy/ui";
 
-import { installDroverBridge } from "./integrations/drover-bridge";
+import { installDroverBridge, seedDeskFocus } from "./integrations/drover-bridge";
 import { restoreScrollOutsideShell } from "@/lib/router-scroll-restoration";
+import { setActiveWorkspaceId } from "@/systems/workspace";
 import { ThemeToaster, installThemeRuntime } from "@/systems/theme";
 import type { TopbarRouteContext } from "@/types/topbar";
 import { routeTree } from "./routeTree.gen";
@@ -17,9 +18,20 @@ import "./styles.css";
 
 // drover's transport bridge (BACKLOG 0.6): installed BEFORE the router
 // renders — their client resolves fetch at call time, so the wrap holds
-// for every route loader. The one integration import — no components,
+// for every route loader. Integration imports only — no components,
 // no styles (the iron rule).
 installDroverBridge();
+
+// The desk is the default destination (709): their palette's tool verbs
+// bind to the FOCUSED project and a fresh profile sits in All+User —
+// `workspaceId === null` refuses every invoke before the wire ("This
+// project is still connecting…"). The seed answers "has any project ever
+// been picked" and focuses the fleet's one desk through their OWN store
+// action — persistence and side effects stay theirs. Once the operator
+// picks anything (theirs or ours), the seed never fires again.
+if (seedDeskFocus(typeof localStorage === "undefined" ? null : localStorage)) {
+  setActiveWorkspaceId("drover");
+}
 
 const TanStackQueryProviderContext = getContext();
 // No `defaultViewTransition`: the router cannot tell an in-window drill from a

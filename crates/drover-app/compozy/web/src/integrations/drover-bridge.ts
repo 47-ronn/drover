@@ -846,7 +846,13 @@ export function terminalRows(snap: Snapshot): TerminalRow[] {
       const dead = p.state === "dead";
       rows.push({
         id: p.target,
-        workspace_id: agent.name,
+        // The desk IS the fleet (709): every pane belongs to the ONE
+        // workspace the catalog carries — the same word sessions, instances
+        // and computers already speak (SESSION_WORKSPACE_ID). The old
+        // host-name workspaces were phantoms the catalog never served;
+        // under the focused desk their scoped reads would filter every
+        // pane away ("still connecting" was only the first symptom).
+        workspace_id: SESSION_WORKSPACE_ID,
         profile_id: "drover",
         profile_name: agent.name,
         title: p.window,
@@ -3925,6 +3931,60 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   // exactly the evidence the next mapping chunk needs.
   report(key, "unmapped");
   return Promise.resolve(errorPayload(503, `drover: ${path} is not mapped yet`));
+}
+
+// ---- the desk focus (709): the palette's last mile. ----
+// Their active-workspace store binds every tool invoke to the FOCUSED
+// project: `workspaceId === null` refuses before the wire ("This project
+// is still connecting…" — found live: ctrl+k → "scan" → Enter toasted the
+// refusal while the bridge's invoke door stood ready and silent). Their
+// default destination is All projects + User, and the fleet app has
+// exactly ONE desk — so the honest default is the desk itself, focused.
+// The seed writes THEIR persisted envelope (key compozy:active-workspace:v4,
+// their v2 schema, the exact fields their PersistedActiveWorkspace picks)
+// ONLY while no project was ever selected (selectedWorkspaceId null — the
+// untouched default, read live off this machine): after any pick — theirs
+// or ours — the envelope is the operator's and we never write again. Their
+// store hydrates synchronously before any bridge code runs, so a fresh
+// profile sees the focused desk from its SECOND boot.
+export const ACTIVE_WORKSPACE_KEY = "compozy:active-workspace:v4";
+
+/** Their persisted envelope, verbatim shape: `{ context, version: 2 }`. */
+export function deskFocusEnvelope(deskId: string): string {
+  return JSON.stringify({
+    context: {
+      breadthMode: "focused",
+      focus: { kind: "project", workspaceId: deskId },
+      selectedWorkspaceId: deskId,
+      worktreeByScope: {},
+      worktreePartitionByScope: {},
+      legacySessionsScopeApplied: null,
+    },
+    version: 2,
+  });
+}
+
+/**
+ * Focuses the desk on first contact. Returns whether it wrote; a corrupt
+ * envelope is left alone (their migration owns repair), a picked project
+ * is never overridden.
+ */
+export function seedDeskFocus(
+  storage: Pick<Storage, "getItem" | "setItem"> | null,
+  deskId: string = SESSION_WORKSPACE_ID
+): boolean {
+  if (storage === null) return false;
+  try {
+    const raw = storage.getItem(ACTIVE_WORKSPACE_KEY);
+    if (raw !== null) {
+      const stored = JSON.parse(raw) as { context?: { selectedWorkspaceId?: unknown } };
+      if (stored?.context?.selectedWorkspaceId != null) return false;
+    }
+    storage.setItem(ACTIVE_WORKSPACE_KEY, deskFocusEnvelope(deskId));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function installDroverBridge(): void {
