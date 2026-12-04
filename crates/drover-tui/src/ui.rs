@@ -528,6 +528,12 @@ pub(crate) struct Ui {
     /// Panes of the selected agent (from `pane_list`).
     pub(crate) panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
     pub(crate) pane_idx: usize,
+    /// The pane NAME the operator just asked to start (PaneForm ⏎): the
+    /// moment it shows up in `pane_list`, it becomes the selected pane —
+    /// the input targets what you started, not the pane that happened to
+    /// be selected before (wave 703, live find: the input stayed aimed at
+    /// an old `ra:bash.0` after `ctrl+p ⏎` started `shell`).
+    pub(crate) pending_pane: Option<String>,
     /// Last pane screen (from `pane_read`), rendered as-is.
     pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
@@ -652,6 +658,27 @@ pub(crate) fn filter_own_panes(
     match own {
         Some(sess) => panes.into_iter().filter(|p| p.session != sess).collect(),
         None => panes,
+    }
+}
+
+/// Wave 703 (live find): the pane the operator just asked for (PaneForm ⏎)
+/// becomes the selected pane the moment it shows up in `pane_list` — the
+/// input targets what you STARTED, not whatever was selected before. The
+/// pane is matched by NAME (`PaneInfo::window` — PaneStart names the
+/// window); until it appears the pending ask rides along, and a manual
+/// pane/agent change clears it (`select_agent`; pane arrows just lose to
+/// the next refresh, which is honest: the last word is the operator's).
+pub(crate) fn resolve_pending_pane(
+    panes: &[drover_core::remote_agents_shared::PaneInfo],
+    idx: usize,
+    want: Option<String>,
+) -> (usize, Option<String>) {
+    match want {
+        Some(name) => match panes.iter().position(|p| p.window == name) {
+            Some(i) => (i, None),
+            None => (idx, Some(name)),
+        },
+        None => (idx, None),
     }
 }
 
@@ -936,6 +963,8 @@ impl Ui {
         self.scroll = 0;
         self.history = 0;
         self.pane_idx = 0;
+        // A pending start belongs to the agent it was asked on.
+        self.pending_pane = None;
         self.refresh_panes();
         self.refresh_screen();
     }
@@ -1048,6 +1077,10 @@ impl Ui {
             Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) => {
                 self.pane_idx = self.pane_idx.min(panes.len().saturating_sub(1));
                 self.panes = filter_own_panes(panes, self.own_session.as_deref());
+                let (idx, left) =
+                    resolve_pending_pane(&self.panes, self.pane_idx, self.pending_pane.take());
+                self.pane_idx = idx;
+                self.pending_pane = left;
             }
             _ => {
                 self.panes.clear();
@@ -1333,6 +1366,7 @@ fn app(
         agent_idx: 0,
         panes: Vec::new(),
         pane_idx: 0,
+        pending_pane: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,
@@ -3344,6 +3378,29 @@ mod freeze_tests {
         assert_eq!(filter_own_panes(panes, None).len(), 2);
     }
 
+    /// Wave 703 (live find): the pane the operator just started becomes the
+    /// selected pane the moment it shows up — the input must aim at what you
+    /// started, not at the pane that happened to hold the selection before.
+    #[test]
+    fn a_started_pane_grabs_the_selection_when_it_shows_up() {
+        let mut shell = pane_of("ra:shell.0");
+        shell.window = "shell".into();
+        let mut list = vec![pane_of("ra:bash.0"), pane_of("ra:bash.1")];
+        // The pane is already there (fast host): first refresh selects it.
+        list.push(shell);
+        let (idx, left) = resolve_pending_pane(&list, 0, Some("shell".into()));
+        assert_eq!(idx, 2, "the started pane is selected");
+        assert_eq!(left, None, "the ask is spent");
+        // The ask rides along until the pane appears (slow host).
+        let panes = vec![pane_of("ra:bash.0"), pane_of("ra:bash.1")];
+        let (idx, left) = resolve_pending_pane(&panes, 1, Some("shell".into()));
+        assert_eq!(idx, 1, "no pane to grab: the selection stands");
+        assert_eq!(left, Some("shell".into()), "the ask is kept, not dropped");
+        // No pending ask: nothing moves.
+        let (idx, left) = resolve_pending_pane(&panes, 1, None);
+        assert_eq!((idx, left), (1, None));
+    }
+
     /// Ui wired to a fake engine. `stall = true`: it takes every request and
     /// never replies, holding the oneshots alive — a silent host behind a
     /// live link, exactly the wave-21 situation. `stall = false`: it answers
@@ -3407,6 +3464,7 @@ mod freeze_tests {
             agent_idx: 0,
             panes,
             pane_idx: 0,
+            pending_pane: None,
             screen: "the last screen we had".into(),
             scroll: 0,
             screen_h: 10,
@@ -3771,6 +3829,7 @@ mod job_tests {
             agent_idx: 0,
             panes: Vec::new(),
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -4209,6 +4268,7 @@ mod key_close_tests {
             agent_idx: 0,
             panes: Vec::new(),
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -5631,6 +5691,7 @@ mod key_close_tests {
             agent_idx: 0,
             panes: Vec::new(),
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -5751,6 +5812,7 @@ mod key_close_tests {
             agent_idx: 0,
             panes: Vec::new(),
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -6157,6 +6219,7 @@ pub(crate) mod direct_mode_tests {
                 dead: false,
             }],
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 10,
@@ -6327,6 +6390,7 @@ mod workflow_filter_tests {
             agent_idx: 0,
             panes: Vec::new(),
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -6545,6 +6609,7 @@ mod journal_tests {
             agent_idx: 0,
             panes: Vec::new(),
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -6681,6 +6746,7 @@ mod journal_tests {
             agent_idx: 0,
             panes: Vec::new(),
             pane_idx: 0,
+            pending_pane: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,

@@ -501,6 +501,10 @@ pub(crate) fn pane_form_key(
                     ),
                     false,
                 );
+                // Wave 703: aim the input at the pane you just asked for —
+                // the ask resolves in refresh_panes the moment the pane
+                // shows up (now, or on a later poll for a slow host).
+                ui.pending_pane = Some(name_s.clone());
                 ui.refresh_panes();
                 ui.refresh_screen();
             }
