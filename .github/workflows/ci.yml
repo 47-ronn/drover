@@ -106,10 +106,9 @@ jobs:
         working-directory: crates/drover-app
         run: |
           set -o pipefail
-          tauri android build --apk --target aarch64 --debug 2>&1 | tee /tmp/apk-build.log || {
+          RUST_LOG=debug tauri android build --apk --target aarch64 --debug --verbose 2>&1 | tee /tmp/apk-build.log || {
             echo "::error::ANDROID BUILD FAILED"
-            grep -m 10 -iE "^error(\[|:)|error: |panicked at|warning: .*linker" /tmp/apk-build.log | while IFS= read -r line; do echo "::error::$line"; done
-            tail -8 /tmp/apk-build.log | while IFS= read -r line; do echo "::error::tail| $line"; done
+            awk '/error(\[|:)|panicked|Exception|What went wrong/{c=8} c&&c--' /tmp/apk-build.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
       - name: the apk exists and is not a stub
