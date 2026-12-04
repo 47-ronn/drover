@@ -403,11 +403,18 @@ fn key_probe_script() -> &'static str {
      var t=window.__TAURI__,send=function(d){try{t.core.invoke('front_report',\
      {view:'keyprobe',detail:d});}catch(_){}};\
      var pal=function(){return !!document.querySelector('[role=\"dialog\"] [data-slot=\"command\"]');};\
+     var ae=function(){var a=document.activeElement;return a?(a.tagName+':'+(a.getAttribute('data-slot')||'')\
+     +':'+(a.getAttribute('placeholder')||'')):'none';};\
+     var rows=function(){return document.querySelectorAll('[role=\"dialog\"] [data-slot=\"command-item\"]').length;};\
+     var q=function(){var i=document.querySelector('[data-slot=\"command-input\"]');return i?JSON.stringify(i.value):'?';};\
+     var sel=function(){var s=document.querySelector('[role=\"dialog\"] [data-selected=\"true\"]');\
+     return s?JSON.stringify(s.textContent.slice(0,40)):'none';};\
      send('probe-live hasFocus='+document.hasFocus());\
      document.addEventListener('keydown',function(e){var d='keydown '+e.code\
      +(e.ctrlKey?'+ctrl':'')+(e.shiftKey?'+shift':'')+(e.altKey?'+alt':'');\
-     send(d);setTimeout(function(){send(d+' pal+50ms='+pal());},50);\
-     setTimeout(function(){send(d+' pal+400ms='+pal());},400);},true);\
+     send(d+' ae='+ae()+' q='+q());setTimeout(function(){send(d+' pal+50ms='+pal()\
+     +' items='+rows()+' sel='+sel()+' q='+q());},50);\
+     setTimeout(function(){send(d+' pal+400ms='+pal()+' items='+rows()+' sel='+sel());},400);},true);\
      window.addEventListener('focus',function(){send('winfocus hasFocus='+document.hasFocus());});\
      window.addEventListener('blur',function(){send('winblur');});})();"
 }
@@ -1392,6 +1399,14 @@ mod key_probe_tests {
         assert!(
             s.contains("[data-slot=\"command\"]"),
             "palette presence reported"
+        );
+        assert!(
+            s.contains("command-item") && s.contains("data-selected"),
+            "result rows and the selected row are reported"
+        );
+        assert!(
+            s.contains("command-input"),
+            "the search input's value is reported"
         );
         assert!(
             s.contains("pal+50ms"),
