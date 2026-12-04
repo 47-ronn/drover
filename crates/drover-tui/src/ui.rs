@@ -1671,8 +1671,11 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         }
         // Digit jumps work in the LIST views; the screen view is a typing
         // context (digits go into the input line — it IS the agent's
-        // keyboard). Tab cycles views from anywhere.
-        KeyCode::Char('1' | '2' | '3') if ui.view != View::Screen => {
+        // keyboard). So is the board's filter while it types (the 726 live
+        // find: `w726` lost the `2` to the switch — same view, invisible —
+        // and `1` yanked the view mid-word). Tab still cycles; esc leaves
+        // the filter, and THEN the digits jump.
+        KeyCode::Char('1' | '2' | '3') if ui.view != View::Screen && !ui.wf_filter.typing => {
             ui.view = match code {
                 KeyCode::Char('1') => View::Screen,
                 KeyCode::Char('2') => View::Workflows,
@@ -4466,6 +4469,38 @@ mod key_close_tests {
         )
         .unwrap();
         assert_eq!(ui.scroll, 0, "ctrl+e unchanged");
+    }
+
+    /// The 726 live find: the board's `/` filter is a typing context, but
+    /// the global digit arm ran first — `w726` lost the `2` (same view,
+    /// invisible) and `1` yanked the console to [screen] mid-word. While
+    /// the filter types, digits are QUERY TEXT; with the filter closed
+    /// they jump views (the unchanged contract).
+    #[test]
+    fn digits_type_into_the_board_filter_instead_of_switching_views() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        ui.wf_filter.typing = true;
+        let board = ui.board.blocking_read().clone();
+        for ch in ['1', '2', '3'] {
+            handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+            assert_eq!(
+                ui.view,
+                View::Workflows,
+                "`{ch}` must not switch the view while the filter types"
+            );
+            assert!(
+                ui.wf_filter.query.contains(ch),
+                "`{ch}` must land in the filter query"
+            );
+            assert!(ui.wf_filter.typing, "typing stays on");
+        }
+        // Esc closes the filter (the honest exit) — and THEN the digits
+        // jump views again.
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(!ui.wf_filter.typing, "esc leaves the filter");
+        handle_key(&mut ui, &board, key(KeyCode::Char('3'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.view, View::Hosts, "closed filter: digits jump again");
     }
 
     /// Wave 637 (live find 636): the footer said "2 workflows" — a literal
