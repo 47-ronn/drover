@@ -43,16 +43,24 @@ fn inbox_line(e: &Envelope, now: u64) -> String {
         format!("{}m", age_s / 60)
     };
     let preview = match e.reply.as_deref() {
-        Some(r) if !r.trim().is_empty() => drover_core::workflow::truncate(r.trim(), 42),
-        _ => drover_core::workflow::truncate(e.payload.trim(), 42),
+        Some(r) if !r.trim().is_empty() => r.trim(),
+        _ => e.payload.trim(),
     };
+    // Single-line preview: ANSI styling is garbage in a cell (the wave-720
+    // live find), and a raw \n inside one Line is not a row break (716).
+    // Collapse, then clip with `…` — truncate's newline-marked suffix would
+    // ride INTO the line.
+    let preview = crate::ui::shorten(
+        &crate::workflows::note_oneline(&drover_core::workflow::strip_ansi(preview)),
+        42,
+    );
     format!(
         "{} {} · {} · {} · {}",
         state_mark(&e.state),
         e.to_agent,
         e.topic,
         age,
-        preview.replace('\n', " ")
+        preview
     )
 }
 
@@ -600,6 +608,27 @@ mod render_smoke_tests {
 mod tests {
     use super::*;
     use drover_core::now_ms;
+
+    #[test]
+    fn the_preview_carries_no_ansi_and_no_truncate_newline() {
+        // The wave-720 live find: a failed reply stored raw rode ANSI SGR
+        // sequences (`[91m[1m`) into the row, and `truncate`'s suffix
+        // embedded a newline that rode into the Line (716's class). The row
+        // is one clean line; the verbatim reply stays in `--full`.
+        let e = env(
+            "failed",
+            Some("\u{1b}[0m > build · big-pickle \u{1b}[91m\u{1b}[1mError: \u{1b}[0mquota out"),
+            100,
+        );
+        let line = inbox_line(&e, 150);
+        assert!(!line.contains('\u{1b}'), "no escapes: {line}");
+        assert!(!line.contains('['), "no SGR residue: {line}");
+        assert!(!line.contains('\n'), "one line: {line}");
+        assert!(
+            line.contains("Error: quota out"),
+            "the cause words survive: {line}"
+        );
+    }
 
     fn env(state: &str, reply: Option<&str>, at: u64) -> Envelope {
         Envelope {
