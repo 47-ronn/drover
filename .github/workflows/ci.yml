@@ -114,7 +114,8 @@ jobs:
           set -o pipefail
           RUST_LOG=debug tauri android build --apk --target aarch64 --debug --verbose 2>&1 | tee /tmp/apk-build.log || {
             echo "::error::ANDROID BUILD FAILED"
-            awk '/rustBuild/{c=40} c&&c--' /tmp/apk-build.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done
+            awk '/What went wrong/{w=NR} {l[NR]=$0} END{if(w) for(i=w;i<=w+15&&i<=NR;i++) print l[i]}' /tmp/apk-build.log | while IFS= read -r line; do echo "::error::report| $line"; done
+            grep -n "FAILED" /tmp/apk-build.log | while IFS= read -r line; do echo "::error::markers| $line"; done
             exit 1
           }
       - name: the apk exists and is not a stub
