@@ -742,9 +742,8 @@ function wmError(status: number, code: string, workspaceId: string, extra: Recor
   return json(status, { error: code.replace(/_/g, " "), code, workspace_id: workspaceId, ...extra });
 }
 
-function parseBody(init: RequestInit | undefined): Record<string, unknown> | null {
+function parseBody(raw: string | undefined): Record<string, unknown> | null {
   try {
-    const raw = init?.body;
     if (typeof raw !== "string" || raw === "") return null;
     const parsed = JSON.parse(raw) as unknown;
     if (parsed === null || typeof parsed !== "object") return null;
@@ -752,6 +751,39 @@ function parseBody(init: RequestInit | undefined): Record<string, unknown> | nul
   } catch {
     return null;
   }
+}
+
+/**
+ * The POST body as a string, wherever their client put it.
+ *
+ * openapi-fetch calls `fetch(new Request(url, {body}))` — `init` is
+ * undefined and the body rides the Request object. Found live in 710: the
+ * palette's approve POST carried its args in a Request the bridge never
+ * read, so every invoke argued from an empty body and the boundary
+ * honestly refused ("drover: no workflow named") twice before the black
+ * hole was seen. A Request is cloned before anyone consumes it; the
+ * ORIGINAL object still falls through to the native fetch untouched.
+ */
+async function requestBodyText(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined
+): Promise<string | undefined> {
+  if (typeof init?.body === "string" && init.body !== "") return init.body;
+  if (typeof init?.body === "object" && init.body !== null) {
+    try {
+      return await new Response(init.body).text();
+    } catch {
+      return undefined;
+    }
+  }
+  if (input instanceof Request) {
+    try {
+      return await input.clone().text();
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 export function mapWindowManagerLayoutApply(
@@ -3136,7 +3168,7 @@ export function installEventSourceShim(): void {
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
 
-export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export async function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = input instanceof Request ? input.url : String(input);
   let pathname = url;
   let query = new URLSearchParams();
@@ -3159,6 +3191,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
 
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
   const key = `${method} ${path}`;
+  const rawBody = await requestBodyText(input, init);
 
   if (method === "GET" && path === "/api/account") {
     report(key, "mapped");
@@ -3414,7 +3447,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     const sid = decodeURIComponent(sessionPrompt[2] ?? "");
     const t = tauri();
     if (!t) return Promise.resolve(errorPayload(503, "drover: no shell"));
-    const body = parseBody(init) ?? {};
+    const body = parseBody(rawBody) ?? {};
     const idem = typeof body.idempotency_key === "string" ? body.idempotency_key : "";
     const mid = typeof body.message_id === "string" ? body.message_id : "";
     return snapshot().then((s) => {
@@ -3601,7 +3634,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
       if (steerSuffix && method === "POST") {
         // Steer: their "promote queued input to steering" is the
         // fleet's TaskInput — a line into the running task's stdin.
-        const body = parseBody(init) ?? {};
+        const body = parseBody(rawBody) ?? {};
         const idem = typeof body.idempotency_key === "string" ? body.idempotency_key : "";
         const mid = typeof body.message_id === "string" ? body.message_id : "";
         if (!live || seen!.task !== entryId) return Promise.resolve(notFound());
@@ -3786,7 +3819,7 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   if (palInvoke && method === "POST") {
     report(key, "mapped");
     const id = decodeURIComponent(palInvoke[1] ?? "");
-    const body = parseBody(init) ?? {};
+    const body = parseBody(rawBody) ?? {};
     const args = (body["args"] ?? {}) as Record<string, unknown>;
     return snapshot().then((s) => paletteInvokeOf(id, args, s));
   }
@@ -3804,13 +3837,13 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
     }
     if (suffix === "/layout" && method === "PUT") {
       report(key, "mapped");
-      const body = parseBody(init);
+      const body = parseBody(rawBody);
       const expected = typeof body?.expected_revision === "number" ? body.expected_revision : null;
       return Promise.resolve(mapWindowManagerLayoutApply(wsId, expected));
     }
     if (suffix === "/clients" && method === "POST") {
       report(key, "mapped");
-      const body = parseBody(init);
+      const body = parseBody(rawBody);
       const clientId = typeof body?.client_id === "string" ? body.client_id : "";
       const kind = typeof body?.kind === "string" ? body.kind : "browser";
       if (clientId.trim() === "") {

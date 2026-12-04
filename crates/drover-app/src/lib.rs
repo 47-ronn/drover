@@ -424,6 +424,11 @@ fn key_probe_script() -> &'static str {
      var toasts=function(){var t=document.querySelectorAll('[data-sonner-toast]');\
      var out=[];t.forEach(function(x){out.push(x.textContent.slice(0,80));});\
      return out.length?JSON.stringify(out):'none';};\
+     var argv=function(){var f=document.querySelectorAll('input[data-testid^=\"os-palette-arg-\"]');\
+     var out=[];f.forEach(function(x){out.push(x.value);});\
+     return out.length?JSON.stringify(out):'-';};\
+     var opt=function(){var o=document.querySelector('[role=\"option\"][aria-selected=\"true\"]');\
+     return o?JSON.stringify(o.textContent.slice(0,40)):'-';};\
      send('probe-live hasFocus='+document.hasFocus());\
      if(!window.__droverFetchEye){window.__droverFetchEye=1;var of=window.fetch;\
      window.fetch=function(u,o){var url=(typeof u==='string'?u:(u&&u.url)||'');\
@@ -433,7 +438,8 @@ fn key_probe_script() -> &'static str {
      document.addEventListener('keydown',function(e){var d='keydown '+e.code\
      +(e.ctrlKey?'+ctrl':'')+(e.shiftKey?'+shift':'')+(e.altKey?'+alt':'');\
      send(d+' ae='+ae()+' q='+q());setTimeout(function(){send(d+' pal+50ms='+pal()\
-     +' items='+rows()+' sel='+sel()+' aria='+aria()+' dis='+dis());},50);\
+     +' items='+rows()+' sel='+sel()+' aria='+aria()+' dis='+dis()\
+     +' args='+argv()+' opt='+opt());},50);\
      setTimeout(function(){send(d+' pal+400ms='+pal()+' items='+rows()+' aria='+aria()\
      +' dis='+dis()+' toast='+toasts());},400);},true);\
      window.addEventListener('focus',function(){send('winfocus hasFocus='+document.hasFocus());});\
@@ -1436,6 +1442,17 @@ mod key_probe_tests {
         assert!(
             s.contains("'dis':'en'") || s.contains("?'):'?';") || s.contains("aria-disabled"),
             "the row's disabled state is reported"
+        );
+        // The args bar's ground truth (710): the typed field values and the
+        // active option — an args-step drive is steerable only when the
+        // probe reads what the combobox holds before each Enter.
+        assert!(
+            s.contains("os-palette-arg-"),
+            "the args fields' values are reported"
+        );
+        assert!(
+            s.contains("[role=\"option\"]") && s.contains("argv()"),
+            "the active option and the args values are reported"
         );
         // The transport eye: every page fetch reports through the log door,
         // so a verb run is visible even where the bridge is silent.
