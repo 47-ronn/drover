@@ -281,6 +281,15 @@ pub(crate) async fn manage(
                 return Ok(());
             }
             for w in all {
+                // The note collapses to one line (a failure's cause rides the
+                // note's second line — raw printing broke the one-row-per-
+                // workflow table, wave 714) and clips: the verbatim text is
+                // `drover log <id>`'s job, not the quick state check's.
+                let note = w
+                    .note
+                    .as_deref()
+                    .map(|n| crate::ui::shorten(&crate::workflows::note_oneline(n), 60))
+                    .unwrap_or_default();
                 println!(
                     "{:<38} {:<14} {:<8} iters {}/{} dst {} fired {} note {}",
                     w.id,
@@ -290,7 +299,7 @@ pub(crate) async fn manage(
                     w.max_iterations,
                     w.dst_agent,
                     w.fired_task.as_deref().unwrap_or("-"),
-                    w.note.as_deref().unwrap_or(""),
+                    note,
                 );
             }
             Ok(())

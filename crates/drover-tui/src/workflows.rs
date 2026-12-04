@@ -119,12 +119,15 @@ fn wf_items(rows: &[(Workflow, &'static str)], sel: usize) -> (Vec<ListItem<'sta
         } else {
             Style::new().fg(PAL.text)
         };
-        // The note, first line only, clipped to the row (the full text lives
-        // in the contract pane on the right).
+        // The note rides ONE line on the row, clipped (the full text lives in
+        // the contract pane on the right and in `drover log`). A failure's
+        // cause usually lands on the note's SECOND line (`follow-up failed: `
+        // + newline + the runner's first words — wave 714's quota find), so
+        // first-line-only hid the why; collapse the whole note instead.
         let note = w
             .note
             .as_deref()
-            .map(|n| shorten(n.lines().next().unwrap_or(""), 34))
+            .map(|n| shorten(&note_oneline(n), 34))
             .unwrap_or_default();
         item_of.push(items.len());
         items.push(ListItem::new(Line::from(vec![
@@ -339,4 +342,53 @@ pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) ->
         _ => {}
     }
     Ok(())
+}
+
+/// The operator reads a workflow's why where the row is: the board's row and
+/// `drover list` are both single-line surfaces, but notes are multi-line (a
+/// failure note is `follow-up failed: ` + newline + the runner's output).
+/// Collapse every whitespace run — newlines included — into one space. The
+/// verbatim multi-line text stays in `drover log <id>`.
+pub(crate) fn note_oneline(note: &str) -> String {
+    note.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_notes_cause_is_visible_not_buried_on_line_two() {
+        // The wave-714 live fixture: the quota error rode lines 2+, the row
+        // showed only `follow-up failed: ` and the list table broke apart.
+        let note = "follow-up failed: \n> build · big-pickle\nError: Free usage limit reached.";
+        let one = note_oneline(note);
+        assert!(!one.contains('\n'), "one line, no newlines: {one}");
+        assert!(
+            one.contains("> build · big-pickle"),
+            "cause rides the line: {one}"
+        );
+        assert!(
+            one.starts_with("follow-up failed: >"),
+            "the marker keeps its cause: {one}"
+        );
+    }
+
+    #[test]
+    fn a_single_line_note_is_not_squeezed_into_something_else() {
+        assert_eq!(note_oneline("follow-up done: ok"), "follow-up done: ok");
+        assert_eq!(note_oneline(""), "");
+    }
+
+    #[test]
+    fn the_clipped_row_slice_still_leads_with_the_cause() {
+        // Board-row path: collapse first, then clip — the slice keeps the
+        // WHY's first words, not the bare marker.
+        let note = "follow-up failed: \nError: Free usage limit reached.";
+        let row = shorten(&note_oneline(note), 34);
+        assert!(
+            row.contains("Error:"),
+            "clipped slice shows the cause: {row}"
+        );
+    }
 }
