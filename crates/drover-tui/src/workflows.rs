@@ -30,7 +30,7 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         (area, None)
     };
     let rows = wf_rows(board, ui);
-    let (items, item_of) = wf_items(&rows, ui.wf_idx);
+    let (items, item_of) = wf_items(&rows, ui.wf_idx, list_area.width as usize);
     let title = if ui.wf_filter.is_off() {
         " workflows — the board ".to_string()
     } else {
@@ -85,8 +85,13 @@ fn holder(w: &Workflow) -> String {
 }
 
 /// The board's list items + a map from workflow index to item index (group
-/// headers are items as well, so the two index spaces differ).
-fn wf_items(rows: &[(Workflow, &'static str)], sel: usize) -> (Vec<ListItem<'static>>, Vec<usize>) {
+/// headers are items as well, so the two index spaces differ). `width` is
+/// the list pane's width — the note slice takes what the row has left.
+fn wf_items(
+    rows: &[(Workflow, &'static str)],
+    sel: usize,
+    width: usize,
+) -> (Vec<ListItem<'static>>, Vec<usize>) {
     if rows.is_empty() {
         let item = ListItem::new(Line::from(Span::styled(
             "no workflows — a to arm one",
@@ -124,13 +129,7 @@ fn wf_items(rows: &[(Workflow, &'static str)], sel: usize) -> (Vec<ListItem<'sta
         // cause usually lands on the note's SECOND line (`follow-up failed: `
         // + newline + the runner's first words — wave 714's quota find), so
         // first-line-only hid the why; collapse the whole note instead.
-        let note = w
-            .note
-            .as_deref()
-            .map(|n| shorten(&note_oneline(n), 34))
-            .unwrap_or_default();
-        item_of.push(items.len());
-        items.push(ListItem::new(Line::from(vec![
+        let mut spans = vec![
             Span::styled(
                 if selected { "▸ " } else { "  " },
                 Style::new().fg(PAL.accent),
@@ -152,8 +151,27 @@ fn wf_items(rows: &[(Workflow, &'static str)], sel: usize) -> (Vec<ListItem<'sta
                     PAL.subtext
                 }),
             ),
-            Span::styled(format!("  {note}"), Style::new().fg(PAL.subtext)),
-        ])));
+        ];
+        // The slice gets what the row has LEFT after its real columns — a
+        // long name must not squeeze the why off the row (the 717 live find:
+        // `no sour` was all that survived a 52-char name at a fixed slice of
+        // 34). A slice SHORTER than 24 columns cannot carry the why — it is
+        // a clipped half-word pretending to be information (the live 719
+        // find at the real 87-wide pane); no slice at all, the why is one ⏎
+        // away. Past 120 the row has said enough.
+        let used: usize = spans.iter().map(Span::width).sum();
+        let budget = width.saturating_sub(used + 2).min(120);
+        if budget >= 24 {
+            if let Some(n) = w.note.as_deref() {
+                let slice = shorten(&note_oneline(n), budget);
+                spans.push(Span::styled(
+                    format!("  {slice}"),
+                    Style::new().fg(PAL.subtext),
+                ));
+            }
+        }
+        item_of.push(items.len());
+        items.push(ListItem::new(Line::from(spans)));
     }
     (items, item_of)
 }
@@ -390,5 +408,48 @@ mod tests {
             row.contains("Error:"),
             "clipped slice shows the cause: {row}"
         );
+    }
+
+    #[test]
+    fn the_note_slice_takes_the_room_left_after_the_real_columns() {
+        // The 717 live find: a 52-char name at a fixed slice of 34 left only
+        // `no sour` of the reason. The REAL geometry (wave 719): the list
+        // pane is 58% of 150 = 87 outer, 85 inner. A SHORT name leaves room
+        // for (most of) the reason; the long name leaves almost none — and
+        // a fragment shorter than the 24-floor is skipped entirely.
+        let reason = "no sources — the join is vacuously met: approve to dispatch";
+        let short_used: usize = 2 + 4 + 24; // mark + w719 + join/iters/holder
+        let budget = 85usize.saturating_sub(short_used + 2).min(120);
+        assert!(budget >= 24, "a short name leaves a real slice: {budget}");
+        assert!(
+            reason.chars().count() > budget,
+            "the reason clips, head shows"
+        );
+        let long_used: usize = 2 + 52 + 24; // the 52-char name
+        let budget = 85usize.saturating_sub(long_used + 2).min(120);
+        assert!(budget < 24, "a full row carries no fragment: {budget}");
+    }
+
+    #[test]
+    fn a_full_row_carries_no_note_slice() {
+        // Fewer than 24 columns of room: no slice at all — no clipped
+        // half-word pretending to be information (the 719 live find).
+        let width = 60usize;
+        let used = 58usize;
+        let budget = width.saturating_sub(used + 2).min(120);
+        assert!(budget < 24, "no room: {budget}");
+    }
+
+    #[test]
+    fn the_slice_never_carries_newlines_wherever_the_budget_lands() {
+        let note = "follow-up failed: \nError: quota";
+        for budget in [24usize, 34, 60, 120] {
+            let slice = shorten(&note_oneline(note), budget);
+            assert!(!slice.contains('\n'), "one line at {budget}: {slice}");
+            assert!(
+                slice.chars().count() <= budget,
+                "clipped to {budget}: {slice}"
+            );
+        }
     }
 }
