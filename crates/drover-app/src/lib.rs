@@ -373,6 +373,45 @@ async fn front_report(view: String, detail: String) -> Result<(), String> {
     Ok(())
 }
 
+// ---- the key probe (708): does the DOM see keys at all? -----------------
+//
+// The ⌘K drive-proof (707 BLOCKED) needs one answered question: when a
+// real (XTEST-proven-deliverable) chord hits the window, does the webview's
+// DOM receive a keydown? Everything below the DOM is already proven
+// (XTEST delivers into plain X clients, into bare GTK3, into a bare
+// WebKit2WebView's DOM on this very runtime); the app's DOM is the only
+// silent layer. The probe is a capture-phase `document` keydown reporter
+// that speaks through the front's OWN log door (`front_report`), armed
+// only by DROVER_KEY_PROBE=1 — a run either proves delivery or proves its
+// absence, never fakes either. Diagnostic only; no product behavior.
+
+/// The gate: the probe arms only on the exact env value "1".
+fn key_probe_gate(env: Option<&str>) -> bool {
+    env == Some("1")
+}
+
+/// The probe script: installs once per page, reports keydowns (capture
+/// phase — ahead of any front handler) plus the window's focus story, all
+/// through the front's own log door. Every keydown also reports whether the
+/// palette's own DOM appeared right after (`[role="dialog"]
+/// [data-slot="command"]` — their `isInsidePalette` marker): one chord run
+/// then answers "did the DOM get the key" AND "did the palette open". The
+/// `probe-live` line is the control: its absence means the probe never ran,
+/// not that keys are lost.
+fn key_probe_script() -> &'static str {
+    "(function(){if(window.__droverKeyProbe)return;window.__droverKeyProbe=true;\
+     var t=window.__TAURI__,send=function(d){try{t.core.invoke('front_report',\
+     {view:'keyprobe',detail:d});}catch(_){}};\
+     var pal=function(){return !!document.querySelector('[role=\"dialog\"] [data-slot=\"command\"]');};\
+     send('probe-live hasFocus='+document.hasFocus());\
+     document.addEventListener('keydown',function(e){var d='keydown '+e.code\
+     +(e.ctrlKey?'+ctrl':'')+(e.shiftKey?'+shift':'')+(e.altKey?'+alt':'');\
+     send(d);setTimeout(function(){send(d+' pal+50ms='+pal());},50);\
+     setTimeout(function(){send(d+' pal+400ms='+pal());},400);},true);\
+     window.addEventListener('focus',function(){send('winfocus hasFocus='+document.hasFocus());});\
+     window.addEventListener('blur',function(){send('winblur');});})();"
+}
+
 /// `journal_tail` — the activity feed's history door (0.6 slice 11): the
 /// board's journal tail (newest first) — the same words the console's F3
 /// shows. The log carries the byte counts, never the lines themselves
@@ -1203,6 +1242,12 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // The key probe (708): armed by env, installed when the page is
+            // really there (on_page_load below), and announced here — a
+            // silent probe would be a lie of the same shape as a lost key.
+            if key_probe_gate(std::env::var("DROVER_KEY_PROBE").ok().as_deref()) {
+                tracing::info!("key probe armed (DROVER_KEY_PROBE=1) — DOM keydowns land as front report view=keyprobe");
+            }
             // The engine: the same loop the console and every front drive.
             let engine_board = board.clone();
             let engine_store = store.clone();
@@ -1261,6 +1306,20 @@ pub fn run() {
             });
             Ok(())
         })
+        .on_page_load({
+            let probe_armed = key_probe_gate(std::env::var("DROVER_KEY_PROBE").ok().as_deref());
+            move |webview, event| {
+                // Install exactly when the page is really there (Finished):
+                // an eval before load would be lost, and a probe that never
+                // ran looks exactly like keys that never arrived — the
+                // script's own `probe-live` line is the control against it.
+                if probe_armed && event.event() == tauri::webview::PageLoadEvent::Finished {
+                    if let Err(e) = webview.eval(key_probe_script()) {
+                        tracing::warn!(error = %e, "key probe: eval failed");
+                    }
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("drover-app: failed to build the tauri context")
         .run(|handle, event| {
@@ -1281,6 +1340,64 @@ pub fn run() {
     // A normal return (no exit event yet — window never opened): same
     // teardown, idempotent.
     companion_slot.tear_down();
+}
+
+// --- the key probe (708): pure half — gate and script are pinned ----------
+#[cfg(test)]
+mod key_probe_tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_arms_only_on_the_exact_env_word() {
+        assert!(key_probe_gate(Some("1")), "the documented arm value");
+        assert!(!key_probe_gate(None), "absent env stays unarmed");
+        assert!(!key_probe_gate(Some("")), "empty env stays unarmed");
+        assert!(
+            !key_probe_gate(Some("true")),
+            "any other word is not an arm"
+        );
+        assert!(!key_probe_gate(Some("0")), "0 is not 1");
+    }
+
+    #[test]
+    fn the_script_reports_through_the_honest_door_and_guards_reinstall() {
+        let s = key_probe_script();
+        // The report rides the front's own log door — never a new channel.
+        assert!(s.contains("front_report"), "reports via front_report");
+        assert!(s.contains("view:'keyprobe'"), "the view word is pinned");
+        assert!(
+            s.contains("addEventListener('keydown'"),
+            "keydowns are the subject"
+        );
+        // The control line proves the probe RAN — its absence in a log
+        // means the probe never installed, never "keys are lost".
+        assert!(s.contains("probe-live"), "the probe announces itself");
+        assert!(
+            s.contains("__droverKeyProbe"),
+            "reinstall guard (page reloads)"
+        );
+        // Capture phase: the probe hears keys before any front handler.
+        assert!(s.contains(",true);"), "capture-phase listener");
+        // The focus story rides the same probe — one run answers both.
+        assert!(
+            s.contains("winfocus") && s.contains("winblur"),
+            "focus events reported"
+        );
+        assert!(
+            s.contains("hasFocus="),
+            "focus truth carries the DOM's own answer"
+        );
+        // The palette's own DOM marker (their isInsidePalette signature):
+        // a chord run answers whether the palette actually opened.
+        assert!(
+            s.contains("[data-slot=\"command\"]"),
+            "palette presence reported"
+        );
+        assert!(
+            s.contains("pal+50ms"),
+            "presence checked after the handlers ran"
+        );
+    }
 }
 
 // --- the mobile room file (0.7 slice 2): the pure half, tested on the

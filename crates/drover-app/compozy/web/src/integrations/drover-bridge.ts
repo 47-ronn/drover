@@ -1808,7 +1808,11 @@ export function paletteCommandsOf(snap: Snapshot | null): Array<Record<string, u
         keywords: ["palette", "commands", "k"],
         retry_safe: true,
         action: { kind: "client_op", op: "palette.open" },
-        bindings: ["ctrl+KeyK", "ctrl+shift+KeyP"],
+        // Their chord grammar spells modifiers out (parseShortcutChord's
+        // MODIFIER_ORDER is meta|control|alt|shift — "ctrl" parses to null
+        // and the binding silently vanishes, found live in 708: the palette
+        // never opened on ctrl+k because the chord never existed).
+        bindings: ["control+KeyK", "control+shift+KeyP"],
       },
     ),
     paletteCommand(
