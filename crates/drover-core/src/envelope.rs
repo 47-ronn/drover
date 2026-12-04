@@ -129,6 +129,13 @@ pub fn validate_spine(to_agent: &str, payload: &str) -> anyhow::Result<()> {
     if to_agent.trim().is_empty() {
         anyhow::bail!("envelope to is empty — who receives this?");
     }
+    // The `to` targets ONE agent and rides single-line surfaces (the inbox
+    // row, the delivery logs); a multi-line to is a pasted mistake, refused
+    // at the border. The PAYLOAD stays multi-line-legal — letters may be
+    // long (the inbox detail carries them as rows).
+    if to_agent.contains('\n') || to_agent.contains('\r') {
+        anyhow::bail!("envelope to must be one line — it targets one agent");
+    }
     if payload.trim().is_empty() {
         anyhow::bail!("envelope payload is empty — nothing to send");
     }
@@ -152,5 +159,19 @@ mod spine_tests {
         assert!(validate_spine("  ", "hi").is_err(), "an empty to refuses");
         let err = validate_spine("", "").unwrap_err().to_string();
         assert!(err.contains("to is empty"), "the to fires first: {err}");
+    }
+
+    #[test]
+    fn a_multiline_to_refuses_at_the_border_and_a_multiline_payload_rides() {
+        // The `to` targets ONE agent and rides single-line surfaces (inbox
+        // rows, delivery logs) — a pasted multi-line to is a spine defect
+        // (the 715–720 class). The payload is a letter: multi-line legal.
+        let err = validate_spine("local\nvm", "hi").unwrap_err().to_string();
+        assert!(err.contains("to must be one line"), "{err}");
+        assert!(validate_spine("local\r\nvm", "hi").is_err(), "\\r too");
+        assert!(
+            validate_spine("local", "line one\nline two").is_ok(),
+            "a multi-line letter rides"
+        );
     }
 }

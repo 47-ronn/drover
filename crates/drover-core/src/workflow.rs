@@ -393,6 +393,10 @@ pub fn rearmable(state: &str) -> bool {
 /// through `Store::insert`, which calls this last — the form refuses
 /// earlier (UX), the boundary refuses ALWAYS (the invariant).
 pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
+    // name/dst ride single-line surfaces everywhere (the board row's name
+    // span, the list column, toasts) — a pasted multi-line name is a spine
+    // defect, refused at the border with the why. The PROMPT stays
+    // multi-line-legal: the contract's detail carries it as rows (wave 721).
     for (label, text) in [
         ("name", &wf.name),
         ("dst", &wf.dst_agent),
@@ -400,6 +404,13 @@ pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
     ] {
         if text.trim().is_empty() {
             anyhow::bail!("workflow {label} is empty — the contract needs it");
+        }
+    }
+    for (label, text) in [("name", &wf.name), ("dst", &wf.dst_agent)] {
+        if text.contains('\n') || text.contains('\r') {
+            anyhow::bail!(
+                "workflow {label} must be one line — it rides single-line surfaces (the board row, the list, toasts); the multi-line text belongs in the prompt"
+            );
         }
     }
     Ok(())
