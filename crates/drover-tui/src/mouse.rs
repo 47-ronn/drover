@@ -44,8 +44,17 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            // The left column is a DIFFERENT surface per view: the agents
+            // strip on [1], the fleet tree on [3], and on [2] — nothing,
+            // the board is full-width. hit.agents / hit.needs hold whatever
+            // the LAST painted view recorded; consulting them on [2] let
+            // the INVISIBLE sidebar swallow board-row clicks (the operator
+            // clicked a workflow row, an invisible agent got selected,
+            // nothing else happened). A click only counts where the
+            // surface is painted (the wave-651 rule, now per-view).
+            let sidebar_painted = ui.view == View::Screen || ui.view == View::Hosts;
             // Hosts sidebar → the clicked tree row.
-            if ui.hit.has(ui.hit.agents, col, row) {
+            if sidebar_painted && ui.hit.has(ui.hit.agents, col, row) {
                 if ui.view == View::Hosts {
                     let line = (row.saturating_sub(ui.hit.agents.y + 1)) as usize;
                     let idx = ui.tree_offset + line;
@@ -96,14 +105,17 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 }
                 return;
             }
-            // "needs you" → jump to the board on that workflow. Only rows
-            // the box PAINTS are clickable (wave 651): the borders are not
+            // "needs you" → jump to the board on that workflow. The box is
+            // painted on [1] ONLY — on other views the rect is stale (a
+            // bottom-left board click used to jump to the first parked run
+            // with no needs-you box anywhere on screen). Only rows the box
+            // PAINTS are clickable (wave 651): the borders are not
             // rows (the top one used to underflow onto the first parked run),
             // and when more runs are parked than fit, the rows beyond the
             // shown names are invisible — a click there (and on the
             // disclosure row) opens [2] on the FIRST parked run instead of
             // jumping to a workflow the operator cannot see.
-            if ui.hit.has(ui.hit.needs, col, row) {
+            if ui.view == View::Screen && ui.hit.has(ui.hit.needs, col, row) {
                 if row <= ui.hit.needs.y {
                     return;
                 }
@@ -235,6 +247,12 @@ mod needs_you_click_tests {
                 .map(|(w, _)| w.name.clone())
                 .unwrap_or_default()
         );
+        // The box is painted on [1] only — the wave-729 contract. Back to
+        // the screen view (esc from the board), then the second painted
+        // row jumps to the second run. (The old form clicked the box AFTER
+        // the first jump had already moved to [2] — that path went through
+        // the STALE rect, the invisible-surface class this wave closed.)
+        ui.view = View::Screen;
         handle_mouse(&mut ui, &b, click(10, 22)); // inner row 1
         let rows = board_rows(&b);
         assert_eq!(
@@ -329,5 +347,119 @@ mod needs_you_click_tests {
         )
         .unwrap();
         assert!(ui.wf_idx >= 1, "j moves on the board");
+    }
+}
+
+#[cfg(test)]
+mod stale_sidebar_tests {
+    //! Wave 729 (live find): on [2] the hit.agents/hit.needs rects are
+    //! STALE — recorded by the last [1] render. The mouse consulted them,
+    //! so a click on a workflow row inside the left 26 columns selected an
+    //! INVISIBLE agent (the board row was never reached), and a click on
+    //! the board's bottom-left jumped to the first parked run while no
+    //! needs-you box was anywhere on screen. A click only counts where the
+    //! surface is painted — per view (the wave-651 rule, now view-gated).
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    fn click(col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    /// The live [2] the wave found it on: one parked, one ended; the hit
+    /// rects still hold what [1] recorded before the Tab.
+    fn board_after_tab_from_screen(view: View) -> (Ui, Board) {
+        let (mut ui, _cap) = ui_with_engine();
+        let now = drover_core::now_ms();
+        let mk = |id: &str, name: &str, state: &str| drover_core::workflow::Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![
+                mk("a", "m729", "needs_human"),
+                mk("b", "m729b", "ended:failed"),
+            ];
+        }
+        ui.view = view;
+        // What [1] recorded: agents strip rows 1..36 (0-based), the
+        // needs-you box rows 37..42 — both in the left 26 columns.
+        ui.hit.agents = Rect::new(0, 1, 26, 36);
+        ui.hit.needs = Rect::new(0, 37, 26, 6);
+        // The board paints full-width (y=1, h=40, w=86); group headers
+        // make the display items: 0 header, 1 m729, 2 header, 3 m729b.
+        ui.hit.wf_list = Rect::new(0, 1, 86, 40);
+        ui.wf_item_of = vec![1, 3];
+        let b = ui.board.blocking_read().clone();
+        (ui, b)
+    }
+
+    #[test]
+    fn a_board_row_click_reaches_the_row_through_the_stale_sidebar_rect() {
+        let (mut ui, b) = board_after_tab_from_screen(View::Workflows);
+        ui.wf_idx = 1; // selection sits on m729b (where the live wave left it)
+                       // Click m729's display row (item 1 → 0-based row 3): before the
+                       // fix the stale agents strip swallowed this into select_agent.
+        handle_mouse(&mut ui, &b, click(10, 3));
+        assert_eq!(ui.wf_idx, 0, "the clicked row wins: m729 is selected");
+        assert_eq!(ui.view, View::Workflows);
+        // And the reverse: click m729b's row (item 3 → row 5).
+        handle_mouse(&mut ui, &b, click(10, 5));
+        assert_eq!(ui.wf_idx, 1, "the other row is clickable too");
+    }
+
+    #[test]
+    fn a_board_click_never_selects_an_invisible_agent() {
+        let (mut ui, b) = board_after_tab_from_screen(View::Workflows);
+        // A left-column click in the stale strip area that is NOT a board
+        // row (between rows): the sidebar is not painted here — nothing
+        // may happen at all.
+        handle_mouse(&mut ui, &b, click(5, 20));
+        assert_eq!(ui.agent_idx, 0, "no invisible agent select");
+        assert_eq!(ui.wf_idx, 0, "the board selection did not move");
+        assert_eq!(ui.view, View::Workflows);
+    }
+
+    #[test]
+    fn a_bottom_left_board_click_does_not_jump_to_needs_you() {
+        let (mut ui, b) = board_after_tab_from_screen(View::Workflows);
+        ui.wf_idx = 1;
+        // The stale needs-you rect (rows 37..42): on [2] the box does not
+        // exist — this click used to jump wf_idx to the first parked run.
+        handle_mouse(&mut ui, &b, click(5, 38));
+        assert_eq!(ui.view, View::Workflows, "no needs-you jump");
+        assert_eq!(ui.wf_idx, 1, "the selection stays where it was");
+    }
+
+    #[test]
+    fn the_needs_you_box_still_works_where_it_is_painted() {
+        let (mut ui, b) = board_after_tab_from_screen(View::Screen);
+        // Same coordinates, but now on [1] — the box IS painted there.
+        handle_mouse(&mut ui, &b, click(5, 38));
+        assert_eq!(ui.view, View::Workflows, "the painted box still jumps");
+        assert_eq!(ui.wf_idx, 0, "lands on the first parked run");
     }
 }
