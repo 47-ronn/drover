@@ -73,11 +73,13 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - name: "the NDK + JAVA paths — the runner ships both, and gradle's
-          Kotlin compile reads JAVA_HOME (null without us: the 'jdkHome
-          argument null' annotation, found live)"
+      - name: "the NDK + JAVA paths — gradle's Kotlin compile reads
+          JAVA_HOME, and temurin-25 is too new for the Kotlin 2.2 daemon
+          (jdkHome null, daemon retry loop — found live); pin 21 LTS,
+          fall back to javac's JDK if the image drops it"
         run: |
-          JDK=$(dirname "$(dirname "$(readlink -f "$(which javac)")")")
+          JDK=/usr/lib/jvm/temurin-21-jdk-amd64
+          [ -d "$JDK" ] || JDK=$(dirname "$(dirname "$(readlink -f "$(which javac)")")")
           echo "JAVA_HOME=$JDK" >> "$GITHUB_ENV"
           NDK="$ANDROID_HOME/ndk/$(ls "$ANDROID_HOME/ndk" | sort -V | tail -1)"
           echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
