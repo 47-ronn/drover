@@ -77,7 +77,21 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
         )));
     }
     if let Some(note) = &w.note {
-        lines.push(Line::from(format!("note    {note}")));
+        // The note is multi-line (a failure note is the marker + newline +
+        // the runner's output). A raw \n inside one Line is NOT a row break:
+        // ratatui swallows it and fuses the words mid-word (`…big-pickleError:
+        // …` — wave 716's live find). Real rows, continuations aligned under
+        // the label; the row on the left stays the one-line slice (715).
+        let mut note_lines = note.lines();
+        if let Some(first) = note_lines.next() {
+            lines.push(Line::from(format!("note    {first}")));
+        }
+        for cont in note_lines {
+            lines.push(Line::from(format!("        {cont}")));
+        }
+        if note.is_empty() {
+            lines.push(Line::from("note    "));
+        }
     }
     lines.push(Line::from(format!(
         "age     created {} ago · last transition {} ago",
@@ -308,5 +322,41 @@ mod detail_tests {
         assert!(s.contains("d-1"), "the id: {s}");
         assert!(s.contains("bump and commit"), "the prompt: {s}");
         assert!(s.contains("local"), "the dst: {s}");
+    }
+
+    #[test]
+    fn a_multiline_note_becomes_aligned_rows_not_fused_words() {
+        // The wave-716 live find: the detail pane printed the raw multi-line
+        // note in ONE Line — the \n was swallowed and the words fused
+        // (`…big-pickleError: …`). Each note line is its own row, continu-
+        // ations aligned under the label.
+        let board = drover_core::board::shared();
+        let mut w = wf();
+        w.note = Some("follow-up failed: \nError: Free usage limit reached.".into());
+        let s = wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            s.contains("note    follow-up failed: \n"),
+            "the marker row ends where the note's line ends: {s}"
+        );
+        assert!(
+            s.contains("\n        Error: Free usage limit reached."),
+            "the cause rides its own aligned row: {s}"
+        );
+        assert!(
+            !s.contains("big-pickleError"),
+            "no fused words (the 716 mangling): {s}"
+        );
+    }
+
+    #[test]
+    fn an_empty_note_keeps_the_bare_label() {
+        let board = drover_core::board::shared();
+        let mut w = wf();
+        w.note = Some(String::new());
+        let s = wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            s.contains("note    "),
+            "the label survives an empty note: {s}"
+        );
     }
 }
