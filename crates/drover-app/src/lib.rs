@@ -398,6 +398,14 @@ fn key_probe_gate(env: Option<&str>) -> bool {
 /// then answers "did the DOM get the key" AND "did the palette open". The
 /// `probe-live` line is the control: its absence means the probe never ran,
 /// not that keys are lost.
+///
+/// The fetch eye (708) wraps `window.fetch` — but the probe's OWN door
+/// (`front_report`) rides the Tauri IPC transport, which on this runtime
+/// IS a fetch (`ipc://localhost/…`, found live in 709: the unfiltered eye
+/// reported its own reports, 273k lines in 40 seconds — an IPC storm that
+/// also starved their chrome's boot). The eye therefore logs only page
+/// transport URLs — http(s) and relative — never the `ipc://` carrier of
+/// the probe's own words.
 fn key_probe_script() -> &'static str {
     "(function(){if(window.__droverKeyProbe)return;window.__droverKeyProbe=true;\
      var t=window.__TAURI__,send=function(d){try{t.core.invoke('front_report',\
@@ -411,16 +419,23 @@ fn key_probe_script() -> &'static str {
      return s?JSON.stringify(s.textContent.slice(0,40)):'none';};\
      var aria=function(){var s=document.querySelector('[cmdk-item][aria-selected=\"true\"]');\
      return s?JSON.stringify(s.textContent.slice(0,40)):'none';};\
+     var dis=function(){var s=document.querySelector('[cmdk-item][aria-selected=\"true\"]');\
+     return s?((s.getAttribute('aria-disabled')==='true'||s.hasAttribute('data-disabled'))?'dis':'en'):'?';};\
+     var toasts=function(){var t=document.querySelectorAll('[data-sonner-toast]');\
+     var out=[];t.forEach(function(x){out.push(x.textContent.slice(0,80));});\
+     return out.length?JSON.stringify(out):'none';};\
      send('probe-live hasFocus='+document.hasFocus());\
      if(!window.__droverFetchEye){window.__droverFetchEye=1;var of=window.fetch;\
-     window.fetch=function(u,o){try{var m=(o&&o.method)||(typeof u==='string'&&'GET')||'GET';\
-     send('fetch-eye '+m+' '+(typeof u==='string'?u:(u&&u.url)||'?'));}catch(_){}\
+     window.fetch=function(u,o){var url=(typeof u==='string'?u:(u&&u.url)||'');\
+     if(!/^ipc:/.test(url)){try{var m=(o&&o.method)||(typeof u==='string'&&'GET')||'GET';\
+     send('fetch-eye '+m+' '+url);}catch(_){}}\
      return of.apply(this,arguments);};}\
      document.addEventListener('keydown',function(e){var d='keydown '+e.code\
      +(e.ctrlKey?'+ctrl':'')+(e.shiftKey?'+shift':'')+(e.altKey?'+alt':'');\
      send(d+' ae='+ae()+' q='+q());setTimeout(function(){send(d+' pal+50ms='+pal()\
-     +' items='+rows()+' sel='+sel()+' aria='+aria());},50);\
-     setTimeout(function(){send(d+' pal+400ms='+pal()+' items='+rows()+' aria='+aria());},400);},true);\
+     +' items='+rows()+' sel='+sel()+' aria='+aria()+' dis='+dis());},50);\
+     setTimeout(function(){send(d+' pal+400ms='+pal()+' items='+rows()+' aria='+aria()\
+     +' dis='+dis()+' toast='+toasts());},400);},true);\
      window.addEventListener('focus',function(){send('winfocus hasFocus='+document.hasFocus());});\
      window.addEventListener('blur',function(){send('winblur');});})();"
 }
@@ -1414,6 +1429,14 @@ mod key_probe_tests {
             s.contains("command-input"),
             "the search input's value is reported"
         );
+        // The post-Enter ground truth (709): the row's disabled state and the
+        // toast region — a silent refusal inside their chrome leaves exactly
+        // these two traces, and no wire line to grep.
+        assert!(s.contains("data-sonner-toast"), "toast text is reported");
+        assert!(
+            s.contains("'dis':'en'") || s.contains("?'):'?';") || s.contains("aria-disabled"),
+            "the row's disabled state is reported"
+        );
         // The transport eye: every page fetch reports through the log door,
         // so a verb run is visible even where the bridge is silent.
         assert!(
@@ -1424,6 +1447,31 @@ mod key_probe_tests {
             s.contains("pal+50ms"),
             "presence checked after the handlers ran"
         );
+    }
+
+    #[test]
+    fn the_fetch_eye_never_reports_the_ipc_transport() {
+        // The probe's own door (`front_report`) rides the Tauri IPC
+        // transport — on this runtime that IS a fetch (`ipc://localhost/…`).
+        // An unfiltered eye reports its own reports and the log drowns in a
+        // recursive IPC storm (709, live: 273k lines in 40 s, their chrome's
+        // boot starved with it). The eye must skip the carrier of the
+        // probe's own words BEFORE it ever calls send.
+        let s = key_probe_script();
+        assert!(
+            s.contains("if(!/^ipc:/.test(url))"),
+            "the eye filters the ipc:// transport"
+        );
+        // The filter sits AHEAD of the report — send is unreachable for an
+        // ipc URL (the pin is positional, not incidental).
+        let filter = s
+            .find("if(!/^ipc:/.test(url))")
+            .expect("the filter present");
+        let send = s.find("send('fetch-eye").expect("the report present");
+        assert!(filter < send, "the filter guards the report");
+        // The url itself is computed once and reused for the report — the
+        // page transport (http/relative) stays visible verbatim.
+        assert!(s.contains("var url="), "the url is read once");
     }
 }
 
