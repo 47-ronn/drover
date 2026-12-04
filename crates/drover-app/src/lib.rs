@@ -409,12 +409,18 @@ fn key_probe_script() -> &'static str {
      var q=function(){var i=document.querySelector('[data-slot=\"command-input\"]');return i?JSON.stringify(i.value):'?';};\
      var sel=function(){var s=document.querySelector('[role=\"dialog\"] [data-selected=\"true\"]');\
      return s?JSON.stringify(s.textContent.slice(0,40)):'none';};\
+     var aria=function(){var s=document.querySelector('[cmdk-item][aria-selected=\"true\"]');\
+     return s?JSON.stringify(s.textContent.slice(0,40)):'none';};\
      send('probe-live hasFocus='+document.hasFocus());\
+     if(!window.__droverFetchEye){window.__droverFetchEye=1;var of=window.fetch;\
+     window.fetch=function(u,o){try{var m=(o&&o.method)||(typeof u==='string'&&'GET')||'GET';\
+     send('fetch-eye '+m+' '+(typeof u==='string'?u:(u&&u.url)||'?'));}catch(_){}\
+     return of.apply(this,arguments);};}\
      document.addEventListener('keydown',function(e){var d='keydown '+e.code\
      +(e.ctrlKey?'+ctrl':'')+(e.shiftKey?'+shift':'')+(e.altKey?'+alt':'');\
      send(d+' ae='+ae()+' q='+q());setTimeout(function(){send(d+' pal+50ms='+pal()\
-     +' items='+rows()+' sel='+sel()+' q='+q());},50);\
-     setTimeout(function(){send(d+' pal+400ms='+pal()+' items='+rows()+' sel='+sel());},400);},true);\
+     +' items='+rows()+' sel='+sel()+' aria='+aria());},50);\
+     setTimeout(function(){send(d+' pal+400ms='+pal()+' items='+rows()+' aria='+aria());},400);},true);\
      window.addEventListener('focus',function(){send('winfocus hasFocus='+document.hasFocus());});\
      window.addEventListener('blur',function(){send('winblur');});})();"
 }
@@ -1407,6 +1413,12 @@ mod key_probe_tests {
         assert!(
             s.contains("command-input"),
             "the search input's value is reported"
+        );
+        // The transport eye: every page fetch reports through the log door,
+        // so a verb run is visible even where the bridge is silent.
+        assert!(
+            s.contains("fetch-eye") && s.contains("__droverFetchEye"),
+            "page fetches are reported"
         );
         assert!(
             s.contains("pal+50ms"),
