@@ -1838,7 +1838,10 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
         field: 0,
         name: TextEditor::new(wf.name.as_str(), true),
         dst: TextEditor::new(wf.dst_agent.as_str(), true),
-        prompt: TextEditor::new(wf.prompt.as_str(), true),
+        // The editor is single-line: a multi-line prompt (CLI --prompt
+        // 'a\nb') enters COLLAPSED — the form arms what it shows. The
+        // verbatim text stays on the contract.
+        prompt: TextEditor::new(&crate::workflows::note_oneline(&wf.prompt), true),
         verify: TextEditor::new(wf.verify.as_ref().map_or("", |v| v.command.as_str()), true),
         verify_on: TextEditor::new(wf.verify.as_ref().map_or("", |v| v.agent.as_str()), true),
         max_iter: TextEditor::new(wf.max_iterations.to_string().as_str(), true),
@@ -7006,6 +7009,52 @@ mod src_picker_tests {
             !matches!(ui.modal, Some(Modal::ArmForm(_))),
             "no form opened for an active workflow"
         );
+    }
+
+    #[test]
+    fn rearm_prefills_a_multiline_prompt_collapsed_the_form_arms_what_it_shows() {
+        // The editor is single-line: a multi-line prompt enters COLLAPSED
+        // (the 716 class — a raw \n in the buffer is not a row break). The
+        // verbatim text stays on the contract; the form arms what it shows.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let wf = drover_core::workflow::Workflow {
+            id: "w-ml".into(),
+            name: "ml".into(),
+            sources: vec![],
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "first line\nsecond line".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:exhausted".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        handle_key(
+            &mut ui,
+            &board,
+            key(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ArmForm(f)) => {
+                let p = f.prompt.to_string();
+                assert!(!p.contains('\n'), "one line in the editor: {p}");
+                assert_eq!(p, "first line second line", "collapsed, words kept");
+            }
+            other => panic!("expected the arm form, got {other:?}"),
+        }
     }
 
     fn picker(ui: &mut Ui) -> &SrcPickerState {

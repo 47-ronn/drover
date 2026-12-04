@@ -54,7 +54,20 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     for (i, s) in w.sources.iter().enumerate() {
         lines.push(Line::from(format!("  {}. {}#{}", i + 1, s.agent, s.task)));
     }
-    lines.push(Line::from(format!("prompt  {}", w.prompt)));
+    // The prompt is operator text and may be multi-line (CLI --prompt
+    // 'line1\nline2'); a raw \n inside one Line is not a row break — it
+    // swallows the break and fuses the words (the wave-716 find, note's
+    // sibling). Real rows, continuations aligned under the label.
+    lines.push(Line::from(format!(
+        "prompt  {}",
+        w.prompt.lines().next().unwrap_or("")
+    )));
+    for cont in w.prompt.lines().skip(1) {
+        lines.push(Line::from(format!("        {cont}")));
+    }
+    if w.prompt.is_empty() {
+        lines.push(Line::from("prompt  "));
+    }
     if let Some(v) = &w.verify {
         lines.push(Line::from(format!("verify  {} $ {}", v.agent, v.command)));
     }
@@ -358,5 +371,26 @@ mod detail_tests {
             s.contains("note    "),
             "the label survives an empty note: {s}"
         );
+    }
+
+    #[test]
+    fn a_multiline_prompt_becomes_aligned_rows_not_fused_words() {
+        // Note's sibling (the 716 class): the CLI takes --prompt 'line1
+        // line2' — a raw \n inside one Line swallowed the break and fused
+        // the words. Each prompt line is its own row, aligned under the
+        // label — the same honest shape the note got.
+        let board = drover_core::board::shared();
+        let mut w = wf();
+        w.prompt = "first line\nsecond line".into();
+        let s = wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            s.contains("prompt  first line\n"),
+            "the label row ends with the prompt's first line: {s}"
+        );
+        assert!(
+            s.contains("\n        second line"),
+            "the second line rides its own aligned row: {s}"
+        );
+        assert!(!s.contains("first linesecond"), "no fusion: {s}");
     }
 }
