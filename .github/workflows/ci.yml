@@ -98,8 +98,11 @@ jobs:
         run: |
           mkdir -p crates/drover-app/compozy/web/dist
           printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the compozy front is not built — run <code>cd crates/drover-app/compozy/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/compozy/web/dist/index.html
-      - name: tauri cli (the npm prebuilt — cargo install would eat the job)
-        run: npm install -g @tauri-apps/cli
+      - name: "tauri cli — the CARGO subcommand, pinned to the version that
+          generated gen/android (gradle's rust plugin invokes `cargo tauri
+          android-studio-script`; the npm binary provides no such
+          subcommand — 'no such command: tauri', found live)"
+        run: cargo install tauri-cli --version 2.13.0 --locked
       - name: rust compile for aarch64 (direct cargo — the error words go
           straight to the annotations instead of gradle's banner)
         run: |
@@ -112,7 +115,7 @@ jobs:
         working-directory: crates/drover-app
         run: |
           set -o pipefail
-          RUST_LOG=debug tauri android build --apk --target aarch64 --debug --verbose 2>&1 | tee /tmp/apk-build.log || {
+          RUST_LOG=debug cargo tauri android build --apk --target aarch64 --debug --verbose 2>&1 | tee /tmp/apk-build.log || {
             echo "::error::ANDROID BUILD FAILED"
             awk '/Task .app.rustBuildArm64Debug/{w=NR} {l[NR]=$0} END{if(w) for(i=w;i<=w+50&&i<=NR;i++) print l[i]}' /tmp/apk-build.log | while IFS= read -r line; do echo "::error::task| $line"; done
             exit 1
