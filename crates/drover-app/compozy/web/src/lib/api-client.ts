@@ -1,0 +1,273 @@
+import createClient, { type Client } from "openapi-fetch";
+
+import type { paths as compozyPaths } from "@compozy/client";
+import { reportAccountGateResponse } from "./account-gate-signal";
+import { createClientId } from "./client-id";
+import {
+  isRemoteComputerId,
+  LOCAL_COMPUTER_ID,
+  normalizeComputerId,
+  onAccountScopeEvicted,
+} from "./computer-scope";
+import {
+  buildBrowserDPoP,
+  isHostedBrowserMode,
+  reportHostedBrowserResponse,
+  shouldAttachBrowserDPoP,
+} from "./hosted-browser-auth";
+
+export { LOCAL_COMPUTER_ID, type ComputerId } from "./computer-scope";
+
+export const apiBaseUrl =
+  typeof window === "undefined" ? "http://localhost" : window.location.origin;
+
+export function computerApiBaseUrl(computerId?: string | null): string {
+  const normalized = normalizeComputerId(computerId);
+  if (normalized === LOCAL_COMPUTER_ID) return apiBaseUrl;
+  return `${apiBaseUrl}/c/${encodeURIComponent(normalized)}`;
+}
+
+export function computerApiPath(computerId: string | null | undefined, path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const normalized = normalizeComputerId(computerId);
+  if (normalized === LOCAL_COMPUTER_ID) return normalizedPath;
+  return `/c/${encodeURIComponent(normalized)}${normalizedPath}`;
+}
+
+export const clientID = `web-${createClientId()}`;
+
+// Trace ids are correlation values, not secrets: without browser crypto (some embedded or
+// insecure contexts) fall back to Math.random rather than failing the request.
+function randomHex(bytes: number): string {
+  const values = new Uint8Array(bytes);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(values);
+  } else {
+    for (let index = 0; index < bytes; index++) values[index] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(values, value => value.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * A W3C `traceparent` with the sampled flag off (`-00`), so the daemon's sample ratio stays
+ * authoritative for traces the web client starts.
+ */
+function formatTraceparent(): string {
+  return `00-${randomHex(16)}-${randomHex(8)}-00`;
+}
+
+// Daemon-bound requests carry an unsampled traceparent; any other origin never receives one.
+function applyTraceparent(url: string, headers: Headers): void {
+  if (new URL(url, apiBaseUrl).origin !== apiBaseUrl) {
+    headers.delete("traceparent");
+  } else if (!headers.has("traceparent")) {
+    headers.set("traceparent", formatTraceparent());
+  }
+}
+
+async function fetchWithHostedDPoP(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  if (input instanceof Request && init === undefined) {
+    applyTraceparent(input.url, input.headers);
+    if (!input.headers.get("DPoP")?.trim()) {
+      input.headers.set("DPoP", await buildBrowserDPoP(input.method || "GET", input.url));
+    }
+    const response = await globalThis.fetch(input);
+    await reportHostedBrowserResponse(response);
+    return response;
+  }
+  const url = input instanceof Request ? input.url : String(input);
+  const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined)
+  );
+  applyTraceparent(url, headers);
+  if (!headers.get("DPoP")?.trim()) {
+    headers.set("DPoP", await buildBrowserDPoP(method, url));
+  }
+  const response = await globalThis.fetch(input, { ...init, headers });
+  await reportHostedBrowserResponse(response);
+  return response;
+}
+
+/**
+ * The web client's only `fetch` for daemon requests: `apiClient`, adapters that call the daemon
+ * directly, prompt streaming, and raw `Request`s. It applies the traceparent rule, attaches a
+ * per-request browser DPoP proof on hosted origins, keeps the caller's `(input, init)` shape,
+ * and delegates through `globalThis.fetch` at call time so tests can stub it after module import
+ * (openapi-fetch captures its fetch at client creation).
+ */
+export const daemonFetch: typeof globalThis.fetch = (input, init) => {
+  const url = input instanceof Request ? input.url : String(input);
+  if (shouldAttachBrowserDPoP(url)) {
+    return fetchWithHostedDPoP(input, init);
+  }
+  if (input instanceof Request && init === undefined) {
+    applyTraceparent(input.url, input.headers);
+    return globalThis.fetch(input);
+  }
+  const headers = new Headers(
+    init?.headers ?? (input instanceof Request ? input.headers : undefined)
+  );
+  applyTraceparent(url, headers);
+  return globalThis.fetch(input, { ...init, headers });
+};
+
+function attachClientMiddleware(client: Client<compozyPaths>): Client<compozyPaths> {
+  client.use({
+    onRequest({ request }) {
+      request.headers.set("X-Compozy-Client-ID", clientID);
+      return request;
+    },
+    async onResponse({ response }) {
+      if (isHostedBrowserMode()) {
+        await reportHostedBrowserResponse(response);
+      } else {
+        await reportAccountGateResponse(response);
+      }
+      return undefined;
+    },
+  });
+  return client;
+}
+
+export const apiClient = attachClientMiddleware(
+  createClient<compozyPaths>({
+    baseUrl: apiBaseUrl,
+    fetch: daemonFetch,
+  })
+);
+
+const remoteApiClients = new Map<string, Client<compozyPaths>>();
+
+/**
+ * Returns a computer-scoped OpenAPI client (ADR-004).
+ *
+ * Local (`"local"` or omitted) returns the unprefixed singleton `apiClient`; any remote
+ * computer ID routes through the local controller's `/c/{computer_id}` bridge on the same origin.
+ */
+export function apiClientFor(computerId?: string | null): Client<compozyPaths> {
+  if (!isRemoteComputerId(computerId)) return apiClient;
+  const normalized = normalizeComputerId(computerId);
+  let client = remoteApiClients.get(normalized);
+  if (!client) {
+    client = attachClientMiddleware(
+      createClient<compozyPaths>({
+        baseUrl: computerApiBaseUrl(normalized),
+        fetch: daemonFetch,
+      })
+    );
+    remoteApiClients.set(normalized, client);
+  }
+  return client;
+}
+
+/** Clears cached remote API clients (for account switches and tests). */
+export function clearRemoteApiClients(): void {
+  remoteApiClients.clear();
+}
+
+onAccountScopeEvicted(clearRemoteApiClients);
+
+export function apiErrorMessage(error: unknown): string | undefined {
+  if (typeof error === "string") {
+    const normalized = error.trim();
+    return normalized === "" ? undefined : normalized;
+  }
+
+  if (error == null || typeof error !== "object") {
+    return undefined;
+  }
+
+  const candidate = Reflect.get(error, "error");
+  if (typeof candidate !== "string") {
+    return undefined;
+  }
+
+  const normalized = candidate.trim();
+  return normalized === "" ? undefined : normalized;
+}
+
+export function defaultApiErrorMessage(
+  fallback: string,
+  response: Response,
+  error: unknown
+): string {
+  return apiErrorMessage(error) ?? `${fallback}: ${response.status}`;
+}
+
+export function apiRequestFailed(response: Response, error: unknown): boolean {
+  return !response.ok || error !== undefined;
+}
+
+export function requireResponseData<T>(
+  data: T | undefined,
+  response: Response,
+  fallback: string
+): T {
+  if (data === undefined) {
+    throw new Error(`${fallback}: empty response (${response.status})`);
+  }
+  return data;
+}
+
+function apiErrorStringField(error: unknown, key: string): string | undefined {
+  if (error == null || typeof error !== "object") {
+    return undefined;
+  }
+  const candidate = Reflect.get(error, key);
+  if (typeof candidate !== "string") {
+    return undefined;
+  }
+  const normalized = candidate.trim();
+  return normalized === "" ? undefined : normalized;
+}
+
+/** The daemon's deterministic error code (`ErrorPayload.code`), when the body carries one. */
+export function apiErrorCode(error: unknown): string | undefined {
+  return apiErrorStringField(error, "code");
+}
+
+/** The turn the daemon reports as active on a fence refusal (`ErrorPayload.current_turn_id`). */
+export function apiErrorCurrentTurnId(error: unknown): string | undefined {
+  return apiErrorStringField(error, "current_turn_id");
+}
+
+/**
+ * The queue cap a `queue_full` refusal names (`diagnostic.evidence.queue_cap`),
+ * so the composer can say "N of N" and drop the queue affordance while full.
+ */
+export function apiErrorQueueCap(error: unknown): number | undefined {
+  if (error == null || typeof error !== "object") {
+    return undefined;
+  }
+  const diagnostic = Reflect.get(error, "diagnostic");
+  if (diagnostic == null || typeof diagnostic !== "object") {
+    return undefined;
+  }
+  const evidence = Reflect.get(diagnostic, "evidence");
+  if (evidence == null || typeof evidence !== "object") {
+    return undefined;
+  }
+  const cap = Reflect.get(evidence, "queue_cap");
+  return typeof cap === "number" && Number.isInteger(cap) && cap > 0 ? cap : undefined;
+}
+
+/**
+ * The human message of the structured diagnostic an error body carries
+ * (`diagnostic.title` and `diagnostic.message`), rendered as the daemon renders it.
+ */
+export function apiErrorDiagnosticMessage(error: unknown): string | undefined {
+  if (error == null || typeof error !== "object") {
+    return undefined;
+  }
+  const diagnostic = Reflect.get(error, "diagnostic");
+  const title = apiErrorStringField(diagnostic, "title");
+  const message = apiErrorStringField(diagnostic, "message");
+  if (title && message && message !== title) {
+    return `${title}: ${message}`;
+  }
+  return title ?? message;
+}

@@ -1,0 +1,70 @@
+import { useSyncExternalStore } from "react";
+
+import { OS_COMPACT_BREAKPOINT, type OsAppId } from "../lib/os-types";
+import { windowManagerCommandsAvailable } from "../lib/window-manager-command-availability";
+import { useDesktop } from "./use-desktop";
+import { useOsAppLauncher } from "./use-os-app-launcher";
+import { useOsShell } from "./use-os-shell";
+import { useAgentCreateHost } from "@/systems/agent";
+
+/** Below the compact breakpoint the app menus collapse (US-019.EC-3). */
+const COMPACT_QUERY = `(max-width: ${OS_COMPACT_BREAKPOINT - 0.02}px)`;
+
+function subscribeCompact(callback: () => void): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => undefined;
+  }
+  const mql = window.matchMedia(COMPACT_QUERY);
+  if (typeof mql.addEventListener === "function") {
+    mql.addEventListener("change", callback);
+    return () => mql.removeEventListener("change", callback);
+  }
+  mql.addListener(callback);
+  return () => mql.removeListener(callback);
+}
+
+function getCompact(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(COMPACT_QUERY).matches;
+}
+
+export interface MenubarActionsModel {
+  /**
+   * Whether the app menus render at all. Below the breakpoint they are removed
+   * rather than hidden, so the menubar composite never holds an unfocusable
+   * item; the palette still carries every action.
+   */
+  menusVisible: boolean;
+  /** The window-manager fence the ⌘K palette uses for the same decisions. */
+  canOpenApps: boolean;
+  openApp(app: OsAppId): void;
+  /** Settings → General, where the Updates section lives (ADR-006). */
+  openUpdates(): void;
+  newAgent(): void;
+}
+
+/**
+ * Menubar view-model: the compact-collapse decision plus the few affordances
+ * that are chrome rather than commands (the update indicator, the agent
+ * dialog). Command items project from the registry and dispatch through the
+ * seam, so they need nothing from here.
+ */
+export function useMenubarActions(): MenubarActionsModel {
+  const { coordinator } = useOsShell();
+  const agentCreate = useAgentCreateHost();
+  const launcher = useOsAppLauncher();
+  const canOpenApps = useDesktop(windowManagerCommandsAvailable);
+  const compact = useSyncExternalStore(subscribeCompact, getCompact, () => false);
+
+  const openApp = (app: OsAppId) => {
+    if (canOpenApps) void coordinator.userOpen({ app });
+  };
+
+  return {
+    menusVisible: !compact,
+    canOpenApps,
+    openApp,
+    openUpdates: () => launcher.openSettingsSection("general"),
+    newAgent: () => agentCreate.openDialog(),
+  };
+}

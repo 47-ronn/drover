@@ -1,0 +1,207 @@
+import type { StateGlyphState } from "@compozy/ui";
+
+import { sessionBadgeSignal } from "./session-badge";
+import { sessionOriginKind } from "./session-origin";
+import { sessionComputerOf, sessionRowKey, sessionRowKeyFor } from "./session-row-ref";
+import type { SessionPayload } from "../types";
+
+export interface SessionListTree {
+  /** Sessions rendered as top-level rows: no loaded parent, or part of a parent cycle. */
+  roots: SessionPayload[];
+  /** Direct children keyed by parent session id, in the incoming list order. */
+  childrenByParent: Map<string, SessionPayload[]>;
+}
+
+/** A delegated subagent's own session (ADR-005): summarized on its parent, never a list row. */
+export function isSubagentSession(session: SessionPayload): boolean {
+  return session.lineage?.spawn_role === "subagent";
+}
+
+/**
+ * The parent a session is governed under. Continued and forked sessions are new
+ * top-level sessions the operator started; their source is provenance (the
+ * origin pill and divider), not hierarchy. Spawned, provenance and recovery
+ * children nest.
+ */
+export function sessionTreeParentId(session: SessionPayload): string {
+  if (sessionOriginKind(session) !== null) return "";
+  return session.lineage?.parent_session_id ?? "";
+}
+
+/**
+ * The parent a session's row nests under in the session list. A continuation
+ * keeps its predecessor's place: the catalog resolves the parent its continue
+ * chain began under (`tree_parent_session_id`), so a child continued after an
+ * interruption stays in its orchestrator's thread (#1644). Continuations of
+ * top-level sessions and forks stay roots; the source remains the origin pill.
+ */
+export function sessionListParentId(session: SessionPayload): string {
+  if (sessionOriginKind(session) === "continue") {
+    return session.tree_parent_session_id?.trim() ?? "";
+  }
+  return sessionTreeParentId(session);
+}
+
+/**
+ * Nest every session whose list parent is present in the same page under that
+ * parent. Missing parents and cycle participants stay roots so nothing
+ * silently vanishes behind pagination or malformed lineage.
+ */
+export function buildSessionTree(sessions: readonly SessionPayload[]): SessionListTree {
+  const parentById = new Map(
+    sessions.map(session => {
+      const parentId = sessionListParentId(session);
+      const parentKey =
+        parentId !== ""
+          ? sessionRowKey({ computerId: sessionComputerOf(session), sessionId: parentId })
+          : "";
+      return [sessionRowKeyFor(session), parentKey] as const;
+    })
+  );
+  const cycleParticipants = findCycleParticipants(parentById);
+  const roots: SessionPayload[] = [];
+  const childrenByParent = new Map<string, SessionPayload[]>();
+  for (const session of sessions) {
+    const rowKey = sessionRowKeyFor(session);
+    const parentKey = parentById.get(rowKey) ?? "";
+    if (parentKey !== "" && parentById.has(parentKey) && !cycleParticipants.has(rowKey)) {
+      const siblings = childrenByParent.get(parentKey);
+      if (siblings) {
+        siblings.push(session);
+      } else {
+        childrenByParent.set(parentKey, [session]);
+      }
+      continue;
+    }
+    roots.push(session);
+  }
+  return { roots, childrenByParent };
+}
+
+function findCycleParticipants(parentById: ReadonlyMap<string, string>): Set<string> {
+  const cycleParticipants = new Set<string>();
+  const resolved = new Set<string>();
+
+  for (const sessionId of parentById.keys()) {
+    if (resolved.has(sessionId)) continue;
+
+    const path: string[] = [];
+    const pathIndexes = new Map<string, number>();
+    let currentId = sessionId;
+    while (parentById.has(currentId) && !resolved.has(currentId)) {
+      const cycleStart = pathIndexes.get(currentId);
+      if (cycleStart !== undefined) {
+        for (const cycleId of path.slice(cycleStart)) cycleParticipants.add(cycleId);
+        break;
+      }
+
+      pathIndexes.set(currentId, path.length);
+      path.push(currentId);
+      const parentId = parentById.get(currentId) ?? "";
+      if (parentId === "" || !parentById.has(parentId)) break;
+      currentId = parentId;
+    }
+    for (const pathId of path) resolved.add(pathId);
+  }
+
+  return cycleParticipants;
+}
+
+/**
+ * Every descendant of one thread root, flattened in depth-first list order.
+ * The sidebar renders one visual nesting level, so deep chains stay inside
+ * their root's thread instead of drifting into unreadable indentation.
+ */
+export function collectThreadSessions(
+  rootId: string,
+  childrenByParent: SessionListTree["childrenByParent"]
+): SessionPayload[] {
+  const collected: SessionPayload[] = [];
+  const stack = [...(childrenByParent.get(rootId) ?? [])].reverse();
+  while (stack.length > 0) {
+    const next = stack.pop();
+    if (!next) break;
+    collected.push(next);
+    const grandchildren = childrenByParent.get(sessionRowKeyFor(next));
+    if (grandchildren) {
+      for (let index = grandchildren.length - 1; index >= 0; index -= 1) {
+        stack.push(grandchildren[index]!);
+      }
+    }
+  }
+  return collected;
+}
+
+/**
+ * Keep matching descendants and their ancestor path in one reverse tree pass.
+ * A matching root keeps its complete thread, matching the unfiltered catalog.
+ */
+export function filterThreadSessions(
+  root: SessionPayload,
+  childrenByParent: SessionListTree["childrenByParent"],
+  matches: (session: SessionPayload) => boolean
+): SessionPayload[] | null {
+  const descendants = collectThreadSessions(sessionRowKeyFor(root), childrenByParent);
+  if (matches(root)) return descendants;
+
+  const visibleIds = new Set<string>();
+  for (let index = descendants.length - 1; index >= 0; index -= 1) {
+    const session = descendants[index]!;
+    const rowKey = sessionRowKeyFor(session);
+    const hasVisibleChild = (childrenByParent.get(rowKey) ?? []).some(child =>
+      visibleIds.has(sessionRowKeyFor(child))
+    );
+    if (matches(session) || hasVisibleChild) visibleIds.add(rowKey);
+  }
+  if (visibleIds.size === 0) return null;
+  return descendants.filter(session => visibleIds.has(sessionRowKeyFor(session)));
+}
+
+export type ChildSessionSignalState = Extract<StateGlyphState, "attention" | "failed" | "running">;
+
+const CHILD_SIGNAL_RANK: Record<ChildSessionSignalState, number> = {
+  attention: 3,
+  failed: 2,
+  running: 1,
+};
+
+/**
+ * Most urgent child state, so a collapsed thread never hides an escalation.
+ * Urgency is read from the one badge dictionary rather than a local badge list:
+ * a child waiting on the operator (attention) outranks a failure or a stuck
+ * runtime (failed), which outranks work still in flight (running). `done`,
+ * `idle`, `stopped` and `unknown` deliberately raise nothing: finished-unseen
+ * work is an inbox item, not an escalation.
+ */
+export function childSessionSignalState(
+  children: readonly SessionPayload[]
+): ChildSessionSignalState | null {
+  let signal: ChildSessionSignalState | null = null;
+  for (const child of children) {
+    const { state } = sessionBadgeSignal(child.badge);
+    if (state !== "attention" && state !== "failed" && state !== "running") continue;
+    if (signal === null || CHILD_SIGNAL_RANK[state] > CHILD_SIGNAL_RANK[signal]) signal = state;
+  }
+  return signal;
+}
+
+/**
+ * Active child work: a child that needs you, failed or stalled, or is in
+ * flight — the states a folded branch signals on its toggle.
+ */
+export function isActiveChildSession(session: SessionPayload): boolean {
+  const { state } = sessionBadgeSignal(session.badge);
+  return state === "attention" || state === "failed" || state === "running";
+}
+
+/**
+ * A thread's children with active work first (#1732), so an open branch never
+ * hides it behind "Show more". Both parts keep their incoming list order, so
+ * ties stay stable and a child returns to its place once it settles.
+ */
+export function activeChildSessionsFirst(children: readonly SessionPayload[]): SessionPayload[] {
+  const active: SessionPayload[] = [];
+  const rest: SessionPayload[] = [];
+  for (const child of children) (isActiveChildSession(child) ? active : rest).push(child);
+  return [...active, ...rest];
+}

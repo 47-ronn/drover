@@ -1,0 +1,1224 @@
+import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { terminalStoreLogic } from "../../stores/terminal-store";
+import { useTerminalScopeCleanup } from "../../hooks/use-terminal-scope-cleanup";
+import { terminalScopeKey } from "../../lib/terminal-scope-key";
+
+import * as terminalAPI from "../../adapters/terminal-api";
+
+import { destroyTerminalInstances, Topbar, TopbarSlotProvider } from "@compozy/ui";
+
+import {
+  ANSWERED_PASSWORD_REQUEST,
+  DEV_SERVER_TERMINAL,
+  exitedTerminal,
+  MAKE_GATE_TERMINAL,
+  PASSWORD_REQUEST,
+  PSQL_TERMINAL,
+  SSH_STAGING_TERMINAL,
+  TERMINAL_FIXTURES,
+  TERMINAL_FIXTURES_AT_CAP,
+  TERMINAL_FIXTURE_PROFILE,
+  TERMINAL_FIXTURE_VIEWER,
+} from "../../mocks/terminal-fixtures";
+import { TerminalWindowApp, type TerminalWindowAppProps } from "../terminal-window-app";
+import { TERMINAL_SERVER_OP } from "../../lib/terminal-wire";
+import type { TerminalExit, TerminalInfo } from "../../types";
+import {
+  recordingSocketFactory,
+  renderTerminalWindow,
+  silentSocketFactory,
+  stubEngineLoader,
+  stubTerminalTicketFetch,
+  stubWindowActions,
+} from "./terminal-window-harness";
+
+/**
+ * Canonical suite for the terminal window (UT-083, UT-118, UT-122).
+ *
+ * Invariant: one terminal per OS window — every S1 state renders with its
+ * distinguishing behaviour, the id-less route resolves itself (adopt the newest
+ * unwindowed running terminal, else create once, cap surfaced instead of a dead
+ * create and the create taken as soon as a slot frees unless the cap dialog was
+ * dismissed), and every interactive attachment is writable regardless of who
+ * started the terminal. A pending question stays on screen for an aggregate
+ * read, with the write row absent; resolved rows from the host projection,
+ * including "by you", stay on the same stack.
+ */
+
+const TERMINAL_LIMIT = 8;
+
+function attachedPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    seq: 0,
+    truncated: false,
+    mode: "pty",
+    cols: 96,
+    rows: 28,
+    ...overrides,
+  };
+}
+
+async function waitForTerminalRenderer(terminalId: string) {
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await waitFor(() => {
+    const view = screen
+      .getByTestId(`terminal-pane-${terminalId}`)
+      .querySelector('[data-slot="terminal-view"]');
+    expect(view).toHaveAttribute("data-renderer");
+  });
+}
+
+let restoreFetch: (() => void) | null = null;
+
+afterEach(() => {
+  restoreFetch?.();
+  restoreFetch = null;
+  destroyTerminalInstances(() => true);
+  vi.restoreAllMocks();
+});
+
+function renderWindow(overrides: Partial<TerminalWindowAppProps> = {}) {
+  restoreFetch = stubTerminalTicketFetch();
+  const actions = overrides.actions ?? stubWindowActions();
+  const view = renderTerminalWindow(
+    <TerminalWindowApp
+      actions={actions}
+      engineLoader={stubEngineLoader}
+      inputRequests={[]}
+      journal={<div data-testid="journal-slot">journal</div>}
+      limit={TERMINAL_LIMIT}
+      profile={TERMINAL_FIXTURE_PROFILE}
+      socketFactory={silentSocketFactory}
+      terminals={TERMINAL_FIXTURES}
+      viewerId={TERMINAL_FIXTURE_VIEWER}
+      workspaceId="ws-atlas"
+      {...overrides}
+    />
+  );
+  return { ...view, actions };
+}
+
+describe("TerminalWindowApp — S1 states", () => {
+  it("Should render a user-started terminal as an interactive shared surface", async () => {
+    renderWindow();
+
+    await waitFor(() =>
+      expect(screen.getByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`)).toBeInTheDocument()
+    );
+    expect(screen.getByTestId("terminal-viewers")).toHaveAccessibleName("2 viewers");
+    expect(screen.getByRole("log", { name: DEV_SERVER_TERMINAL.title })).toBeInTheDocument();
+  });
+
+  it("Should render an agent-started terminal as an interactive shared surface", async () => {
+    renderWindow({ terminals: [PSQL_TERMINAL] });
+
+    await waitFor(() =>
+      expect(screen.getByTestId(`terminal-pane-${PSQL_TERMINAL.id}`)).toBeInTheDocument()
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("log", { name: PSQL_TERMINAL.title })).toBeInTheDocument()
+    );
+    // A lone viewer is the default, so the head shows no viewer count.
+    expect(screen.queryByTestId("terminal-viewers")).not.toBeInTheDocument();
+  });
+
+  it("Should render a pipe terminal as a log with no interactive affordance", async () => {
+    renderWindow({
+      terminals: [MAKE_GATE_TERMINAL],
+      pipeOutput: {
+        [MAKE_GATE_TERMINAL.id]: {
+          firstLineNumber: 412,
+          lines: ["ok   internal/store  4.021s", "web:test: 227 passed (14.2s)"],
+        },
+      },
+    });
+
+    expect(screen.getByTestId(`terminal-pipe-pane-${MAKE_GATE_TERMINAL.id}`)).toBeInTheDocument();
+    expect(screen.getByText("412")).toBeInTheDocument();
+    expect(screen.getByTestId("terminal-pipe-chip")).toHaveTextContent("read-only log");
+    // Wait and Signal remain available; close belongs to the OS window.
+    expect(screen.getByTestId("terminal-wait")).toBeInTheDocument();
+    expect(screen.queryByTestId("terminal-close")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("terminal-signal")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("terminal-pipe-overflow"));
+    expect(await screen.findByTestId("terminal-signal")).toBeInTheDocument();
+    expect(screen.queryByTestId("terminal-stop")).not.toBeInTheDocument();
+  });
+
+  it("Should offer opening the first terminal when the project has none", async () => {
+    const actions = stubWindowActions();
+    renderWindow({ actions, terminals: [] });
+
+    expect(screen.getByTestId("terminal-empty")).toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("terminal-empty-open"));
+    expect(actions.onOpenTerminal).toHaveBeenCalledOnce();
+  });
+
+  it("Should offer the way out of the project cap instead of a dead control", async () => {
+    const actions = stubWindowActions();
+    renderWindow({ actions, terminals: TERMINAL_FIXTURES_AT_CAP });
+
+    await userEvent.click(screen.getByTestId("terminal-new"));
+
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+    const dialog = await screen.findByTestId("terminal-limit-dialog");
+    expect(dialog).toHaveTextContent("This project is at its terminal limit");
+    expect(dialog).toHaveTextContent(
+      `${TERMINAL_FIXTURES_AT_CAP.length} of ${TERMINAL_LIMIT} terminals are open`
+    );
+    // The header already says it in words; no raw error code or config key below it.
+    expect(dialog).not.toHaveTextContent("terminal_limit_reached");
+    expect(dialog).not.toHaveTextContent("terminal.max_per_workspace");
+    // Every running terminal you could close is listed — the list is the choice.
+    for (const terminal of TERMINAL_FIXTURES_AT_CAP) {
+      expect(screen.getByTestId(`terminal-limit-row-${terminal.id}`)).toBeInTheDocument();
+    }
+    expect(
+      screen.getByTestId(`terminal-limit-row-${TERMINAL_FIXTURES_AT_CAP[0].id}`)
+    ).toHaveAttribute("aria-pressed", "true");
+
+    await userEvent.click(screen.getByTestId("terminal-limit-close"));
+    expect(actions.onCloseTerminal).toHaveBeenCalledWith(TERMINAL_FIXTURES_AT_CAP[0].id);
+  });
+
+  it("Should say what the connection is doing, and never fake output for it", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({ socketFactory: socket.factory, terminals: [DEV_SERVER_TERMINAL] });
+
+    // Waiting is stated in one line over an invisible grid — socket open is not attached.
+    const connecting = await screen.findByTestId("terminal-connecting");
+    expect(connecting).toHaveTextContent("Connecting…");
+    expect(connecting).toHaveAttribute("data-status", "connecting");
+    expect(screen.getByRole("log", { name: DEV_SERVER_TERMINAL.title })).toHaveClass("invisible");
+
+    await socket.deliver(TERMINAL_SERVER_OP.attached, attachedPayload());
+    await waitFor(() => expect(screen.queryByTestId("terminal-connecting")).toBeNull());
+    expect(screen.getByRole("log", { name: DEV_SERVER_TERMINAL.title })).not.toHaveClass(
+      "invisible"
+    );
+
+    const passesBeforeDrop = socket.connectionCount();
+    await socket.drop();
+    const reconnecting = await screen.findByTestId("terminal-connecting");
+    expect(reconnecting).toHaveTextContent("Reconnecting…");
+    expect(reconnecting).toHaveAttribute("data-status", "reconnecting");
+    expect(screen.getByRole("log", { name: DEV_SERVER_TERMINAL.title })).not.toHaveClass(
+      "invisible"
+    );
+    expect(screen.getByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`)).toBeInTheDocument();
+    await socket.readyForConnectionCount(passesBeforeDrop + 1);
+    await socket.deliver(TERMINAL_SERVER_OP.attached, attachedPayload());
+
+    // A gap rebuilds the screen from the server, and says so while it does.
+    await socket.deliver(TERMINAL_SERVER_OP.gap, {
+      from_seq: 100,
+      to_seq: 49_252,
+      dropped_bytes: 49_152,
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("terminal-connecting")).toHaveTextContent("Catching up…")
+    );
+  });
+
+  it("Should keep one attachment when the browser identity is unchanged", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({
+      socketFactory: socket.factory,
+      terminals: [DEV_SERVER_TERMINAL],
+      viewerToken: "attachment-token",
+    });
+
+    await socket.readyForConnectionCount(1);
+    await socket.deliver(TERMINAL_SERVER_OP.attached, attachedPayload());
+
+    await waitFor(() =>
+      expect(screen.getByRole("log", { name: DEV_SERVER_TERMINAL.title })).toBeInTheDocument()
+    );
+    expect(socket.connectionCount()).toBe(1);
+  });
+
+  it("Should offer a retry only where retrying is the remedy", async () => {
+    const socket = recordingSocketFactory();
+    const { rerender } = renderWindow({
+      socketFactory: socket.factory,
+      terminals: [DEV_SERVER_TERMINAL],
+    });
+    await screen.findByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`);
+
+    for (const code of ["ticket_expired", "ticket_invalid", "attach_timeout"]) {
+      await socket.deliver(TERMINAL_SERVER_OP.error, {
+        error: { code, message: `refused: ${code}` },
+      });
+      const notice = await screen.findByTestId(`terminal-notice-${code}`);
+      // A pass can be minted again (and a stalled open retried), so
+      // reconnecting is a real remedy.
+      expect(within(notice).getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+    }
+
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: {
+        code: "subscriber_limit_reached",
+        message: "16 viewers already attached",
+      },
+    });
+    const full = await screen.findByTestId("terminal-notice-subscriber_limit_reached");
+    // Nobody left, so retrying immediately would only fail again.
+    expect(full).toHaveTextContent("subscriber_limit_reached");
+    expect(within(full).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+    rerender(<div />);
+  });
+
+  it("Should keep watching while a slow viewer is told it fell behind", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({ socketFactory: socket.factory, terminals: [DEV_SERVER_TERMINAL] });
+    await screen.findByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`);
+
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: { code: "slow_consumer", message: "viewer queue was full for 10s" },
+    });
+
+    const notice = await screen.findByTestId("terminal-notice-slow_consumer");
+    expect(within(notice).getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+    // The grid stays mounted: falling behind is not the same as disconnecting.
+    expect(screen.getByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`)).toBeInTheDocument();
+  });
+
+  it("Should state a cause the daemon could not verify rather than invent a code", async () => {
+    const unknownEnd = exitedTerminal({ cause: "unknown", at: "2026-08-25T12:41:00Z" });
+    renderWindow({ terminals: [unknownEnd] });
+
+    const bar = await screen.findByTestId("terminal-exit-bar");
+    expect(bar).toHaveTextContent("Ended");
+    expect(bar).toHaveTextContent("cause unknown");
+    expect(bar).toHaveTextContent("CompozyOS couldn't see how this ended");
+    // No exit code is shown, because none exists.
+    expect(bar).not.toHaveTextContent(/exit \d/);
+  });
+
+  it("Should keep the cap dialog usable after the terminal it named is gone", async () => {
+    const actions = stubWindowActions();
+    const { rerender } = renderWindow({ actions, terminals: TERMINAL_FIXTURES_AT_CAP });
+    const removed = TERMINAL_FIXTURES_AT_CAP[0];
+
+    await userEvent.click(screen.getByTestId("terminal-new"));
+    await userEvent.click(await screen.findByTestId(`terminal-limit-row-${removed.id}`));
+    await userEvent.click(screen.getByTestId("terminal-limit-close"));
+
+    // The chosen terminal is gone, and the project fills up again.
+    const remaining = TERMINAL_FIXTURES_AT_CAP.filter(t => t.id !== removed.id);
+    rerender(
+      <TerminalWindowApp
+        actions={actions}
+        engineLoader={stubEngineLoader}
+        inputRequests={[]}
+        journal={<div data-testid="journal-slot">journal</div>}
+        limit={remaining.length}
+        profile={TERMINAL_FIXTURE_PROFILE}
+        socketFactory={silentSocketFactory}
+        terminals={remaining}
+        viewerId={TERMINAL_FIXTURE_VIEWER}
+        workspaceId="ws-atlas"
+      />
+    );
+    await userEvent.click(screen.getByTestId("terminal-new"));
+
+    // Reopening falls back to a terminal that still exists, so the way out of
+    // the cap is still a way out.
+    const close = await screen.findByTestId("terminal-limit-close");
+    expect(close).toBeEnabled();
+    await userEvent.click(close);
+    expect(actions.onCloseTerminal).toHaveBeenCalledTimes(2);
+    expect(actions.onCloseTerminal).toHaveBeenLastCalledWith(remaining[0].id);
+  });
+
+  // Invariant: a terminal the shell has not titled yet is named after its shell,
+  // never left as an empty head. Owning layer: the window's identity row.
+  it("Should name an untitled terminal after its shell", async () => {
+    const untitled = { ...DEV_SERVER_TERMINAL, title: "", shell: "/bin/zsh" };
+    renderWindow({ terminals: [untitled] });
+    await waitForTerminalRenderer(untitled.id);
+
+    expect(screen.getByTestId("terminal-header")).toHaveTextContent("zsh");
+  });
+
+  it("Should publish identity into the OS head instead of drawing a second row", async () => {
+    renderWindow({ hostChrome: true });
+    await waitForTerminalRenderer(DEV_SERVER_TERMINAL.id);
+
+    expect(screen.queryByTestId("terminal-header")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("terminal-journal-head")).not.toBeInTheDocument();
+    expect(screen.getByTestId("terminal-window")).toBeInTheDocument();
+  });
+
+  // Invariant: a live shell is not activity — the OS head of an open terminal
+  // shows its title with no state mark, while an ended terminal keeps the mark
+  // that says how it ended. Owning layer: the identity the window publishes.
+  it("Should title a live terminal's OS head without a running mark and keep exit marks", async () => {
+    const renderHead = (terminal: TerminalInfo) => {
+      const actions = stubWindowActions();
+      restoreFetch = stubTerminalTicketFetch();
+      return renderTerminalWindow(
+        <TopbarSlotProvider>
+          <Topbar title="Terminal" glyph={<span data-testid="app-glyph" />} />
+          <TerminalWindowApp
+            actions={actions}
+            engineLoader={stubEngineLoader}
+            hostChrome
+            inputRequests={[]}
+            journal={<div data-testid="journal-slot">journal</div>}
+            limit={TERMINAL_LIMIT}
+            profile={TERMINAL_FIXTURE_PROFILE}
+            socketFactory={silentSocketFactory}
+            terminals={[terminal]}
+            viewerId={TERMINAL_FIXTURE_VIEWER}
+            workspaceId="ws-atlas"
+          />
+        </TopbarSlotProvider>
+      );
+    };
+    const headGlyph = () =>
+      document.querySelector('[data-slot="topbar-identity"] [data-slot="state-glyph"]');
+
+    const live = renderHead(DEV_SERVER_TERMINAL);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "dev server" })).toBeVisible());
+    expect(headGlyph()).toBeNull();
+    expect(screen.getByTestId("app-glyph")).toBeInTheDocument();
+    live.unmount();
+    restoreFetch?.();
+
+    const outcomes: [TerminalExit, string][] = [
+      [{ cause: "exited", code: 0, signal: null, at: "2026-08-25T12:52:00Z" }, "done"],
+      [{ cause: "signaled", code: null, signal: "INT", at: "2026-08-25T12:52:00Z" }, "stopped"],
+      [{ cause: "exited", code: 1, signal: null, at: "2026-08-25T12:52:00Z" }, "idle"],
+    ];
+    for (const [exit, state] of outcomes) {
+      const ended = renderHead(exitedTerminal(exit));
+      await waitFor(() => expect(headGlyph()).toHaveAttribute("data-state", state));
+      ended.unmount();
+      restoreFetch?.();
+    }
+  });
+
+  it("Should keep another profile window's mounted terminal buffer alive", async () => {
+    restoreFetch = stubTerminalTicketFetch();
+    const operationsTerminal = {
+      ...DEV_SERVER_TERMINAL,
+      id: "term-operations-window",
+      profile_name: "operations",
+      title: "Operations shell",
+    };
+    renderTerminalWindow(
+      <>
+        <TerminalWindowApp
+          actions={stubWindowActions()}
+          engineLoader={stubEngineLoader}
+          inputRequests={[]}
+          journal={<div>Marketing journal</div>}
+          profile={TERMINAL_FIXTURE_PROFILE}
+          socketFactory={silentSocketFactory}
+          terminals={[DEV_SERVER_TERMINAL]}
+          viewerId={TERMINAL_FIXTURE_VIEWER}
+          workspaceId="ws-atlas"
+        />
+        <TerminalWindowApp
+          actions={stubWindowActions()}
+          engineLoader={stubEngineLoader}
+          inputRequests={[]}
+          journal={<div>Operations journal</div>}
+          profile="operations"
+          socketFactory={silentSocketFactory}
+          terminals={[operationsTerminal]}
+          viewerId={TERMINAL_FIXTURE_VIEWER}
+          workspaceId="ws-atlas"
+        />
+      </>
+    );
+
+    await waitForTerminalRenderer(DEV_SERVER_TERMINAL.id);
+    await waitForTerminalRenderer(operationsTerminal.id);
+
+    expect(
+      screen
+        .getByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`)
+        .querySelector('[data-slot="terminal-view-host"]')
+    ).toBeInTheDocument();
+    expect(
+      screen
+        .getByTestId(`terminal-pane-${operationsTerminal.id}`)
+        .querySelector('[data-slot="terminal-view-host"]')
+    ).toBeInTheDocument();
+  });
+
+  it("Should keep an exited terminal readable with its outcome", async () => {
+    const read = vi.spyOn(terminalAPI, "readTerminal").mockResolvedValue({
+      content: "retained output\n",
+      seq: 12n,
+      busy: false,
+      truncated: false,
+      untrusted: true,
+    });
+    const write = vi.fn();
+    const engine = await stubEngineLoader();
+    const createTerminal = engine.createTerminal;
+    engine.createTerminal = options => {
+      const renderer = createTerminal(options);
+      const originalWrite = renderer.write.bind(renderer);
+      renderer.write = (...args) => {
+        write(args[0]);
+        return originalWrite(...args);
+      };
+      return renderer;
+    };
+    renderWindow({ terminals: [SSH_STAGING_TERMINAL], engineLoader: async () => engine });
+
+    await waitFor(() =>
+      expect(screen.getByTestId(`terminal-pane-${SSH_STAGING_TERMINAL.id}`)).toBeInTheDocument()
+    );
+    const bar = screen.getByTestId("terminal-exit-bar");
+    expect(bar).toHaveTextContent("Succeeded");
+    expect(bar).toHaveTextContent("exit 0");
+    await waitFor(() => expect(write).toHaveBeenCalledWith("retained output\r\n"));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[1]).toBe(SSH_STAGING_TERMINAL.id);
+    expect(read.mock.calls[0]?.[2]).toMatchObject({ view: "tail" });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("attach-ticket"))).toBe(
+      false
+    );
+  });
+
+  it.each([false, true])(
+    "Should drain final output after catalog exit with earlier output=%s",
+    async earlierOutput => {
+      const read = vi.spyOn(terminalAPI, "readTerminal");
+      const socket = recordingSocketFactory();
+      const write = vi.fn();
+      const reset = vi.fn();
+      const engine = await stubEngineLoader();
+      const createTerminal = engine.createTerminal;
+      engine.createTerminal = options => {
+        const renderer = createTerminal(options);
+        const originalWrite = renderer.write.bind(renderer);
+        renderer.write = (...args) => {
+          write(args[0]);
+          return originalWrite(...args);
+        };
+        renderer.reset = reset;
+        return renderer;
+      };
+      const engineLoader = async () => engine;
+      const view = renderWindow({
+        terminals: [DEV_SERVER_TERMINAL],
+        socketFactory: socket.factory,
+        engineLoader,
+      });
+      await waitForTerminalRenderer(DEV_SERVER_TERMINAL.id);
+      await socket.ready();
+      await socket.deliver(TERMINAL_SERVER_OP.attached, attachedPayload());
+      if (earlierOutput) {
+        await socket.deliverOutput(1n, "live output");
+        await waitFor(() => expect(write).toHaveBeenCalled());
+      }
+      const resets = reset.mock.calls.length;
+      view.rerender(
+        <TerminalWindowApp
+          actions={view.actions}
+          engineLoader={engineLoader}
+          inputRequests={[]}
+          journal={<div />}
+          limit={TERMINAL_LIMIT}
+          profile={TERMINAL_FIXTURE_PROFILE}
+          socketFactory={socket.factory}
+          viewerId={TERMINAL_FIXTURE_VIEWER}
+          workspaceId="ws-atlas"
+          terminals={[{ ...DEV_SERVER_TERMINAL, state: "exited", exit: SSH_STAGING_TERMINAL.exit }]}
+        />
+      );
+      await screen.findByTestId("terminal-exit-bar");
+      expect(read).not.toHaveBeenCalled();
+      await socket.deliverOutput(earlierOutput ? 12n : 1n, "final output");
+      await waitFor(() =>
+        expect(
+          write.mock.calls
+            .map(([data]) => (typeof data === "string" ? data : new TextDecoder().decode(data)))
+            .join("")
+        ).toBe(`${earlierOutput ? "live output" : ""}final output`)
+      );
+      await socket.deliver(TERMINAL_SERVER_OP.error, {
+        error: { code: "slow_consumer", message: "viewer was slow" },
+      });
+      await userEvent.setup().click(screen.getByRole("button", { name: "Reconnect" }));
+      expect(read).not.toHaveBeenCalled();
+      await socket.deliver(TERMINAL_SERVER_OP.exit, {
+        cause: "exited",
+        exit_code: 0,
+        signal: null,
+      });
+      expect(read).not.toHaveBeenCalled();
+      expect(reset).toHaveBeenCalledTimes(resets);
+      expect(socket.connectionCount()).toBe(1);
+    }
+  );
+
+  it("Should pause commands while the journal cannot record, without stopping output", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({ socketFactory: socket.factory, terminals: [DEV_SERVER_TERMINAL] });
+    await screen.findByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`);
+
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: { code: "journal_unavailable", message: "journal_unavailable" },
+    });
+
+    const notice = await screen.findByTestId("terminal-notice-journal_unavailable");
+    expect(notice).toHaveTextContent("New commands are paused.");
+    // Watching continues: the grid is still mounted behind the stream warning.
+    expect(screen.getByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`)).toBeInTheDocument();
+  });
+
+  it("Should let any destination-profile viewer answer directly", async () => {
+    const request = { ...PASSWORD_REQUEST, requested_at: new Date().toISOString() };
+    renderWindow({ inputRequests: [request], terminals: [PSQL_TERMINAL] });
+
+    await waitFor(() =>
+      expect(screen.getByTestId(`terminal-input-request-${request.id}`)).toBeInTheDocument()
+    );
+    expect(screen.getByText(request.reason)).toBeInTheDocument();
+    expect(screen.getByTestId(`terminal-input-request-field-${request.id}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`terminal-input-request-send-${request.id}`)).toHaveTextContent(
+      "Send"
+    );
+  });
+
+  it("Should keep the question on an aggregate read without offering a write row", async () => {
+    const request = { ...PASSWORD_REQUEST, terminal_id: DEV_SERVER_TERMINAL.id };
+    renderWindow({
+      inputRequests: [request],
+      readOnly: true,
+      terminals: [DEV_SERVER_TERMINAL],
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId(`terminal-input-request-${request.id}`)).toBeInTheDocument()
+    );
+    expect(screen.getByText(request.reason)).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`terminal-input-request-field-${request.id}`)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`terminal-input-request-send-${request.id}`)
+    ).not.toBeInTheDocument();
+  });
+
+  it("Should send directly from an interactive destination profile", async () => {
+    const request = {
+      ...PASSWORD_REQUEST,
+      requested_at: new Date().toISOString(),
+      terminal_id: DEV_SERVER_TERMINAL.id,
+    };
+    renderWindow({
+      inputRequestTitles: new Map([[DEV_SERVER_TERMINAL.id, DEV_SERVER_TERMINAL.title]]),
+      inputRequests: [request],
+      terminals: [DEV_SERVER_TERMINAL],
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId(`terminal-input-request-send-${request.id}`)).toHaveTextContent(
+        "Send"
+      )
+    );
+    expect(screen.getByTestId("terminal-input-request-stack")).toBeInTheDocument();
+  });
+
+  it("Should show a resolved answer as by you when the host passes the projection", async () => {
+    renderWindow({
+      resolvedInputRequests: [ANSWERED_PASSWORD_REQUEST],
+      terminals: [PSQL_TERMINAL],
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("terminal-input-resolved-answered")).toBeInTheDocument()
+    );
+    expect(screen.getByText("Answered by you")).toBeInTheDocument();
+    expect(screen.getByTestId("terminal-input-request-stack")).toBeInTheDocument();
+  });
+
+  it("Should show a recording as running, with the way to stop it", async () => {
+    const view = renderWindow({
+      recordings: { [DEV_SERVER_TERMINAL.id]: { elapsed: "02:14" } },
+    });
+
+    await waitForTerminalRenderer(DEV_SERVER_TERMINAL.id);
+
+    expect(screen.getByTestId("terminal-recording-chip")).toHaveTextContent("Recording 02:14");
+    expect(screen.getByRole("button", { name: "Stop recording" })).toBeEnabled();
+
+    view.rerender(
+      <TerminalWindowApp
+        actions={view.actions}
+        engineLoader={stubEngineLoader}
+        inputRequests={[]}
+        journal={<div data-testid="journal-slot">journal</div>}
+        limit={TERMINAL_LIMIT}
+        profile={TERMINAL_FIXTURE_PROFILE}
+        recordings={{}}
+        socketFactory={silentSocketFactory}
+        terminals={TERMINAL_FIXTURES}
+        viewerId={TERMINAL_FIXTURE_VIEWER}
+        workspaceId="ws-atlas"
+      />
+    );
+    expect(screen.queryByTestId("terminal-recording-chip")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop recording" })).not.toBeInTheDocument();
+
+    view.rerender(
+      <TerminalWindowApp
+        actions={view.actions}
+        engineLoader={stubEngineLoader}
+        inputRequests={[]}
+        journal={<div data-testid="journal-slot">journal</div>}
+        limit={TERMINAL_LIMIT}
+        profile={TERMINAL_FIXTURE_PROFILE}
+        recordings={{ [DEV_SERVER_TERMINAL.id]: { elapsed: "05:00" } }}
+        socketFactory={silentSocketFactory}
+        terminals={TERMINAL_FIXTURES}
+        viewerId={TERMINAL_FIXTURE_VIEWER}
+        workspaceId="ws-atlas"
+      />
+    );
+    expect(screen.getByTestId("terminal-recording-chip")).toHaveTextContent("Recording 05:00");
+    expect(screen.getByRole("button", { name: "Stop recording" })).toBeEnabled();
+  });
+
+  it("Should open the journal from the head and return from its back affordance", async () => {
+    const onViewJournal = vi.fn();
+    const onLeaveJournal = vi.fn();
+    renderWindow({ onLeaveJournal, onViewJournal });
+
+    await userEvent.click(screen.getByTestId("terminal-journal-toggle"));
+
+    expect(screen.getByTestId("journal-slot")).toBeVisible();
+    expect(onViewJournal).toHaveBeenCalledOnce();
+
+    await userEvent.click(screen.getByTestId("terminal-journal-back"));
+    expect(screen.getByTestId("journal-slot")).not.toBeVisible();
+    expect(onLeaveJournal).toHaveBeenCalledOnce();
+  });
+});
+
+describe("TerminalWindowApp — stream states", () => {
+  it("Should offer the journal, not a retry, once the terminal is gone", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({ socketFactory: socket.factory, terminals: [DEV_SERVER_TERMINAL] });
+    await screen.findByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`);
+
+    await socket.ready();
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: { code: "terminal_not_found", message: "no terminal term-4f21c9a03b7e" },
+    });
+
+    const gone = await screen.findByTestId("terminal-not-found");
+    expect(gone).toHaveTextContent("terminal_not_found");
+    expect(gone).not.toHaveTextContent("Reconnect");
+    expect(gone).not.toHaveTextContent("It may have been closed");
+    expect(screen.queryByTestId("terminal-notice-terminal_not_found")).not.toBeInTheDocument();
+    await userEvent.click(within(gone).getByRole("button", { name: "View journal" }));
+    expect(screen.getByTestId("journal-slot")).toBeVisible();
+  });
+
+  it("Should not offer terminal creation from a read-only gone state", async () => {
+    const actions = stubWindowActions();
+    const socket = recordingSocketFactory();
+    renderWindow({
+      actions,
+      readOnly: true,
+      socketFactory: socket.factory,
+      terminals: [DEV_SERVER_TERMINAL],
+    });
+    await screen.findByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`);
+
+    await socket.ready();
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: { code: "terminal_not_found", message: "terminal was removed" },
+    });
+
+    const gone = await screen.findByTestId("terminal-not-found");
+    expect(
+      within(gone).queryByRole("button", { name: "Open a new terminal" })
+    ).not.toBeInTheDocument();
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should state a reclaimed terminal from the stream with its idle period", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({
+      detachedTtl: "24h",
+      socketFactory: socket.factory,
+      terminals: [DEV_SERVER_TERMINAL],
+    });
+    await screen.findByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`);
+
+    await socket.ready();
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: { code: "terminal_expired", message: "terminal expired" },
+    });
+
+    const expired = await screen.findByTestId("terminal-expired");
+    expect(expired).toHaveTextContent("reclaimed after 24h without viewers");
+    expect(expired).not.toHaveTextContent("Nobody was watching");
+    expect(within(expired).getByRole("button", { name: "View journal" })).toBeInTheDocument();
+    expect(
+      within(expired).getByRole("button", { name: "Open a new terminal" })
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("terminal-new")).toBeInTheDocument();
+  });
+
+  it.each([
+    { code: "terminal_expired", testId: "terminal-expired" },
+    { code: "terminal_not_found", testId: "terminal-not-found" },
+  ] as const)("Should gate the $code create CTA at the project cap", async ({ code, testId }) => {
+    const actions = stubWindowActions();
+    const socket = recordingSocketFactory();
+    const current = TERMINAL_FIXTURES_AT_CAP[0];
+    if (!current) throw new Error("cap fixture must include a current terminal");
+    renderWindow({
+      actions,
+      requestedTerminalId: current.id,
+      socketFactory: socket.factory,
+      terminals: TERMINAL_FIXTURES_AT_CAP,
+    });
+    await screen.findByTestId(`terminal-pane-${current.id}`);
+
+    await socket.ready();
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: { code, message: code },
+    });
+
+    const state = await screen.findByTestId(testId);
+    await userEvent.click(within(state).getByRole("button", { name: "Open a new terminal" }));
+
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("terminal-limit-dialog")).toBeInTheDocument();
+  });
+
+  it("Should say the routed terminal is gone with its history still reachable", () => {
+    renderWindow({
+      requestedTerminalId: "term-missing",
+      terminals: TERMINAL_FIXTURES,
+    });
+
+    const gone = screen.getByTestId("terminal-not-found");
+    expect(gone).toHaveTextContent("terminal_not_found");
+    expect(within(gone).getByRole("button", { name: "View journal" })).toBeInTheDocument();
+    expect(within(gone).getByRole("button", { name: "Open a new terminal" })).toBeInTheDocument();
+  });
+
+  it("Should show the daemon's own words for a refusal it has no copy for", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({ socketFactory: socket.factory, terminals: [DEV_SERVER_TERMINAL] });
+    await screen.findByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`);
+
+    await socket.ready();
+    await socket.deliver(TERMINAL_SERVER_OP.error, {
+      error: {
+        code: "some_future_refusal",
+        message: "The daemon refused for a reason this client predates.",
+      },
+    });
+
+    expect(await screen.findByTestId("terminal-notice-some_future_refusal")).toHaveTextContent(
+      "The daemon refused for a reason this client predates."
+    );
+  });
+
+  it("Should state the grid the daemon settled on", async () => {
+    const socket = recordingSocketFactory();
+    renderWindow({ socketFactory: socket.factory, terminals: [DEV_SERVER_TERMINAL] });
+
+    await waitForTerminalRenderer(DEV_SERVER_TERMINAL.id);
+    await socket.ready();
+    await socket.deliver(
+      TERMINAL_SERVER_OP.attached,
+      attachedPayload({
+        cols: 80,
+        rows: 24,
+      })
+    );
+    // The bar states the settled size whenever the daemon has said one; the
+    // presence frame also keeps the viewers chip truthful in the same pass.
+    await socket.deliver(TERMINAL_SERVER_OP.presence, { viewers: 2 });
+    await waitFor(() =>
+      expect(screen.getByTestId("terminal-size-vote")).toHaveTextContent("80×24")
+    );
+  });
+
+  it("Should not claim a cap number until settings.max_per_workspace is known", async () => {
+    const actions = stubWindowActions();
+    renderWindow({
+      actions,
+      limit: undefined,
+      terminals: TERMINAL_FIXTURES_AT_CAP,
+    });
+
+    expect(screen.queryByTestId("terminal-cap-count")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("terminal-new"));
+    expect(actions.onOpenTerminal).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("terminal-limit-dialog")).not.toBeInTheDocument();
+  });
+
+  it("Should count only the destination profile for the cap trail and the limit dialog", async () => {
+    const actions = stubWindowActions();
+    const personal = {
+      ...DEV_SERVER_TERMINAL,
+      id: "term-personal-other",
+      profile_name: "personal",
+      title: "personal notes",
+    };
+    renderWindow({
+      actions,
+      terminals: [...TERMINAL_FIXTURES_AT_CAP, personal],
+    });
+
+    expect(screen.getByTestId("terminal-cap-count")).toHaveTextContent(
+      `${TERMINAL_FIXTURES_AT_CAP.length} of ${TERMINAL_LIMIT}`
+    );
+
+    await userEvent.click(screen.getByTestId("terminal-new"));
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+    const dialog = await screen.findByTestId("terminal-limit-dialog");
+    expect(dialog).toHaveTextContent(
+      `${TERMINAL_FIXTURES_AT_CAP.length} of ${TERMINAL_LIMIT} terminals are open`
+    );
+    expect(screen.queryByTestId(`terminal-limit-row-${personal.id}`)).not.toBeInTheDocument();
+    for (const terminal of TERMINAL_FIXTURES_AT_CAP) {
+      expect(screen.getByTestId(`terminal-limit-row-${terminal.id}`)).toBeInTheDocument();
+    }
+  });
+
+  it("Should keep the journal mounted while the terminal is the surface again", async () => {
+    renderWindow();
+
+    await userEvent.click(screen.getByTestId("terminal-journal-toggle"));
+    expect(screen.getByTestId("journal-slot")).toBeVisible();
+
+    await userEvent.click(screen.getByTestId("terminal-journal-back"));
+    expect(screen.getByTestId("journal-slot")).toBeInTheDocument();
+    expect(screen.getByTestId("journal-slot")).not.toBeVisible();
+  });
+});
+
+describe("TerminalWindowApp — id-less route resolver and close", () => {
+  /** An id-less window whose every running terminal already has a window: nothing to adopt. */
+  function waitingAtCapProps(
+    actions: TerminalWindowAppProps["actions"],
+    terminals: readonly TerminalInfo[]
+  ): TerminalWindowAppProps {
+    return {
+      actions,
+      engineLoader: stubEngineLoader,
+      inputRequests: [],
+      journal: <div data-testid="journal-slot">journal</div>,
+      limit: TERMINAL_LIMIT,
+      profile: TERMINAL_FIXTURE_PROFILE,
+      requestedTerminalId: null,
+      socketFactory: silentSocketFactory,
+      terminals,
+      viewerId: TERMINAL_FIXTURE_VIEWER,
+      windowedTerminalIds: new Set(TERMINAL_FIXTURES_AT_CAP.map(terminal => terminal.id)),
+      workspaceId: "ws-atlas",
+    };
+  }
+
+  it("Should adopt the newest running terminal no other window shows", async () => {
+    const retargetTerminal = vi.fn();
+    const actions = stubWindowActions({ retargetTerminal });
+    renderWindow({
+      actions,
+      requestedTerminalId: null,
+      terminals: TERMINAL_FIXTURES,
+      windowedTerminalIds: new Set([DEV_SERVER_TERMINAL.id]),
+    });
+
+    // PSQL is the latest running fixture without a window; SSH has exited.
+    await waitFor(() => expect(retargetTerminal).toHaveBeenCalledExactlyOnceWith(PSQL_TERMINAL.id));
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should open a fresh terminal when every running one already has a window", async () => {
+    const retargetTerminal = vi.fn();
+    const actions = stubWindowActions({ retargetTerminal });
+    const { rerender, actions: renderedActions } = renderWindow({
+      actions,
+      requestedTerminalId: null,
+      terminals: [DEV_SERVER_TERMINAL, SSH_STAGING_TERMINAL],
+      windowedTerminalIds: new Set([DEV_SERVER_TERMINAL.id]),
+    });
+
+    await waitFor(() => expect(actions.onOpenTerminal).toHaveBeenCalledOnce());
+    expect(retargetTerminal).not.toHaveBeenCalled();
+
+    // A re-render on the same arrival must not open a second terminal.
+    rerender(
+      <TerminalWindowApp
+        actions={renderedActions}
+        engineLoader={stubEngineLoader}
+        inputRequests={[]}
+        journal={<div data-testid="journal-slot">journal</div>}
+        limit={TERMINAL_LIMIT}
+        profile={TERMINAL_FIXTURE_PROFILE}
+        requestedTerminalId={null}
+        socketFactory={silentSocketFactory}
+        terminals={[DEV_SERVER_TERMINAL, SSH_STAGING_TERMINAL]}
+        viewerId={TERMINAL_FIXTURE_VIEWER}
+        windowedTerminalIds={new Set([DEV_SERVER_TERMINAL.id])}
+        workspaceId="ws-atlas"
+      />
+    );
+    expect(actions.onOpenTerminal).toHaveBeenCalledOnce();
+  });
+
+  it("Should wait for a fresh catalog before resolving the id-less route", async () => {
+    const retargetTerminal = vi.fn();
+    const actions = stubWindowActions({ retargetTerminal });
+    const { rerender, actions: renderedActions } = renderWindow({
+      actions,
+      requestedTerminalId: null,
+      resolveReady: false,
+      terminals: [],
+    });
+
+    // A cached, pre-mount catalog must not trigger a duplicate create.
+    await act(async () => {});
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+    // While it waits the window says so in one busy region, never "No terminals yet".
+    expect(screen.getByRole("status")).toHaveTextContent("Opening a terminal");
+    expect(screen.queryByTestId("terminal-empty")).not.toBeInTheDocument();
+
+    rerender(
+      <TerminalWindowApp
+        actions={renderedActions}
+        engineLoader={stubEngineLoader}
+        inputRequests={[]}
+        journal={<div data-testid="journal-slot">journal</div>}
+        limit={TERMINAL_LIMIT}
+        profile={TERMINAL_FIXTURE_PROFILE}
+        requestedTerminalId={null}
+        resolveReady
+        socketFactory={silentSocketFactory}
+        terminals={[PSQL_TERMINAL]}
+        viewerId={TERMINAL_FIXTURE_VIEWER}
+        workspaceId="ws-atlas"
+      />
+    );
+    // Once the catalog is fresh, the running terminal is adopted, not duplicated.
+    await waitFor(() => expect(retargetTerminal).toHaveBeenCalledExactlyOnceWith(PSQL_TERMINAL.id));
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should create instead of adopting when the arrival asked for a fresh terminal", async () => {
+    const retargetTerminal = vi.fn();
+    const actions = stubWindowActions({ retargetTerminal });
+    renderWindow({
+      actions,
+      createIntent: true,
+      requestedTerminalId: null,
+      terminals: TERMINAL_FIXTURES,
+      windowedTerminalIds: new Set<string>(),
+    });
+
+    await waitFor(() => expect(actions.onOpenTerminal).toHaveBeenCalledOnce());
+    expect(retargetTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should surface the cap instead of creating when the id-less route lands full", async () => {
+    const actions = stubWindowActions();
+    renderWindow({
+      actions,
+      requestedTerminalId: null,
+      terminals: TERMINAL_FIXTURES_AT_CAP,
+      windowedTerminalIds: new Set(TERMINAL_FIXTURES_AT_CAP.map(terminal => terminal.id)),
+    });
+
+    expect(await screen.findByTestId("terminal-limit-dialog")).toBeInTheDocument();
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should open the waiting terminal once the dialog's Close frees a slot", async () => {
+    const actions = stubWindowActions();
+    const { rerender } = renderWindow(waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP));
+
+    await screen.findByTestId("terminal-limit-dialog");
+    await userEvent.click(screen.getByTestId("terminal-limit-close"));
+    expect(actions.onCloseTerminal).toHaveBeenCalledWith(TERMINAL_FIXTURES_AT_CAP[0].id);
+    // The daemon accepted the Close; its answer settles without bringing the dialog back.
+    await act(async () => {});
+    expect(screen.queryByTestId("terminal-limit-dialog")).not.toBeInTheDocument();
+    // Still waiting for the catalog to show the slot free — no create refused at the cap.
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("Opening a terminal");
+
+    const freed = TERMINAL_FIXTURES_AT_CAP.slice(1);
+    rerender(<TerminalWindowApp {...waitingAtCapProps(actions, freed)} />);
+    await waitFor(() => expect(actions.onOpenTerminal).toHaveBeenCalledOnce());
+
+    // The next catalog push on the same arrival must not open a second one.
+    rerender(<TerminalWindowApp {...waitingAtCapProps(actions, freed.slice(1))} />);
+    expect(actions.onOpenTerminal).toHaveBeenCalledOnce();
+  });
+
+  // Invariant: a limit-dialog Close the daemon refuses frees no slot, so the waiting
+  // window returns to the dialog instead of staying on "Opening a terminal".
+  it("Should return to the cap dialog when the daemon refuses the dialog's Close", async () => {
+    const actions = stubWindowActions({ onCloseTerminal: vi.fn(async () => false) });
+    const { rerender } = renderWindow(waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP));
+
+    await screen.findByTestId("terminal-limit-dialog");
+    await userEvent.click(screen.getByTestId("terminal-limit-close"));
+    expect(actions.onCloseTerminal).toHaveBeenCalledWith(TERMINAL_FIXTURES_AT_CAP[0].id);
+
+    // Back to the waiting state it started in: the dialog over the pending window.
+    expect(await screen.findByTestId("terminal-limit-dialog")).toBeInTheDocument();
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+
+    // The reopened dialog is the same wait: a slot freed now still opens the terminal.
+    rerender(
+      <TerminalWindowApp {...waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP.slice(1))} />
+    );
+    await waitFor(() => expect(actions.onOpenTerminal).toHaveBeenCalledOnce());
+  });
+
+  it("Should end the wait on the empty state when the reopened cap dialog is dismissed", async () => {
+    const actions = stubWindowActions({ onCloseTerminal: vi.fn(async () => false) });
+    renderWindow(waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP));
+
+    await screen.findByTestId("terminal-limit-dialog");
+    await userEvent.click(screen.getByTestId("terminal-limit-close"));
+    await screen.findByTestId("terminal-limit-dialog");
+    await userEvent.keyboard("{Escape}");
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("terminal-limit-dialog")).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId("terminal-empty-open")).toBeInTheDocument();
+    expect(screen.queryByText(/Opening a terminal/)).not.toBeInTheDocument();
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should open the waiting terminal when another window or the CLI frees a slot", async () => {
+    const actions = stubWindowActions();
+    const { rerender } = renderWindow(waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP));
+
+    await screen.findByTestId("terminal-limit-dialog");
+    rerender(
+      <TerminalWindowApp {...waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP.slice(1))} />
+    );
+
+    await waitFor(() => expect(actions.onOpenTerminal).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(screen.queryByTestId("terminal-limit-dialog")).not.toBeInTheDocument()
+    );
+    expect(actions.onCloseTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should fall back to the empty state when the claimed create is refused", async () => {
+    // An earlier create of this window was refused; that stale answer must not end the next claim.
+    const actions = stubWindowActions({ openTerminalRefusal: 1 });
+    const { rerender } = renderWindow(waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP));
+
+    await screen.findByTestId("terminal-limit-dialog");
+    rerender(
+      <TerminalWindowApp {...waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP.slice(1))} />
+    );
+    await waitFor(() => expect(actions.onOpenTerminal).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("terminal-empty-open")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Opening a terminal");
+
+    // Another waiting window took the freed slot first: the daemon refuses this claim's create.
+    const refused = { ...actions, openTerminalRefusal: 2 };
+    rerender(<TerminalWindowApp {...waitingAtCapProps(refused, TERMINAL_FIXTURES_AT_CAP)} />);
+
+    expect(await screen.findByTestId("terminal-empty-open")).toBeInTheDocument();
+    expect(screen.queryByText(/Opening a terminal/)).not.toBeInTheDocument();
+  });
+
+  it("Should fall back to the empty state when the cap dialog is dismissed", async () => {
+    const actions = stubWindowActions();
+    const { rerender } = renderWindow(waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP));
+
+    await screen.findByTestId("terminal-limit-dialog");
+    await userEvent.keyboard("{Escape}");
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("terminal-limit-dialog")).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId("terminal-empty-open")).toBeInTheDocument();
+    expect(screen.queryByText(/Opening a terminal/)).not.toBeInTheDocument();
+
+    // Dismissing ended the wait: a slot freed later does not open one unasked.
+    rerender(
+      <TerminalWindowApp {...waitingAtCapProps(actions, TERMINAL_FIXTURES_AT_CAP.slice(1))} />
+    );
+    await act(async () => {});
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+    expect(actions.onCloseTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should neither adopt nor create on an aggregate profile read", async () => {
+    const retargetTerminal = vi.fn();
+    const actions = stubWindowActions({ retargetTerminal });
+    renderWindow({
+      actions,
+      readOnly: true,
+      requestedTerminalId: null,
+      terminals: [],
+    });
+
+    expect(screen.getByTestId("terminal-empty")).toBeInTheDocument();
+    expect(retargetTerminal).not.toHaveBeenCalled();
+    expect(actions.onOpenTerminal).not.toHaveBeenCalled();
+  });
+
+  it("Should keep Stop available without a redundant terminal close action", async () => {
+    const actions = stubWindowActions();
+    renderWindow({ actions, terminals: [DEV_SERVER_TERMINAL] });
+
+    expect(screen.queryByTestId("terminal-overflow")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("terminal-close")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByTestId("terminal-stop"));
+    expect(actions.onStop).toHaveBeenCalledExactlyOnceWith(DEV_SERVER_TERMINAL.id);
+    expect(actions.onCloseTerminal).not.toHaveBeenCalled();
+    expect(screen.getByTestId(`terminal-pane-${DEV_SERVER_TERMINAL.id}`)).toBeInTheDocument();
+  });
+});
+
+describe("terminal catalog pane lifetime", () => {
+  it("Should release removed pane state while preserving a live connection in the same scope", () => {
+    const store = terminalStoreLogic.createStore();
+    const scopeKey = terminalScopeKey("ws-atlas", TERMINAL_FIXTURE_PROFILE);
+    store.trigger.scopeBound({ scopeKey });
+    store.trigger.paneOpened({ terminalId: DEV_SERVER_TERMINAL.id });
+    store.trigger.attached({ terminalId: DEV_SERVER_TERMINAL.id, mode: "pty", cols: 96, rows: 28 });
+    store.trigger.paneOpened({ terminalId: PSQL_TERMINAL.id });
+    const live = store.getSnapshot().context.panes[DEV_SERVER_TERMINAL.id];
+    const { rerender } = renderHook(
+      ({ terminals }: { terminals: TerminalInfo[] }) =>
+        useTerminalScopeCleanup({
+          workspaceId: "ws-atlas",
+          profile: TERMINAL_FIXTURE_PROFILE,
+          terminals,
+          store,
+        }),
+      { initialProps: { terminals: [DEV_SERVER_TERMINAL, PSQL_TERMINAL] } }
+    );
+
+    rerender({ terminals: [DEV_SERVER_TERMINAL] });
+
+    expect(Object.keys(store.getSnapshot().context.panes)).toEqual([DEV_SERVER_TERMINAL.id]);
+    expect(store.getSnapshot().context.panes[DEV_SERVER_TERMINAL.id]).toBe(live);
+    act(() => store.trigger.presenceObserved({ terminalId: PSQL_TERMINAL.id, viewers: 5 }));
+    expect(Object.keys(store.getSnapshot().context.panes)).toEqual([DEV_SERVER_TERMINAL.id]);
+  });
+});

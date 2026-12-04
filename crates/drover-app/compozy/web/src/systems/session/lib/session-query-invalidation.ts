@@ -1,0 +1,220 @@
+import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
+
+import { queryKeyComputerId, type ComputerId } from "@/lib/computer-scope";
+import { PROFILE_AGGREGATE } from "@/systems/profiles";
+
+import { isSessionUnavailable } from "../adapters/session-api-errors";
+import type { SessionPayload } from "../types";
+import { sessionKeys } from "./query-keys";
+import { queryKeyHasScope } from "./session-query-policy";
+
+/**
+ * A profile-scoped by-id read that answered "not in this profile" for a session the aggregate
+ * read found in another profile. Events about that session cannot change this lens's answer, so
+ * rereading it on each one only repeats the 404 for as long as the session is active (#1184).
+ * A session missing from every profile is not settled here: its deletion reconciliation needs
+ * the reread.
+ */
+function isSettledForeignByIdRead(queryClient: QueryClient, query: Query): boolean {
+  const key = query.queryKey;
+  if (key[sessionKeys.all.length] !== "by-id") return false;
+  const keys = sessionKeys.forComputer(queryKeyComputerId(key) ?? undefined);
+  const id = key[keys.all.length + 1];
+  if (typeof id !== "string") return false;
+  const root = keys.byIdRoot(id);
+  if (key.length !== root.length + 1 || !queryKeyHasScope(key, root)) return false;
+  const lens = key[root.length];
+  if (lens === PROFILE_AGGREGATE) return false;
+  if (query.state.status !== "error" || !isSessionUnavailable(query.state.error)) return false;
+  // The aggregate's latest answer must be a success naming another owner: a failed refetch keeps
+  // stale data, and a session gone since then is the deletion reconciliation's to reread.
+  const aggregate = queryClient.getQueryState<SessionPayload>(keys.byId(id, PROFILE_AGGREGATE));
+  return (
+    aggregate?.status === "success" &&
+    aggregate.data !== undefined &&
+    aggregate.data.profile_name !== lens
+  );
+}
+
+/** Rereads every lens of one session's by-id family, except lenses already settled as foreign. */
+export function invalidateSessionByIdReads(
+  queryClient: QueryClient,
+  sessionId: string,
+  { computerId, ...options }: { cancelRefetch?: boolean; computerId?: ComputerId } = {}
+): Promise<void> {
+  return queryClient.invalidateQueries(
+    {
+      queryKey: sessionKeys.forComputer(computerId).byIdRoot(sessionId),
+      predicate: query => !isSettledForeignByIdRead(queryClient, query),
+    },
+    options
+  );
+}
+
+/**
+ * Every catalog family that can hold a row of this workspace: its own lists and
+ * the All projects aggregate, which keys under the empty workspace segment. A
+ * session-scoped reread that skipped the aggregate left those rows to the
+ * throttled catalog-stream wake alone.
+ */
+function sessionCatalogScopes(workspaceId: string, computerId?: ComputerId): QueryKey[] {
+  const keys = sessionKeys.forComputer(computerId);
+  const aggregate = keys.workspaceLists("");
+  return workspaceId.trim() === "" ? [aggregate] : [keys.workspaceLists(workspaceId), aggregate];
+}
+
+export function invalidateWorkspaceSessionCatalog(
+  queryClient: QueryClient,
+  workspaceId: string,
+  computerId?: ComputerId
+): Promise<void> {
+  return Promise.all(
+    sessionCatalogScopes(workspaceId, computerId).map(queryKey =>
+      queryClient.invalidateQueries({ queryKey })
+    )
+  ).then(() => undefined);
+}
+
+export function invalidateSessionMutationQueries(
+  queryClient: QueryClient,
+  workspaceId: string,
+  sessionId: string,
+  computerId?: ComputerId
+): Promise<void> {
+  const keys = sessionKeys.forComputer(computerId);
+  return invalidateSessionReads(queryClient, [
+    keys.detail(workspaceId, sessionId),
+    // The profile-enforced by-id entries hold the same session under whichever
+    // lens read it. A mutation knows the session, not the lens, so it sweeps the
+    // whole family rather than guessing which one is on screen.
+    keys.byIdRoot(sessionId),
+    ...sessionCatalogScopes(workspaceId, computerId),
+  ]);
+}
+
+export function invalidateSessionLiveQueries(
+  queryClient: QueryClient,
+  workspaceId: string,
+  sessionId: string,
+  computerId?: ComputerId
+): Promise<void> {
+  const keys = sessionKeys.forComputer(computerId);
+  return invalidateSessionReads(
+    queryClient,
+    [keys.byIdRoot(sessionId), ...sessionCatalogScopes(workspaceId, computerId)],
+    [
+      keys.detail(workspaceId, sessionId),
+      keys.history(workspaceId, sessionId),
+      keys.inputQueue(workspaceId, sessionId),
+    ]
+  );
+}
+
+/** The session's own live reads, without the catalogs that list it. */
+export function invalidateSessionOwnLiveQueries(
+  queryClient: QueryClient,
+  workspaceId: string,
+  sessionId: string,
+  computerId?: ComputerId
+): Promise<void> {
+  const keys = sessionKeys.forComputer(computerId);
+  return invalidateSessionReads(
+    queryClient,
+    [keys.byIdRoot(sessionId)],
+    [
+      keys.detail(workspaceId, sessionId),
+      keys.history(workspaceId, sessionId),
+      keys.inputQueue(workspaceId, sessionId),
+    ]
+  );
+}
+
+/** The context rail's reads: the usage reading and its per-turn compaction markers. */
+export function invalidateSessionUsageQueries(
+  queryClient: QueryClient,
+  workspaceId: string,
+  sessionId: string,
+  computerId?: ComputerId
+): Promise<void> {
+  const keys = sessionKeys.forComputer(computerId);
+  return invalidateSessionReads(
+    queryClient,
+    [],
+    [keys.usage(workspaceId, sessionId), keys.usageTurns(workspaceId, sessionId)]
+  );
+}
+
+export function invalidateSessionMonitorsQueries(
+  queryClient: QueryClient,
+  workspaceId: string,
+  sessionId: string
+): Promise<void> {
+  return invalidateSessionReads(queryClient, [], [sessionKeys.monitors(workspaceId, sessionId)]);
+}
+
+/** The session's process list and the operator's left-running aggregate it feeds. */
+export function invalidateSessionProcessesQueries(
+  queryClient: QueryClient,
+  workspaceId: string,
+  sessionId: string
+): Promise<void> {
+  return invalidateSessionReads(
+    queryClient,
+    [sessionKeys.processes(workspaceId, sessionId), sessionKeys.byIdRoot(sessionId)],
+    [sessionKeys.processesLeftRunning()]
+  );
+}
+
+/**
+ * Every read that hands a session row, and with it the `profile_name` its row
+ * actions scope requests by: the catalog family, every by-id lens, and each
+ * session detail. A profile rename relabels those rows, but the All profiles
+ * catalog keys on the reserved aggregate rather than a name, so the rename
+ * moves no key. Without this reread, row actions keep sending the old name and
+ * fail with `profile_not_found` until something else refetches (#1220).
+ *
+ * Lenses settled as another profile's are reread too: a rename can make the
+ * lens's name the owner's, and the aggregate that settled them still holds the
+ * old name until this same reread lands.
+ */
+export function invalidateSessionOwnerLabelReads(queryClient: QueryClient): Promise<void> {
+  return queryClient.invalidateQueries({
+    predicate: query =>
+      queryKeyHasScope(query.queryKey, sessionKeys.lists()) ||
+      queryKeyHasScope(query.queryKey, sessionKeys.byIdAll()) ||
+      isSessionDetailKey(query.queryKey),
+  });
+}
+
+function isSessionDetailKey(key: QueryKey): boolean {
+  const workspace = key[sessionKeys.all.length + 1];
+  const id = key[sessionKeys.all.length + 3];
+  return (
+    typeof workspace === "string" &&
+    typeof id === "string" &&
+    sameSessionReadKey(key, sessionKeys.detail(workspace, id))
+  );
+}
+
+function invalidateSessionReads(
+  queryClient: QueryClient,
+  prefixes: readonly QueryKey[],
+  exact: readonly QueryKey[] = []
+): Promise<void> {
+  // Resource/session identities differ near the tail; avoid traversing the
+  // shared workspace prefix for each unrelated retained read.
+  return queryClient.invalidateQueries({
+    predicate: query =>
+      (exact.some(key => sameSessionReadKey(query.queryKey, key)) ||
+        prefixes.some(key => queryKeyHasScope(query.queryKey, key))) &&
+      !isSettledForeignByIdRead(queryClient, query),
+  });
+}
+
+function sameSessionReadKey(left: QueryKey, right: QueryKey): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = left.length - 1; index >= 0; index--) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}

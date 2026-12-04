@@ -1,0 +1,362 @@
+/**
+ * Pure attention derivation for the shell: bell sections, badge counts, and the
+ * row projections every attention surface renders.
+ *
+ * Two authority rules hold here and nowhere else:
+ *
+ * 1. **Counts come from the daemon's summary projection, never from row pages.**
+ *    Rows are cursor-paginated, so counting them would drift the moment the
+ *    operator passes a page boundary. `GET /api/sessions/attention-summary`
+ *    returns exact cross-workspace totals and is the only session count source.
+ * 2. **Staleness is first-class.** A stale source contributes zero to every
+ *    count and fires no notification, but its already-listed rows stay
+ *    renderable and clickable as a fallback jump (US-005.EC-2) — marked stale
+ *    rather than silently dropped.
+ *
+ * `done` lives in its own Finished section and never inflates needs-you.
+ */
+import {
+  getSessionDisplayTitle,
+  isFinishedBadge,
+  isNeedsYouBadge,
+  pendingInteractionReason,
+  sessionBadgeSignal,
+  toSessionBadge,
+  type SessionBadgeToken,
+  type SessionPayload,
+} from "@/systems/session";
+import type { TaskDashboardView, TaskListItem } from "@/systems/tasks";
+import type { LoopRequestAttentionItem } from "@/systems/loops";
+
+import { terminalInputAttentionTitle } from "@/systems/terminal";
+
+import { compareAttentionRecency } from "./attention-order";
+
+export interface OsAttentionBadges {
+  sessions?: number;
+  tasks?: number;
+  loops?: number;
+  terminal?: number;
+}
+
+export interface OsSessionAttentionRow {
+  notificationId?: string;
+  kind: "session";
+  id: string;
+  title: string;
+  agentName: string;
+  workspaceId: string;
+  /** Human workspace name when known, else the id — never a fabricated label. */
+  workspaceLabel: string;
+  badge: SessionBadgeToken;
+  /** Sanitized pending-interaction title, else the state word. */
+  reason: string;
+  changedAt: string;
+  /** Muted workspaces keep their rows and counts; only delivery is silenced. */
+  muted: boolean;
+  /** Source disconnected: the row still jumps, but it counts for nothing. */
+  stale: boolean;
+}
+
+export interface OsTaskAttentionRow {
+  workspaceId?: string;
+  reason?: string;
+  workspaceLabel?: string;
+  kind: "task";
+  id: string;
+  title: string;
+  identifier?: string;
+}
+
+export interface OsLoopNodeAttentionRow {
+  kind: "loop-node";
+  id: string;
+  workspaceId?: string;
+  workspaceLabel?: string;
+  runId?: string;
+  title: string;
+  state: "waiting" | "attention";
+}
+
+export interface OsLoopRequestAttentionRow {
+  kind: "loop-request";
+  id: string;
+  title: string;
+  workspaceId: string;
+  workspaceLabel: string;
+  runId: string;
+  loopName: string;
+  nodeId: string;
+  itemIndex: number;
+  requestKind: "ask" | "review";
+  openedAt: string;
+  expiresAt?: string;
+  stale: boolean;
+}
+
+export interface OsTerminalInputAttentionSource {
+  id: string;
+  terminal_id: string;
+  workspace_id?: string;
+  reason: string;
+  redacted: boolean;
+  requested_at: string;
+  requester_id: string;
+}
+
+export interface OsTerminalInputAttentionRow {
+  kind: "terminal-input";
+  id: string;
+  title: string;
+  agentName: string;
+  terminalId: string;
+  workspaceId: string;
+  workspaceLabel: string;
+  reason: string;
+  requestedAt: string;
+  redacted: boolean;
+  stale: boolean;
+}
+
+/**
+ * A workspace's layout moved to tabs: told once, in the bell. It has nowhere to open; reading it
+ * acknowledges the move for every client.
+ */
+export interface OsLayoutUpgradeAttentionRow {
+  kind: "layout-upgrade";
+  id: string;
+  /** The bell item's occurrence id: what reading it acknowledges and what its toast is once for. */
+  notificationId?: string;
+  title: string;
+  workspaceId: string;
+  workspaceLabel: string;
+  /** What the upgrade did, in the counts it reported. */
+  reason: string;
+  occurredAt: string;
+  stale: boolean;
+}
+
+export interface OsAutomationFailureAttentionRow {
+  kind: "automation-failure";
+  id: string;
+  automationId: string;
+  automationKind: "job" | "trigger";
+  title: string;
+  workspaceId: string;
+  workspaceLabel: string;
+  reason: string;
+  occurredAt: string;
+  stale: boolean;
+}
+
+export interface OsOperatorNoticeAttentionRow {
+  kind: "operator-notice";
+  id: string;
+  sessionId: string;
+  title: string;
+  workspaceId: string;
+  workspaceLabel: string;
+  reason: string;
+  occurredAt: string;
+  stale: boolean;
+}
+
+export type OsAttentionRow = (
+  | OsSessionAttentionRow
+  | OsTaskAttentionRow
+  | OsLoopNodeAttentionRow
+  | OsLoopRequestAttentionRow
+  | OsTerminalInputAttentionRow
+  | OsLayoutUpgradeAttentionRow
+  | OsAutomationFailureAttentionRow
+  | OsOperatorNoticeAttentionRow
+) & { notificationId?: string };
+
+export interface OsAttentionSections {
+  /** Questions, permissions, failures, task approvals, loop nodes. */
+  needsYou: OsAttentionRow[];
+  /** Finished-unseen sessions and news that asks nothing (a layout upgrade) — visible, never counted. */
+  finished: (OsSessionAttentionRow | OsLayoutUpgradeAttentionRow)[];
+}
+
+export interface OsAttentionSummary {
+  needsYou: number;
+  finished: number;
+}
+
+const LOOP_NODE_ATTENTION_ROWS: readonly OsLoopNodeAttentionRow[] = [
+  {
+    kind: "loop-node",
+    id: "waiting",
+    title: "Loop nodes waiting on you",
+    state: "waiting",
+  },
+  {
+    kind: "loop-node",
+    id: "attention",
+    title: "Loop nodes needing attention",
+    state: "attention",
+  },
+];
+
+/** The needs-you class: a question, a permission gate, or a failure. */
+export function isNeedsYouSession(session: SessionPayload): boolean {
+  return isNeedsYouBadge(session.badge);
+}
+
+/** Finished-unseen work — the bell's second section. */
+export function isFinishedSession(session: SessionPayload): boolean {
+  return isFinishedBadge(session.badge);
+}
+
+function visibleCount(count: number, stale: boolean): number | undefined {
+  return !stale && count > 0 ? count : undefined;
+}
+
+export interface DeriveAttentionBadgesInput {
+  /** Exact cross-workspace counts from the daemon; null while unavailable. */
+  summary: OsAttentionSummary | null;
+  summaryStale: boolean;
+  dashboard: TaskDashboardView | null;
+  tasksStale: boolean;
+  loopsPending?: number;
+}
+
+export function deriveAttentionBadges(input: DeriveAttentionBadgesInput): OsAttentionBadges {
+  const loops = visibleCount(input.loopsPending ?? 0, false);
+  return {
+    sessions: visibleCount(input.summary?.needsYou ?? 0, input.summaryStale),
+    tasks: visibleCount(input.dashboard?.totals.awaiting_approval_tasks ?? 0, input.tasksStale),
+    ...(loops === undefined ? {} : { loops }),
+  };
+}
+
+export interface DeriveAttentionSectionsInput {
+  /** Cross-workspace needs-you and finished sessions, already fetched. */
+  sessions: readonly SessionPayload[];
+  sessionRowsStale: boolean;
+  /** Workspace id → display name. A missing entry falls back to the id. */
+  workspaceLabels: ReadonlyMap<string, string>;
+  mutedWorkspaceIds: ReadonlySet<string>;
+  tasks: readonly TaskListItem[];
+  taskRowsStale: boolean;
+  /** Daemon presence probes — the row renders only when that state has an item. */
+  loopWaitingPresent: boolean;
+  loopAttentionPresent: boolean;
+  loopRequests?: readonly LoopRequestAttentionItem[];
+  terminalRequests?: readonly OsTerminalInputAttentionSource[];
+  terminalRowsStale?: boolean;
+  terminalWorkspaceId?: string;
+}
+
+/**
+ * Why this row is here, in plain words. The daemon's sanitized pending-interaction
+ * title wins; `done` carries the one phrase that explains the marker; anything
+ * else falls back to the exact state word rather than inventing a sentence.
+ */
+function rowReason(session: SessionPayload, badge: SessionBadgeToken): string {
+  const pending = pendingInteractionReason(session);
+  if (pending !== null) return pending;
+  if (badge === "done") return "finished while you were away";
+  return sessionBadgeSignal(badge).label;
+}
+
+function toSessionRow(
+  session: SessionPayload,
+  input: DeriveAttentionSectionsInput
+): OsSessionAttentionRow {
+  const workspaceId = session.workspace_id ?? "";
+  const badge = toSessionBadge(session.badge);
+  return {
+    kind: "session",
+    id: session.id,
+    title: getSessionDisplayTitle(session),
+    agentName: session.agent_name,
+    workspaceId,
+    workspaceLabel: input.workspaceLabels.get(workspaceId) ?? workspaceId,
+    badge,
+    reason: rowReason(session, badge),
+    changedAt: session.attention_changed_at ?? session.updated_at,
+    muted: input.mutedWorkspaceIds.has(workspaceId),
+    stale: input.sessionRowsStale,
+  };
+}
+
+/**
+ * Needs you first, Finished second; inside each, the newest transition first.
+ * Sections render only when populated — no empty headers.
+ */
+export function deriveAttentionSections(input: DeriveAttentionSectionsInput): OsAttentionSections {
+  const needsYouSessions = input.sessions.filter(isNeedsYouSession).sort(compareAttentionRecency);
+  const finishedSessions = input.sessions.filter(isFinishedSession).sort(compareAttentionRecency);
+
+  const taskRows: OsTaskAttentionRow[] = [];
+  if (!input.taskRowsStale) {
+    for (const task of input.tasks) {
+      if (task.approval_state !== "pending") continue;
+      taskRows.push({
+        kind: "task",
+        id: task.id,
+        title: task.title,
+        ...(task.identifier ? { identifier: task.identifier } : {}),
+      });
+    }
+  }
+
+  const loopRows: OsLoopNodeAttentionRow[] = [];
+  if (input.loopWaitingPresent) loopRows.push(LOOP_NODE_ATTENTION_ROWS[0]);
+  if (input.loopAttentionPresent) loopRows.push(LOOP_NODE_ATTENTION_ROWS[1]);
+
+  const requestRows: OsLoopRequestAttentionRow[] = (input.loopRequests ?? []).map(
+    ({ request, workspaceId, workspaceLabel, stale }) => ({
+      kind: "loop-request",
+      id: `${workspaceId}:${request.loop_run_id}:${request.node_id}:${request.item_index}`,
+      title: request.node_id,
+      workspaceId,
+      workspaceLabel,
+      runId: request.loop_run_id,
+      loopName: request.loop_name?.trim() || request.loop_run_id,
+      nodeId: request.node_id,
+      itemIndex: request.item_index,
+      requestKind: request.kind === "review" ? "review" : "ask",
+      openedAt: request.opened_at,
+      ...(request.expires_at ? { expiresAt: request.expires_at } : {}),
+      stale,
+    })
+  );
+
+  const terminalRows: OsTerminalInputAttentionRow[] = [];
+  for (const request of input.terminalRequests ?? []) {
+    const workspaceId = request.workspace_id?.trim() || input.terminalWorkspaceId || "";
+    terminalRows.push({
+      kind: "terminal-input",
+      id: request.id,
+      title: terminalInputAttentionTitle(request.redacted),
+      agentName: request.requester_id,
+      terminalId: request.terminal_id,
+      workspaceId,
+      workspaceLabel: input.workspaceLabels.get(workspaceId) ?? workspaceId,
+      reason: request.reason,
+      requestedAt: request.requested_at,
+      redacted: request.redacted,
+      stale: input.terminalRowsStale === true,
+    });
+  }
+
+  return {
+    needsYou: [
+      ...needsYouSessions.map(session => toSessionRow(session, input)),
+      ...taskRows,
+      ...requestRows,
+      ...loopRows,
+      ...terminalRows,
+    ],
+    finished: finishedSessions.map(session => toSessionRow(session, input)),
+  };
+}
+
+export function attentionCount(badges: OsAttentionBadges): number {
+  return (
+    (badges.sessions ?? 0) + (badges.tasks ?? 0) + (badges.loops ?? 0) + (badges.terminal ?? 0)
+  );
+}

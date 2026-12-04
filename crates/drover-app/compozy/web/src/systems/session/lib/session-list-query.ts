@@ -1,0 +1,95 @@
+import type { InfiniteData } from "@tanstack/react-query";
+
+import type { SessionListFilters, SessionPayload, SessionsQuery, SessionsResponse } from "../types";
+
+function normalizedText(value: string | undefined): string | undefined {
+  const normalized = value?.trim();
+  return normalized ? normalized : undefined;
+}
+
+export function normalizeSessionListFilters(filters: SessionListFilters = {}): SessionListFilters {
+  const workspaceId = normalizedText(filters.workspace_id);
+  const normalized: SessionListFilters = workspaceId
+    ? { workspace_id: workspaceId }
+    : { all_workspaces: true };
+  const agent = normalizedText(filters.agent);
+  const search = normalizedText(filters.q);
+  // The project filter narrows the aggregate only; sorted so equal filters share a key.
+  if (!workspaceId && filters.workspace_ids?.length) {
+    normalized.workspace_ids = [...new Set(filters.workspace_ids)].sort();
+  }
+  // Server-side scoping: a worktree selection filters on the bound worktree id
+  // rather than trimming a loaded page client-side.
+  const worktree = normalizedText(filters.worktree);
+
+  if (worktree) normalized.worktree = worktree;
+  const folder = normalizedText(filters.folder);
+  if (folder) normalized.folder = folder;
+  if (filters.search_fields !== undefined) normalized.search_fields = filters.search_fields;
+  if (filters.skip_total !== undefined) normalized.skip_total = filters.skip_total;
+  if (filters.include_health !== undefined) {
+    normalized.include_health = filters.include_health;
+  }
+  if (filters.exclude_instance_main) normalized.exclude_instance_main = true;
+  if (filters.exclude_finished_automation) normalized.exclude_finished_automation = true;
+  if (filters.exclude_automation) normalized.exclude_automation = true;
+  if (filters.state !== undefined) normalized.state = filters.state;
+  if (filters.type !== undefined) normalized.type = filters.type;
+  if (agent) normalized.agent = agent;
+  const parent = normalizedText(filters.parent);
+  const root = normalizedText(filters.root);
+  if (parent) normalized.parent = parent;
+  if (root) normalized.root = root;
+  // Leaving one tree out is a population filter applied before the page cut, so
+  // it belongs in the request and the key (the parent picker's candidates).
+  const excludeRoot = normalizedText(filters.exclude_root);
+  if (excludeRoot) normalized.exclude_root = excludeRoot;
+  if (search) normalized.q = search;
+  if (filters.resumable !== undefined) normalized.resumable = filters.resumable;
+  // Attention scoping is server-side too: the daemon owns the needs-you class
+  // and the badge vocabulary. Both are part of the query key, so dropping them
+  // here would also collapse distinct queries onto one cache entry.
+  if (filters.attention !== undefined) normalized.attention = filters.attention;
+  const badge = normalizedText(filters.badge);
+  if (badge) normalized.badge = badge;
+  if (filters.archive !== undefined) normalized.archive = filters.archive;
+  // Later visibility is a population filter too: `only` and the default are two catalogs.
+  if (filters.later !== undefined) normalized.later = filters.later;
+  // The session list reads pinned sessions apart (`only`) from its groups (`exclude`).
+  if (filters.pinned !== undefined) normalized.pinned = filters.pinned;
+  // Subagent visibility (ADR-005) is a server-side population filter, so it is
+  // part of the request and the key: `exclude` and `include` are two catalogs.
+  if (filters.subagents !== undefined) normalized.subagents = filters.subagents;
+  // Board columns and child visibility are population filters applied before paging.
+  if (filters.board_column?.length) {
+    normalized.board_column = [...new Set(filters.board_column)].sort();
+  }
+  if (filters.children === "exclude") normalized.children = "exclude";
+  if (filters.sort !== undefined) normalized.sort = filters.sort;
+  if (filters.limit !== undefined) normalized.limit = filters.limit;
+  // Profile scope is part of the request, so it is part of the key: two profiles
+  // reading the same workspace are two catalogs, never one shared cache entry.
+  if (filters.all_profiles === true) normalized.all_profiles = true;
+  else {
+    const profile = normalizedText(filters.profile);
+    if (profile) normalized.profile = profile;
+  }
+
+  return normalized;
+}
+
+export function sessionListRequest(filters: SessionListFilters, cursor?: string): SessionsQuery {
+  return cursor ? { ...filters, cursor } : filters;
+}
+
+export function flattenSessionPages(
+  data: InfiniteData<SessionsResponse, unknown> | undefined
+): SessionPayload[] | undefined {
+  return data?.pages.flatMap(page => page.sessions);
+}
+
+export function sessionListTotal(
+  data: InfiniteData<SessionsResponse, unknown> | undefined
+): number {
+  return data?.pages[0]?.page.total ?? 0;
+}

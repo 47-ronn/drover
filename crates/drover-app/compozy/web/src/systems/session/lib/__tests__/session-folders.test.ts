@@ -1,0 +1,695 @@
+// Suite: session-folders
+// Invariant: a single-pair list groups provenance threads by their root's folder
+// in served order (children follow their parent, empty folders show unless a
+// filter or the archive narrows the list), collapsed folders drop out of the
+// visible row order (the session-cycle shortcut follows the same projection),
+// optimistic layout edits only move what they name, and a selection moves only
+// its thread roots, in on-screen order, writing only what would change.
+// Project folders (#1044) arrange project groups the same way: folders first in
+// their order, then placed root projects, then never-placed ones as served.
+// Projects with no sessions in view — and folders holding only those — show only
+// while the operator shows empty projects (#1085).
+// Owning layer: unit (systems/session/lib)
+import { QueryClient } from "@tanstack/react-query";
+import { createDeferred } from "@/test/event-recorder";
+import { describe, expect, it, vi } from "vitest";
+
+import { primarySessionFixture } from "../../testing";
+import type { SessionFolderPayload, SessionPayload } from "../../types";
+import {
+  applyFolderRemoval,
+  applySessionMove,
+  applySessionOrder,
+  applySessionSlotOrder,
+  applySessionsMovedFirst,
+  buildSessionListSections,
+  placeId,
+  sectionsVisibleOrder,
+  SESSION_BULK_MOVE_DIFFERENT_COMPUTERS,
+  sessionBulkMove,
+  sessionBulkMoveBlockedReason,
+  sessionBulkMoveIds,
+  shiftId,
+  visibleSessionOrder,
+} from "../session-folders";
+import { sessionListPairKey } from "../session-list-group-rows";
+import { withSessionComputer, sessionDragComputerStore, sessionRowKey } from "../session-row-ref";
+import { buildSessionListThreads } from "../session-list-threads";
+import {
+  sessionListVisibleOrder,
+  type SessionListOrderSource,
+} from "../session-list-visible-order";
+import {
+  projectSessionGroup,
+  projectSessionGroups,
+  sessionListGroupFilters,
+} from "../session-list-groups";
+import { sessionFoldersOptions } from "../session-catalog-options";
+import { sessionCatalogScopedFilters } from "../session-catalog-scope";
+import {
+  SESSION_LIST_ROOT_FOLDER,
+  sessionLayoutMutationKey,
+  sessionListPartitionOptions,
+} from "../session-list-partitions";
+import {
+  buildProjectGroupTree,
+  projectGroupContainerIds,
+  projectGroupsForView,
+  withShownOrder,
+} from "../workspace-folders";
+import {
+  applyWorkspaceFolderRemoval,
+  applyWorkspaceMove,
+  applyWorkspaceOrder,
+} from "../workspace-layout-edits";
+
+function session(id: string, folderId?: string, parentId?: string): SessionPayload {
+  return {
+    ...primarySessionFixture,
+    id,
+    name: id,
+    archived_at: null,
+    ...(folderId ? { folder_id: folderId } : {}),
+    ...(parentId
+      ? {
+          lineage: {
+            parent_session_id: parentId,
+            root_session_id: parentId,
+            spawn_depth: 1,
+            auto_stop_on_parent: false,
+            notify_creator: false,
+            spawn_budget: { max_children: 0, max_depth: 0, ttl_seconds: 0 },
+            permission_policy: { tools: [], skills: [], mcp_servers: [], workspace_paths: [] },
+          },
+        }
+      : {}),
+  } as SessionPayload;
+}
+
+function folder(id: string, name = id): SessionFolderPayload {
+  return {
+    id,
+    name,
+    workspace_id: "ws",
+    profile_id: "default",
+    position: 0,
+    session_count: 0,
+    created_at: "2026-10-17T00:00:00Z",
+    updated_at: "2026-10-17T00:00:00Z",
+  };
+}
+
+const ids = (sessions: readonly { session: SessionPayload }[]) => sessions.map(t => t.session.id);
+
+describe("buildSessionListSections", () => {
+  it("Should group threads by folder in served order and keep children with their parent", () => {
+    const threads = buildSessionListThreads(
+      [
+        session("root-a"),
+        session("in-b", "b"),
+        session("child", undefined, "in-b"),
+        session("in-a", "a"),
+        session("in-b-2", "b"),
+      ],
+      ""
+    );
+    const sections = buildSessionListSections(threads, [folder("a"), folder("b"), folder("c")], {
+      filtering: false,
+      shelved: false,
+    });
+    expect(sections.folders.map(section => section.folder.id)).toEqual(["a", "b", "c"]);
+    expect(ids(sections.folders[0]!.threads)).toEqual(["in-a"]);
+    expect(ids(sections.folders[1]!.threads)).toEqual(["in-b", "in-b-2"]);
+    expect(sections.folders[1]!.threads[0]!.childSessions.map(child => child.id)).toEqual([
+      "child",
+    ]);
+    expect(sections.folders[2]!.threads).toEqual([]);
+    expect(ids(sections.root)).toEqual(["root-a"]);
+  });
+
+  it.each([
+    { filtering: true, shelved: false },
+    { filtering: false, shelved: true },
+  ])("Should hide empty folders while narrowed (%o)", options => {
+    const threads = buildSessionListThreads([session("in-a", "a")], "");
+    const sections = buildSessionListSections(threads, [folder("a"), folder("empty")], options);
+    expect(sections.folders.map(section => section.folder.id)).toEqual(["a"]);
+  });
+
+  it("Should leave a session in the root when its folder is not loaded", () => {
+    const threads = buildSessionListThreads([session("stray", "gone")], "");
+    const sections = buildSessionListSections(threads, [], { filtering: false, shelved: false });
+    expect(ids(sections.root)).toEqual(["stray"]);
+  });
+});
+
+describe("sectionsVisibleOrder", () => {
+  it("Should skip a collapsed folder's rows unless a filter forces folders open", () => {
+    const threads = buildSessionListThreads(
+      [session("in-a", "a"), session("in-b", "b"), session("root")],
+      ""
+    );
+    const sections = buildSessionListSections(threads, [folder("a"), folder("b")], {
+      filtering: false,
+      shelved: false,
+    });
+    expect(sectionsVisibleOrder(sections, new Set(), new Set(["a"]), false)).toEqual([
+      "in-b",
+      "root",
+    ]);
+    expect(sectionsVisibleOrder(sections, new Set(), new Set(["a"]), true)).toEqual([
+      "in-a",
+      "in-b",
+      "root",
+    ]);
+  });
+});
+
+describe("layout order helpers", () => {
+  it("Should shift one id and refuse moves past the edges", () => {
+    expect(shiftId(["a", "b", "c"], "b", -1)).toEqual(["b", "a", "c"]);
+    expect(shiftId(["a", "b", "c"], "b", 1)).toEqual(["a", "c", "b"]);
+    expect(shiftId(["a", "b"], "a", -1)).toBeNull();
+    expect(shiftId(["a", "b"], "b", 1)).toBeNull();
+  });
+
+  it("Should place an id before or after a target, from inside or outside the container", () => {
+    expect(placeId(["a", "b", "c"], "c", "a", "before")).toEqual(["c", "a", "b"]);
+    expect(placeId(["a", "b", "c"], "a", "c", "after")).toEqual(["b", "c", "a"]);
+    expect(placeId(["a", "b"], "x", "a", "after")).toEqual(["a", "x", "b"]);
+    expect(placeId(["a", "b", "c"], "a", "b", "before")).toBeNull();
+    expect(placeId(["a", "b"], "a", "a", "after")).toBeNull();
+  });
+
+  it("Should reorder only the named sessions and give them the container's folder", () => {
+    const page = [session("x"), session("a", "f"), session("y"), session("b")];
+    const next = applySessionOrder(page, "f", ["b", "a"]);
+    expect(next.map(item => item.id)).toEqual(["x", "b", "y", "a"]);
+    expect(next.find(item => item.id === "b")?.folder_id).toBe("f");
+    const root = applySessionOrder(next, null, ["a"]);
+    expect(root.find(item => item.id === "a")?.folder_id).toBeUndefined();
+  });
+
+  it("Should trade pins' slots and keep the rows they carry nested under them", () => {
+    const page = [
+      session("p1"),
+      session("c1", undefined, "p1"),
+      session("p2"),
+      session("c2", "f", "p2"),
+    ];
+    const next = applySessionSlotOrder(page, ["p2", "p1"]);
+    expect(next.map(item => item.id)).toEqual(["p2", "c1", "p1", "c2"]);
+    expect(next.find(item => item.id === "c2")?.folder_id).toBe("f");
+    const threads = buildSessionListThreads(next, "");
+    expect(threads.map(thread => [thread.session.id, thread.childSessions.map(c => c.id)])).toEqual(
+      [
+        ["p2", ["c2"]],
+        ["p1", ["c1"]],
+      ]
+    );
+  });
+
+  it("Should move a session to the end of its new folder and clear a deleted folder", () => {
+    const page = [session("m"), session("a", "f"), session("b", "f"), session("z")];
+    expect(applySessionMove(page, "m", "f").map(item => [item.id, item.folder_id])).toEqual([
+      ["a", "f"],
+      ["b", "f"],
+      ["m", "f"],
+      ["z", undefined],
+    ]);
+    expect(applyFolderRemoval(page, "f").every(item => item.folder_id === undefined)).toBe(true);
+  });
+});
+
+describe("visibleSessionOrder", () => {
+  const base = { collapsedThreadIds: new Set<string>() };
+  const order = (sessions: readonly SessionPayload[]) => sessions.map(item => item.id);
+
+  it("Should match flat and grouped visible row order [UT-065]", () => {
+    const rootA = session("sess-a");
+    const childA = session("sess-a-child", undefined, "sess-a");
+    const rootB = session("sess-b");
+
+    expect(order(visibleSessionOrder([rootA, childA, rootB], base))).toEqual([
+      "sess-a",
+      "sess-a-child",
+      "sess-b",
+    ]);
+    expect(
+      order(
+        visibleSessionOrder([rootA, childA, rootB], {
+          ...base,
+          collapsedThreadIds: new Set(["sess-a"]),
+        })
+      )
+    ).toEqual(["sess-a", "sess-b"]);
+    // A grouped list cycles each open group's own page; a collapsed group is skipped.
+    expect(
+      order(
+        visibleSessionOrder([], {
+          ...base,
+          collapsedGroupKeys: new Set(["project:hidden"]),
+          groups: [
+            { key: "project:hidden", sessions: [rootA] },
+            { key: "project:visible", sessions: [rootB] },
+            { key: "user", sessions: [rootA, childA] },
+          ],
+        })
+      )
+    ).toEqual(["sess-b", "sess-a", "sess-a-child"]);
+  });
+
+  // Invariant (#1827): the keyboard cycle walks the Pinned section first while it is open (a
+  // search opens it), then the list below; a folded Pinned section is skipped.
+  it("Should cycle pinned rows before the list and skip them while Pinned is folded", () => {
+    const pinned = session("pinned");
+    const listed = session("listed");
+    const source = (collapsed: readonly string[]): SessionListOrderSource => ({
+      catalog: { sessions: [listed] },
+      groups: [],
+      groupBy: "none",
+      groupFilters: {},
+      sort: "last_activity",
+      collapsedGroupKeys: new Set(collapsed),
+      shelf: "active",
+      pinned: { sessions: [pinned] },
+    });
+    const input = {
+      queryClient: new QueryClient(),
+      sessions: [],
+      collapsedThreadIds: new Set<string>(),
+      collapsedFolderIds: new Set<string>(),
+    };
+
+    expect(order(sessionListVisibleOrder(source([]), input))).toEqual(["pinned", "listed"]);
+    expect(order(sessionListVisibleOrder(source(["pinned"]), input))).toEqual(["listed"]);
+  });
+
+  it("Should skip a grouped row optimistically moved into a collapsed folder", async () => {
+    const queryClient = new QueryClient();
+    const group = projectSessionGroup(
+      "ws",
+      { all: 1, working: 0, needs_you: 0 },
+      { workspaces: [{ id: "ws", name: "Project" }], lens: { profile: "default" } }
+    );
+    const view: SessionListOrderSource = {
+      groups: [group],
+      groupBy: "project",
+      groupFilters: { limit: 100 },
+      sort: "created",
+      collapsedGroupKeys: new Set(),
+      shelf: "active",
+    };
+    const input = {
+      queryClient,
+      sessions: [],
+      ...base,
+      collapsedFolderIds: new Set(["f"]),
+    };
+    queryClient.setQueryData(
+      sessionFoldersOptions({ workspaceId: "ws", profile: "default" }).queryKey,
+      [folder("f")]
+    );
+    const filters = sessionCatalogScopedFilters(
+      group.scope,
+      sessionListGroupFilters(view, group, true),
+      group.lens
+    );
+    const root = sessionListPartitionOptions(filters, SESSION_LIST_ROOT_FOLDER, false);
+    queryClient.setQueryData(root.queryKey, {
+      pages: [{ sessions: [session("moving")], page: { has_more: false, limit: 100, total: 1 } }],
+      pageParams: [{ previous: [] }],
+    });
+    expect(order(sessionListVisibleOrder(view, input))).toEqual(["moving"]);
+
+    const response = createDeferred<void>();
+    const write = queryClient
+      .getMutationCache()
+      .build(queryClient, {
+        mutationKey: sessionLayoutMutationKey("ws", "default"),
+        mutationFn: () => response.promise,
+      })
+      .execute({
+        partitionEdit: {
+          update: (rows: readonly SessionPayload[]) => applySessionMove(rows, "moving", "f"),
+        },
+      });
+    expect(order(sessionListVisibleOrder(view, input))).toEqual([]);
+    expect(queryClient.getQueryData(root.queryKey)?.pages[0]?.page.total).toBe(1);
+    response.resolve();
+    await write;
+  });
+
+  // Invariant (#1732): the cycle walks a thread's children in the rows' order, active work first.
+  it("Should cycle a thread's active children before the rest", () => {
+    const root = session("root");
+    const child = (id: string, badge: SessionPayload["badge"]) => ({
+      ...session(id, undefined, "root"),
+      badge,
+    });
+
+    expect(
+      order(
+        visibleSessionOrder(
+          [
+            root,
+            child("done-a", "done"),
+            child("idle-b", "idle"),
+            child("running-c", "running"),
+            child("waiting-d", "waiting-for-input"),
+          ],
+          base
+        )
+      )
+    ).toEqual(["root", "running-c", "waiting-d", "done-a", "idle-b"]);
+  });
+
+  it("Should follow folder sections and skip sessions inside a collapsed folder", () => {
+    const page = [session("r1"), session("a1", "fa"), session("b1", "fb"), session("a2", "fa")];
+    const options = { ...base, folders: [folder("fa"), folder("fb")] };
+
+    expect(order(visibleSessionOrder(page, options))).toEqual(["a1", "a2", "b1", "r1"]);
+    expect(
+      order(visibleSessionOrder(page, { ...options, collapsedFolderIds: new Set(["fa"]) }))
+    ).toEqual(["b1", "r1"]);
+  });
+
+  it("Should apply folders only inside the group whose page is one pair", () => {
+    const options = {
+      ...base,
+      collapsedFolderIds: new Set(["fa"]),
+      groups: [
+        // A pair group: its folders apply, so the collapsed folder hides a-filed.
+        {
+          key: "a",
+          sessions: [session("a-filed", "fa"), session("a-root")],
+          folders: [folder("fa")],
+        },
+        // No pair: folder members render as plain rows in served order.
+        { key: "b", sessions: [session("b-filed", "fb"), session("b-root")] },
+      ],
+    };
+    expect(order(visibleSessionOrder([], options))).toEqual(["a-root", "b-filed", "b-root"]);
+    expect(order(visibleSessionOrder([], { ...options, filtering: true }))).toEqual([
+      "a-filed",
+      "a-root",
+      "b-filed",
+      "b-root",
+    ]);
+  });
+
+  it("Should keep a search match inside a collapsed folder, as the list shows it", () => {
+    const results = [session("a1", "fa"), session("r1")];
+    const options = {
+      ...base,
+      folders: [folder("fa"), folder("fb")],
+      collapsedFolderIds: new Set(["fa"]),
+    };
+
+    expect(order(visibleSessionOrder(results, { ...options, filtering: true }))).toEqual([
+      "a1",
+      "r1",
+    ]);
+    expect(order(visibleSessionOrder(results, options))).toEqual(["r1"]);
+  });
+});
+
+describe("applySessionsMovedFirst", () => {
+  const order = (sessions: readonly SessionPayload[]) =>
+    sessions.map(entry => [entry.id, entry.folder_id ?? null]);
+
+  it("Should lead the folder's members with the moved sessions in listed order", () => {
+    const page = [session("r1"), session("f1", "fa"), session("f2", "fa"), session("r2")];
+
+    expect(order(applySessionsMovedFirst(page, "fa", ["r2", "r1"]))).toEqual([
+      ["r2", "fa"],
+      ["r1", "fa"],
+      ["f1", "fa"],
+      ["f2", "fa"],
+    ]);
+    expect(order(applySessionsMovedFirst(page, "fb", ["f2", "r1"]))).toEqual([
+      ["f2", "fb"],
+      ["r1", "fb"],
+      ["f1", "fa"],
+      ["r2", null],
+    ]);
+  });
+
+  it("Should keep slots for a move to the root, whose unplaced sessions lead", () => {
+    const page = [session("r1"), session("f1", "fa"), session("r2")];
+
+    expect(order(applySessionsMovedFirst(page, null, ["f1"]))).toEqual([
+      ["r1", null],
+      ["f1", null],
+      ["r2", null],
+    ]);
+  });
+});
+
+describe("sessionBulkMove", () => {
+  const subagent = (id: string, parentId: string): SessionPayload => {
+    const base = session(id, undefined, parentId);
+    return { ...base, lineage: { ...base.lineage!, spawn_role: "subagent" } };
+  };
+
+  it("Should move selected thread roots in on-screen order, hidden ones last in catalog order", () => {
+    const catalog = [
+      session("r1"),
+      session("child", undefined, "r1"),
+      session("hidden-b"),
+      session("f1", "fa"),
+      session("hidden-a"),
+    ];
+    const move = sessionBulkMove(catalog, new Set(["hidden-a", "r1", "child", "f1", "hidden-b"]), [
+      "f1",
+      "r1",
+      "child",
+    ]);
+
+    expect(move.sessions.map(entry => entry.id)).toEqual(["f1", "r1", "hidden-b", "hidden-a"]);
+    expect(move.profileIds).toEqual([primarySessionFixture.profile_id ?? ""]);
+    expect(sessionBulkMoveBlockedReason(move)).toBeNull();
+  });
+
+  it("Should write only sessions outside the target container", () => {
+    const sessions = [session("f1", "fa"), session("r1"), session("f2", "fb")];
+
+    expect(sessionBulkMoveIds(sessions, "fa")).toEqual(["r1", "f2"]);
+    expect(sessionBulkMoveIds(sessions, null)).toEqual(["f1", "f2"]);
+    expect(sessionBulkMoveIds([session("f1", "fa")], "fa")).toEqual([]);
+  });
+
+  it("Should block a selection of child rows or one spanning profiles", () => {
+    const children = sessionBulkMove(
+      [session("r1"), session("child", undefined, "r1"), subagent("orphan", "gone")],
+      new Set(["child", "orphan"]),
+      []
+    );
+    expect(children.sessions).toEqual([]);
+    expect(sessionBulkMoveBlockedReason(children)).toBe("Child sessions move with their parent.");
+
+    const profiles = sessionBulkMove(
+      [
+        { ...session("a"), profile_id: "p1" },
+        { ...session("b"), profile_id: "p2" },
+      ],
+      new Set(["a", "b"]),
+      ["a", "b"]
+    );
+    expect(sessionBulkMoveBlockedReason(profiles)).toBe(
+      "Select sessions from one profile to move them."
+    );
+  });
+});
+
+describe("project folders", () => {
+  const facet = (all: number) => ({
+    all,
+    working: 0,
+    needs_you: 0,
+    idle: all,
+    finished: 0,
+    terminal_approvals: 0,
+    instances_needing_attention: 0,
+    board: { needs_you: 0, working: 0, waiting: 0, in_review: 0, done: 0 },
+  });
+  const groups = projectSessionGroups(
+    {
+      by_workspace: ["ws-a", "ws-b", "ws-c", ""].map(id => ({
+        workspace_id: id,
+        facets: facet(1),
+      })),
+    },
+    {
+      workspaces: [
+        { id: "ws-a", name: "A" },
+        { id: "ws-b", name: "B" },
+        { id: "ws-c", name: "C" },
+      ],
+      lens: { profile: "default" },
+    }
+  );
+  const folder = (id: string, position: number) => ({
+    id,
+    name: id,
+    position,
+    profile_id: "default",
+    workspace_count: 0,
+    created_at: "2026-10-29T00:00:00Z",
+    updated_at: "2026-10-29T00:00:00Z",
+  });
+  const layout = {
+    folders: [folder("f2", 1), folder("f1", 0)],
+    placements: [
+      { workspace_id: "ws-c", folder_id: "f1", position: 1 },
+      { workspace_id: "ws-a", folder_id: "f1", position: 0 },
+      { workspace_id: "@user", position: 0 },
+      // A placement into a folder the read no longer lists falls back to the root.
+      { workspace_id: "ws-b", folder_id: "gone", position: 0 },
+    ],
+  };
+
+  it("Should put folders first, then placed root projects, then the rest as served", () => {
+    const tree = buildProjectGroupTree(groups, layout);
+    expect(tree.folders.map(node => [node.folder.id, node.groups.map(group => group.key)])).toEqual(
+      [
+        ["f1", ["project:ws-a", "project:ws-c"]],
+        ["f2", []],
+      ]
+    );
+    expect(tree.root.map(group => group.key)).toEqual(["user", "project:ws-b"]);
+    expect(projectGroupContainerIds(tree, null)).toEqual(["@user", "ws-b"]);
+  });
+
+  it("Should hide projects with no sessions in view, and their folder, unless empty projects show", () => {
+    const workspaces = [
+      { id: "ws-a", name: "A" },
+      { id: "ws-b", name: "B" },
+      { id: "ws-c", name: "C" },
+      { id: "ws-d", name: "D" },
+    ];
+    // Only B has sessions in this view; A and C are filed in f1, D was never placed.
+    const served = groups.filter(group => group.key === "project:ws-b");
+    const input = { workspaces, lens: { profile: "default" }, placements: layout.placements };
+
+    const hidden = projectGroupsForView(served, { ...input, showEmpty: false });
+    const calm = buildProjectGroupTree(hidden, layout, { hideEmptyFolders: true });
+    // f1 holds only empty projects and hides with them; f2 holds none and stays for a drop.
+    expect(calm.folders.map(node => [node.folder.id, node.groups.length])).toEqual([["f2", 0]]);
+    expect(calm.root.map(group => group.key)).toEqual(["project:ws-b"]);
+
+    const shown = projectGroupsForView(served, { ...input, showEmpty: true });
+    const full = buildProjectGroupTree(shown, layout);
+    expect(full.folders[0]!.groups.map(group => [group.key, group.total])).toEqual([
+      ["project:ws-a", 0],
+      ["project:ws-c", 0],
+    ]);
+    // Placed User leads the root; never-placed D follows in switcher order.
+    expect(full.root.map(group => [group.key, group.total])).toEqual([
+      ["user", 0],
+      ["project:ws-b", 1],
+      ["project:ws-d", 0],
+    ]);
+    // Without a placed User or with nothing registered, nothing extra joins.
+    expect(
+      projectGroupsForView(served, { workspaces: [], lens: input.lens, showEmpty: true })
+    ).toEqual(served);
+  });
+
+  it("Should keep hidden folders and projects in their slots when what shows is reordered", () => {
+    const verbs = {
+      folders: [folder("f1", 0), folder("f2", 1), folder("f3", 2)],
+      placements: [
+        { workspace_id: "ws-x", position: 0 },
+        { workspace_id: "ws-a", position: 1 },
+        { workspace_id: "ws-b", position: 2 },
+        // An unregistered placement is never written back.
+        { workspace_id: "ws-gone", position: 3 },
+        { workspace_id: "ws-c", folder_id: "f2", position: 0 },
+      ],
+      moveFolder: vi.fn(),
+      reorderFolders: vi.fn(),
+      reorderWorkspaces: vi.fn(),
+    };
+    // f1 hides (its projects are empty); f2 and f3 show.
+    const tree = {
+      folders: [
+        { folder: verbs.folders[1]!, groups: [] },
+        { folder: verbs.folders[2]!, groups: [] },
+      ],
+      root: [],
+    };
+    const shown = withShownOrder(verbs, tree, new Set(["ws-x", "ws-a", "ws-b", "ws-c", "ws-new"]));
+
+    shown.reorderFolders(["f3", "f2"]);
+    expect(verbs.reorderFolders).toHaveBeenLastCalledWith(["f1", "f3", "f2"]);
+    shown.moveFolder("f3", -1);
+    expect(verbs.reorderFolders).toHaveBeenLastCalledWith(["f1", "f3", "f2"]);
+    expect(verbs.moveFolder).not.toHaveBeenCalled();
+
+    // Hidden ws-x keeps the root's first slot when the shown A and B swap.
+    shown.reorderWorkspaces(null, ["ws-b", "ws-a"]);
+    expect(verbs.reorderWorkspaces).toHaveBeenLastCalledWith(null, ["ws-x", "ws-b", "ws-a"]);
+    // A project just moved into a folder takes a slot after its members.
+    shown.reorderWorkspaces("f2", ["ws-new", "ws-c"]);
+    expect(verbs.reorderWorkspaces).toHaveBeenLastCalledWith("f2", ["ws-new", "ws-c"]);
+  });
+
+  it("Should move, order, and unfile projects optimistically without touching others", () => {
+    const moved = applyWorkspaceMove(layout, "@user", "f1");
+    expect(moved.placements).toContainEqual({
+      workspace_id: "@user",
+      folder_id: "f1",
+      position: 2,
+    });
+
+    const ordered = applyWorkspaceOrder(layout, "f1", ["ws-c"]);
+    expect(
+      ordered.placements
+        .filter(row => row.folder_id === "f1")
+        .sort((l, r) => l.position - r.position)
+    ).toEqual([
+      { workspace_id: "ws-c", folder_id: "f1", position: 0 },
+      { workspace_id: "ws-a", folder_id: "f1", position: 1 },
+    ]);
+    expect(ordered.placements).toContainEqual({ workspace_id: "@user", position: 0 });
+
+    const removed = applyWorkspaceFolderRemoval(layout, "f1");
+    expect(removed.folders.map(row => row.id)).toEqual(["f2"]);
+    expect(removed.placements.map(row => row.workspace_id)).toEqual(["@user", "ws-b"]);
+  });
+});
+
+describe("cross-computer folder move and drag refusal (T-F2)", () => {
+  it("Should distinguish pairs by computer and refuse bulk folder moves across computers", () => {
+    expect(
+      sessionListPairKey({ computerId: "local", workspaceId: "ws", profile: "default" })
+    ).not.toBe(
+      sessionListPairKey({ computerId: "cmp_devbox", workspaceId: "ws", profile: "default" })
+    );
+
+    const localRow = session("s-local");
+    const remoteRow = withSessionComputer(session("s-remote"), "cmp_devbox");
+    const localKey = sessionRowKey({ computerId: "local", sessionId: "s-local" });
+    const remoteKey = sessionRowKey({ computerId: "cmp_devbox", sessionId: "s-remote" });
+
+    const move = sessionBulkMove([localRow, remoteRow], new Set([localKey, remoteKey]), [
+      localKey,
+      remoteKey,
+    ]);
+    expect(move.computerIds).toEqual(["local", "cmp_devbox"]);
+    expect(sessionBulkMoveBlockedReason(move)).toBe(SESSION_BULK_MOVE_DIFFERENT_COMPUTERS);
+  });
+
+  it("Should flag another computer as refused while dragging across computers", () => {
+    sessionDragComputerStore.trigger.started({ computerId: "cmp_devbox" });
+    sessionDragComputerStore.trigger.hoveredComputer({ computerId: "cmp_studio" });
+    expect(sessionDragComputerStore.getSnapshot().context.refusedComputerId).toBe("cmp_studio");
+
+    sessionDragComputerStore.trigger.hoveredComputer({ computerId: "cmp_devbox" });
+    expect(sessionDragComputerStore.getSnapshot().context.refusedComputerId).toBeNull();
+
+    sessionDragComputerStore.trigger.ended();
+    expect(sessionDragComputerStore.getSnapshot().context.sourceComputerId).toBeNull();
+  });
+});

@@ -1,0 +1,394 @@
+// Suite: Settings window nav
+// Invariant: a plain click on a section link is window navigation handed to the shell (the router
+// ignores a navigation to the current location), while modified clicks keep native link behavior.
+// The active window's search shortcut also works from desktop focus, without taking a keystroke
+// owned by a field, dialog, modified chord or another handler. The section area shows the
+// section's own skeleton while its code loads, and keeps the page on screen while the next
+// section's code loads. A section that fails to render shows its own error inside the section
+// area; the nav keeps working and another section still opens. A window still stored at the old
+// `/settings/layouts?command=<id>` shows Shortcuts focused on that command and replaces its route.
+// Owner: Settings window navigation.
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { OsShellContext } from "../../../contexts/os-shell-context";
+import { RoutingCoordinator } from "../../../lib/routing-coordinator";
+import { windowManagerKeys } from "../../../lib/window-manager-query";
+import {
+  parseWindowManagerClientView,
+  parseWindowManagerSnapshot,
+} from "../../../lib/window-manager-schemas";
+import { parseSettingsWindowManagerSection } from "../../../lib/window-manager-settings-section";
+import {
+  windowManagerClientFixture,
+  windowManagerStorySnapshot,
+  windowManagerStoryWindowId,
+} from "../../../mocks/fixtures";
+import { WindowManagerRuntime } from "../../../runtime/window-manager-runtime";
+import { settingsWindowManagerSectionFixture } from "@/systems/settings/mocks/window-manager-fixtures";
+import { statusOptions } from "@/systems/status/lib/query-options";
+import { statusFixture } from "@/systems/status/mocks/fixtures";
+import { SettingsWindow } from "../settings-window";
+import { SettingsWindowNav } from "../settings-window-nav";
+
+// The section's render-time failure is the only behavior under test: MCP rows read
+// `env_keys` as an array, and a null from the daemon threw while rendering (v0.7.1).
+vi.mock("@/routes/_app/settings/-mcp-settings-page", () => ({
+  MCPSettingsPage: () => {
+    const server = { env_keys: null as unknown as string[] };
+    return <span>{[...server.env_keys].join(",")}</span>;
+  },
+}));
+
+// Records the command the section receives, so the window's routing is what is under test.
+vi.mock("@/routes/_app/settings/-shortcuts-settings-page", () => ({
+  ShortcutsSettingsPage: ({ focusCommandId }: { focusCommandId?: string }) => (
+    <span data-testid="shortcuts-focus">{focusCommandId ?? "none"}</span>
+  ),
+}));
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+async function renderSettingsWindow(
+  path = "/settings/appearance",
+  beforeRender?: (manager: WindowManagerRuntime) => void
+) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const snapshot = parseWindowManagerSnapshot(windowManagerStorySnapshot(path));
+  const client = parseWindowManagerClientView(
+    windowManagerClientFixture("client:settings-search", snapshot.workspaceId)
+  );
+  const snapshotKey = windowManagerKeys.snapshot(snapshot.workspaceId, "default");
+  queryClient.setQueryData(snapshotKey, snapshot);
+  queryClient.setQueryData(
+    windowManagerKeys.config(snapshot.workspaceId, client.clientId),
+    parseSettingsWindowManagerSection(settingsWindowManagerSectionFixture)
+  );
+  queryClient.setQueryData(statusOptions().queryKey, statusFixture);
+  const manager = new WindowManagerRuntime(queryClient);
+  manager.bind({
+    workspaceId: snapshot.workspaceId,
+    profileId: "default",
+    clientId: client.clientId,
+  });
+  manager.start();
+  manager.setClient(client);
+  beforeRender?.(manager);
+  cleanups.push(() => {
+    manager.destroy();
+    queryClient.clear();
+  });
+  const shell = {
+    projection: manager.projectionAtom,
+    manager,
+    coordinator: new RoutingCoordinator(manager, { navigate: () => {}, replace: () => {} }),
+  };
+  const rootRoute = createRootRoute({
+    component: () => (
+      <QueryClientProvider client={queryClient}>
+        <OsShellContext value={shell}>
+          <div data-testid="desktop" tabIndex={-1}>
+            <SettingsWindow windowId={windowManagerStoryWindowId} />
+            <div role="dialog" aria-label="Another action">
+              <button type="button">Dialog action</button>
+            </div>
+            <button type="button" onKeyDown={event => event.preventDefault()}>
+              Handles its own keys
+            </button>
+          </div>
+        </OsShellContext>
+      </QueryClientProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: [path] }),
+  });
+  render(<RouterProvider router={router} />);
+  const search = await screen.findByRole("searchbox", { name: "Search settings" });
+  return {
+    search,
+    desktop: screen.getByTestId("desktop"),
+    manager,
+    client,
+    queryClient,
+    snapshotKey,
+    snapshot,
+  };
+}
+
+async function renderLoadedSettingsWindow() {
+  const view = await renderSettingsWindow();
+  await screen.findByRole("radiogroup", { name: "Wallpaper" });
+  return view;
+}
+
+async function renderNav(initialPath: string) {
+  const onNavigate = vi.fn();
+  const rootRoute = createRootRoute({
+    component: () => (
+      <SettingsWindowNav activeSlug="general" connection="connected" onNavigate={onNavigate} />
+    ),
+  });
+  const router = createRouter({
+    routeTree: rootRoute,
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
+  });
+  render(<RouterProvider router={router} />);
+  await screen.findByRole("link", { name: "Profiles" });
+  return { onNavigate, router };
+}
+
+describe("SettingsWindowNav", () => {
+  it("Should hand a plain click to the shell even when the location already reads the section", async () => {
+    const user = userEvent.setup();
+    const { onNavigate, router } = await renderNav("/settings/profiles");
+
+    await user.click(screen.getByRole("link", { name: "Profiles" }));
+
+    expect(onNavigate).toHaveBeenCalledOnce();
+    expect(onNavigate).toHaveBeenCalledWith({ pathname: "/settings/profiles", search: {} });
+    expect(router.state.location.pathname).toBe("/settings/profiles");
+  });
+
+  it("Should leave a modified click to the native link", async () => {
+    const user = userEvent.setup();
+    const { onNavigate } = await renderNav("/settings/general");
+    const nativeNavigation = vi.fn((event: MouseEvent) => {
+      const prevented = event.defaultPrevented;
+      // Observe the browser handoff after React, then stop the native I/O
+      // boundary: jsdom cannot navigate another document.
+      event.preventDefault();
+      return prevented;
+    });
+    document.addEventListener("click", nativeNavigation, { once: true });
+
+    try {
+      await user.keyboard("{Meta>}");
+      await user.click(screen.getByRole("link", { name: "Profiles" }));
+      await user.keyboard("{/Meta}");
+    } finally {
+      document.removeEventListener("click", nativeNavigation);
+    }
+
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(nativeNavigation).toHaveBeenCalledOnce();
+    expect(nativeNavigation).toHaveReturnedWith(false);
+    expect(screen.getByRole("link", { name: "Profiles" })).toHaveAttribute(
+      "href",
+      "/settings/profiles"
+    );
+  });
+});
+
+describe("Settings window search shortcut", () => {
+  it.each(["body", "desktop"])("Should focus search from %s focus", async target => {
+    const user = userEvent.setup();
+    const { search, desktop } = await renderLoadedSettingsWindow();
+    if (target === "desktop") desktop.focus();
+    else expect(document.body).toHaveFocus();
+
+    await user.keyboard("/");
+
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("");
+  });
+
+  it("Should leave search typing, dialog actions and handled keys alone", async () => {
+    const user = userEvent.setup();
+    const { search } = await renderLoadedSettingsWindow();
+    await user.type(search, "/");
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("/");
+
+    for (const name of ["Dialog action", "Handles its own keys"]) {
+      const button = screen.getByRole("button", { name });
+      await user.click(button);
+      await user.keyboard("/");
+      expect(button).toHaveFocus();
+    }
+  });
+
+  it("Should preserve modifier chords", async () => {
+    await renderLoadedSettingsWindow();
+    const control = screen.getByRole("radio", { name: "Flat" });
+    control.focus();
+
+    for (const modifier of ["metaKey", "ctrlKey", "altKey"]) {
+      expect(fireEvent.keyDown(control, { key: "/", [modifier]: true })).toBe(true);
+      expect(control).toHaveFocus();
+    }
+  });
+
+  it("Should enable the shortcut only while its window is active", async () => {
+    const user = userEvent.setup();
+    const { desktop, search, manager, client } = await renderLoadedSettingsWindow();
+    desktop.focus();
+    act(() =>
+      manager.setClient({
+        ...client,
+        focusedWindowId: null,
+        presentationRevision: client.presentationRevision + 1,
+      })
+    );
+    await user.keyboard("/");
+    expect(desktop).toHaveFocus();
+
+    act(() =>
+      manager.setClient({ ...client, presentationRevision: client.presentationRevision + 2 })
+    );
+    await user.keyboard("/");
+    expect(search).toHaveFocus();
+
+    desktop.focus();
+    act(() =>
+      manager.setClient({
+        ...client,
+        activeDesktopId: "desktop:elsewhere",
+        presentationRevision: client.presentationRevision + 3,
+      })
+    );
+    await user.keyboard("/");
+    expect(desktop).toHaveFocus();
+  });
+});
+
+describe("Settings window section area", () => {
+  beforeAll(async () => {
+    // Warm module evaluation without rendering the lazy sections or preloading Hooks.
+    await Promise.all([
+      import("../appearance-settings-pane"),
+      import("@/routes/_app/settings/-terminal-settings-page"),
+      import("@/routes/_app/settings/-mcp-settings-page"),
+    ]);
+  }, 30_000);
+
+  it("Should show the section's own skeleton, not a spinner, while its code loads", async () => {
+    await renderSettingsWindow("/settings/hooks");
+
+    const loading = screen.getByTestId("settings-page-hooks-loading");
+    expect(loading).toHaveAttribute("role", "status");
+    expect(loading).toHaveTextContent("Loading Hooks");
+    expect(loading.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+  });
+
+  it("Should keep the current page, not a loading frame, while the next section's code loads", async () => {
+    const { queryClient, snapshotKey } = await renderLoadedSettingsWindow();
+    const outlet = screen.getByTestId("settings-shell-outlet");
+    const wallpaper = screen.getByRole("radiogroup", { name: "Wallpaper" });
+    expect(outlet).not.toHaveAttribute("aria-busy");
+
+    act(() => {
+      queryClient.setQueryData(
+        snapshotKey,
+        parseWindowManagerSnapshot(windowManagerStorySnapshot("/settings/terminal"))
+      );
+    });
+
+    // The nav follows the route at once; the page the user was on stays until the next is ready.
+    expect(screen.getByTestId("settings-section-terminal")).toHaveAttribute("aria-current", "page");
+    expect(outlet).toHaveAttribute("aria-busy", "true");
+    expect(outlet).toContainElement(wallpaper);
+    expect(outlet.querySelector('[data-slot="skeleton"]')).toBeNull();
+
+    await act(async () => vi.dynamicImportSettled());
+    expect(outlet).not.toContainElement(wallpaper);
+    expect(outlet).not.toHaveAttribute("aria-busy");
+  });
+
+  it("Should contain a section render failure to the section and still open another section", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    cleanups.push(() => consoleError.mockRestore());
+    const { queryClient, snapshotKey } = await renderSettingsWindow("/settings/mcp");
+    const outlet = screen.getByTestId("settings-shell-outlet");
+
+    await act(async () => vi.dynamicImportSettled());
+    const failure = screen.getByRole("alert");
+    expect(outlet).toContainElement(failure);
+    expect(failure).toHaveTextContent("MCP servers couldn't open");
+    expect(screen.getByTestId("settings-section-appearance")).toBeInTheDocument();
+
+    act(() => {
+      queryClient.setQueryData(
+        snapshotKey,
+        parseWindowManagerSnapshot(windowManagerStorySnapshot("/settings/appearance"))
+      );
+    });
+
+    await act(async () => vi.dynamicImportSettled());
+    expect(screen.getByRole("radiogroup", { name: "Wallpaper" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("Should show Shortcuts for an old Layouts command link and replace the window's route", async () => {
+    const navigateWindow = vi.fn(() => ({ accepted: true, completion: Promise.resolve(true) }));
+    await renderSettingsWindow("/settings/layouts?command=palette.open", manager => {
+      manager.navigateWindow = navigateWindow;
+    });
+
+    expect(screen.getByTestId("settings-section-shortcuts")).toHaveAttribute(
+      "aria-current",
+      "page"
+    );
+    expect(await screen.findByTestId("shortcuts-focus")).toHaveTextContent("palette.open");
+    expect(navigateWindow).toHaveBeenCalledWith(
+      windowManagerStoryWindowId,
+      { pathname: "/settings/shortcuts", search: { command: "palette.open" } },
+      "replace"
+    );
+  });
+
+  it("Should not retry a refused replacement when the old Layouts link comes back", async () => {
+    const navigateWindow = vi.fn(() => ({ accepted: true, completion: Promise.resolve(false) }));
+    const { queryClient, snapshotKey } = await renderSettingsWindow(
+      "/settings/layouts?command=palette.open",
+      manager => {
+        manager.navigateWindow = navigateWindow;
+      }
+    );
+    expect(navigateWindow).toHaveBeenCalledOnce();
+
+    // The accepted replacement shows Shortcuts until the daemon refuses it and the old route returns.
+    for (const route of [
+      "/settings/shortcuts?command=palette.open",
+      "/settings/layouts?command=palette.open",
+    ]) {
+      act(() => {
+        queryClient.setQueryData(
+          snapshotKey,
+          parseWindowManagerSnapshot(windowManagerStorySnapshot(route))
+        );
+      });
+    }
+    await act(async () => vi.dynamicImportSettled());
+
+    expect(navigateWindow).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("settings-section-shortcuts")).toHaveAttribute(
+      "aria-current",
+      "page"
+    );
+  });
+
+  it("Should keep a plain Layouts route on Layouts", async () => {
+    const navigateWindow = vi.fn(() => ({ accepted: true, completion: Promise.resolve(true) }));
+    await renderSettingsWindow("/settings/layouts", manager => {
+      manager.navigateWindow = navigateWindow;
+    });
+
+    expect(screen.getByTestId("settings-section-layouts")).toHaveAttribute("aria-current", "page");
+    await act(async () => vi.dynamicImportSettled());
+    expect(navigateWindow).not.toHaveBeenCalled();
+  });
+});

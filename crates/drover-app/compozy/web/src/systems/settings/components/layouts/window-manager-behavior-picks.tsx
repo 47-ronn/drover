@@ -1,0 +1,246 @@
+import type { ComponentType, Dispatch, SetStateAction } from "react";
+
+import { HelpTip, PillGroup, Switch, cn } from "@compozy/ui";
+
+import { SettingRow } from "../setting-row";
+import {
+  DiagramClickAndKeys,
+  DiagramCrossfade,
+  DiagramOneAtATime,
+  DiagramInstant,
+  DiagramKeysOnly,
+  DiagramRefuse,
+  DiagramSlide,
+  DiagramSplitBesideFocus,
+  DiagramTabInFocus,
+} from "./window-manager-behavior-diagrams";
+import type { WindowManagerConfig, WindowManagerDragModifier } from "@/systems/os";
+
+type ConfigDraft = Dispatch<SetStateAction<WindowManagerConfig>>;
+
+interface PickOption<TValue extends string> {
+  value: TValue;
+  label: string;
+  diagram: ComponentType;
+}
+
+interface PickRow<TKey extends keyof WindowManagerConfig> {
+  key: TKey;
+  label: string;
+  description: string;
+  options: ReadonlyArray<PickOption<Extract<WindowManagerConfig[TKey], string>>>;
+}
+
+const NEW_WINDOW: PickRow<"newWindowPolicy"> = {
+  key: "newWindowPolicy",
+  label: "New windows",
+  description: "Where a window lands when it opens without a home.",
+  options: [
+    { value: "tab", label: "New tab", diagram: DiagramTabInFocus },
+    { value: "beside_focus", label: "Split beside focus", diagram: DiagramSplitBesideFocus },
+  ],
+};
+
+const SMALL_VIEWPORT: PickRow<"smallViewportPolicy"> = {
+  key: "smallViewportPolicy",
+  label: "Not enough room",
+  description: "When the screen can no longer hold every window of a split side by side.",
+  options: [
+    { value: "stack", label: "One window at a time", diagram: DiagramOneAtATime },
+    { value: "reject", label: "Refuse the layout", diagram: DiagramRefuse },
+  ],
+};
+
+const FOCUS: PickRow<"focusPolicy"> = {
+  key: "focusPolicy",
+  label: "Taking focus",
+  description: "Whether a click can move focus, or only the keyboard.",
+  options: [
+    { value: "click_directional", label: "Click and keys", diagram: DiagramClickAndKeys },
+    { value: "directional", label: "Keys only", diagram: DiagramKeysOnly },
+  ],
+};
+
+const TRANSITION: PickRow<"desktopTransition"> = {
+  key: "desktopTransition",
+  label: "Switching desktops",
+  description: "How this browser moves between desktops.",
+  options: [
+    { value: "slide", label: "Slide", diagram: DiagramSlide },
+    { value: "crossfade", label: "Crossfade", diagram: DiagramCrossfade },
+    { value: "instant", label: "Instant", diagram: DiagramInstant },
+  ],
+};
+
+const MODIFIER_KEYS: ReadonlyArray<{
+  value: WindowManagerDragModifier;
+  symbol: string;
+  name: string;
+}> = [
+  { value: "alt", symbol: "⌥", name: "Option" },
+  { value: "control", symbol: "⌃", name: "Control" },
+  { value: "meta", symbol: "⌘", name: "Command" },
+  { value: "shift", symbol: "⇧", name: "Shift" },
+  { value: "none", symbol: "None", name: "None" },
+];
+
+const TOGGLES = [
+  {
+    key: "focusWrap",
+    label: "Wrap directional focus",
+    description: "At the last window in a direction, continue from the opposite edge.",
+  },
+  {
+    key: "focusFollowsPointer",
+    label: "Focus follows the pointer",
+    description: "A window takes focus as soon as the pointer enters it.",
+  },
+] as const;
+
+/**
+ * The kept behavior enums, each drawn as the arrangement it produces, so the
+ * choice is read rather than decoded — and the swap modifier is the keys
+ * themselves. Retired keys (`_spec.md` §Config Lifecycle) have no control here.
+ */
+export function WindowManagerBehaviorPicks({
+  draft,
+  setDraft,
+}: {
+  draft: WindowManagerConfig;
+  setDraft: ConfigDraft;
+}) {
+  return (
+    <>
+      <DiagramPickRow draft={draft} row={NEW_WINDOW} setDraft={setDraft} />
+      <DiagramPickRow draft={draft} row={SMALL_VIEWPORT} setDraft={setDraft} />
+      <DiagramPickRow draft={draft} row={FOCUS} setDraft={setDraft} />
+      <DiagramPickRow draft={draft} row={TRANSITION} setDraft={setDraft} />
+
+      <ModifierRow
+        help="Hold this while dropping onto another window to trade places."
+        label="Swap two windows"
+        value={draft.swapModifier}
+        onChange={swapModifier => setDraft(current => ({ ...current, swapModifier }))}
+      />
+
+      {TOGGLES.map(toggle => (
+        <SettingRow
+          control={
+            <Switch
+              aria-label={toggle.label}
+              checked={draft[toggle.key]}
+              onCheckedChange={checked =>
+                setDraft(current => ({ ...current, [toggle.key]: checked }))
+              }
+            />
+          }
+          data-testid={`window-manager-${toggle.key}`}
+          help={toggle.description}
+          key={toggle.key}
+          label={toggle.label}
+        />
+      ))}
+    </>
+  );
+}
+
+function DiagramPickRow<TKey extends keyof WindowManagerConfig>({
+  row,
+  draft,
+  setDraft,
+}: {
+  row: PickRow<TKey>;
+  draft: WindowManagerConfig;
+  setDraft: ConfigDraft;
+}) {
+  const current = draft[row.key];
+
+  return (
+    <div className="flex flex-col gap-3 border-t border-line-soft px-4 py-3.5 first:border-t-0 min-[720px]:flex-row min-[720px]:items-center min-[720px]:justify-between min-[720px]:gap-6">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <p className="text-body font-medium text-fg">{row.label}</p>
+          <HelpTip label={`About ${row.label.toLowerCase()}`}>{row.description}</HelpTip>
+        </div>
+      </div>
+      <div
+        aria-label={row.label}
+        className="flex shrink-0 flex-wrap gap-1.5"
+        data-testid={`window-manager-pick-${String(row.key)}`}
+        role="radiogroup"
+      >
+        {row.options.map(option => {
+          const Diagram = option.diagram;
+          const selected = current === option.value;
+          return (
+            <button
+              aria-checked={selected}
+              className={cn(
+                "flex w-26 flex-col items-start gap-1.5 rounded-lg px-2.5 pt-2 pb-2.5",
+                "text-left text-form-label font-medium text-muted-foreground",
+                "transition-colors duration-base ease-out",
+                "focus-visible:outline-none focus-visible:shadow-focus-ring",
+                selected
+                  ? "bg-selected text-fg"
+                  : "bg-card shadow-card hover:bg-surface-2 hover:text-fg"
+              )}
+              data-testid={`window-manager-pick-${String(row.key)}-${option.value}`}
+              key={option.value}
+              role="radio"
+              type="button"
+              onClick={() =>
+                setDraft(
+                  current => ({ ...current, [row.key]: option.value }) as WindowManagerConfig
+                )
+              }
+            >
+              <Diagram />
+              <span className={cn("leading-tight", selected && "text-fg")}>{option.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ModifierRow({
+  label,
+  help,
+  value,
+  onChange,
+}: {
+  label: string;
+  help: string;
+  value: WindowManagerDragModifier;
+  onChange: (next: WindowManagerDragModifier) => void;
+}) {
+  return (
+    <SettingRow
+      control={
+        <PillGroup
+          aria-label={label}
+          items={MODIFIER_KEYS.map(key => ({
+            value: key.value,
+            label:
+              key.value === "none" ? (
+                key.symbol
+              ) : (
+                <>
+                  <span aria-hidden="true" className="font-keys">
+                    {key.symbol}
+                  </span>
+                  <span className="sr-only">{key.name}</span>
+                </>
+              ),
+          }))}
+          value={value}
+          onChange={onChange}
+          size="sm"
+        />
+      }
+      help={help}
+      label={label}
+    />
+  );
+}

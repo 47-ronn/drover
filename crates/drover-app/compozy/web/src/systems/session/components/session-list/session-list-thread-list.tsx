@@ -1,0 +1,109 @@
+import type { SessionThreadBranchChange } from "../../lib/session-thread-branch";
+import { MessagesSquare } from "@compozy/ui/icons";
+
+import { Empty } from "@compozy/ui";
+
+import type { SessionLifecycleActionHandlers } from "../../hooks/use-session-lifecycle-actions";
+import type { SessionRowSelection } from "../../hooks/use-session-selection";
+import type { SessionThreadModel } from "../../lib/session-list-threads";
+import type { SessionListTarget, SessionPayload } from "../../types";
+import type { ProfileOwner, ProfileOwnerLabel } from "@/systems/profiles";
+import {
+  useSessionListDnd,
+  sessionRowNestTarget,
+  rowDropEdge,
+  rowDragged,
+} from "../../hooks/use-session-list-dnd";
+import { sessionHasOwnPlacement } from "../../lib/session-folders";
+import { sessionComputerOf, sessionRowKeyFor } from "../../lib/session-row-ref";
+import { SessionListThread } from "./session-list-thread";
+import type { SessionFoldSet, SessionSubagentFolds } from "../../lib/session-sidebar-scope";
+
+export interface SessionListThreadListProps {
+  threads: readonly SessionThreadModel[];
+  collapsedThreads: SessionFoldSet;
+  subagentThreads: SessionSubagentFolds;
+  currentSessionId?: string;
+  /** Resolves each row's owner. Absent in a scoped list. */
+  ownerOf?: (session: ProfileOwnerLabel) => ProfileOwner;
+  onThreadBranchChange: SessionThreadBranchChange;
+  onSelectSession: (session: SessionListTarget) => void;
+  /** Bulk selection; absent where the list is read-only (grouped lists). */
+  selection?: SessionRowSelection;
+  /** Rows whose computer has no bound lifecycle or folder mutations. */
+  readOnly?: boolean;
+  sessionActions: SessionLifecycleActionHandlers;
+  testIdPrefix: string;
+  /** Shown in place of the threads when none survive the filter; `null` shows nothing. */
+  emptyMessage: string | null;
+}
+
+/** The single-workspace breadth: provenance threads in served order, or the empty state. */
+export function SessionListThreadList({
+  threads,
+  collapsedThreads,
+  subagentThreads,
+  currentSessionId,
+  ownerOf,
+  onThreadBranchChange,
+  onSelectSession,
+  selection,
+  readOnly = false,
+  sessionActions,
+  testIdPrefix,
+  emptyMessage,
+}: SessionListThreadListProps) {
+  const dnd = useSessionListDnd(undefined, { manual: false, reorderable: false });
+  const roots = new Map(threads.map(thread => [sessionRowKeyFor(thread.session), thread.session]));
+  const rowLayout = (session: SessionPayload) => {
+    const rowComputerId = sessionComputerOf(session);
+    const rowKey = sessionRowKeyFor(session, rowComputerId);
+    return {
+      drag: dnd.sessionRow(
+        session.id,
+        { folderId: null, ids: [] },
+        undefined,
+        sessionRowNestTarget(roots, session, sessionActions.onAdopt),
+        !sessionHasOwnPlacement(session),
+        rowComputerId
+      ),
+      dropEdge: rowDropEdge(dnd.indicator, rowKey),
+      dragging: rowDragged(dnd.dragging, rowKey),
+    };
+  };
+  return (
+    <>
+      {threads.map(thread => {
+        const rowKey = sessionRowKeyFor(thread.session);
+        return (
+          <SessionListThread
+            key={rowKey}
+            session={thread.session}
+            layoutFor={readOnly ? undefined : rowLayout}
+            showActions={!readOnly}
+            childSessions={thread.childSessions}
+            currentSessionId={currentSessionId}
+            owner={ownerOf?.(thread.session)}
+            ownerOf={ownerOf}
+            collapsed={collapsedThreads.has(rowKey)}
+            subagentThreads={subagentThreads}
+            onThreadBranchChange={onThreadBranchChange}
+            onSelectSession={onSelectSession}
+            selection={selection}
+            sessionActions={sessionActions}
+            testIdPrefix={testIdPrefix}
+          />
+        );
+      })}
+      {threads.length === 0 && emptyMessage !== null ? (
+        <Empty
+          className="px-3 py-8"
+          fill={false}
+          icon={MessagesSquare}
+          size="compact"
+          title={emptyMessage}
+        />
+      ) : null}
+    </>
+  );
+}

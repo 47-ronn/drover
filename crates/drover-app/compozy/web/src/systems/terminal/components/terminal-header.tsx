@@ -1,0 +1,235 @@
+import { Eye, FileText, TerminalSquare } from "@compozy/ui/icons";
+
+import { Pill, StateGlyph, type StateGlyphState, useTopbarSlot } from "@compozy/ui";
+
+import { terminalDisplayTitle } from "../lib/terminal-copy";
+import type { TerminalInfo } from "../types";
+import { TerminalHeaderActions, TerminalWindowVerbs } from "./terminal-header-actions";
+
+export interface TerminalRecordingState {
+  /** Elapsed capture time, already formatted as `m:ss`. */
+  elapsed: string;
+}
+
+export interface TerminalHeaderProps {
+  terminal: TerminalInfo;
+  recording?: TerminalRecordingState | null;
+  /** How many terminals this project has, for the cap trail. */
+  terminalCount?: number;
+  /** The per-project cap, from `[terminal].max_per_workspace`. */
+  limit?: number;
+  onStop?: () => void;
+  onSignal?: () => void;
+  onWait?: () => void;
+  onStopRecording?: () => void;
+  /** Opens another terminal. */
+  onNewTerminal?: () => void;
+  /** Reveals the journal overlay. */
+  onViewJournal?: () => void;
+  /** Optional provenance chip (e.g. remote `ComputerChip`) placed in the status zone. */
+  statusExtra?: React.ReactNode;
+  /**
+   * When true, identity and ≤2 actions publish into the OS window head
+   * instead of drawing a second identity row under the deck.
+   */
+  hostChrome?: boolean;
+}
+
+function terminalCapCount(terminalCount: number | undefined, limit: number | undefined) {
+  if (terminalCount === undefined || limit === undefined || terminalCount < limit || limit <= 0) {
+    return null;
+  }
+  return (
+    <span data-testid="terminal-cap-count">
+      {terminalCount} of {limit}
+    </span>
+  );
+}
+
+/**
+ * The head's leading state mark, or null while the terminal is live. A live
+ * shell is not activity — the process stays `running` for the terminal's whole
+ * life, idle prompt included — so the head keeps the app glyph instead of an
+ * animated mark that would claim work is happening. Once it ends, only a clean
+ * exit earns the done check; a failing run stays neutral (information, not an
+ * emergency — see `terminalExitCopy`), and a signal reads as stopped.
+ */
+function terminalStateGlyph(terminal: TerminalInfo): StateGlyphState | null {
+  if (terminal.state === "running") return null;
+  if (terminal.exit?.cause === "signaled") return "stopped";
+  if (terminal.exit?.cause === "exited" && terminal.exit.code === 0) return "done";
+  return "idle";
+}
+
+/** Which status chips and action groups the head has for this terminal. */
+function terminalHeaderFlags({
+  terminal,
+  recording,
+  onStop,
+  onSignal,
+  onWait,
+  onStopRecording,
+}: Pick<
+  TerminalHeaderProps,
+  "terminal" | "recording" | "onStop" | "onSignal" | "onWait" | "onStopRecording"
+>) {
+  const isPipe = terminal.mode === "pipe";
+  const showViewers = !isPipe && terminal.viewers > 1;
+  const hasStatus = Boolean(recording) || isPipe || showViewers;
+  const hasTerminalActions = isPipe
+    ? Boolean(onWait || onSignal)
+    : Boolean((recording && onStopRecording) || onStop);
+  return { isPipe, showViewers, hasStatus, hasTerminalActions };
+}
+
+/** The head's status chips: recording, read-only log, and shared viewers. */
+function TerminalHeaderStatus({
+  isPipe,
+  recording,
+  showViewers,
+  viewers,
+}: {
+  isPipe: boolean;
+  recording: TerminalRecordingState | null | undefined;
+  showViewers: boolean;
+  viewers: number;
+}) {
+  return (
+    <>
+      {recording ? (
+        <Pill data-testid="terminal-recording-chip" form="plain" size="sm" tone="neutral">
+          <Pill.Dot pulse tone="destructive" />
+          Recording {recording.elapsed}
+        </Pill>
+      ) : null}
+      {isPipe ? (
+        <Pill data-testid="terminal-pipe-chip" form="plain" size="sm" tone="neutral">
+          <Pill.Dot />
+          read-only log
+        </Pill>
+      ) : null}
+      {showViewers ? (
+        <Pill
+          aria-label={`${viewers} ${viewers === 1 ? "viewer" : "viewers"}`}
+          data-testid="terminal-viewers"
+          form="plain"
+          mono
+          size="sm"
+          tone="neutral"
+        >
+          <Eye aria-hidden="true" className="size-3" />
+          {viewers}
+        </Pill>
+      ) : null}
+    </>
+  );
+}
+
+function TerminalIdentityIcon({ isPipe }: { isPipe: boolean }) {
+  const Icon = isPipe ? FileText : TerminalSquare;
+  return <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" />;
+}
+
+/**
+ * The terminal's identity row.
+ *
+ * The name is stated once and at most two actions trail it — the head is where
+ * a person orients, not where every verb lives.
+ */
+export function TerminalHeader({
+  terminal,
+  recording,
+  terminalCount,
+  limit,
+  onStop,
+  onSignal,
+  onWait,
+  onStopRecording,
+  onNewTerminal,
+  onViewJournal,
+  statusExtra,
+  hostChrome = false,
+}: TerminalHeaderProps) {
+  const { isPipe, showViewers, hasStatus, hasTerminalActions } = terminalHeaderFlags({
+    terminal,
+    recording,
+    onStop,
+    onSignal,
+    onWait,
+    onStopRecording,
+  });
+  const anyStatus = hasStatus || Boolean(statusExtra);
+  // The raw terminal id lives in the journal detail; the head only shows the cap count.
+  const identityCount = terminalCapCount(terminalCount, limit) ?? undefined;
+  // One hairline between groups, never a leading or doubled one: the OS head
+  // already rules status off from actions, so only the in-window row needs it.
+  const chipsLeadActions = anyStatus && !hostChrome;
+  const actions = (
+    <>
+      <TerminalHeaderActions
+        isPipe={isPipe}
+        leadingRule={chipsLeadActions}
+        onSignal={onSignal}
+        onStop={onStop}
+        onStopRecording={onStopRecording}
+        onWait={onWait}
+        recording={recording}
+      />
+      <TerminalWindowVerbs
+        leadingRule={hasTerminalActions || chipsLeadActions}
+        onNewTerminal={onNewTerminal}
+        onViewJournal={onViewJournal}
+      />
+    </>
+  );
+  const status = anyStatus ? (
+    <>
+      {statusExtra}
+      {hasStatus ? (
+        <TerminalHeaderStatus
+          isPipe={isPipe}
+          recording={recording}
+          showViewers={showViewers}
+          viewers={terminal.viewers}
+        />
+      ) : null}
+    </>
+  ) : null;
+  const stateGlyph = terminalStateGlyph(terminal);
+  useTopbarSlot(
+    hostChrome
+      ? {
+          ...(stateGlyph
+            ? {
+                glyph: <StateGlyph size="sm" state={stateGlyph} />,
+                glyphPresentation: "state" as const,
+              }
+            : {}),
+          crumb: terminalDisplayTitle(terminal),
+          count: identityCount,
+          status,
+          actions,
+        }
+      : null
+  );
+  if (hostChrome) return null;
+  return (
+    <header
+      className="flex min-h-window-head flex-none items-center gap-2.5 border-line border-b bg-canvas px-4"
+      data-testid="terminal-header"
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <TerminalIdentityIcon isPipe={isPipe} />
+        <span className="truncate font-medium text-fg text-heading tracking-tight">
+          {terminalDisplayTitle(terminal)}
+        </span>
+        {identityCount}
+      </span>
+      <span aria-hidden="true" className="min-w-2 flex-1" />
+      <div className="flex flex-none items-center gap-2">
+        {status}
+        {actions}
+      </div>
+    </header>
+  );
+}
