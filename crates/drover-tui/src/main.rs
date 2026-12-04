@@ -310,6 +310,30 @@ async fn main() -> Result<()> {
         tracing_subscriber::fmt().with_env_filter(log_filter).init();
     }
 
+    // ANY panic — the console thread, an engine task, a peer task — must
+    // leave words in the drover log (the wave-732 lesson: one process died
+    // with an EMPTY log and left archaeology instead of a reason; a tokio
+    // task's JoinHandle is dropped, so without this hook its panic
+    // vanishes entirely). The default hook still prints to stderr; this
+    // adds the LOG line with the thread and the location.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>").to_string();
+        let loc = info
+            .location()
+            .map(|l| l.to_string())
+            .unwrap_or_else(|| "<unknown>".into());
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "boxed panic".into());
+        tracing::error!("drover panic: thread {name} at {loc}: {payload}");
+    }));
+
     let cli = Cli::parse();
     let cfg = Config::resolve(
         cli.relay.clone(),
@@ -396,6 +420,10 @@ async fn run_console(
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (req_tx, req_rx) = tokio::sync::mpsc::channel::<drover_core::UiRequest>(64);
 
+    // The console's liveness stamp: the loop breathes on it, the watchdog
+    // reads it (console mode only — headless has no loop to watch).
+    let liveness = Arc::new(std::sync::atomic::AtomicU64::new(drover_core::now_ms()));
+
     let engine_cfg = cfg.clone();
     let engine_store = store.clone();
     let engine_board = shared_board.clone();
@@ -422,6 +450,7 @@ async fn run_console(
             ui_overrides.scrollback_lines,
             ui_overrides.poll_ms,
         );
+        ui::spawn_watchdog(liveness.clone());
         // The file stays the source: the console re-reads it when its
         // mtime changes (wave 197 — edits apply live, no restart).
         let reload = Some((
@@ -439,6 +468,7 @@ async fn run_console(
                 boot_notes,
                 reload,
                 stop: drover_core::signals::install_stop_flag(),
+                liveness: liveness.clone(),
             },
         );
         engine.abort();

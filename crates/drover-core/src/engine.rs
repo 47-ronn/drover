@@ -363,8 +363,17 @@ async fn deliver_envelopes<F: Fleet>(
             }
             Err(_) => {
                 // Frozen host: the bounded attempt timed out — the same
-                // cooldown applies.
+                // cooldown applies. The SILENCE here was the bug (the
+                // wave-732 live find: a letter sat `queued` for minutes
+                // while its dispatches timed out, and the journal carried
+                // zero words — the operator could not tell "queued" from
+                // "stuck"). ONE honest line, deduped like the Err branch.
                 cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
+                let _ = store.record_new_only(
+                    "message",
+                    &env.id,
+                    "delivery timed out — the host is slow; retrying",
+                );
             }
         }
     }
@@ -2780,6 +2789,62 @@ mod tests {
         assert!(
             ev[1].detail.contains("delivery retry"),
             "the retry recorded"
+        );
+    }
+
+    /// A TIMED-OUT delivery is not silent either (the wave-732 live find:
+    /// a letter to a slow host sat `queued` for minutes while its bounded
+    /// dispatches timed out, and the journal carried NOTHING — the
+    /// operator could not tell "queued" from "stuck"). The timeout branch
+    /// records ONE honest line, deduped like the Err branch; the cooldown
+    /// gates the knocks themselves.
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_delivery_leaves_words() {
+        use std::future::pending;
+        struct SlowDst;
+        impl Fleet for SlowDst {
+            async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+                Ok(None)
+            }
+            async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+                pending::<()>().await; // the host never answers in probe time
+                unreachable!()
+            }
+            async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+                Err(anyhow::anyhow!("slow"))
+            }
+            async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+                Err(anyhow::anyhow!("slow"))
+            }
+        }
+
+        let s = tmp_store("env-timeout");
+        let env = s
+            .queue_envelope("slow-host", "proof", "body", "me")
+            .unwrap();
+        let fleet = SlowDst;
+
+        // Tick 1: the bounded dispatch times out (the paused clock
+        // auto-advances past the probe bound) — the journal hears it.
+        tick(&s, &fleet, "drover").await;
+        // Tick 2 inside the cooldown: no knock at all, no second line.
+        tick(&s, &fleet, "drover").await;
+        let ev = s.events(&env.id).unwrap();
+        assert_eq!(
+            ev.len(),
+            2,
+            "queued + ONE timeout line: {:?}",
+            ev.iter().map(|e| e.detail.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            ev[1].detail.contains("delivery timed out"),
+            "the WHY is the words: {:?}",
+            ev[1].detail
+        );
+        assert!(
+            ev[1].detail.contains("slow"),
+            "the line names the suspect (the slow host): {:?}",
+            ev[1].detail
         );
     }
 
