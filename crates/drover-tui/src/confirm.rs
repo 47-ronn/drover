@@ -19,15 +19,27 @@ pub(crate) fn confirm_key(ui: &mut Ui, then_do: Action, key: &KeyEvent) -> Resul
     Ok(())
 }
 
-/// Execute the action the user just confirmed. `KillPane` needs nothing (the
-/// kill happened when the modal opened); `CancelWorkflow` cancels in the store
-/// and wakes the tick loop so the board moves immediately.
+/// Execute the action the user just confirmed. `KillPane` rides the wire
+/// NOW (the modal only asked) — fire-and-ack like its sibling PaneSend:
+/// a short bounded ask (a silent host must not park the console,
+/// BACKLOG #15), the honest toast either way. `CancelWorkflow` cancels in
+/// the store and wakes the tick loop so the board moves immediately.
 fn do_action(ui: &mut Ui, action: Action) {
     match action {
         Action::KillPane { agent, target } => {
-            let _ = target;
-            let _ = agent;
-            // kill by starting a fresh pane list (kill via modal already done)
+            match ui.cmd_bg(
+                &agent,
+                drover_core::remote_agents_shared::Command::PaneKill {
+                    target: target.clone(),
+                },
+            ) {
+                Ok(_) => {
+                    toast(ui, format!("killed {target} on {agent}"), false);
+                    ui.refresh_panes();
+                    ui.refresh_screen();
+                }
+                Err(e) => toast(ui, format!("kill pane: {e}"), true),
+            }
         }
         Action::CancelWorkflow { id } => {
             if ui.store.cancel(&id).unwrap_or(false) {
@@ -137,6 +149,45 @@ mod behavior_tests {
             ui.store.get("confirm-wf").unwrap().unwrap().state,
             "ended:cancelled",
             "⏎ is yes"
+        );
+    }
+
+    #[test]
+    fn y_on_the_kill_confirm_sends_panekill_and_n_sends_nothing() {
+        // The 724 dead key: the confirm USED to discard the action (the
+        // comment claimed "the kill happened when the modal opened" — it
+        // never did). The contract: `y` sends PaneKill with the exact
+        // target; `n` closes without touching the wire.
+        crate::ui::direct_mode_tests::FAKE_WIRE_KILLS
+            .lock()
+            .unwrap()
+            .clear();
+        let action = Action::KillPane {
+            agent: "kill-probe".into(),
+            target: "ra:shell.0".into(),
+        };
+        let (mut ui, _cap) = ui_with_engine();
+        confirm_key(&mut ui, action.clone(), &key('n')).unwrap();
+        assert!(ui.modal.is_none(), "n closes the modal");
+        assert!(
+            crate::ui::direct_mode_tests::FAKE_WIRE_KILLS
+                .lock()
+                .unwrap()
+                .is_empty(),
+            "n must not kill"
+        );
+        confirm_key(&mut ui, action, &key('y')).unwrap();
+        assert!(ui.modal.is_none(), "y closes too");
+        let kills = crate::ui::direct_mode_tests::FAKE_WIRE_KILLS
+            .lock()
+            .unwrap();
+        assert!(
+            kills.contains(&"ra:shell.0".to_string()),
+            "y sent the kill to the wire: {kills:?}"
+        );
+        assert!(
+            !ui.toasts.is_empty(),
+            "the kill answers with a toast (feedback is never silent)"
         );
     }
 }

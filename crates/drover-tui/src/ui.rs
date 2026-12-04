@@ -6141,6 +6141,13 @@ pub(crate) mod direct_mode_tests {
         );
     }
 
+    /// PaneKill targets the fake wire has seen (the kill confirm's guard
+    /// test reads this — the fake answers Ok, so success is otherwise
+    /// unobservable). Only kill-flow tests push here; filter by the
+    /// test's target before asserting.
+    pub(crate) static FAKE_WIRE_KILLS: std::sync::Mutex<Vec<String>> =
+        std::sync::Mutex::new(Vec::new());
+
     pub(crate) fn ui_with_engine() -> (
         Ui,
         std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
@@ -6157,6 +6164,15 @@ pub(crate) mod direct_mode_tests {
                         // (matches! binds nothing, so `cmd` stays usable below.)
                         let is_task_list =
                             matches!(cmd, drover_core::remote_agents_shared::Command::TaskList);
+                        // The kill confirm's wire proof (wave 724): a
+                        // PaneKill the fake receives is parked here for the
+                        // test to read (the fake itself answers Ok). Borrow
+                        // FIRST — the PaneSend destructure below moves cmd.
+                        if let drover_core::remote_agents_shared::Command::PaneKill { target } =
+                            &cmd
+                        {
+                            FAKE_WIRE_KILLS.lock().unwrap().push(target.clone());
+                        }
                         if let drover_core::remote_agents_shared::Command::PaneSend {
                             text,
                             enter,
