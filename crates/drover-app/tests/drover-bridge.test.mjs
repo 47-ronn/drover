@@ -3394,6 +3394,40 @@ test("the invoke door approves through wf_approve with the FULL id", async () =>
   delete globalThis.__TAURI__;
 });
 
+test("the invoke door reads the body their client sends — a Request object, no init", async () => {
+  // openapi-fetch calls fetch(new Request(url, {body})) — init is
+  // undefined and the body rides the Request. Found live in 710: the
+  // palette's approve carried its args in a Request the bridge never
+  // read, and the boundary refused "no workflow named" while the shell
+  // stood ready. The door must read wherever their client puts the body.
+  const seen = [];
+  paletteShell((verb, payload) => {
+    seen.push([verb, payload]);
+    return Promise.resolve(true);
+  });
+  const request = new Request(
+    "http://local/api/cmd-palette/commands/drover.workflow.approve/invoke",
+    {
+      body: JSON.stringify({ workspace: "drover", args: { workflow: "ship-release · w1" } }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    },
+  );
+  const res = await droverFetch(request);
+  assert.equal(res.status, 200);
+  assert.deepEqual(seen, [["wf_approve", { id: "w1" }]]);
+  // the same door with the old string-body shape still parses (the wire
+  // has two callers' worth of shapes and one truth)
+  seen.length = 0;
+  const classic = await droverFetch(
+    "http://local/api/cmd-palette/commands/drover.workflow.approve/invoke",
+    { body: JSON.stringify({ args: { workflow: "ship-release · w1" } }), method: "POST" },
+  );
+  assert.equal(classic.status, 200);
+  assert.deepEqual(seen, [["wf_approve", { id: "w1" }]]);
+  delete globalThis.__TAURI__;
+});
+
 test("the invoke door refuses off-gate rows and unknown commands in their words", async () => {
   paletteShell(() => Promise.resolve(false));
   const notParked = await paletteInvokeOf("drover.workflow.approve", { workflow: "carry · w3" }, STATE);
