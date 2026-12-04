@@ -1682,15 +1682,298 @@ export function emptyWorkspaceFolders(): Response {
   return json(200, { folders: [], placements: [] });
 }
 
-export function emptyPaletteCommands(): Response {
-  // The command palette catalog — their shell's own commands stay
-  // theirs; the fleet adds none.
+// ---- the command palette (0.8 «палитра», compozy era): their ⌘K is the
+// ---- shell's discovery surface, and it answered an empty catalog. The
+// ---- fleet HAS verbs — the palette carries them as THEIR commands
+// ---- (action kind "tool" → their dispatch seam POSTs /invoke → the
+// ---- bridge executes through the app's own guarded doors). Nothing is
+// ---- written over their chrome: rows, arg bar, confirmation and toasts
+// ---- are their components; ours is only the data.
+//
+// Honesty notes (the two traps this surface sets):
+// - their registry re-derives availability client-side and overrides the
+//   daemon's available:false for availability_exempt tool commands — so
+//   "nothing parked" is NOT a hidden row; it is an empty dropdown plus a
+//   structured refusal at invoke, in their own error words.
+// - an empty-options dropdown degrades to FREE TEXT in their arg bar
+//   (validateArgValue returns "" when options are empty), so the invoke
+//   door must re-validate every argument against the live snapshot.
+//   The boundary refuses before the shell is ever called (the §5 rule).
+
+const PALETTE_SOURCE = "drover";
+
+/** "name · id8" — readable at the row, unambiguous at the wire (id is the truth). */
+export function paletteWorkflowLabel(w: { id: string; name: string; state: string }): string {
+  return `${w.name} · ${w.id.slice(0, 8)}`;
+}
+
+/** A parked gate: the palette's approve targets (the console's NEEDS YOU rows). */
+export function parkedWorkflows(snap: Snapshot): Snapshot["workflows"] {
+  return snap.workflows.filter((w) => w.state.startsWith("needs_human"));
+}
+
+/** A live run: the palette's cancel targets (the console's x candidates). */
+export function liveWorkflows(snap: Snapshot): Snapshot["workflows"] {
+  const LIVE = new Set(["armed", "approved", "fired", "verifying"]);
+  return snap.workflows.filter((w) => LIVE.has(w.state));
+}
+
+/** Resolves a dropdown label (or a bare uuid, or a bare name) to its row. */
+export function paletteWorkflowRef(
+  snap: Snapshot,
+  arg: unknown
+): { row: Snapshot["workflows"][number] } | { error: string; message: string } {
+  const raw = typeof arg === "string" ? arg.trim() : "";
+  if (raw === "") return { error: "invalid_arguments", message: "drover: no workflow named" };
+  const byId = snap.workflows.find((w) => w.id === raw);
+  if (byId) return { row: byId };
+  const mark = raw.lastIndexOf(" · ");
+  if (mark > 0) {
+    const id8 = raw.slice(mark + 3);
+    const row = snap.workflows.find((w) => w.id.startsWith(id8));
+    if (row) return { row };
+  }
+  const byName = snap.workflows.filter((w) => w.name === raw);
+  if (byName.length === 1) return { row: byName[0]! };
+  if (byName.length > 1) {
+    return {
+      error: "invalid_arguments",
+      message: `drover: ${raw} matches ${byName.length} workflows — pick the row from the list (it names the id)`,
+    };
+  }
+  return { error: "task_not_found", message: `drover: no workflow ${raw}` };
+}
+
+function paletteCommand(
+  id: string,
+  title: string,
+  icon: string,
+  args: Array<{ name: string; type: string; required: boolean; options?: string[]; placeholder?: string }>,
+  opts: {
+    keywords: string[];
+    destructive?: boolean;
+    confirmation?: { title: string; confirm: string; body?: string };
+    retry_safe: boolean;
+    /** Their chrome's own rows (client_op): the toggle that makes the surface reachable. */
+    action?: { kind: string; op: string };
+    bindings?: string[];
+  }
+): Record<string, unknown> {
+  // The exact key-set their OpenAPI CmdPaletteCommand carries — required
+  // keys present, optional keys only where the fleet means them.
+  return {
+    id,
+    title,
+    section: PALETTE_SOURCE,
+    source: PALETTE_SOURCE,
+    icon,
+    alias: null,
+    keywords: opts.keywords,
+    arguments: args,
+    action: opts.action ?? { kind: "tool", tool: id },
+    availability_exempt: true,
+    available: true,
+    reason: "",
+    destructive: opts.destructive ?? false,
+    ...(opts.confirmation ? { confirmation: opts.confirmation } : { confirmation: null }),
+    execution: { retry_safe: opts.retry_safe, single_flight: false },
+    bindings: opts.bindings ?? [],
+  };
+}
+
+/** The catalog's fingerprint: changed targets move the revision (a live catalog). */
+export function paletteRevisionOf(snap: Snapshot | null): string {
+  const parked = snap ? parkedWorkflows(snap).length : 0;
+  const live = snap ? liveWorkflows(snap).length : 0;
+  const hosts = snap ? snap.agents.filter((a) => !a.send_only).length : 0;
+  return `drover-${BOOTED_AT}-${parked}.${live}.${hosts}`;
+}
+
+/** The fleet's verbs as their palette commands. */
+export function paletteCommandsOf(snap: Snapshot | null): Array<Record<string, unknown>> {
+  const parked = snap ? parkedWorkflows(snap) : [];
+  const live = snap ? liveWorkflows(snap) : [];
+  const hosts = snap ? snap.agents.filter((a) => !a.send_only).map((a) => a.name) : [];
+  return [
+    // Their chrome's own toggle — the row their menubar, go-menu and
+    // chord engine read (`palette.open`); without it the palette has no
+    // opener in our app (their daemon served it; ours must). The chord
+    // is a binding DECLARATION their keydown engine matches on event.code.
+    paletteCommand(
+      "palette.open",
+      "Command palette",
+      "command",
+      [],
+      {
+        keywords: ["palette", "commands", "k"],
+        retry_safe: true,
+        action: { kind: "client_op", op: "palette.open" },
+        bindings: ["ctrl+KeyK", "ctrl+shift+KeyP"],
+      },
+    ),
+    paletteCommand(
+      "drover.workflow.approve",
+      "Approve a parked workflow",
+      "list-checks",
+      [
+        {
+          name: "workflow",
+          type: "dropdown",
+          required: true,
+          options: parked.map(paletteWorkflowLabel),
+          placeholder: "the workflow waiting on you (NEEDS YOU)",
+        },
+      ],
+      { keywords: ["drover", "approve", "gate", "needs you", "y"], retry_safe: false },
+    ),
+    paletteCommand(
+      "drover.workflow.cancel",
+      "Cancel a workflow",
+      "x-square",
+      [
+        {
+          name: "workflow",
+          type: "dropdown",
+          required: true,
+          options: live.map(paletteWorkflowLabel),
+          placeholder: "the workflow to end (cancelled)",
+        },
+      ],
+      {
+        keywords: ["drover", "cancel", "stop", "x"],
+        destructive: true,
+        confirmation: { title: "Cancel the workflow?", confirm: "Cancel" },
+        retry_safe: false,
+      },
+    ),
+    paletteCommand(
+      "drover.workflow.arm",
+      "Arm a workflow",
+      "plus",
+      [
+        { name: "name", type: "text", required: true, placeholder: "workflow name" },
+        {
+          name: "dst",
+          type: "dropdown",
+          required: true,
+          options: hosts,
+          placeholder: "the host that runs it",
+        },
+        { name: "prompt", type: "text", required: true, placeholder: "dispatch prompt (one line)" },
+        { name: "gate", type: "checkbox", required: false, placeholder: "park at NEEDS YOU first" },
+      ],
+      { keywords: ["drover", "arm", "run", "new", "workflow"], retry_safe: false },
+    ),
+    paletteCommand(
+      "drover.fleet.rescan",
+      "Re-scan the fleet",
+      "rotate-ccw",
+      [],
+      { keywords: ["drover", "rescan", "refresh", "scan", "d"], retry_safe: true },
+    ),
+  ];
+}
+
+export function paletteCatalogOf(snap: Snapshot | null): Response {
+  const offline = snap === null;
   return json(200, {
-    catalog_revision: `drover-${BOOTED_AT}`,
-    commands: [],
-    sources: [],
+    catalog_revision: paletteRevisionOf(snap),
+    commands: paletteCommandsOf(snap),
+    sources: [
+      {
+        source: PALETTE_SOURCE,
+        status: offline ? "unavailable" : "ready",
+        ...(offline ? { reason: "the fleet engine is not reachable" } : {}),
+      },
+    ],
     profile_lens: { profile_lens_id: SESSION_PROFILE_ID, profile_name: SESSION_PROFILE_NAME },
   });
+}
+
+/** Their CmdPaletteError: `error` is the stable code, `message` the sentence. */
+function paletteError(status: number, code: string, message: string, fields?: Record<string, string>): Response {
+  return json(status, { error: code, message, ...(fields ? { fields } : {}) });
+}
+
+function paletteDone(result: unknown): Response {
+  return json(200, {
+    invocation_id: `drover-${Date.now()}`,
+    status: "done",
+    result,
+    profile_lens: { profile_lens_id: SESSION_PROFILE_ID, profile_name: SESSION_PROFILE_NAME },
+  });
+}
+
+function paletteInvokeRefusal(refusal: { error: string; message: string }): Response {
+  const status = refusal.error === "task_not_found" ? 404 : refusal.error === "invalid_arguments" ? 422 : 409;
+  return paletteError(status, refusal.error, refusal.message);
+}
+
+/**
+ * The invoke door: one command id + their arg payload → the fleet's
+ * execution through the app's own doors (wf_approve / wf_cancel are the
+ * console's y/x; wf_arm is the CLI's arm; fleet_rescan is the console's
+ * d, fleet-wide). Returns their invoke result or their structured error.
+ */
+export async function paletteInvokeOf(
+  id: string,
+  args: Record<string, unknown>,
+  snap: Snapshot | null
+): Promise<Response> {
+  const t = tauri();
+  if (!t) return paletteError(503, "command_failed", "drover: no shell");
+  if (snap === null) return paletteError(503, "command_failed", "drover: the fleet engine is not reachable");
+  if (id === "drover.workflow.approve" || id === "drover.workflow.cancel") {
+    const ref = paletteWorkflowRef(snap, args["workflow"]);
+    if ("error" in ref) return paletteInvokeRefusal(ref);
+    const approving = id === "drover.workflow.approve";
+    const parked = approving ? parkedWorkflows(snap) : liveWorkflows(snap);
+    if (!parked.some((w) => w.id === ref.row.id)) {
+      const word = approving ? "is not waiting at a gate" : "is not live (armed/approved/fired/verifying)";
+      return paletteError(409, "task_not_actionable", `drover: workflow ${ref.row.id} ${word}`);
+    }
+    const ok = (await t.core.invoke(approving ? "wf_approve" : "wf_cancel", { id: ref.row.id })) === true;
+    if (!ok) {
+      // The snapshot said actionable, the store disagreed — a re-park race.
+      return paletteError(409, "task_not_actionable", `drover: workflow ${ref.row.id} moved on — try again`);
+    }
+    return paletteDone({ workflow: ref.row.id, name: ref.row.name, decision: approving ? "approved" : "cancelled" });
+  }
+  if (id === "drover.workflow.arm") {
+    // The boundary refuses before the shell (the form-refuses-earlier rule):
+    // the store's validate_spine is the last line, not the first.
+    const fields: Record<string, string> = {};
+    const name = typeof args["name"] === "string" ? (args["name"] as string).trim() : "";
+    const dst = typeof args["dst"] === "string" ? (args["dst"] as string).trim() : "";
+    const prompt = typeof args["prompt"] === "string" ? (args["prompt"] as string).trim() : "";
+    const gate = args["gate"] === true;
+    if (name === "") fields["name"] = "required";
+    if (dst === "") fields["dst"] = "required";
+    if (prompt === "") fields["prompt"] = "required";
+    if (dst !== "" && !snap.agents.some((a) => !a.send_only && a.name === dst)) {
+      fields["dst"] = `no command-capable host '${dst}' in the roster`;
+    }
+    if (Object.keys(fields).length > 0) {
+      return paletteError(422, "invalid_arguments", "drover: the contract needs name, dst and prompt", fields);
+    }
+    try {
+      const wfId = await t.core.invoke("wf_arm", { name, dst, prompt, gate });
+      return paletteDone({ workflow: wfId, name, decision: "armed" });
+    } catch (e) {
+      return paletteError(422, "invalid_arguments", `drover: the fleet refused the arm — ${String(e)}`, {
+        name: String(e),
+      });
+    }
+  }
+  if (id === "drover.fleet.rescan") {
+    try {
+      const summary = await t.core.invoke("fleet_rescan");
+      return paletteDone({ summary: String(summary) });
+    } catch (e) {
+      return paletteError(503, "command_failed", `drover: the re-scan did not start — ${String(e)}`);
+    }
+  }
+  return paletteError(404, "command_not_found", `drover: no such command ${id}`);
 }
 
 // ---- the tasks dashboard (0.6 slice 12): the fleet's board IS their
@@ -3484,7 +3767,18 @@ export function droverFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   }
   if (method === "GET" && path === "/api/cmd-palette/commands") {
     report(key, "mapped");
-    return Promise.resolve(emptyPaletteCommands());
+    return snapshot().then((s) => paletteCatalogOf(s));
+  }
+  // The invoke door: their palette's ⏎ on a fleet command — the bridge
+  // executes through the app's own guarded tauri doors (never its own
+  // wire). The id arrives percent-encoded.
+  const palInvoke = /^\/api\/cmd-palette\/commands\/([^/]+)\/invoke$/.exec(path);
+  if (palInvoke && method === "POST") {
+    report(key, "mapped");
+    const id = decodeURIComponent(palInvoke[1] ?? "");
+    const body = parseBody(init) ?? {};
+    const args = (body["args"] ?? {}) as Record<string, unknown>;
+    return snapshot().then((s) => paletteInvokeOf(id, args, s));
   }
 
   // The window-manager routes: /api/workspaces/{id}/window-manager[...].
