@@ -740,6 +740,11 @@ impl Ui {
     /// wave 21).
     const PEEK_PER_TICK: usize = 2;
 
+    /// The pane-LIST poll cadence in ticks (250 ms each): ~10 s. The strip's
+    /// list ages with reality even when nothing happens in the console
+    /// (BACKLOG #20: a pane killed outside dropped only on an agent switch).
+    const PANE_LIST_TICKS: u32 = 40;
+
     fn peek_panes(&mut self) {
         let name = self.agent_name();
         if name.is_empty() {
@@ -1064,7 +1069,10 @@ impl Ui {
         }
     }
 
-    /// Refresh the pane list for the selected agent.
+    /// Refresh the pane list for the selected agent. EVENT-driven (boot,
+    /// agent switch, view switch, ctrl+p): a failed probe CLEARS the list —
+    /// the caller just did something authoritative, stale panes must not
+    /// survive it.
     pub(crate) fn refresh_panes(&mut self) {
         let name = self.agent_name();
         if name.is_empty() {
@@ -1075,18 +1083,48 @@ impl Ui {
         }
         match self.cmd_bg(&name, drover_core::remote_agents_shared::Command::PaneList) {
             Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) => {
-                self.pane_idx = self.pane_idx.min(panes.len().saturating_sub(1));
-                self.panes = filter_own_panes(panes, self.own_session.as_deref());
-                let (idx, left) =
-                    resolve_pending_pane(&self.panes, self.pane_idx, self.pending_pane.take());
-                self.pane_idx = idx;
-                self.pending_pane = left;
+                self.apply_pane_list(panes);
             }
             _ => {
                 self.panes.clear();
             }
         }
-        // P1.2: forget activity for panes that vanished; dead panes say so.
+        self.prune_pane_activity(&name);
+    }
+
+    /// The TICK's pane-list poll (BACKLOG #20, found live in 724): the
+    /// strip's LIST must age with reality, not only on events — a pane
+    /// killed outside (`tmux kill-window`, a dead host) used to hang with
+    /// `✓` until an agent switch, and a pane started by someone else never
+    /// appeared. The difference from [`Self::refresh_panes`]: a failed
+    /// probe KEEPS the list — one silent poll is no news, not "no panes"
+    /// (the strip must not flash empty on a flaky host).
+    pub(crate) fn poll_panes(&mut self) {
+        let name = self.agent_name();
+        if name.is_empty() {
+            return;
+        }
+        if let Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) =
+            self.cmd_bg(&name, drover_core::remote_agents_shared::Command::PaneList)
+        {
+            self.apply_pane_list(panes);
+            self.prune_pane_activity(&name);
+        }
+    }
+
+    /// Merge a fresh PaneList: clamp the selection, resolve a pending start,
+    /// filter the console's own pty (the wave-31 mirror loop).
+    fn apply_pane_list(&mut self, panes: Vec<drover_core::remote_agents_shared::PaneInfo>) {
+        self.pane_idx = self.pane_idx.min(panes.len().saturating_sub(1));
+        self.panes = filter_own_panes(panes, self.own_session.as_deref());
+        let (idx, left) =
+            resolve_pending_pane(&self.panes, self.pane_idx, self.pending_pane.take());
+        self.pane_idx = idx;
+        self.pending_pane = left;
+    }
+
+    /// Forget activity for panes that vanished; dead panes say so (P1.2).
+    fn prune_pane_activity(&mut self, name: &str) {
         let prefix = format!("{name}\u{0}");
         let live: std::collections::HashSet<&str> =
             self.panes.iter().map(|p| p.target.as_str()).collect();
@@ -1095,7 +1133,7 @@ impl Ui {
         for p in &self.panes {
             if p.dead {
                 self.pane_activity.insert(
-                    pane_key(&name, &p.target),
+                    pane_key(name, &p.target),
                     PaneActivity {
                         state: AgentState::Dead,
                         last_text: String::new(),
@@ -1486,6 +1524,17 @@ fn app(
             // screen must answer at the poll rate (4 Hz) and the typed burst
             // is flushed once the keyboard goes quiet. Otherwise ~1 Hz.
             ui.ticks = ui.ticks.wrapping_add(1);
+            // BACKLOG #20: the strip's pane LIST gets a cheap PaneList every
+            // ~10 s — a pane killed outside drops without an agent switch, a
+            // pane started elsewhere appears. Screen/Hosts views, nothing
+            // modal open: the same honesty guards as the peeks.
+            if ui.ticks % Ui::PANE_LIST_TICKS == 0
+                && ui.modal.is_none()
+                && ui.detail.is_none()
+                && matches!(ui.view, View::Screen | View::Hosts)
+            {
+                ui.poll_panes();
+            }
             if ui.direct && ui.modal.is_none() && ui.detail.is_none() {
                 ui.flush_direct();
                 ui.refresh_screen();
@@ -3328,6 +3377,7 @@ mod freeze_tests {
     //! re-scan waits with a deadline and toasts instead of wedging.
 
     use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
 
     fn silent_host() -> drover_core::AgentInfo {
         drover_core::AgentInfo {
@@ -3379,6 +3429,44 @@ mod freeze_tests {
         // Not in tmux (own = None): no filtering at all.
         let panes = vec![pane_of("e2e:bash.0"), pane_of("ra:bash.0")];
         assert_eq!(filter_own_panes(panes, None).len(), 2);
+    }
+
+    /// BACKLOG #20 (found live in 724): the tick's pane-list poll must KEEP
+    /// the strip when the wire answers without a list (one silent probe is
+    /// no news, not "no panes" — the strip must not flash empty on a flaky
+    /// host), while the EVENT-driven refresh stays authoritative (a reset).
+    #[test]
+    fn the_tick_poll_keeps_panes_when_the_wire_answers_no_list() {
+        let (mut ui, _cap) = ui_with_engine();
+        let mut shell = pane_of("ra:shell.0");
+        shell.window = "shell".into();
+        ui.apply_pane_list(vec![pane_of("ra:bash.0"), shell]);
+        assert_eq!(ui.panes.len(), 2);
+        // The fake answers Ok (NOT a PaneList) — the poll keeps the strip.
+        ui.poll_panes();
+        assert_eq!(
+            ui.panes.len(),
+            2,
+            "a failed pane-list probe is no news, not 'no panes'"
+        );
+        // The event-driven refresh is a reset: stale panes must not survive
+        // an agent switch / boot / ctrl+p.
+        ui.refresh_panes();
+        assert!(ui.panes.is_empty(), "the event-driven refresh clears");
+    }
+
+    /// The poll APPLIES a fresh list: panes that died outside drop, the
+    /// selection clamps (the 724 live repro — a killed pane hung with `✓`).
+    #[test]
+    fn a_fresh_pane_list_drops_the_dead_and_clamps_the_selection() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.apply_pane_list(vec![pane_of("ra:bash.0"), pane_of("ra:shell.0")]);
+        ui.pane_idx = 1; // the operator sits on ra:shell.0
+                         // The truth shrank (the pane was killed outside): the poll applies
+                         // the fresh list and clamps the selection into it.
+        ui.apply_pane_list(vec![pane_of("ra:bash.0")]);
+        assert_eq!(ui.panes.len(), 1, "the killed pane dropped");
+        assert_eq!(ui.pane_idx, 0, "the selection clamped to the fresh list");
     }
 
     /// Wave 703 (live find): the pane the operator just started becomes the
