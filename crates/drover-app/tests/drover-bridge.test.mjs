@@ -74,6 +74,7 @@ import {
   liveWorkflows,
   paletteWorkflowRef,
   paletteRevisionOf,
+  paletteStreamScope,
   paletteCommandsOf,
   paletteCatalogOf,
   paletteInvokeOf,
@@ -1394,7 +1395,13 @@ test("the shim only takes mapped stream paths — the rest stay native", async (
     assert.ok(viaNative instanceof Native, "unmapped stream: the real EventSource");
     const viaShim = new EventSource("/api/computers/stream");
     assert.ok(!(viaShim instanceof Native), "mapped stream: the bus-backed shim");
+    const viaPaletteShim = new EventSource("/api/cmd-palette/stream?workspace=drover&all_profiles=true");
+    assert.ok(
+      !(viaPaletteShim instanceof Native),
+      "the palette's catalog stream rides the shim too — the 710 stale-options root"
+    );
     viaShim.close?.();
+    viaPaletteShim.close?.();
     assert.deepEqual(constructed, ["/api/observe/tasks/dashboard/stream"]);
   } finally {
     globalThis.EventSource = saved;
@@ -3319,6 +3326,95 @@ test("the revision moves when the fleet's targets move (a live catalog)", () => 
   const catalog = paletteCatalogOf(null);
   assert.equal(catalog.status, 200);
 });
+
+// ---- the palette's catalog stream (the 710 finding): their hook
+// ---- invalidates the catalog on this stream's frames — without the
+// ---- door the options froze at the boot fetch and the cancel/approve
+// ---- dropdowns never saw a workflow armed after boot.
+
+test("palette stream scope: the one path, the query is a lens not a truth", () => {
+  assert.equal(paletteStreamScope("/api/cmd-palette/stream"), true);
+  assert.equal(paletteStreamScope("/api/cmd-palette/stream/"), false);
+  assert.equal(paletteStreamScope("/api/cmd-palette/commands"), false);
+  assert.equal(paletteStreamScope("/"), false);
+});
+
+test("the palette's catalog stream speaks their changed frame when the fleet's revision moves", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const src = new DroverEventSource("/api/cmd-palette/stream?workspace=drover&all_profiles=true", t);
+  src.addEventListener("cmd_palette.catalog.changed", (e) => frames.push(e.data));
+  await flush(); await flush(); await flush();
+  // OPEN carries no frame — their handler reconciles on open itself
+  // (onReconcile fires invalidateQueries before any frame could arrive)
+  assert.equal(src.readyState, 1);
+  assert.equal(frames.length, 0);
+  assert.equal(typeof listeners["state"], "function", "subscribed to the fleet's pushes");
+
+  // a workflow flips parked → approved: the parked/live counts move,
+  // the palette's dropdowns (approve = parked, cancel = live) both change
+  const approved = {
+    ...STATE,
+    workflows: STATE.workflows.map((w) => (w.id === "w1" ? { ...w, state: "approved" } : w)),
+  };
+  listeners["state"]({ payload: approved });
+  assert.equal(frames.length, 1, "one revision move, exactly one frame");
+
+  // their parseCatalogChanged, verbatim field rules: both fields
+  // non-empty after trim, the workspace matching the subscription —
+  // anything else is dropped before their cache wakes. The ES door
+  // delivers the payload as the event's data (the SSE frame grammar is
+  // the WS shim's skin; EventSource hands the named event raw).
+  const payload = JSON.parse(frames[0]);
+  const workspace = payload.workspace?.trim() ?? "";
+  const revision = payload.catalog_revision?.trim() ?? "";
+  assert.ok(workspace !== "", "their parser requires a non-empty workspace");
+  assert.ok(revision !== "", "their parser requires a non-empty catalog_revision");
+  assert.equal(workspace, "drover", "the frame speaks the desk their hook subscribed to");
+  // one truth: the frame's word is the word the catalog GET now serves
+  assert.equal(revision, paletteRevisionOf(approved));
+
+  src.close();
+  await flush();
+  assert.ok(listeners["state"] === undefined, "close unlistens");
+  listeners["state"]?.({ payload: { ...approved, workflows: [] } });
+  assert.equal(frames.length, 1, "closed sources hear nothing");
+});
+
+test("a push that moves no count is silence; a gone fleet says unavailable, not a revision", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const src = new DroverEventSource("/api/cmd-palette/stream", t);
+  src.addEventListener("cmd_palette.catalog.changed", (e) => frames.push(e.data));
+  await flush(); await flush(); await flush();
+  // stamps only: the counts (parked/live/hosts) untouched → no frame
+  listeners["state"]({ payload: { ...STATE, updated_at: 9999999999999 } });
+  assert.equal(frames.length, 0, "quiet push, quiet stream (the 676 rule)");
+  // a pane flip is not the palette's news either
+  const paneFlip = {
+    ...STATE,
+    agents: STATE.agents.map((a) =>
+      a.name === "kkk" ? { ...a, panes: [...a.panes, { target: "kkk:new.0", window: "new", command: "bash", state: "idle" }] } : a
+    ),
+  };
+  listeners["state"]({ payload: paneFlip });
+  assert.equal(frames.length, 0);
+  // but a host joining moves the command-capable count — the arm-form's
+  // dst dropdown is that list — and that IS news
+  const joined = {
+    ...paneFlip,
+    agents: [
+      ...paneFlip.agents,
+      { id: "eeee4444", name: "new-host", hostname: "nh", os: "linux", send_only: false, autonomous: true, panes: [], dialogs: [] },
+    ],
+  };
+  listeners["state"]({ payload: joined });
+  assert.equal(frames.length, 1);
+  const payload = JSON.parse(frames[0]);
+  assert.equal(payload.catalog_revision, paletteRevisionOf(joined));
+  src.close();
+});
+
 
 test("every declared chord parses in THEIR chord grammar (ctrl never existed)", () => {
   // their parseShortcutChord, mirrored word for word (window-manager-shortcuts.ts):
