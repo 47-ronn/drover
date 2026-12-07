@@ -143,6 +143,7 @@ pub(crate) async fn manage(
                     created_at: 0,
                     state_changed_at: 0,
                     wake_at: None,
+                    fired_task_status: None,
                 }
             };
             // Flags override the file (name too — a re-run of a file's content).
@@ -385,6 +386,7 @@ mod cli_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         };
         let row = list_row(&w);
         assert!(!row.contains('\n'), "one line: {row}");
@@ -432,6 +434,7 @@ mod cli_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         };
         let row = list_row(&w);
         assert!(!row.contains('\n'), "the note rides one line: {row}");
@@ -504,6 +507,7 @@ mod cli_tests {
             created_at: 1,
             state_changed_at: 1,
             wake_at: None,
+            fired_task_status: None,
         };
         assert!(store.insert(&wf).unwrap());
         // By NAME: resolved to the id, approved.

@@ -129,6 +129,10 @@ pub struct ApiWorkflow {
     /// The wake deadline (Unix ms) for a timed workflow.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_at: Option<u64>,
+    /// The host's word for the fired task (`queued`/`running`) — the
+    /// contract's live dispatch line (the wave-735 honesty).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fired_task_status: Option<String>,
     /// Creation and last state transition (Unix ms) — the age line.
     pub created_at: u64,
     pub state_changed_at: u64,
@@ -207,6 +211,7 @@ fn api_workflow(wf: &Workflow) -> ApiWorkflow {
             command: v.command.clone(),
         }),
         wake_at: wf.wake_at,
+        fired_task_status: wf.fired_task_status.clone(),
         created_at: wf.created_at,
         state_changed_at: wf.state_changed_at,
     }
@@ -353,6 +358,7 @@ mod tests {
             created_at,
             state_changed_at: created_at,
             wake_at: None,
+            fired_task_status: None,
         }
     }
 

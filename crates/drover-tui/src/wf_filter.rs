@@ -108,6 +108,7 @@ mod tests {
                 created_at: 0,
                 state_changed_at: 0,
                 wake_at: None,
+                fired_task_status: None,
             },
             "waiting",
         )

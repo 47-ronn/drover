@@ -187,6 +187,7 @@ impl Declared {
             created_at: now,
             state_changed_at: now,
             wake_at: self.wake_in.map(|s| wake_deadline(now, s)),
+            fired_task_status: None,
         })
     }
 }

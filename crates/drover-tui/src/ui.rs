@@ -4010,6 +4010,7 @@ mod freeze_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         };
         let t0 = std::time::Instant::now();
         open_task_transcript(&mut ui, &wf);
@@ -4439,6 +4440,7 @@ mod wf_detail_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: Some(now + 120_000),
+            fired_task_status: None,
         };
         let board = drover_core::board::shared();
         {
@@ -4487,6 +4489,7 @@ mod wf_detail_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: Some(now - 60_000),
+            fired_task_status: None,
         };
         let board = drover_core::board::shared();
         {
@@ -4530,6 +4533,7 @@ mod wf_detail_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: Some(now - 5_000),
+            fired_task_status: None,
         };
         let board = drover_core::board::shared();
         {
@@ -4570,6 +4574,7 @@ mod wf_detail_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: Some(now + 60_000),
+            fired_task_status: None,
         };
         let board = drover_core::board::shared();
         {
@@ -4589,6 +4594,67 @@ mod wf_detail_tests {
             !text.contains("wake    "),
             "a cancelled contract fires never — no countdown: {text}"
         );
+    }
+
+    /// The wave-735 live find, healed: the contract of a `fired` workflow
+    /// says whether the host has STARTED the task (`running`) or it sits in
+    /// the companion's serialized queue (`queued`). A stale word is history
+    /// — a terminal row renders no task line; an unprobed flight renders
+    /// none either (honest absence, never a fabricated state).
+    #[test]
+    fn a_fired_contract_says_whether_the_host_started_the_task() {
+        let now = drover_core::now_ms();
+        let mut w = drover_core::workflow::Workflow {
+            id: "w".into(),
+            name: "flight".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "fired".into(),
+            iterations: 1,
+            fired_task: Some("t-1".into()),
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+            fired_task_status: Some("running".into()),
+        };
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.updated_at = now;
+        }
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            text.contains("task    running on local"),
+            "the live flight names its state: {text}"
+        );
+
+        // The serialized companion queues it — the word flips.
+        w.fired_task_status = Some("queued".into());
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            text.contains("task    queued on local"),
+            "queued is a state the operator must see: {text}"
+        );
+
+        // A terminal row's word is history — no task line at all.
+        w.state = "ended:done".into();
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            !text.contains("task    "),
+            "a stale word is not a live state: {text}"
+        );
+
+        // Not probed yet — honest absence, no fabricated line.
+        w.state = "fired".into();
+        w.fired_task_status = None;
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(!text.contains("task    "), "no probe, no claim: {text}");
     }
 }
 
@@ -4841,6 +4907,7 @@ mod key_close_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -5879,6 +5946,7 @@ mod key_close_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         }
     }
 
@@ -6930,6 +6998,7 @@ mod workflow_filter_tests {
                 created_at: 0,
                 state_changed_at: 0,
                 wake_at: None,
+                fired_task_status: None,
             })
             .collect();
         Board {
@@ -7357,6 +7426,7 @@ mod src_picker_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -7461,6 +7531,7 @@ mod src_picker_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -7989,6 +8060,7 @@ mod src_picker_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         };
         let _ = ui.store.insert(&wf); // approve transitions the STORED row
         {

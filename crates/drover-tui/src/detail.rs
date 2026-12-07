@@ -51,6 +51,14 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
             w.dst_agent
         )),
     ];
+    // The host's own word for the fired task (`queued`/`running`), from the
+    // `fired` poll. Only on a live `fired` row — a terminal row's stale word
+    // is history, the note and the log already tell it.
+    if w.state == "fired" {
+        if let Some(word) = &w.fired_task_status {
+            lines.push(Line::from(format!("task    {word} on {}", w.dst_agent)));
+        }
+    }
     for (i, s) in w.sources.iter().enumerate() {
         lines.push(Line::from(format!("  {}. {}#{}", i + 1, s.agent, s.task)));
     }
@@ -339,6 +347,7 @@ mod detail_tests {
             created_at: 0,
             state_changed_at: 0,
             wake_at: None,
+            fired_task_status: None,
         }
     }
 

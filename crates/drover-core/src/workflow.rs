@@ -257,6 +257,13 @@ pub struct Workflow {
     /// settle, however long that takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_at: Option<u64>,
+    /// The word the host used for the fired task at the last poll
+    /// (`queued` / `running`) — `None` = not probed yet, cleared on
+    /// re-dispatch. Display honesty (the wave-735 live find): the row says
+    /// `fired`, this says whether the host has STARTED it — a serialized
+    /// companion reads as stuck without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_task_status: Option<String>,
 }
 
 impl Workflow {
@@ -544,6 +551,7 @@ mod tests {
             created_at: 42,
             state_changed_at: 42,
             wake_at: None,
+            fired_task_status: None,
         };
         let sources = vec![(
             SourceRef {

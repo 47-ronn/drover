@@ -263,6 +263,7 @@ mod tests {
             created_at: crate::now_ms(),
             state_changed_at: crate::now_ms(),
             wake_at: None,
+            fired_task_status: None,
         }
     }
 

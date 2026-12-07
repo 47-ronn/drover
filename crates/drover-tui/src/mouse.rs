@@ -215,6 +215,7 @@ mod needs_you_click_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -309,6 +310,7 @@ mod needs_you_click_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -396,6 +398,7 @@ mod stale_sidebar_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();

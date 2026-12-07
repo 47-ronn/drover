@@ -667,6 +667,7 @@ fn wf_arm_impl(
         created_at: now,
         state_changed_at: now,
         wake_at: None,
+        fired_task_status: None,
     };
     let id = wf.id.clone();
     fleet.store.insert(&wf).map_err(|e| e.to_string())?;
@@ -1633,6 +1634,7 @@ mod boot_tests {
             created_at: drover_core::now_ms(),
             state_changed_at: drover_core::now_ms(),
             wake_at: None,
+            fired_task_status: None,
         }
     }
 

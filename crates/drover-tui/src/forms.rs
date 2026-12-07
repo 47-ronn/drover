@@ -373,6 +373,7 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                 // with the join unmet (0 → the next tick).
                 wake_at: wake_in
                     .map(|s| drover_core::workflow::wake_deadline(drover_core::now_ms(), s)),
+                fired_task_status: None,
             };
             match ui.store.insert(&wf) {
                 Ok(true) => {

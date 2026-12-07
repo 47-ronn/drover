@@ -827,7 +827,18 @@ async fn step_fired<F: Fleet>(
                 Ok(())
             }
         }
-        _ => Ok(()), // queued / running — keep waiting
+        // queued / running — keep waiting, and SAY which: the row's plain
+        // `fired` reads as stuck while the companion serializes a host's
+        // dialogs (the wave-735 live find — one `sleep` task parked every
+        // later dispatch invisibly). The word rides the row on change only;
+        // the contract detail says `task queued on <host>` / `running`.
+        TaskStatus::Queued | TaskStatus::Running => {
+            let word = status_word(task.status);
+            if wf.fired_task_status.as_deref() != Some(word) {
+                store.set_fired_task_status(&wf.id, word)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -1715,7 +1726,9 @@ mod tests {
             self.hang_exec = true;
             self
         }
-        /// Complete a follow-up task (simulate the host finishing).
+        /// Complete a follow-up task (simulate the host finishing). Any
+        /// status — also the mid-flight flip the serialized companion
+        /// does (running → queued behind another dialog).
         fn finish(&mut self, agent: &str, id: &str, status: TaskStatus) {
             self.tasks
                 .lock()
@@ -1980,6 +1993,7 @@ mod tests {
             created_at: crate::now_ms(),
             state_changed_at: crate::now_ms(),
             wake_at: None,
+            fired_task_status: None,
         }
     }
 
@@ -2515,6 +2529,53 @@ mod tests {
                 ending: Ending::Stalled
             },
             "7h without a transition → stalled"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fired_row_carries_the_hosts_word_for_the_task() {
+        // The wave-735 live find: the companion SERIALIZES a host's
+        // dialogs — a plain `fired` read as stuck while the task sat
+        // queued behind another. The poll now writes the host's own word
+        // onto the row: running (the dispatch starts it), queued (the
+        // serialized flip), and the next dispatch clears it.
+        let s = tmp_store("firedword-engine");
+        let mut wf = wf_all(&[]);
+        wf.dst_agent = "local".into();
+        s.insert(&wf).unwrap();
+        let mut fleet = FakeFleet::default();
+
+        // armed → fired: the dispatch starts the task Running in the fake.
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        let fired_id = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+
+        // The first poll sees Running — the word rides the row.
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            s.get("w1").unwrap().unwrap().fired_task_status.as_deref(),
+            Some("running"),
+            "the poll's word rides the row"
+        );
+
+        // The serialized host flips the task to queued — the word follows.
+        fleet.finish("local", &fired_id, TaskStatus::Queued);
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            s.get("w1").unwrap().unwrap().fired_task_status.as_deref(),
+            Some("queued"),
+            "queued is a state the operator must see"
+        );
+
+        // The task finishes → the workflow ends (the stale word stays on
+        // the row but no renderer reads it on a terminal state).
+        fleet.finish("local", &fired_id, TaskStatus::Done);
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Done
+            }
         );
     }
 

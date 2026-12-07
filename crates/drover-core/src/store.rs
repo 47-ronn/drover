@@ -33,7 +33,7 @@ pub struct Event {
 /// Column list shared by every SELECT — positional order for `row_to_wf`.
 const WF_COLS: &str = "id, name, sources, join_mode, dst_agent, prompt, verify, \
                        max_iterations, require_gate, state, iterations, fired_task, note, created_at, \
-                       state_changed_at, wake_at";
+                       state_changed_at, wake_at, fired_task_status";
 
 /// Column list shared by every envelope SELECT — positional for `row_to_env`.
 const ENV_COLS: &str =
@@ -103,8 +103,8 @@ impl Store {
             .execute(
                 "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, verify,
                                        max_iterations, require_gate, state, iterations, fired_task, note, created_at,
-                                       state_changed_at, wake_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+                                       state_changed_at, wake_at, fired_task_status)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
                  ON CONFLICT(id) DO NOTHING",
                 rusqlite::params![
                     wf.id,
@@ -129,6 +129,7 @@ impl Store {
                     // u64 → i64: saturate at i64::MAX (year 292M) — u64::MAX would wrap
                     // negative and read back as 0.
                     wf.wake_at.map(|t| t.min(i64::MAX as u64) as i64),
+                    wf.fired_task_status,
                 ],
             )
             .context("insert workflow")?;
@@ -251,7 +252,7 @@ impl Store {
         // ride a healthy fired row (audit: the note was never cleared).
         let n = conn
             .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
+                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL, fired_task_status = NULL
                  WHERE id = ?1 AND state IN ('armed', 'approved')",
                 rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
             )
@@ -277,7 +278,7 @@ impl Store {
         let conn = self.db.lock().unwrap();
         let n = conn
             .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL
+                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL, fired_task_status = NULL
                  WHERE id = ?1 AND state IN ('fired', 'verifying')",
                 rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
             )
@@ -291,6 +292,20 @@ impl Store {
             )?;
         }
         Ok(n == 1)
+    }
+
+    /// The host's word for the fired task right now (`queued` / `running`),
+    /// from the `fired` poll. Guarded to `state = 'fired'` — a terminal or
+    /// parked row keeps whatever it had, and no renderer reads it there.
+    /// The engine writes on CHANGE only, so a parked host costs no writes.
+    pub fn set_fired_task_status(&self, id: &str, word: &str) -> Result<()> {
+        let conn = self.db.lock().unwrap();
+        conn.execute(
+            "UPDATE workflows SET fired_task_status = ?2 WHERE id = ?1 AND state = 'fired'",
+            rusqlite::params![id, word],
+        )
+        .context("set fired task status")?;
+        Ok(())
     }
 
     /// Park at the gate: `armed → needs_human:<reason>`.
@@ -703,6 +718,7 @@ fn row_to_wf(row: &rusqlite::Row) -> rusqlite::Result<Workflow> {
         created_at: row.get::<_, i64>(13)?.max(0) as u64,
         state_changed_at: row.get::<_, i64>(14)?.max(0) as u64,
         wake_at: row.get::<_, Option<i64>>(15)?.map(|t| t.max(0) as u64),
+        fired_task_status: row.get(16)?,
     })
 }
 
@@ -753,7 +769,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             iterations     INTEGER NOT NULL,
             fired_task     TEXT,
             note           TEXT,
-            created_at     INTEGER NOT NULL
+            created_at     INTEGER NOT NULL,
+            fired_task_status TEXT
         )",
         [],
     )
@@ -801,6 +818,13 @@ fn init_schema(conn: &Connection) -> Result<()> {
             [],
         )
         .context("migrate workflows.state_changed_at")?;
+    }
+    if !has_column(conn, "workflows", "fired_task_status") {
+        conn.execute(
+            "ALTER TABLE workflows ADD COLUMN fired_task_status TEXT",
+            [],
+        )
+        .context("migrate workflows.fired_task_status")?;
     }
 
     conn.execute(
@@ -1024,7 +1048,39 @@ mod tests {
             created_at: crate::now_ms(),
             state_changed_at: crate::now_ms(),
             wake_at: None,
+            fired_task_status: None,
         }
+    }
+
+    #[test]
+    fn the_status_word_only_rides_fired_rows_and_dies_with_the_next_dispatch() {
+        // The guard is the point: a word belongs to a LIVE flight. A parked
+        // or armed row refuses it, a re-dispatch (a new flight) clears the
+        // last flight's word — never show stale dispatch facts.
+        let s = tmp_store("firedword-store");
+        s.insert(&wf("w1")).unwrap();
+
+        s.set_fired_task_status("w1", "queued").unwrap();
+        assert_eq!(
+            s.get("w1").unwrap().unwrap().fired_task_status,
+            None,
+            "an armed row is not a flight — the word is refused"
+        );
+
+        s.set_fired("w1", "t-1", 1).unwrap();
+        s.set_fired_task_status("w1", "running").unwrap();
+        assert_eq!(
+            s.get("w1").unwrap().unwrap().fired_task_status.as_deref(),
+            Some("running"),
+            "a fired row carries the host's word"
+        );
+
+        s.redispatch("w1", "t-2", 2).unwrap();
+        assert_eq!(
+            s.get("w1").unwrap().unwrap().fired_task_status,
+            None,
+            "a new flight starts unprobed — the old word dies with the old task"
+        );
     }
 
     /// The upgrade path: a db created by the PRE-migration schema (no

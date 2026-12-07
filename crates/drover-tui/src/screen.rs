@@ -489,6 +489,7 @@ mod render_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -546,6 +547,7 @@ mod render_tests {
             created_at: now,
             state_changed_at: now,
             wake_at: None,
+            fired_task_status: None,
         };
         {
             let mut b = ui.board.blocking_write();
