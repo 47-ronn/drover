@@ -98,6 +98,18 @@ function errorPayload(status: number, message: string): Response {
   return json(status, { code: status, message });
 }
 
+// The terminal family answers in THEIR error envelope — their
+// `parseTerminalResponse` accepts exactly two shapes ({error:{code,
+// message}} or the remote flat {error, code}); anything else throws
+// TerminalProtocolError and their chrome says "The daemon returned an
+// invalid terminal response" — a lie about WHO refused (found live,
+// wave 763: the launcher's create POST fell through to the generic
+// wire envelope). Their `code` slot takes any non-empty string, but
+// their enum words make the pill specific where one fits.
+function terminalError(status: number, code: string, message: string): Response {
+  return json(status, { error: { code, message } });
+}
+
 // An SSE response that says its piece once and then keeps the line
 // warm (their readers treat a closed stream as a state change).
 function sse(event: string, data: unknown): Response {
@@ -5057,7 +5069,9 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   // they fall through to the honest unmapped line.
   if (method === "GET" && path === "/api/terminals") {
     report(key, "mapped");
-    return snapshot().then((s) => (s ? mapTerminals(s, null) : errorPayload(503, "drover: no snapshot")));
+    return snapshot().then((s) =>
+      s ? mapTerminals(s, null) : terminalError(503, "profile_unavailable", "drover: the fleet snapshot is not loaded yet"),
+    );
   }
   const tm = /^\/api\/workspaces\/([^/]+)\/terminals(?:\/([^/]+))?(?:\/(attach-ticket|read))?$/.exec(path);
   const TERMINAL_SUBPATHS = new Set(["input-requests", "journal", "recordings", "stream"]);
@@ -5067,12 +5081,31 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
     const suffix = tm[3] ?? "";
     if (method === "GET" && tid === null && suffix === "") {
       report(key, "mapped");
-      return snapshot().then((s) => (s ? mapTerminals(s, wsId) : errorPayload(503, "drover: no snapshot")));
+      return snapshot().then((s) =>
+        s ? mapTerminals(s, wsId) : terminalError(503, "profile_unavailable", "drover: the fleet snapshot is not loaded yet"),
+      );
+    }
+    if (method === "POST" && tid === null && suffix === "") {
+      // Their launcher's "Open a terminal" creates a daemon PTY here.
+      // The fleet hosts panes in its agents' tmux — creation belongs to
+      // ctrl+p / dispatch, not to this door. The refusal rides THEIR
+      // envelope with THEIR code for "no interactive terminal here", so
+      // their pill speaks the honest word instead of "invalid response"
+      // (their create flow parseTerminalResponse's the body).
+      report(key, "mapped");
+      return Promise.resolve(
+        terminalError(
+          503,
+          "terminal_interactive_unavailable",
+          "the fleet hosts panes in its agents' tmux — ask the host's agent for a new pane",
+        ),
+      );
     }
     if (method === "GET" && tid !== null && suffix === "") {
       report(key, "mapped");
       return snapshot().then((s) => {
-        if (!s) return errorPayload(503, "drover: no snapshot");
+        if (!s)
+          return terminalError(503, "profile_unavailable", "drover: the fleet snapshot is not loaded yet");
         const row = terminalRows(s).find((r) => r.id === tid);
         return row
           ? json(200, { terminal: row })
@@ -5096,11 +5129,14 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
       const view = query.get("view") ?? "";
       if (view !== "tail") {
         report(`${key} view=${view || "?"}`, "unmapped");
-        return Promise.resolve(errorPayload(503, `drover: terminal read view ${view || "?"} is not mapped yet`));
+        return Promise.resolve(
+          terminalError(503, "journal_unavailable", `drover: terminal read serves the tail view only (got ${view || "?"})`),
+        );
       }
       report(key, "mapped");
       return snapshot().then(async (s) => {
-        if (!s) return errorPayload(503, "drover: no snapshot");
+        if (!s)
+          return terminalError(503, "profile_unavailable", "drover: the fleet snapshot is not loaded yet");
         const known = terminalRows(s).some((r) => r.id === tid);
         if (!known) {
           return json(404, { error: { code: "terminal_not_found", message: `drover: no pane ${tid}` } });

@@ -134,6 +134,7 @@ import {
   terminalListResponseSchema,
   terminalReadResponseSchema,
   terminalExitSchema,
+  terminalErrorEnvelopeSchema,
 } from "../compozy/web/src/systems/terminal/lib/terminal-contract-schema.ts";
 // THEIR OWN profile row math (web/src/systems/profiles): the registry
 // answer must resolve through their switcher/launcher rules untouched.
@@ -652,7 +653,14 @@ test("the read door refuses an unknown pane and an unmapped view their way", asy
     "http://local/api/workspaces/kkk/terminals/kkk%3Abash.0/read?view=screen",
   );
   assert.equal(otherView.status, 503);
-  assert.match((await otherView.json()).message, /not mapped/);
+  const otherBody = await otherView.json();
+  assert.equal(
+    terminalErrorEnvelopeSchema.safeParse(otherBody).success,
+    true,
+    "the refusal rides their envelope — the wire's flat pair is their protocol lie (#763)",
+  );
+  assert.equal(otherBody.error.code, "journal_unavailable");
+  assert.match(otherBody.error.message, /tail/);
   delete globalThis.__TAURI__;
 });
 
@@ -4390,4 +4398,60 @@ test("a refused door speaks its word, not silence (#28)", async () => {
     delete globalThis.document;
     delete globalThis.__TAURI__;
   }
+});
+
+// ---- the terminal family answers in THEIR error envelope (#763): ----
+// ---- their parseTerminalResponse accepts exactly two shapes; the ----
+// ---- wire's own {code,message} parses as NEITHER, and their chrome ----
+// ---- then lies "The daemon returned an invalid terminal response" ----
+// ---- about who refused (found live: the launcher's create POST). ----
+
+test("the generic wire envelope is NOT their terminal error shape (#763)", () => {
+  // the WHY of the terminalError helper, pinned against their zod
+  const wire = { code: 503, message: "drover: no snapshot" };
+  assert.equal(
+    terminalErrorEnvelopeSchema.safeParse(wire).success,
+    false,
+    "their strictObject wants error.code/error.message — the wire's flat pair is a protocol lie",
+  );
+});
+
+test("the create POST refuses in their terminal envelope with their code (#763)", async () => {
+  shell();
+  const res = await droverFetch("http://local/api/workspaces/drover/terminals", {
+    method: "POST",
+    body: JSON.stringify({ profile_id: "drover", title: "Terminal" }),
+  });
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  const parsed = terminalErrorEnvelopeSchema.safeParse(body);
+  assert.equal(parsed.success, true, "their pill must recognize the refusal");
+  assert.equal(parsed.data?.error.code, "terminal_interactive_unavailable");
+  assert.match(parsed.data?.error.message ?? "", /tmux/, "the honest where-word rides");
+  delete globalThis.__TAURI__;
+});
+
+test("a cold snapshot answers the terminal family in their envelope too (#763)", async () => {
+  shell(null);
+  for (const url of [
+    "http://local/api/terminals?all_workspaces=true",
+    "http://local/api/workspaces/drover/terminals",
+  ]) {
+    const res = await droverFetch(url);
+    assert.equal(res.status, 503);
+    const parsed = terminalErrorEnvelopeSchema.safeParse(await res.json());
+    assert.equal(parsed.success, true, url);
+    assert.equal(parsed.data?.error.code, "profile_unavailable", url);
+  }
+  delete globalThis.__TAURI__;
+});
+
+test("a non-tail read view refuses in their envelope (#763)", async () => {
+  shell();
+  const res = await droverFetch("http://local/api/workspaces/drover/terminals/ra:shell.0/read?view=snapshot");
+  assert.equal(res.status, 503);
+  const parsed = terminalErrorEnvelopeSchema.safeParse(await res.json());
+  assert.equal(parsed.success, true);
+  assert.equal(parsed.data?.error.code, "journal_unavailable");
+  delete globalThis.__TAURI__;
 });
