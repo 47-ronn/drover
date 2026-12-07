@@ -340,7 +340,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
             }
             ui.modal = Some(Modal::KeyForm {
-                agent: a.id.clone(),
+                agent: a.name.clone(),
                 kind,
                 provider: providers
                     .first()
@@ -366,7 +366,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 return Ok(());
             }
             ui.modal = Some(Modal::SearchForm {
-                agent: a.id.clone(),
+                agent: a.name.clone(),
                 query: TextEditor::new("", true),
             });
         }
@@ -404,7 +404,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 match board.sessions.get(&a.id) {
                     Some(hs) if !hs.list.is_empty() => {
                         ui.modal = Some(Modal::DialogPicker {
-                            agent: a.id.clone(),
+                            agent: a.name.clone(),
                             sessions: hs.list.clone(),
                             active: hs.active.clone(),
                             cursor: 0,

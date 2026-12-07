@@ -57,7 +57,9 @@ pub async fn wf_transcript(
 /// wasted dispatch — the wave-68 contract, no silent no-ops), a
 /// send-only host is never asked (roster check, no wire), and the reply
 /// bound is the console's user-verb 30 s. The queued task's id is the
-/// answer — the operator watches it fire on the board.
+/// answer — the toast names it, and the dialog runs LIVE on the host card
+/// (the scans' live dot) until the host's next index sees it settled; the
+/// board has no row for a resumed dialog (it is not a workflow).
 pub async fn dialog_resume(
     board: &SharedBoard,
     req: &tokio::sync::mpsc::Sender<UiRequest>,

@@ -8987,6 +8987,71 @@ mod detached_verb_tests {
     }
 
     #[test]
+    fn the_dialog_chain_speaks_the_hosts_name_not_its_uuid() {
+        // Wave 766, live find: ⏎ on a host row built the DialogPicker with
+        // the peer's UUID, and the UUID rode ResumeForm → the wire ask →
+        // the only immediate feedback (`resumed "…" on 26acd364-… → task
+        // …`); the search form's no-hits word did the same. The roster's
+        // word is the NAME — every other verb speaks it.
+        use drover_core::remote_agents_shared::SessionMeta;
+        let (mut ui, _cap) = ui_with_engine();
+        let uuid = "26acd364-642c-4ee7-b743-183252da57d7";
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents[0].id = uuid.into();
+            b.agents[0].name = "local".into();
+            b.agents[0].accepts_commands = true;
+            b.sessions.insert(
+                uuid.into(),
+                drover_core::board::HostSessions {
+                    list: vec![SessionMeta {
+                        provider: "opencode".into(),
+                        id: "s9".into(),
+                        title: "fix the build".into(),
+                        updated: 0,
+                        cwd: None,
+                        resumable: true,
+                    }],
+                    active: Vec::new(),
+                },
+            );
+        }
+        ui.view = View::Hosts;
+        ui.tree_idx = 0;
+        ui.agent_idx = 0;
+        let board = ui.board.blocking_read().clone();
+        crate::hosts::host_keys(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        let picker = match ui.modal.clone() {
+            Some(m @ Modal::DialogPicker { .. }) => m,
+            other => panic!("⏎ on a host opens the dialogs picker, got {other:?}"),
+        };
+        // ⏎ inside the picker: the resume form rides the same word.
+        match picker {
+            Modal::DialogPicker {
+                agent,
+                sessions,
+                active,
+                cursor,
+            } => crate::dialogs::picker_key(
+                &mut ui,
+                agent,
+                sessions,
+                active,
+                cursor,
+                &press(KeyCode::Enter),
+            )
+            .unwrap(),
+            _ => unreachable!(),
+        }
+        match &ui.modal {
+            Some(Modal::ResumeForm { agent, .. }) => {
+                assert_eq!(agent, "local", "the resume form speaks the name");
+            }
+            other => panic!("⏎ on a resumable row opens the resume form, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn search_enter_keeps_the_form_and_the_drain_fills_hits() {
         let (mut ui, _cap) = ui_with_engine();
         ui.record_sel_name(0);
