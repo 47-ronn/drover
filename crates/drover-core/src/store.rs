@@ -212,6 +212,20 @@ impl Store {
         }
     }
 
+    /// Every workflow whose fired task is known — the journal's `T` door
+    /// (wave 772) matches a fired/re-fired line's 8-char task id against
+    /// these, so a fired task's transcript opens from the row itself (the
+    /// board's `t` kept its door; the journal is where the work streams).
+    pub fn fired_task_workflows(&self) -> Result<Vec<Workflow>> {
+        self.query_many(
+            &format!(
+                "SELECT {WF_COLS} FROM workflows \
+                 WHERE fired_task IS NOT NULL ORDER BY state_changed_at DESC"
+            ),
+            [],
+        )
+    }
+
     /// Find a workflow by its human name (the declared-file load key).
     /// Newest first — one name should exist once in practice.
     /// How many workflows carry this name (the ambiguity count for the

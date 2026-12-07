@@ -4,6 +4,8 @@
 //! move, `PgUp/PgDn` page, `g/G` jump, `esc` close. `X` on a row that a
 //! LIVE resumed task speaks through stops that task on the host (wave 770
 //! — the hanging resumes of 767/769 died by kill -9 outside the product).
+//! `T` on a row a task speaks through — a resumed dialog's task (771) or a
+//! fired workflow's task (772) — opens that task's full transcript.
 //!
 //! The board collected these lines for a long time with nobody reading them;
 //! the console is what finally looks at the pipe. The filter is substring +
@@ -127,6 +129,22 @@ pub fn resume_row_target<'a>(rows: &'a [ResumeTask], row: &JournalLine) -> Optio
     rows.iter().find(|rt| {
         row.line
             .contains(&drover_core::engine::short_id(&rt.task_id))
+    })
+}
+
+/// The fired workflow a journal row points at, if any: the fired/re-fired
+/// lines carry the task's short id (`workflow N fired · iter i/max → <id8>
+/// on <dst>`), and the store's fired-task workflows are the truth (wave
+/// 772). Same contract as [`resume_row_target`]: the CALLER's list is what
+/// the door may touch. Pure (unit-tested).
+pub fn workflow_row_target<'a>(
+    wfs: &'a [drover_core::workflow::Workflow],
+    row: &JournalLine,
+) -> Option<&'a drover_core::workflow::Workflow> {
+    wfs.iter().find(|wf| {
+        wf.fired_task
+            .as_deref()
+            .is_some_and(|t| row.line.contains(&drover_core::engine::short_id(t)))
     })
 }
 
@@ -281,12 +299,21 @@ pub(crate) fn journal_key(
                 return Ok(());
             };
             let rows = ui.store.all_resume_tasks().unwrap_or_default();
-            match resume_row_target(&rows, selected) {
-                Some(rt) => crate::ui::open_resume_transcript(ui, rt),
+            if let Some(rt) = resume_row_target(&rows, selected) {
+                crate::ui::open_resume_transcript(ui, rt);
+                return Ok(());
+            }
+            // Wave 772: the same door for a FIRED workflow's task — the
+            // fired/re-fired line's short id names the workflow's own task,
+            // the board's `t` transcript opens from here too (verify
+            // journal rides, the title is the workflow's name).
+            let wfs = ui.store.fired_task_workflows().unwrap_or_default();
+            match workflow_row_target(&wfs, selected) {
+                Some(wf) => crate::ui::open_task_transcript(ui, wf),
                 None => {
                     toast(
                         ui,
-                        "T reads a resumed task's transcript — this row is not one".into(),
+                        "T reads a fired or resumed task's transcript — this row is not one".into(),
                         true,
                     );
                 }
@@ -537,6 +564,90 @@ mod tests {
             "the refusal speaks: {:?}",
             ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
         );
+    }
+
+    fn mk_wf(id: &str, prompt: &str) -> drover_core::workflow::Workflow {
+        drover_core::workflow::Workflow {
+            id: id.into(),
+            name: id.into(),
+            sources: Vec::new(),
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: prompt.into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "fired".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        }
+    }
+
+    #[test]
+    fn workflow_row_target_matches_fired_lines_only() {
+        // Wave 772: the fired/re-fired line's short id names the
+        // workflow's task — T opens the board's own transcript door from
+        // the journal.
+        let mut wf = mk_wf("w772", "echo w772-alive");
+        wf.fired_task = Some("task-cccc7772-rest-of-it".into());
+        let short = drover_core::engine::short_id("task-cccc7772-rest-of-it");
+        let fired = ev(
+            Some("local"),
+            &format!("workflow w772 fired · iter 1/1 → {short} on local"),
+        );
+        assert!(workflow_row_target(&[wf.clone()], &fired).is_some());
+        let refired = ev(
+            Some("local"),
+            &format!("workflow w772 re-fired · iter 2/3 → {short} on local"),
+        );
+        assert!(workflow_row_target(&[wf.clone()], &refired).is_some());
+        let plain = ev(Some("local"), "host joined");
+        assert!(workflow_row_target(&[wf], &plain).is_none());
+        // A workflow WITHOUT a fired task matches nothing.
+        let bare = mk_wf("w772b", "echo bare");
+        assert!(workflow_row_target(&[bare], &fired).is_none());
+    }
+
+    #[test]
+    fn t_on_a_fired_row_opens_the_workflows_transcript() {
+        // Wave 772 guard, real handler: a fired line + the workflow in the
+        // store → T opens the SAME transcript the board's t opens (verify
+        // journal rides, the title is the workflow's name).
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut wf = mk_wf("w772", "echo w772-alive");
+        wf.fired_task = Some("task-cccc7772-rest-of-it".into());
+        ui.store.insert(&wf).unwrap();
+        let short = drover_core::engine::short_id("task-cccc7772-rest-of-it");
+        let entries = vec![ev(
+            Some("local"),
+            &format!("workflow w772 fired · iter 1/1 → {short} on local"),
+        )];
+        ui.modal = Some(Modal::Journal {
+            entries: entries.clone(),
+            query: String::new(),
+            cursor: 0,
+            hx: 0,
+        });
+        journal_key(&mut ui, entries, String::new(), 0, 0, &key('T')).unwrap();
+        let Some(Modal::TaskTranscript {
+            wf_name,
+            agent,
+            job,
+            receipt,
+            ..
+        }) = std::mem::take(&mut ui.modal)
+        else {
+            panic!("T on a fired row must open the workflow's transcript");
+        };
+        assert_eq!(wf_name, "w772", "the title is the workflow's name");
+        assert_eq!(agent, "local");
+        assert!(job.is_some(), "the TaskGet job is in flight");
+        assert!(receipt.is_none(), "a workflow transcript has no receipt");
     }
 
     fn ev(agent: Option<&str>, line: &str) -> JournalLine {
