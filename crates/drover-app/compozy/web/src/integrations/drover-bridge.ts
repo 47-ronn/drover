@@ -852,18 +852,31 @@ interface WmTab {
 
 let wmClosedEntries = 0;
 let wmActiveTabId = "";
+let wmFocusedWindowId = "";
 let wmSeq = 0;
 const wmWindows = new Map<string, WmWindow>();
 const wmTabs = new Map<string, WmTab>(); // insertion order IS the tab bar order
+
+// The desk's registered client (their shell attaches once per boot): the
+// one identity the command results speak for when they carry a view.
+let wmClientId = "";
+let wmClientKind = "shell";
+let wmClientConnectedAt = "";
+let wmClientViewRevision = 0;
 
 /** A fresh desk: the boot state (tests reset to it between contracts). */
 export function resetWindowManagerDesk(): void {
   wmRevision = 0;
   wmClosedEntries = 0;
   wmActiveTabId = "";
+  wmFocusedWindowId = "";
   wmSeq = 0;
   wmWindows.clear();
   wmTabs.clear();
+  wmClientId = "";
+  wmClientKind = "shell";
+  wmClientConnectedAt = "";
+  wmClientViewRevision = 0;
 }
 
 function wmNextId(prefix: string): string {
@@ -903,6 +916,63 @@ function wmRemoveLeaf(node: WmNode, windowId: string): WmNode | null {
   if (children.length === node.children.length) return node;
   if (children.length === 1) return children[0]!;
   return { ...node, children, weights: children.map(() => 1) };
+}
+
+/** The lead leaf of a tab — the window its bar slot speaks for. */
+function wmLeadOfTab(tab: WmTab | null): string {
+  const leaves = tab === null ? [] : wmLeafIds(tab.root);
+  return leaves[0] ?? "";
+}
+
+/** The desk's honest focus: what was focused, else the active tab's lead. */
+function wmLiveFocusedId(): string {
+  if (wmFocusedWindowId !== "" && wmWindows.has(wmFocusedWindowId)) return wmFocusedWindowId;
+  return wmLeadOfTab(wmTabs.get(wmActiveTabId) ?? null);
+}
+
+/**
+ * The registered client's view — ONE builder so the registration and the
+ * command results can never drift apart (their strict client-view schema
+ * has no room for two truths).
+ *
+ * Focus lives HERE, not in the snapshot: their runtime reads
+ * `focused_window_id` from this view (`client?.focusedWindowId`), and
+ * every focus-dependent verb their menus dispatch (Close window,
+ * Arrange, Swap) rides it. A desk that never says what it focuses makes
+ * those items enabled-but-silent — found live in 761: eight windows
+ * open, Close window clicked, zero commands crossed the wire.
+ */
+function wmClientViewPayload(
+  workspaceId: string,
+  presentationRevision: number
+): Record<string, unknown> {
+  const focused = wmLiveFocusedId();
+  const activeTab = wmTabs.get(wmActiveTabId) ?? null;
+  const inSplit =
+    activeTab !== null && activeTab.root.kind === "split" && wmLeafIds(activeTab.root).length > 1;
+  return {
+    workspace_id: workspaceId,
+    client_id: wmClientId,
+    kind: wmClientKind === "shell" ? "shell" : "browser",
+    presentation_revision: presentationRevision,
+    context_revision: 1,
+    active_desktop_id: WM_DESKTOP_ID,
+    ...(focused !== "" ? { focused_window_id: focused } : {}),
+    focus_order: focused !== "" ? [focused] : [],
+    active_tab: wmActiveTabId !== "" ? { [WM_DESKTOP_ID]: wmActiveTabId } : {},
+    palette_context: {
+      window_focused: focused !== "",
+      window_in_split: inSplit,
+      window_stacked: inSplit,
+      desktop_window_count: wmWindows.size,
+      scope_global: true,
+      shell_desktop: wmClientKind === "shell",
+      workspace_trusted: true,
+    },
+    connected_at: wmClientConnectedAt === "" ? nowIso() : wmClientConnectedAt,
+    attachment_token: `tok-${wmClientId}`,
+    global_shortcuts: [],
+  };
 }
 
 /** The empty desk's payload — ONE builder so the GET door, the command
@@ -1042,8 +1112,19 @@ interface WmAnswer {
   body: Record<string, unknown>;
 }
 
-function wmApplied(workspaceId: string, changes: Record<string, unknown>): WmAnswer {
+function wmApplied(
+  workspaceId: string,
+  changes: Record<string, unknown>,
+  withClientView = false
+): WmAnswer {
   wmRevision += 1;
+  let client: Record<string, unknown> | undefined;
+  if (withClientView && wmClientId !== "") {
+    // The view moves only when focus moved; a newer presentation
+    // revision is what their runtime's adoptClient accepts.
+    wmClientViewRevision += 1;
+    client = wmClientViewPayload(workspaceId, wmClientViewRevision);
+  }
   return {
     status: 200,
     body: {
@@ -1051,6 +1132,7 @@ function wmApplied(workspaceId: string, changes: Record<string, unknown>): WmAns
       applied: true,
       changes,
       diagnostics: [],
+      ...(client !== undefined ? { client } : {}),
     },
   };
 }
@@ -1071,7 +1153,8 @@ function wmFocusWindow(workspaceId: string, windowId: string): WmAnswer {
     return wmRefused(400, "window_manager_window_not_found", workspaceId);
   }
   wmActiveTabId = win.tab_id;
-  return wmApplied(workspaceId, { window_ids: [win.id], tab_ids: [win.tab_id] });
+  wmFocusedWindowId = win.id;
+  return wmApplied(workspaceId, { window_ids: [win.id], tab_ids: [win.tab_id] }, true);
 }
 
 /** Opens `win` in its own tab: after the active tab, or after the tab of
@@ -1091,7 +1174,8 @@ function wmOpenInTab(workspaceId: string, win: WmWindow, stackTarget: string): W
   win.tab_id = tab.id;
   wmWindows.set(win.id, win);
   wmActiveTabId = tab.id;
-  return wmApplied(workspaceId, { window_ids: [win.id], tab_ids: [tab.id] });
+  wmFocusedWindowId = win.id;
+  return wmApplied(workspaceId, { window_ids: [win.id], tab_ids: [tab.id] }, true);
 }
 
 /** `insert_tiled`: the window splits into the ACTIVE tab beside its
@@ -1114,10 +1198,11 @@ function wmOpenTiled(workspaceId: string, win: WmWindow, edge: string): WmAnswer
     weights: children.map(() => 1),
   };
   wmWindows.set(win.id, win);
+  wmFocusedWindowId = win.id;
   return wmApplied(workspaceId, {
     window_ids: [win.id],
     tab_split: wmLeafIds(tab.root),
-  });
+  }, true);
 }
 
 function wmOpenWindow(workspaceId: string, payload: Record<string, unknown>): WmAnswer {
@@ -1210,6 +1295,10 @@ function wmCloseWindow(workspaceId: string, payload: Record<string, unknown>): W
     // sweeps keep the fleet's honest 503 (their pill's own word).
     return wmRefused(503, "window_manager_unavailable", workspaceId);
   }
+  // the closed tab's bar position, read BEFORE the map loses it — the
+  // neighbour falls to the same slot (found live-adjacent in 761: closing
+  // the ACTIVE tab emptied the active slot instead of its neighbour)
+  const barPosition = [...wmTabs.keys()].indexOf(win.tab_id);
   const tab = wmTabs.get(win.tab_id);
   wmWindows.delete(windowId);
   wmClosedEntries += 1;
@@ -1223,15 +1312,237 @@ function wmCloseWindow(workspaceId: string, payload: Record<string, unknown>): W
       tab.root = root;
     }
   }
-  if (wmActiveTabId === closedTab) {
+  if (closedTab !== null && wmActiveTabId === closedTab) {
     const keys = [...wmTabs.keys()];
-    const at = keys.indexOf(closedTab!);
-    wmActiveTabId = keys[Math.min(at, keys.length - 1)] ?? "";
+    wmActiveTabId = keys[Math.min(Math.max(barPosition, 0), keys.length - 1)] ?? "";
+  }
+  // A closed window takes its focus with it: the view re-seats to the
+  // active tab's lead (or to no window) so their menus keep speaking the
+  // desk's truth.
+  if (wmFocusedWindowId === windowId) {
+    wmFocusedWindowId = wmLiveFocusedId();
   }
   return wmApplied(workspaceId, {
     window_ids: [windowId],
     ...(closedTab !== null ? { tab_ids: [closedTab] } : {}),
+  }, true);
+}
+
+/**
+ * `layout.arrange` (their Window › Arrange): the participants, anchor
+ * first, gather into ONE split tab — the anchor's tab keeps its bar
+ * position, every other participant leaves its tab (emptied tabs leave
+ * with them), and the split becomes the active, focused surface.
+ */
+function wmArrangeTree(windowIds: string[], arrangement: string): WmNode {
+  const leaves = windowIds.map<WmNode>((windowId) => ({
+    id: wmNextId("n"),
+    kind: "leaf",
+    window_id: windowId,
+  }));
+  const flat = (axis: "horizontal" | "vertical", children: WmNode[]): WmNode => ({
+    id: wmNextId("s"),
+    kind: "split",
+    axis,
+    children,
+    weights: children.map(() => 1),
   });
+  if (arrangement === "horizontal") return flat("horizontal", leaves);
+  if (arrangement === "main_stack") {
+    // the main window reads larger than the stack beneath it
+    return {
+      id: wmNextId("s"),
+      kind: "split",
+      axis: "vertical",
+      children: leaves,
+      weights: leaves.map((_, index) => (index === 0 ? 2 : 1)),
+    };
+  }
+  // grid: consecutive pairs share a row; an odd tail keeps its own row.
+  // One row IS the tab — wrapping it would birth a split with a single
+  // child, and their contract refuses that tree on parse ("Couldn't
+  // change the window layout", found live in 761 with two windows).
+  const rows: WmNode[][] = [];
+  for (let index = 0; index < leaves.length; index += 2) {
+    rows.push(leaves.slice(index, index + 2));
+  }
+  if (rows.length === 1) {
+    return rows[0]!.length === 1 ? rows[0]![0]! : flat("horizontal", rows[0]!);
+  }
+  return flat("vertical", rows.map((row) => (row.length === 1 ? row[0]! : flat("horizontal", row))));
+}
+
+function wmArrangeLayout(workspaceId: string, body: Record<string, unknown>): WmAnswer {
+  const desktop = body.desktop_id;
+  if (typeof desktop !== "string" || desktop === "") {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  if (desktop !== WM_DESKTOP_ID) {
+    return wmRefused(400, "window_manager_desktop_not_found", workspaceId);
+  }
+  const arrangement = body.arrangement;
+  if (arrangement !== "horizontal" && arrangement !== "grid" && arrangement !== "main_stack") {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  const ids = Array.isArray(body.window_ids)
+    ? body.window_ids.filter((id): id is string => typeof id === "string")
+    : [];
+  if (ids.length < 2 || new Set(ids).size !== ids.length) {
+    // their builder never sends fewer than two participants or a dupe
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  for (const id of ids) {
+    if (!wmWindows.has(id)) {
+      return wmRefused(400, "window_manager_window_not_found", workspaceId);
+    }
+  }
+  const anchor = wmWindows.get(ids[0]!)!;
+  const anchorTab = wmTabs.get(anchor.tab_id)!;
+  for (const id of ids.slice(1)) {
+    const win = wmWindows.get(id)!;
+    const sourceTab = wmTabs.get(win.tab_id);
+    win.tab_id = anchorTab.id;
+    wmWindows.set(id, win);
+    if (sourceTab !== undefined && sourceTab.id !== anchorTab.id) {
+      const root = wmRemoveLeaf(sourceTab.root, id);
+      if (root === null) wmTabs.delete(sourceTab.id);
+      else sourceTab.root = root;
+    }
+  }
+  anchorTab.root = wmArrangeTree(ids, arrangement);
+  wmActiveTabId = anchorTab.id;
+  wmFocusedWindowId = ids[0]!;
+  return wmApplied(
+    workspaceId,
+    { window_ids: ids, tab_ids: [anchorTab.id], tab_split: ids },
+    true,
+  );
+}
+
+/** `window.swap` (their Window › Swap): the two leaves trade places in
+ * their shared tab's tree; on-screen neighbours live in one tab. */
+function wmSwapWindows(workspaceId: string, body: Record<string, unknown>): WmAnswer {
+  const first = typeof body.first_window_id === "string" ? body.first_window_id : "";
+  const second = typeof body.second_window_id === "string" ? body.second_window_id : "";
+  const a = wmWindows.get(first);
+  const b = wmWindows.get(second);
+  if (a === undefined || b === undefined) {
+    return wmRefused(400, "window_manager_window_not_found", workspaceId);
+  }
+  if (first === second || a.tab_id !== b.tab_id) {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  const swap = (node: WmNode): void => {
+    if (node.kind === "leaf") {
+      if (node.window_id === first) node.window_id = second;
+      else if (node.window_id === second) node.window_id = first;
+      return;
+    }
+    node.children.forEach(swap);
+  };
+  const tab = wmTabs.get(a.tab_id)!;
+  swap(tab.root);
+  return wmApplied(workspaceId, { window_ids: [first, second] });
+}
+
+/** `layout.balance` (their Window › Arrange › Balance sizes): the named
+ * split's weights even out; a whole-tab balance evens every split in it. */
+function wmBalanceLayout(workspaceId: string, body: Record<string, unknown>): WmAnswer {
+  const splitId = typeof body.split_id === "string" ? body.split_id : "";
+  const tabId = typeof body.tab_id === "string" ? body.tab_id : "";
+  const even = (node: WmNode): number => {
+    if (node.kind === "leaf") return 0;
+    let touched = 0;
+    if (splitId === "" || node.id === splitId) {
+      node.weights = node.children.map(() => 1);
+      touched += 1;
+    }
+    node.children.forEach((child) => {
+      touched += even(child);
+    });
+    return touched;
+  };
+  if (splitId !== "") {
+    const tab = [...wmTabs.values()].find((candidate) => wmNodeIds(candidate.root).has(splitId));
+    if (tab === undefined) {
+      return wmRefused(400, "window_manager_invalid_command", workspaceId);
+    }
+    const touched = even(tab.root);
+    if (touched === 0) {
+      // a leaf id is not a split their balance can even
+      return wmRefused(400, "window_manager_invalid_command", workspaceId);
+    }
+    return wmApplied(workspaceId, { node_ids: [splitId] });
+  }
+  if (tabId !== "") {
+    const tab = wmTabs.get(tabId);
+    if (tab === undefined) {
+      return wmRefused(400, "window_manager_invalid_command", workspaceId);
+    }
+    const touched = even(tab.root);
+    if (touched === 0) {
+      return wmRefused(400, "window_manager_invalid_topology", workspaceId);
+    }
+    return wmApplied(workspaceId, { node_ids: [tabId] });
+  }
+  return wmRefused(400, "window_manager_invalid_command", workspaceId);
+}
+
+/** Node ids of a tab's tree — the balance guard's membership read. */
+function wmNodeIds(node: WmNode, into: Set<string> = new Set()): Set<string> {
+  into.add(node.id);
+  if (node.kind === "split") node.children.forEach((child) => wmNodeIds(child, into));
+  return into;
+}
+
+/**
+ * `window.move` with placement "tab" (their Window › "Move to new tab"):
+ * a split member becomes its own tab right after its source. The drag
+ * placements (into a neighbour's side) are gestures the desk's menus
+ * never dispatch — they keep the honest 503.
+ */
+function wmMoveWindow(workspaceId: string, body: Record<string, unknown>): WmAnswer {
+  const windowId = typeof body.window_id === "string" ? body.window_id : "";
+  const win = wmWindows.get(windowId);
+  if (win === undefined) {
+    return wmRefused(400, "window_manager_window_not_found", workspaceId);
+  }
+  const desktop = body.destination_desktop_id;
+  if (desktop !== WM_DESKTOP_ID) {
+    return wmRefused(400, typeof desktop === "string" && desktop !== "" && desktop !== WM_DESKTOP_ID
+      ? "window_manager_desktop_not_found"
+      : "window_manager_invalid_command", workspaceId);
+  }
+  if (body.placement !== "tab" || body.move_group === true) {
+    return wmRefused(503, "window_manager_unavailable", workspaceId);
+  }
+  const sourceTab = wmTabs.get(win.tab_id);
+  if (sourceTab === undefined || wmLeafIds(sourceTab.root).length <= 1) {
+    // their client never sends it: a single-window tab has nothing to unsplit
+    return wmRefused(400, "window_manager_invalid_topology", workspaceId);
+  }
+  const sourceTabId = sourceTab.id;
+  const root = wmRemoveLeaf(sourceTab.root, windowId);
+  if (root === null) wmTabs.delete(sourceTabId);
+  else sourceTab.root = root;
+  const tab: WmTab = { id: wmNextId("t"), pinned: false, root: { id: wmNextId("n"), kind: "leaf", window_id: win.id } };
+  const ordered = new Map<string, WmTab>();
+  for (const [tabId, entry] of wmTabs) {
+    ordered.set(tabId, entry);
+    if (tabId === sourceTabId) ordered.set(tab.id, tab);
+  }
+  if (!ordered.has(tab.id)) ordered.set(tab.id, tab);
+  wmTabs.clear();
+  for (const [tabId, entry] of ordered) wmTabs.set(tabId, entry);
+  win.tab_id = tab.id;
+  wmWindows.set(win.id, win);
+  wmActiveTabId = tab.id;
+  wmFocusedWindowId = win.id;
+  return wmApplied(workspaceId, {
+    window_ids: [win.id],
+    tab_ids: [tab.id],
+    tab_unsplit: [win.id],
+  }, true);
 }
 
 /**
@@ -1274,6 +1585,14 @@ export function wmApplyCommand(
       const windowId = typeof body.window_id === "string" ? body.window_id : "";
       return wmFocusWindow(workspaceId, windowId);
     }
+    case "window.swap":
+      return wmSwapWindows(workspaceId, body);
+    case "window.move":
+      return wmMoveWindow(workspaceId, body);
+    case "layout.arrange":
+      return wmArrangeLayout(workspaceId, body);
+    case "layout.balance":
+      return wmBalanceLayout(workspaceId, body);
     case "desktop.switch": {
       const target = typeof body.desktop_id === "string" ? body.desktop_id : "";
       if (target !== WM_DESKTOP_ID) {
@@ -1292,8 +1611,8 @@ export function wmApplyCommand(
       };
     }
     default:
-      // move/resize/swap/pin/layout surgery: the fleet's desk serves none
-      // of them yet — the honest 503 their pill already knows.
+      // resize/pin/drag placements/group sweeps: the gestures their menus
+      // never dispatch — the honest 503 their pill already knows.
       return wmRefused(503, "window_manager_unavailable", workspaceId);
   }
 }
@@ -1303,28 +1622,11 @@ export function mapWindowManagerRegister(
   clientId: string,
   kind: string
 ): Response {
-  const shell = kind === "shell";
-  return json(200, {
-    workspace_id: workspaceId,
-    client_id: clientId,
-    kind: shell ? "shell" : "browser",
-    presentation_revision: 1,
-    context_revision: 1,
-    active_desktop_id: WM_DESKTOP_ID,
-    focus_order: [],
-    active_tab: {},
-    palette_context: {
-      window_focused: false,
-      window_in_split: false,
-      desktop_window_count: wmWindows.size,
-      scope_global: true,
-      shell_desktop: shell,
-      workspace_trusted: true,
-    },
-    connected_at: nowIso(),
-    global_shortcuts: [],
-    attachment_token: `tok-${clientId}`,
-  });
+  wmClientId = clientId;
+  wmClientKind = kind === "shell" ? "shell" : "browser";
+  wmClientConnectedAt = nowIso();
+  wmClientViewRevision = 1;
+  return json(200, wmClientViewPayload(workspaceId, 1));
 }
 
 export function mapWindowManagerMigration(): Response {

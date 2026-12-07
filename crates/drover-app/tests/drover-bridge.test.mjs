@@ -116,6 +116,7 @@ const THEIR_WM_ERROR_CODES = [
 import {
   windowManagerCommandResultSchema,
   windowManagerSnapshotSchema,
+  windowManagerClientViewSchema,
 } from "../compozy/web/src/systems/os/lib/window-manager-schemas.ts";
 // THEIR OWN enabled rule (web/src/systems/providers): our rows must land
 // in the enabled partition their page derives, never the disabled group.
@@ -430,9 +431,11 @@ test("registration answers who the client is, with the attachment token", async 
   assert.equal(body.active_desktop_id, "desk");
   assert.deepEqual(body.focus_order, []);
   assert.deepEqual(body.active_tab, {});
+  assert.equal(body.focused_window_id, undefined, "an empty desk focuses no window");
   assert.deepEqual(body.palette_context, {
     window_focused: false,
     window_in_split: false,
+    window_stacked: false,
     desktop_window_count: 0,
     scope_global: true,
     shell_desktop: true,
@@ -3372,6 +3375,255 @@ test("insert_tiled splits the active tab beside its window; an empty desk refuse
   assert.deepEqual(tab.root.children.map((n) => n.windowId), ["w1", "w2"], "right edge: new lands right");
   assert.deepEqual(split.changes.tabSplit, ["w1", "w2"]);
   assert.equal(split.snapshot.windows["w2"].tabId, tab.id);
+  delete globalThis.__TAURI__;
+});
+
+// --- the desk speaks its focus (wave 761): their runtime reads
+// --- `focused_window_id` from the client view, and every focus-dependent
+// --- verb their menus dispatch (Close window, Arrange, Swap) rides it.
+// --- A desk that never says what it focuses made those items
+// --- enabled-but-silent — found live: eight windows open, Close window
+// --- clicked, zero commands crossed the wire.
+
+const wmRegister = () =>
+  droverFetch("http://local/api/workspaces/global/window-manager/clients?profile=default", {
+    method: "POST",
+    body: JSON.stringify({ workspace_id: "global", client_id: "client:web", kind: "shell" }),
+  });
+
+test("the desk speaks its focus: the registration carries it, and every open re-delivers the view", async () => {
+  shell();
+  resetWindowManagerDesk();
+  const registered = windowManagerClientViewSchema.parse(await (await wmRegister()).json());
+  assert.equal(registered.focusedWindowId, null, "an empty desk focuses no window");
+  assert.equal(registered.paletteContext.windowFocused, false);
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  const second = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("window.open", {
+        window: { id: "w2", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+      })
+    ).json()
+  );
+  // their zod contract again: the view rides INSIDE their result schema
+  const view = second.client;
+  assert.ok(view, "a focus-moving answer carries the client view");
+  assert.equal(view.focusedWindowId, "w2", "the new window is the focused one");
+  assert.ok(view.presentationRevision > registered.presentationRevision, "a newer view is what adoptClient accepts");
+  assert.equal(view.paletteContext.windowFocused, true);
+  assert.deepEqual(view.focusOrder, ["w2"]);
+  const reread = windowManagerClientViewSchema.parse(await (await wmRegister()).json());
+  assert.equal(reread.focusedWindowId, "w2", "the desk's focus survives a re-registration");
+  delete globalThis.__TAURI__;
+});
+
+test("close re-seats the view's focus to the next lead, so their menus keep speaking the desk", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmRegister();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("window.open", {
+    window: { id: "w2", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+  });
+  const closed = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("window.close", { window_id: "w2" })).json()
+  );
+  assert.equal(closed.client.focusedWindowId, "w1", "the closed window's focus falls to the remaining lead");
+  const last = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("window.close", { window_id: "w1" })).json()
+  );
+  assert.equal(last.client.focusedWindowId, null, "an emptied desk focuses no window");
+  delete globalThis.__TAURI__;
+});
+
+test("layout.arrange gathers the participants into one split tab at the anchor's place", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmRegister();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "dashboard", route: { pathname: "/dashboard", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("window.open", {
+    window: { id: "w2", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("window.open", {
+    window: { id: "w3", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+  });
+  const arranged = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("layout.arrange", { desktop_id: "desk", window_ids: ["w2", "w1", "w3"], arrangement: "horizontal" })
+    ).json()
+  );
+  const desk = arranged.snapshot.desktops[0];
+  assert.equal(desk.tabs.length, 1, "the participants' tabs gather into one");
+  const tab = desk.tabs[0];
+  assert.equal(tab.root.kind, "split");
+  assert.equal(tab.root.axis, "horizontal");
+  assert.deepEqual(tab.root.children.map((n) => n.windowId), ["w2", "w1", "w3"], "anchor first, then the bar's order");
+  assert.equal(desk.activeTabId, tab.id, "the split tab is the active one");
+  assert.equal(arranged.client.focusedWindowId, "w2", "the anchor is the focused window");
+  assert.deepEqual(arranged.changes.tabSplit, ["w2", "w1", "w3"]);
+  assert.equal(arranged.snapshot.windows["w1"].tabId, tab.id);
+  delete globalThis.__TAURI__;
+});
+
+test("arrange builds honest trees: main_stack weights the anchor, grid pairs the rows", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmRegister();
+  for (const id of ["w1", "w2", "w3", "w4"]) {
+    await wmCommand("window.open", {
+      window: { id, app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+    });
+  }
+  const stacked = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("layout.arrange", { desktop_id: "desk", window_ids: ["w3", "w1"], arrangement: "main_stack" })
+    ).json()
+  );
+  const stackTab = stacked.snapshot.desktops[0].tabs.find((t) => t.root.kind === "split");
+  assert.ok(stackTab, "the gathered tab is a split");
+  const stack = stackTab.root;
+  assert.equal(stack.axis, "vertical");
+  assert.deepEqual(stack.weights, [2, 1], "the main window reads larger than the stack");
+  assert.deepEqual(stack.children.map((n) => n.windowId), ["w3", "w1"], "anchor first");
+  // two windows in a grid are one row: the pair IS the tab — a wrapper
+  // split around it would carry one child, and their contract refuses
+  // that tree on parse ("Couldn't change the window layout", live 761)
+  const paired = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("layout.arrange", { desktop_id: "desk", window_ids: ["w3", "w4"], arrangement: "grid" })
+    ).json()
+  );
+  const pairTab = paired.snapshot.desktops[0].tabs.find((t) => t.root.kind === "split");
+  assert.equal(pairTab.root.axis, "horizontal", "a two-window grid is the pair itself");
+  assert.deepEqual(pairTab.root.children.map((n) => n.windowId), ["w3", "w4"]);
+  const gridded = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("layout.arrange", {
+        desktop_id: "desk",
+        window_ids: ["w1", "w2", "w3", "w4"],
+        arrangement: "grid",
+      })
+    ).json()
+  );
+  const gridTab = gridded.snapshot.desktops[0].tabs.find((t) => t.root.kind === "split");
+  const grid = gridTab.root;
+  assert.equal(grid.axis, "vertical");
+  assert.equal(grid.children.length, 2, "two rows");
+  assert.deepEqual(grid.children.map((row) => row.children.map((n) => n.windowId)), [["w1", "w2"], ["w3", "w4"]]);
+  delete globalThis.__TAURI__;
+});
+
+test("arrange refuses junk in their words: too few, unknown, wrong arrangement, wrong desktop", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+  });
+  const cases = [
+    [{ desktop_id: "desk", window_ids: ["w1"], arrangement: "horizontal" }, "window_manager_invalid_command"],
+    [{ desktop_id: "desk", window_ids: ["w1", "ghost"], arrangement: "horizontal" }, "window_manager_window_not_found"],
+    [{ desktop_id: "desk", window_ids: ["w1", "w1"], arrangement: "horizontal" }, "window_manager_invalid_command"],
+    [{ desktop_id: "desk", window_ids: ["w1", "w1"], arrangement: "diagonal" }, "window_manager_invalid_command"],
+    [{ desktop_id: "elsewhere", window_ids: ["w1", "w1"], arrangement: "horizontal" }, "window_manager_desktop_not_found"],
+  ];
+  for (const [payload, code] of cases) {
+    const res = await wmCommand("layout.arrange", payload);
+    assert.equal(res.status, 400, `${JSON.stringify(payload)} refuses`);
+    assert.equal((await res.json()).code, code);
+  }
+  delete globalThis.__TAURI__;
+});
+
+test("window.swap trades the leaves in place; a cross-tab pair refuses their word", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("window.open", {
+    window: { id: "w2", app: "tasks", route: { pathname: "/tasks", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("layout.arrange", { desktop_id: "desk", window_ids: ["w1", "w2"], arrangement: "horizontal" });
+  const swapped = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("window.swap", { first_window_id: "w1", second_window_id: "w2" })).json()
+  );
+  const leaves = swapped.snapshot.desktops[0].tabs[0].root.children.map((n) => n.windowId);
+  assert.deepEqual(leaves, ["w2", "w1"], "the places trade, the tab stays");
+  assert.equal(swapped.snapshot.desktops[0].tabs.length, 1);
+  // a third window in its own tab: on-screen neighbours share a tab
+  await wmCommand("window.open", {
+    window: { id: "w3", app: "usage", route: { pathname: "/usage", search: {} }, desktop_id: "desk" },
+  });
+  const cross = await wmCommand("window.swap", { first_window_id: "w1", second_window_id: "w3" });
+  assert.equal(cross.status, 400);
+  assert.equal((await cross.json()).code, "window_manager_invalid_command");
+  delete globalThis.__TAURI__;
+});
+
+test("window.move placement tab unsplits a member into its own tab after the source", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmRegister();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("window.open", {
+    window: { id: "w2", app: "tasks", route: { pathname: "/tasks", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("layout.arrange", { desktop_id: "desk", window_ids: ["w1", "w2"], arrangement: "horizontal" });
+  const moved = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("window.move", { window_id: "w2", destination_desktop_id: "desk", placement: "tab", move_group: false })
+    ).json()
+  );
+  const desk = moved.snapshot.desktops[0];
+  assert.equal(desk.tabs.length, 2, "the member leaves the split");
+  assert.equal(desk.tabs[0].root.kind, "leaf", "the source tab collapses to its remaining window");
+  assert.equal(desk.tabs[0].root.windowId, "w1");
+  assert.equal(desk.tabs[1].root.windowId, "w2", "the new tab lands right after its source");
+  assert.equal(desk.activeTabId, desk.tabs[1].id);
+  assert.equal(moved.client.focusedWindowId, "w2");
+  assert.deepEqual(moved.changes.tabUnsplit, ["w2"]);
+  // a single-window tab has nothing to unsplit — their client never sends it
+  const whole = await wmCommand("window.move", { window_id: "w2", destination_desktop_id: "desk", placement: "tab" });
+  assert.equal(whole.status, 400);
+  assert.equal((await whole.json()).code, "window_manager_invalid_topology");
+  // drag placements stay the gestures the menus never dispatch
+  const drag = await wmCommand("window.move", { window_id: "w1", destination_desktop_id: "desk", placement: "right" });
+  assert.equal(drag.status, 503);
+  delete globalThis.__TAURI__;
+});
+
+test("layout.balance evens the named split; an unknown split refuses their word", async () => {
+  shell();
+  resetWindowManagerDesk();
+  for (const id of ["w1", "w2", "w3"]) {
+    await wmCommand("window.open", {
+      window: { id, app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+    });
+  }
+  const arranged = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("layout.arrange", { desktop_id: "desk", window_ids: ["w1", "w2", "w3"], arrangement: "main_stack" })
+    ).json()
+  );
+  const splitId = arranged.snapshot.desktops[0].tabs[0].root.id;
+  const balanced = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("layout.balance", { split_id: splitId })).json()
+  );
+  assert.deepEqual(
+    balanced.snapshot.desktops[0].tabs[0].root.weights, [1, 1, 1],
+    "balance evens the main_stack's weights",
+  );
+  const ghost = await wmCommand("layout.balance", { split_id: "no-such-split" });
+  assert.equal(ghost.status, 400);
+  assert.equal((await ghost.json()).code, "window_manager_invalid_command");
   delete globalThis.__TAURI__;
 });
 
