@@ -14,6 +14,7 @@
 //! Ctrl-C; the child runs in its OWN process group (see [`spawn`]), so the
 //! teardown reaches anything it spawned (an AI CLI mid-task) too.
 
+use crate::board::SharedBoard;
 use crate::config::Config;
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -22,9 +23,18 @@ use std::sync::Mutex;
 
 /// A spawned local agent. Kill happens in [`Drop`] AND explicitly (Ctrl-C
 /// exits without unwinding `main`, so the signal handler calls
-/// [`LocalAgent::kill`] first).
+/// [`LocalAgent::kill`] first). The identity fields are the join-watch's
+/// words: which binary actually got picked (path + its own `--version`)
+/// and the pinned agent id the roster must show — `name` is not enough
+/// (an old zombie named `local` would pass; the id cannot).
 pub struct LocalAgent {
     child: Mutex<Option<Child>>,
+    /// The companion's pinned identity (`id` in its config.toml).
+    pub agent_id: String,
+    /// Where it came from: `<path> (<version word>)` — the operator
+    /// should never have to guess which remote-agent got picked.
+    pub bin_label: String,
+    pub pid: u32,
 }
 
 /// Where the companion's isolated world lives: `<db dir>/local-agent/`.
@@ -119,8 +129,11 @@ fn build_companion_cmd(bin: &std::path::Path, cfg: &Config) -> StdCommand {
 /// verified: `--version` must print `remote-agent <semver>` with a recent
 /// enough protocol (relay auth needs ≥ 0.1.0). An ancient binary silently
 /// fails auth with "websocket error during auth" — this check turns that
-/// into a loud skip instead.
-fn find_binary() -> Result<PathBuf> {
+/// into a loud skip instead. Returns the path AND the version word: the
+/// spawn line names the binary, so "which remote-agent got picked" is
+/// never a guess. The check is a FORMAT probe, not a promise — a binary
+/// can pass it and still never join (the join-watch owns that truth).
+fn find_binary() -> Result<(PathBuf, String)> {
     let candidates: Vec<PathBuf> = {
         let mut v = Vec::new();
         if let Ok(p) = std::env::var("DROVER_REMOTE_AGENT_BIN") {
@@ -154,14 +167,15 @@ fn find_binary() -> Result<PathBuf> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .output();
-        let ok = out
+        let version = out
             .ok()
             .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        if version
             .as_ref()
-            .is_some_and(|s| s.starts_with("remote-agent 0."));
-        if ok {
-            return Ok(c.clone());
+            .is_some_and(|s| s.starts_with("remote-agent 0."))
+        {
+            return Ok((c.clone(), version.unwrap_or_default()));
         }
         tracing::warn!(
             "drover: {c:?} found but not a current remote-agent (no `--version`) — skipping"
@@ -181,13 +195,14 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
         tracing::warn!("drover: no room token — local agent disabled (pass --token)");
         return Ok(None);
     }
-    let bin = match find_binary() {
-        Ok(b) => b,
+    let (bin, version) = match find_binary() {
+        Ok(found) => found,
         Err(e) => {
             tracing::warn!("drover: local agent disabled: {e}");
             return Ok(None);
         }
     };
+    let bin_label = companion_label(&bin, &version);
 
     // Isolated CONFIG (XDG_CONFIG_HOME → drover data dir): the companion's
     // identity is pinned here (`id = …` wins over the machine-wide
@@ -276,14 +291,124 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
         cmd.process_group(0);
     }
     let child = cmd.spawn().context("spawn local agent")?;
+    let pid = child.id();
+    // The honest identity line: which binary got picked (the version
+    // FORMAT probe can pass a zombie — the join-watch owns the join
+    // truth, this line owns the "what am I even running" truth).
     println!(
-        "local agent: pid {} — this machine is a full peer as 'local' (panes, tasks)",
-        child.id()
+        "local agent: pid {pid} as 'local' — binary {bin_label} (joining the room; dispatches wait for the join)"
     );
-    tracing::info!("drover: local agent companion spawned (pid {})", child.id());
+    tracing::info!("drover: local agent companion spawned (pid {pid}, binary {bin_label})");
     Ok(Some(LocalAgent {
         child: Mutex::new(Some(child)),
+        agent_id,
+        bin_label,
+        pid,
     }))
+}
+
+/// The companion's identity word: `<path> (<version>)` — pure so the
+/// tests can pin the shape the join-watch and the spawn line speak.
+#[must_use]
+pub fn companion_label(bin: &std::path::Path, version: &str) -> String {
+    format!("{} ({version})", bin.display())
+}
+
+/// How long the join-watch waits before saying the companion never
+/// showed up, and how long it keeps watching for a late join after the
+/// word. The healthy companion joins in single-digit seconds; a zombie
+/// (a stale `remote-agent` that passed the version probe) never joins —
+/// before this watch its only symptom was dispatch's distant
+/// "No matching agents found".
+pub const COMPANION_JOIN_GRACE_MS: u64 = 15_000;
+pub const COMPANION_WATCH_MAX_MS: u64 = 60_000;
+
+/// The join-watch's one-step decision — pure, so the semantics are pinned
+/// by tests: quiet before the grace; ONE loud warn at the grace naming
+/// the fix; a late join after the warn gets its honest "late" word; once
+/// settled (joined), everything is quiet — a later roster drop is the
+/// peer-left story, not this watch's.
+#[derive(Default)]
+pub struct JoinWatch {
+    warned: bool,
+    settled: bool,
+}
+
+/// What one watch step says. `Warn` carries the fix hint (the label and
+/// pid ride the log line, not the enum).
+#[derive(Debug, PartialEq, Eq)]
+pub enum WatchWord {
+    Quiet,
+    Warn,
+    Late(u64),
+}
+
+impl JoinWatch {
+    #[must_use]
+    pub fn step(&mut self, joined: bool, elapsed_ms: u64) -> WatchWord {
+        if joined {
+            if self.settled {
+                return WatchWord::Quiet;
+            }
+            self.settled = true;
+            return if self.warned {
+                WatchWord::Late(elapsed_ms)
+            } else {
+                WatchWord::Quiet
+            };
+        }
+        if self.settled {
+            // Joined once, then left: the roster-drop is the peer-left
+            // story (the engine's journal carries it) — not ours.
+            return WatchWord::Quiet;
+        }
+        if !self.warned && elapsed_ms >= COMPANION_JOIN_GRACE_MS {
+            self.warned = true;
+            return WatchWord::Warn;
+        }
+        WatchWord::Quiet
+    }
+
+    #[must_use]
+    pub fn settled(&self) -> bool {
+        self.settled
+    }
+
+    #[must_use]
+    pub fn warned(&self) -> bool {
+        self.warned
+    }
+}
+
+/// Watch the roster for the companion's pinned id and say the truth the
+/// spawn line can't know yet: a zombie binary passes the version probe,
+/// prints nothing, joins nobody — and dispatch's "No matching agents
+/// found" names the symptom miles from the cause. One future, own words,
+/// gone when the companion settles or the window closes (never outlives
+/// drover — it ends with the loop, like the 656 contract). The CALLER
+/// spawns it with its own runtime (the console is inside tokio::main;
+/// the app drives tauri::async_runtime from its setup).
+pub async fn join_watch(board: SharedBoard, agent_id: String, label: String, pid: u32) {
+    let mut watch = JoinWatch::default();
+    let started = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        let elapsed = started.elapsed().as_millis() as u64;
+        let joined = board.read().await.agents.iter().any(|a| a.id == agent_id);
+        match watch.step(joined, elapsed) {
+            WatchWord::Quiet => {}
+            WatchWord::Warn => tracing::warn!(
+                "drover: local companion (pid {pid}, binary {label}) has not joined the room in {}s — dispatches to 'local' will fail with 'No matching agents found'; set DROVER_REMOTE_AGENT_BIN to a current remote-agent",
+                COMPANION_JOIN_GRACE_MS / 1000
+            ),
+            WatchWord::Late(ms) => {
+                tracing::info!("drover: local companion joined the room (late, {}s)", ms / 1000);
+            }
+        }
+        if watch.settled() || elapsed >= COMPANION_WATCH_MAX_MS {
+            break;
+        }
+    }
 }
 
 impl LocalAgent {
@@ -362,6 +487,9 @@ mod teardown_tests {
 
         let agent = LocalAgent {
             child: Mutex::new(Some(child)),
+            agent_id: "watch-test-id".into(),
+            bin_label: "/bin/true (remote-agent 9.9.9)".into(),
+            pid: child_pid.parse().unwrap_or(0),
         };
         let bash_alive = |pid: &str| -> bool {
             std::process::Command::new("kill")
@@ -522,6 +650,75 @@ mod tests {
         assert!(
             flag_good("--relay", "wss://relay.example:9000"),
             "argv: {argv:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod join_watch_tests {
+    use super::*;
+
+    /// Quiet until the grace passes — a healthy companion joins in
+    /// single-digit seconds, the watch must not speak before it has to.
+    #[test]
+    fn quiet_before_the_grace() {
+        let mut w = JoinWatch::default();
+        assert_eq!(w.step(false, 1_000), WatchWord::Quiet);
+        assert_eq!(w.step(false, COMPANION_JOIN_GRACE_MS - 1), WatchWord::Quiet);
+        assert!(!w.warned() && !w.settled());
+    }
+
+    /// The zombie's word: ONE loud warn at the grace, never a second —
+    /// the fix (DROVER_REMOTE_AGENT_BIN) rides the line once, not a beat.
+    #[test]
+    fn one_warn_at_the_grace_and_not_again() {
+        let mut w = JoinWatch::default();
+        assert_eq!(w.step(false, COMPANION_JOIN_GRACE_MS), WatchWord::Warn);
+        assert!(w.warned());
+        assert_eq!(
+            w.step(false, COMPANION_JOIN_GRACE_MS + 5_000),
+            WatchWord::Quiet
+        );
+    }
+
+    /// A late join after the warn gets its honest "late" word — exactly
+    /// once; after settling, a roster drop is the peer-left story, not
+    /// this watch's.
+    #[test]
+    fn late_join_says_late_once_then_silence() {
+        let mut w = JoinWatch::default();
+        assert_eq!(w.step(false, COMPANION_JOIN_GRACE_MS), WatchWord::Warn);
+        let late_at = COMPANION_JOIN_GRACE_MS + 7_000;
+        assert_eq!(w.step(true, late_at), WatchWord::Late(late_at));
+        assert!(w.settled());
+        assert_eq!(w.step(true, late_at + 1_000), WatchWord::Quiet);
+        assert_eq!(w.step(false, late_at + 2_000), WatchWord::Quiet);
+    }
+
+    /// A join within the grace is plain quiet (the normal healthy path)
+    /// and settles the watch — no warn ever fires, later roster flaps
+    /// stay out of this watch's mouth.
+    #[test]
+    fn a_join_within_the_grace_settles_quietly() {
+        let mut w = JoinWatch::default();
+        assert_eq!(w.step(true, 3_000), WatchWord::Quiet);
+        assert!(w.settled() && !w.warned());
+        assert_eq!(
+            w.step(false, COMPANION_JOIN_GRACE_MS + 10_000),
+            WatchWord::Quiet
+        );
+    }
+
+    /// The identity word: the operator reads path AND version — "which
+    /// remote-agent got picked" is never a guess.
+    #[test]
+    fn the_label_speaks_path_and_version() {
+        assert_eq!(
+            companion_label(
+                std::path::Path::new("/home/kkk/.cargo/bin/remote-agent"),
+                "remote-agent 0.1.10"
+            ),
+            "/home/kkk/.cargo/bin/remote-agent (remote-agent 0.1.10)"
         );
     }
 }

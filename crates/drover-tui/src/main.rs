@@ -417,6 +417,17 @@ async fn run_console(
     let companion = drover_core::localagent::spawn(cfg, local_runner, no_local_agent)?;
 
     let shared_board = board::shared();
+    // The join-watch says what the spawn line can't: a stale binary can
+    // pass the version probe and join nobody — the word names the fix.
+    if let Some(a) = &companion {
+        let watch = drover_core::localagent::join_watch(
+            shared_board.clone(),
+            a.agent_id.clone(),
+            a.bin_label.clone(),
+            a.pid,
+        );
+        tokio::spawn(watch);
+    }
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (req_tx, req_rx) = tokio::sync::mpsc::channel::<drover_core::UiRequest>(64);
 

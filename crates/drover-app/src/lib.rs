@@ -1239,6 +1239,18 @@ pub fn run() {
         eprintln!("local companion failed to start: {e:#}");
         std::process::exit(1);
     });
+    // The join-watch: the spawn line names the binary, this watch names
+    // the truth of the join (a zombie passes the probe, joins nobody).
+    // The future rides tauri's runtime from the setup below — run() is
+    // outside any tokio context here.
+    let watch = companion.as_ref().map(|a| {
+        (
+            board.clone(),
+            a.agent_id.clone(),
+            a.bin_label.clone(),
+            a.pid,
+        )
+    });
     let companion_slot = Arc::new(CompanionSlot(Mutex::new(companion)));
 
     // The console's channels: wake (console actions) and req (UiRequest
@@ -1277,6 +1289,14 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // The companion's join-watch rides the app's runtime from here
+            // (run() is outside any tokio context — the console's tokio::spawn
+            // road doesn't exist yet).
+            if let Some((board, agent_id, label, pid)) = watch {
+                tauri::async_runtime::spawn(drover_core::localagent::join_watch(
+                    board, agent_id, label, pid,
+                ));
+            }
             // The key probe (708): armed by env, installed when the page is
             // really there (on_page_load below), and announced here — a
             // silent probe would be a lie of the same shape as a lost key.
