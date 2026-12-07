@@ -4462,6 +4462,134 @@ mod wf_detail_tests {
         let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
         assert!(!text.contains("wake    "), "no timer, no line: {text}");
     }
+
+    /// The wave-735 live find: an `ended:done` contract still wore the
+    /// countdown "wake fires now" (nothing will fire anymore — the deadline
+    /// is history) and the red "human approval required" the human had
+    /// released long ago. A dead contract advertises no live requirements.
+    #[test]
+    fn a_dead_contract_does_not_advertise_live_requirements() {
+        let now = drover_core::now_ms();
+        let w = drover_core::workflow::Workflow {
+            id: "w".into(),
+            name: "spent".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "ended:done".into(),
+            iterations: 1,
+            fired_task: None,
+            note: Some("follow-up done: ok".into()),
+            created_at: now,
+            state_changed_at: now,
+            wake_at: Some(now - 60_000),
+        };
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.updated_at = now;
+        }
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            !text.contains("wake    "),
+            "a dead timer is not a countdown: {text}"
+        );
+        assert!(
+            !text.contains("approval required"),
+            "nothing is required on a corpse: {text}"
+        );
+        assert!(
+            text.contains("gate    released by a human"),
+            "only an approval dispatches — the gate speaks the past: {text}"
+        );
+    }
+
+    /// Parked behind a gate the contract stays loud — and honest about the
+    /// wake: the deadline is due ("fires now") and the gate is what holds it.
+    #[test]
+    fn a_parked_gated_contract_stays_loud() {
+        let now = drover_core::now_ms();
+        let w = drover_core::workflow::Workflow {
+            id: "w".into(),
+            name: "held".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:no sources — the join is vacuously met: approve to dispatch".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: Some(now - 5_000),
+        };
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.updated_at = now;
+        }
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            text.contains("gate    human approval required"),
+            "the gate is the loud truth while parked: {text}"
+        );
+        assert!(
+            text.contains("wake    fires now"),
+            "a due wake says now — held by the gate, not by the timer: {text}"
+        );
+    }
+
+    /// A cancelled contract's gate is neither pending nor released — the
+    /// human never approved (cancel from the park) or the release is moot
+    /// (cancel mid-run); the honest line is that the gate died with it.
+    #[test]
+    fn a_cancelled_gate_neither_requires_nor_claims_release() {
+        let now = drover_core::now_ms();
+        let w = drover_core::workflow::Workflow {
+            id: "w".into(),
+            name: "axed".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "ended:cancelled".into(),
+            iterations: 0,
+            fired_task: None,
+            note: Some("cancelled by operator".into()),
+            created_at: now,
+            state_changed_at: now,
+            wake_at: Some(now + 60_000),
+        };
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.updated_at = now;
+        }
+        let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(
+            !text.contains("approval required") && !text.contains("released by a human"),
+            "cancelled claims neither: {text}"
+        );
+        assert!(
+            text.contains("gate    cancelled with the workflow"),
+            "the gate died with the workflow: {text}"
+        );
+        assert!(
+            !text.contains("wake    "),
+            "a cancelled contract fires never — no countdown: {text}"
+        );
+    }
 }
 
 #[cfg(test)]

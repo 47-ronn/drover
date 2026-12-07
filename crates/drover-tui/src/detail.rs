@@ -76,18 +76,35 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
         w.iterations, w.max_iterations
     )));
     // P2 parity: a timed workflow shows WHEN it will fire (the deadline is
-    // the contract — the operator armed it, the operator sees it).
+    // the contract — the operator armed it, the operator sees it). A terminal
+    // workflow fires never — the countdown phrase on a corpse is a lie (the
+    // wave-735 live find: an `ended:done` contract said "wake fires now").
     if let Some(t) = w.wake_at {
-        lines.push(Line::from(format!(
-            "wake    fires {}",
-            drover_core::engine::fmt_age_until(t)
-        )));
+        if !w.state.starts_with("ended") {
+            lines.push(Line::from(format!(
+                "wake    fires {}",
+                drover_core::engine::fmt_age_until(t)
+            )));
+        }
     }
+    // The gate speaks the truth of its state (the wave-735 live find: a done
+    // contract still wore the red "human approval required" the human had
+    // released long ago). Pending = loud red; dispatched-or-finished past the
+    // gate = released (the log's own words — only an approval dispatches);
+    // cancelled = the gate died with the workflow, neither required nor
+    // released.
     if w.require_gate {
-        lines.push(Line::from(Span::styled(
-            "gate    human approval required",
-            Style::new().fg(PAL.red),
-        )));
+        let line = if w.state.starts_with("needs_human") || w.state == "armed" {
+            Line::from(Span::styled(
+                "gate    human approval required",
+                Style::new().fg(PAL.red),
+            ))
+        } else if w.state.starts_with("ended:cancelled") {
+            Line::from("gate    cancelled with the workflow")
+        } else {
+            Line::from("gate    released by a human")
+        };
+        lines.push(line);
     }
     if let Some(note) = &w.note {
         // The note is multi-line (a failure note is the marker + newline +
