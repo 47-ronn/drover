@@ -202,7 +202,7 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
     // else — BACKLOG #6 "esc сброс". Only when the board is narrowed.
     if code == KeyCode::Esc && !ui.wf_filter.is_off() {
         ui.wf_filter.query.clear();
-        ui.wf_idx = 0;
+        ui.record_wf_sel(board, 0);
         return Ok(());
     }
 
@@ -213,26 +213,27 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         KeyCode::Char('/') => {
             ui.wf_filter.typing = true;
             ui.wf_filter.query.clear();
-            ui.wf_idx = 0;
+            ui.record_wf_sel(board, 0);
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if n > 0 {
-                ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
+                ui.record_wf_sel(board, (ui.wf_idx + 1).min(n - 1));
             }
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            ui.wf_idx = ui.wf_idx.saturating_sub(1);
+            ui.record_wf_sel(board, ui.wf_idx.saturating_sub(1));
         }
         // P2 #6-добор: page a long (filtered) board instead of row-by-row.
         // `screen_h` is the full console, the board list is shorter, so a
         // fixed page keeps the jump predictable with the List's auto-scroll.
         KeyCode::PageUp | KeyCode::PageDown => {
-            ui.wf_idx = crate::wf_filter::page_cursor(
+            let cur = crate::wf_filter::page_cursor(
                 ui.wf_idx,
                 n,
                 crate::wf_filter::WF_PAGE,
                 code == KeyCode::PageDown,
             );
+            ui.record_wf_sel(board, cur);
         }
         KeyCode::Enter => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
@@ -330,42 +331,43 @@ pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) ->
         KeyCode::Esc => {
             ui.wf_filter.query.clear();
             ui.wf_filter.typing = false;
-            ui.wf_idx = 0;
+            ui.record_wf_sel(board, 0);
         }
         KeyCode::Enter => {
             // Keep the filter applied; just stop typing.
             ui.wf_filter.typing = false;
             let n = wf_rows(board, ui).len();
-            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+            ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
         }
         KeyCode::Down | KeyCode::Char('j') => {
             let n = wf_rows(board, ui).len();
             if n > 0 {
-                ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
+                ui.record_wf_sel(board, (ui.wf_idx + 1).min(n - 1));
             }
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            ui.wf_idx = ui.wf_idx.saturating_sub(1);
+            ui.record_wf_sel(board, ui.wf_idx.saturating_sub(1));
         }
         // P2 #6-добор: page the matches under an active filter too.
         KeyCode::PageUp | KeyCode::PageDown => {
             let n = wf_rows(board, ui).len();
-            ui.wf_idx = crate::wf_filter::page_cursor(
+            let cur = crate::wf_filter::page_cursor(
                 ui.wf_idx,
                 n,
                 crate::wf_filter::WF_PAGE,
                 key.code == KeyCode::PageDown,
             );
+            ui.record_wf_sel(board, cur);
         }
         KeyCode::Backspace => {
             ui.wf_filter.query.pop();
             let n = wf_rows(board, ui).len();
-            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+            ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
         }
         KeyCode::Char(c) => {
             ui.wf_filter.query.push(c);
             let n = wf_rows(board, ui).len();
-            ui.wf_idx = crate::wf_filter::clamp_cursor(ui.wf_idx, n);
+            ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
         }
         _ => {}
     }

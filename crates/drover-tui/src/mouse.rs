@@ -25,7 +25,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             } else if ui.view == View::Screen {
                 ui.scroll_by(3);
             } else if ui.view == View::Workflows {
-                ui.wf_idx = ui.wf_idx.saturating_sub(1);
+                ui.record_wf_sel(board, ui.wf_idx.saturating_sub(1));
             } else if ui.view == View::Hosts {
                 // The wheel drives the SAME cursor the j/k keys drive: one
                 // tree row per step, the focus (and the card) follow it.
@@ -44,7 +44,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 // selection, the hosts-wheel's class).
                 let n = crate::workflows::wf_rows(board, ui).len();
                 if n > 0 {
-                    ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
+                    ui.record_wf_sel(board, (ui.wf_idx + 1).min(n - 1));
                 }
             } else if ui.view == View::Hosts {
                 crate::hosts::step_tree_cursor(ui, board, true);
@@ -160,7 +160,8 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                         ui.wf_filter.typing = false;
                         board_rows(board)
                     };
-                    ui.wf_idx = rows.iter().position(|(w, _)| w.id == id).unwrap_or(0);
+                    let idx = rows.iter().position(|(w, _)| w.id == id).unwrap_or(0);
+                    ui.record_wf_sel(board, idx);
                 }
                 return;
             }
@@ -169,7 +170,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             if ui.view == View::Workflows && ui.hit.has(ui.hit.wf_list, col, row) {
                 let item = (row.saturating_sub(ui.hit.wf_list.y + 1)) as usize;
                 if let Some(idx) = ui.wf_item_of.iter().position(|&x| x == item) {
-                    ui.wf_idx = idx;
+                    ui.record_wf_sel(board, idx);
                 }
                 return;
             }
