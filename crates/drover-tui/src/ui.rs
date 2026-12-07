@@ -1522,8 +1522,18 @@ impl Ui {
         // cursor (wave 748 — in-flight reads are the norm now, the pin
         // needs its own guard, not just the tick's enqueue guards).
         if on_it && self.copy.is_none() {
-            self.screen = text;
-            self.history = want;
+            // The history window must still match what the surface wants
+            // NOW (wave 749): a scrolled read that lands after the
+            // operator snapped back to live (End, another crossing) would
+            // hang history text under the live cursor. Detaching the
+            // scroll read opened this window; the guard closes it for
+            // EVERY Screen landing. The marks above still take the fresh
+            // text — pane text is pane text whatever the window.
+            let want_now = if self.scroll > 0 { self.scrollback } else { 0 };
+            if want == want_now {
+                self.screen = text;
+                self.history = want;
+            }
         }
     }
 
@@ -2326,11 +2336,11 @@ impl Ui {
     /// screen only; scrolled reads reach back into scrollback so `PageUp` can
     /// actually show what happened before.
     ///
-    /// INLINE BY DESIGN (the wave-748 exceptions): the boot's first paint
-    /// (pre-loop), copy mode's entry (the operator asked for a pinned
-    /// snapshot — motions would otherwise run against stale text), and the
-    /// scroll's live-boundary crossing. Every switch/landing/tick read
-    /// rides the read worker instead.
+    /// INLINE BY DESIGN (the wave-748 exceptions, shrunk in 749): the
+    /// boot's first paint (pre-loop) and copy mode's entry (the operator
+    /// asked for a pinned snapshot — motions would otherwise run against
+    /// stale text). The scroll's live-boundary crossing detached in 749 —
+    /// every switch/landing/tick/scroll read rides the read worker.
     pub(crate) fn refresh_screen(&mut self) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
@@ -2368,9 +2378,28 @@ impl Ui {
         let max = i32::from(self.max_scroll());
         self.scroll = (i32::from(self.scroll) + delta).clamp(0, max) as u16;
         if self.scroll != was {
-            // Crossing the live boundary changes what we must ask for.
+            // Crossing the live boundary changes what we must ask for —
+            // and since wave 749 the ask rides the read worker: the frame
+            // on display stands (honest, real data) until the fresh text
+            // lands, and the PPage returns at once. This was the LAST
+            // keypress that still parked on the wire (2-s bg bound on a
+            // silent host).
             if (was == 0) != (self.scroll == 0) {
-                self.refresh_screen();
+                let want = if self.scroll > 0 { self.scrollback } else { 0 };
+                let name = self.agent_name();
+                if let Some(p) = self.pane() {
+                    self.read_detached(
+                        &name,
+                        drover_core::remote_agents_shared::Command::PaneRead {
+                            target: p.target.clone(),
+                            history: want,
+                        },
+                        ReadKind::Screen {
+                            target: p.target.clone(),
+                            history: want,
+                        },
+                    );
+                }
             }
         }
     }
@@ -5924,7 +5953,9 @@ mod job_tests {
     /// The compose echo (the worker's post-ack read) lands on the screen
     /// while the operator is still on that pane — and is NOT hung under
     /// another agent's header after a switch during the reply bound (the
-    /// stale-screen bug class).
+    /// stale-screen bug class). Wave 749: the echo's history window must
+    /// also still MATCH the surface's current want — an echo of a scrolled
+    /// read landing after a snap-back drops (the history-window guard).
     #[test]
     fn the_compose_echo_lands_only_while_still_on_the_pane() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
@@ -5936,12 +5967,12 @@ mod job_tests {
                 },
                 agent: "local".into(),
                 result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
-                screen: Some(("ra:test.0".into(), 7, "ECHO".into())),
+                screen: Some(("ra:test.0".into(), 0, "ECHO".into())),
             })
             .unwrap();
         ui.drain_jobs();
         assert_eq!(ui.screen, "ECHO", "the echo is the screen");
-        assert_eq!(ui.history, 7, "the echo's history window applies");
+        assert_eq!(ui.history, 0, "the echo's history window applies");
 
         // The operator switched agents during the bound: the late echo of
         // the OLD pane must not replace the NEW agent's screen.
@@ -5969,6 +6000,28 @@ mod job_tests {
             ui.screen, "the other agent's screen",
             "a late echo never hangs under another agent's header"
         );
+        // Wave 749, the history-window guard: back on the pane (live), an
+        // echo of a SCROLLED read (history 400) drops — history text must
+        // not hang under the live cursor.
+        ui.agent_idx = 0;
+        ui.screen = "live frame".into();
+        ui.job_tx
+            .send(JobDone::Sent {
+                kind: SendKind::Compose {
+                    target: "ra:test.0".into(),
+                    history: drover_core::config::DEFAULT_SCROLLBACK,
+                },
+                agent: "local".into(),
+                result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                screen: Some((
+                    "ra:test.0".into(),
+                    drover_core::config::DEFAULT_SCROLLBACK,
+                    "STALE SCROLLED".into(),
+                )),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(ui.screen, "live frame", "the mismatched window drops");
     }
 
     /// The withdraw's drain-driven half: the wave-744 honesty survives the
@@ -8349,6 +8402,12 @@ pub(crate) mod direct_mode_tests {
 
     pub(crate) struct FakePaneAnswers(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl FakePaneAnswers {
+        /// A text-only fixture: pane lists keep the "no list" default.
+        pub(crate) fn text_only(text: &str) -> Self {
+            let guard = Self(FAKE_WIRE_LOCK.lock().unwrap());
+            *FAKE_WIRE_TEXT.lock().unwrap() = Some(text.to_string());
+            guard
+        }
         pub(crate) fn panes(panes: Vec<drover_core::remote_agents_shared::PaneInfo>) -> Self {
             let guard = Self(FAKE_WIRE_LOCK.lock().unwrap());
             *FAKE_WIRE_PANES.lock().unwrap() = panes;
@@ -9434,6 +9493,121 @@ mod detached_read_tests {
         assert!(
             t0.elapsed() < std::time::Duration::from_millis(300),
             "the ~10 s tick poll must not park the loop on the wire"
+        );
+    }
+
+    /// Wave 749 — the LAST keypress that still waited on the wire: PPage
+    /// crossing into history re-read with scrollback, and the old inline
+    /// read parked the key for the 2-s bg bound on a silent host. Now the
+    /// crossing enqueues; the honest frame on display stands.
+    #[test]
+    fn page_into_history_never_parks_and_the_frame_stands() {
+        let panes = vec![pane_of("ra:0.0")];
+        let (mut ui, _seen, _targets) = ui_on_engine(panes, true); // stall
+        ui.screen = (0..25)
+            .map(|i| format!("live line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let t0 = std::time::Instant::now();
+        ui.scroll_by(10); // 0 -> 10: crosses the live boundary
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the scroll boundary re-read must not park the keypress"
+        );
+        assert_eq!(ui.scroll, 10, "the scroll happened");
+        assert!(
+            ui.screen.starts_with("live line 0"),
+            "the frame on display stands until the fresh text lands"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        ui.drain_jobs();
+        assert!(
+            ui.screen.starts_with("live line 0"),
+            "a failed read brings nothing back — no news, no swap"
+        );
+    }
+
+    /// On an alive host the scrolled read lands and the screen grows into
+    /// the history text.
+    #[test]
+    fn the_scrolled_read_lands_and_the_screen_grows() {
+        let (mut ui, _cap) = ui_with_engine();
+        let history = (0..30)
+            .map(|i| format!("history line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _answers = FakePaneAnswers::text_only(&history);
+        ui.screen = (0..25)
+            .map(|i| format!("live line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui.scroll_by(5); // crosses into history
+        ui.drain_until(&|ui| ui.screen.starts_with("history line 0"));
+        assert_eq!(ui.history, drover_core::config::DEFAULT_SCROLLBACK);
+        assert_eq!(ui.scroll, 5, "the view position survived the landing");
+    }
+
+    /// The history-window guard: a Screen read lands only when its history
+    /// request still matches what the surface wants NOW — a scrolled read
+    /// landing after the operator snapped back to live drops (else history
+    /// text would hang under the live cursor). Driven by injections, so
+    /// the mid-flight world change is deterministic.
+    #[test]
+    fn a_screen_read_lands_only_while_its_history_window_still_matches() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.screen = "live frame".into();
+        // Scrolled in flight, live on landing: dropped.
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::Screen {
+                    target: "ra:test.0".into(),
+                    history: drover_core::config::DEFAULT_SCROLLBACK,
+                },
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+                    text: "stale history".into(),
+                }),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(
+            ui.screen, "live frame",
+            "history text never hangs under live"
+        );
+        // Matching window: lands.
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::Screen {
+                    target: "ra:test.0".into(),
+                    history: 0,
+                },
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+                    text: "fresh live frame".into(),
+                }),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(ui.screen, "fresh live frame");
+        assert_eq!(ui.history, 0);
+        // Live in flight, scrolled on landing: dropped (the mirror case).
+        ui.scroll = 5;
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::Screen {
+                    target: "ra:test.0".into(),
+                    history: 0,
+                },
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+                    text: "stale live".into(),
+                }),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(
+            ui.screen, "fresh live frame",
+            "live text never hangs under scrolled"
         );
     }
 }
