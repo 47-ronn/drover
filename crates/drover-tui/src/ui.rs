@@ -619,6 +619,14 @@ pub(crate) struct Ui {
     /// wave 31). `None` = not in tmux (or detection failed): filter no-op.
     pub(crate) own_session: Option<String>,
     pub(crate) wake: mpsc::Sender<()>,
+    /// Envelope ids the operator JUST withdrew (`x` in the inbox): the row's
+    /// ✗ is local truth until the engine's next publish confirms it. The
+    /// board is a 5-s-cadence snapshot and the live refresh used to clobber
+    /// the flip back onto the screen (wave 743 live find: press x, the toast
+    /// says "withdrawn", the row kept `→ in the agent's context` for a full
+    /// TICK). `inbox::refresh` keeps the flip and forgets the id once the
+    /// board agrees (or the row is gone).
+    pub(crate) locally_failed_mail: Vec<String>,
     /// Wire-command channel into the engine's live peer.
     pub(crate) req: mpsc::Sender<UiRequest>,
     /// Async user-verb jobs (BACKLOG #15): workers spawned for modal-opening
@@ -1550,6 +1558,7 @@ fn app(
         board,
         store,
         wake,
+        locally_failed_mail: Vec::new(),
         req,
         job_tx,
         jobs,
@@ -3004,7 +3013,13 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ..
         } = &mut modal
         {
-            crate::inbox::refresh(mail, cursor, query, &board.envelopes);
+            crate::inbox::refresh(
+                mail,
+                cursor,
+                query,
+                &board.envelopes,
+                &mut ui.locally_failed_mail,
+            );
         }
         render_modal(f, body, &mut modal);
         ui.modal = Some(modal);
@@ -3766,6 +3781,7 @@ mod freeze_tests {
             board,
             store: Arc::new(Store::load(store)),
             wake,
+            locally_failed_mail: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -4132,6 +4148,7 @@ mod job_tests {
                 std::env::temp_dir().join(format!("drover-jobs-{}.db", uuid::Uuid::new_v4())),
             )),
             wake,
+            locally_failed_mail: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -4764,6 +4781,7 @@ mod key_close_tests {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-keys.db"))),
             wake,
+            locally_failed_mail: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -6222,6 +6240,7 @@ mod key_close_tests {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-tkey.db"))),
             wake,
+            locally_failed_mail: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -6343,6 +6362,7 @@ mod key_close_tests {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-thx.db"))),
             wake,
+            locally_failed_mail: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -6759,6 +6779,7 @@ pub(crate) mod direct_mode_tests {
             board,
             store: Arc::new(Store::load(store)),
             wake,
+            locally_failed_mail: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -6937,6 +6958,7 @@ mod workflow_filter_tests {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-wffilter.db"))),
             wake,
+            locally_failed_mail: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -7265,6 +7287,7 @@ mod journal_tests {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal.db"))),
             wake: mpsc::channel::<()>(1).0,
+            locally_failed_mail: Vec::new(),
             req: mpsc::channel::<UiRequest>(1).0,
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,
@@ -7402,6 +7425,7 @@ mod journal_tests {
             board: drover_core::board::shared(),
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal2.db"))),
             wake: mpsc::channel::<()>(1).0,
+            locally_failed_mail: Vec::new(),
             req: mpsc::channel::<UiRequest>(1).0,
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,
@@ -8662,6 +8686,77 @@ mod src_picker_tests {
             gone.state, "failed",
             "the delivered row flipped — reply collection stops"
         );
+        // BOTH withdraws are remembered as local truth (wave 743): the
+        // board is a 5-s snapshot, so the per-frame refresh must keep the
+        // ✗ on these rows until the board confirms — not clobber them
+        // back onto the screen.
+        assert!(
+            ui.locally_failed_mail.contains(&queued.id)
+                && ui.locally_failed_mail.contains(&delivered.id),
+            "both flips are locally held: {:?}",
+            ui.locally_failed_mail
+        );
+    }
+
+    #[test]
+    fn inbox_refresh_keeps_the_withdrawn_rows_failed_until_the_board_agrees() {
+        // The 743 shape at the refresh layer: after `x`, the next frames
+        // read a STALE board (5-s snapshot) — the row keeps the operator's
+        // ✗, and the local id is spent once the board catches up.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let env = ui.store.queue_envelope("local", "t743", "p", "me").unwrap();
+        ui.store
+            .set_envelope_delivered(&env.id, "task-743")
+            .unwrap();
+        ui.locally_failed_mail.push(env.id.clone());
+        // The board is stale (still delivered).
+        {
+            let mut b = ui.board.blocking_write();
+            let mut view = env.clone();
+            view.state = "delivered".into();
+            view.task_id = Some("task-743".into());
+            b.envelopes = vec![view];
+        }
+        // The open modal's mail is the operator's view: the ✗ just patched.
+        let mut mail = vec![{
+            let mut v = env.clone();
+            v.state = "failed".into();
+            v.reply = Some("withdrawn — the task cancelled on the host".into());
+            v
+        }];
+        let mut cursor = 0;
+        let query = String::new();
+        let board = ui.board.blocking_read().clone();
+        crate::inbox::refresh(
+            &mut mail,
+            &mut cursor,
+            &query,
+            &board.envelopes,
+            &mut ui.locally_failed_mail,
+        );
+        assert_eq!(mail[0].state, "failed", "the ✗ survives the stale board");
+        // The reply text rides the BOARD copy, not the local flip — it
+        // arrives when the board catches up (the ✗ mark and the toast are
+        // the immediate truth).
+        assert!(!ui.locally_failed_mail.is_empty(), "not confirmed yet");
+        // The board catches up: the flip comes from the board now.
+        {
+            let mut b = ui.board.blocking_write();
+            let mut view = env.clone();
+            view.state = "failed".into();
+            view.reply = Some("withdrawn — the task cancelled on the host".into());
+            b.envelopes = vec![view];
+        }
+        let board = ui.board.blocking_read().clone();
+        crate::inbox::refresh(
+            &mut mail,
+            &mut cursor,
+            &query,
+            &board.envelopes,
+            &mut ui.locally_failed_mail,
+        );
+        assert_eq!(mail[0].state, "failed");
+        assert!(ui.locally_failed_mail.is_empty(), "the id is spent");
     }
 
     #[test]

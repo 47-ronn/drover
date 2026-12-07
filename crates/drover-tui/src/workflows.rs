@@ -76,7 +76,18 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
 fn holder(w: &Workflow) -> String {
     match w.state_of() {
         Some(WfState::NeedsHuman { .. }) => "you".into(),
-        Some(WfState::Armed | WfState::Approved) => "sources".into(),
+        Some(WfState::Armed | WfState::Approved) => {
+            if w.sources.is_empty() {
+                // Nothing to wait for: the workflow is firing (and
+                // retrying) at dst — the HOST holds the next step, not
+                // phantom sources (the vacuous-honesty family, 153/154;
+                // wave 743 live find: an ungated empty-source workflow
+                // stuck on a refusing host read `→ sources`).
+                w.dst_agent.clone()
+            } else {
+                "sources".into()
+            }
+        }
         Some(WfState::Fired) => w.dst_agent.clone(),
         Some(WfState::Verifying) => "verify".into(),
         Some(WfState::Ended { ending }) => ending.as_str().into(),
@@ -374,6 +385,48 @@ pub(crate) fn note_oneline(note: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_source_set_holds_no_step_the_host_does() {
+        // Wave 743 live find: an ungated workflow with NO sources, stuck
+        // firing at a refusing host, read `→ sources` — a phantom holder.
+        // The honest word is the dst it keeps knocking on (the 153/154
+        // vacuous-honesty family).
+        let mut w = test_wf("w743r");
+        w.dst_agent = "kkk".into();
+        assert_eq!(holder(&w), "kkk", "no sources — the host holds it");
+        // WITH sources, the word stays the sources' (they hold the join).
+        w.sources = vec![drover_core::SourceRef {
+            agent: "local".into(),
+            task: "t1".into(),
+        }];
+        assert_eq!(holder(&w), "sources");
+        // The park (gate) is always the human's.
+        w.state = "needs_human:no sources — the join is vacuously met".into();
+        assert_eq!(holder(&w), "you");
+    }
+
+    fn test_wf(name: &str) -> Workflow {
+        Workflow {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        }
+    }
 
     #[test]
     fn a_failure_notes_cause_is_visible_not_buried_on_line_two() {

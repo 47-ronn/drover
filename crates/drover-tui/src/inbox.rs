@@ -110,11 +110,30 @@ pub fn inbox_filtered(envelopes: &[Envelope], query: &str) -> Vec<Envelope> {
 /// filter, envelope pruned) clamps honestly. `query`/`typing` belong to the
 /// modal and are not touched here — refresh only replaces `mail` and moves
 /// `cursor` inside the FILTERED view it indexes.
-pub fn refresh(mail: &mut Vec<Envelope>, cursor: &mut usize, query: &str, live: &[Envelope]) {
+///
+/// `locally_failed` carries the ids the operator JUST withdrew (`x`): the
+/// board is a 5-s-cadence snapshot, so the live refresh would clobber the
+/// just-patched ✗ back to the stale mark — the toast says "withdrawn" while
+/// the row keeps its old mark (the wave-743 live find). The flip stays
+/// until the board agrees (or the row is gone); then the id is spent.
+pub fn refresh(
+    mail: &mut Vec<Envelope>,
+    cursor: &mut usize,
+    query: &str,
+    live: &[Envelope],
+    locally_failed: &mut Vec<String>,
+) {
     let selected = inbox_filtered(mail, query)
         .get(*cursor)
         .map(|e| e.id.clone());
     *mail = sorted_newest_first(live);
+    locally_failed.retain(|id| match mail.iter_mut().find(|e| &e.id == id) {
+        Some(e) if e.state != "failed" => {
+            e.state = "failed".into();
+            true
+        }
+        _ => false,
+    });
     let visible = inbox_filtered(mail, query);
     // The selection rides its envelope's id; when that envelope is gone the
     // cursor stays at the same SCREEN position (clamped) — no jump to the
@@ -315,6 +334,11 @@ pub(crate) fn modal_key(
                             if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
                                 row.state = "failed".into();
                             }
+                            // The board is a 5-s snapshot: without this
+                            // the live refresh clobbers the ✗ back to the
+                            // stale mark (wave 743). refresh keeps the
+                            // flip until the board confirms.
+                            ui.locally_failed_mail.push(e.id.clone());
                         }
                         Err(err) => toast(ui, format!("withdraw: {err}"), true),
                     }
@@ -332,6 +356,11 @@ pub(crate) fn modal_key(
                         .set_envelope_failed(&e.id, "withdrawn — the task cancelled on the host")
                     {
                         Ok(()) => {
+                            // Wake the engine (the queued branch does):
+                            // the board catches up in one wake instead of
+                            // a full TICK (the flip itself is held by
+                            // locally_failed_mail below).
+                            let _ = ui.wake.try_send(());
                             // Fire-and-forget: the flip already stopped
                             // reply collection; the host's kill rides
                             // the bounded background path.
@@ -350,6 +379,7 @@ pub(crate) fn modal_key(
                             if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
                                 row.state = "failed".into();
                             }
+                            ui.locally_failed_mail.push(e.id.clone());
                         }
                         Err(err) => toast(ui, format!("withdraw: {err}"), true),
                     }
@@ -528,7 +558,7 @@ mod render_smoke_tests {
         let b = with_id(env(), "e2", 5_000, "queued", None);
         let mut mail = vec![a.clone()];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "", &[a, b]);
+        refresh(&mut mail, &mut cursor, "", &[a, b], &mut Vec::new());
         assert_eq!(mail.len(), 2, "the new envelope landed");
         assert_eq!(mail[0].id, "e2", "newest first");
         assert_eq!(mail[1].id, "e1");
@@ -540,7 +570,7 @@ mod render_smoke_tests {
         let replied = with_id(env(), "e1", 0, "replied", Some("pong"));
         let mut mail = vec![queued];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "", &[replied]);
+        refresh(&mut mail, &mut cursor, "", &[replied], &mut Vec::new());
         assert_eq!(mail[0].state, "replied", "the mark flips without reopen");
         assert_eq!(mail[0].reply.as_deref(), Some("pong"));
     }
@@ -553,7 +583,7 @@ mod render_smoke_tests {
         let b = with_id(env(), "e2", 5_000, "queued", None);
         let mut mail = vec![a.clone()];
         let mut cursor = 0; // a is selected
-        refresh(&mut mail, &mut cursor, "", &[a, b]);
+        refresh(&mut mail, &mut cursor, "", &[a, b], &mut Vec::new());
         assert_eq!(mail[cursor].id, "e1", "the selection rode its id");
     }
 
@@ -565,8 +595,53 @@ mod render_smoke_tests {
         let mut cursor = 0;
         // a vanished from the board (e.g. withdrawn elsewhere): the cursor
         // stays at the same screen position, clamped.
-        refresh(&mut mail, &mut cursor, "", &[b]);
+        refresh(&mut mail, &mut cursor, "", &[b], &mut Vec::new());
         assert_eq!(cursor, 0, "no jump to the ends");
+    }
+
+    #[test]
+    fn refresh_keeps_a_local_withdraw_until_the_board_confirms() {
+        // Wave 743 live find: `x` withdraws, the toast says "withdrawn",
+        // and the row flipped BACK to the stale mark — the live refresh
+        // replaced the snapshot with the 5-s-stale board on the next frame.
+        // The local flip must survive until the board agrees.
+        let delivered = with_id(env(), "e1", 0, "delivered", None);
+        let mut mail = vec![with_id(env(), "e1", 0, "failed", None)]; // just patched by `x`
+        let mut cursor = 0;
+        let mut local = vec!["e1".to_string()];
+        // The board is still stale (delivered): the ✗ holds.
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            std::slice::from_ref(&delivered),
+            &mut local,
+        );
+        assert_eq!(
+            mail[0].state, "failed",
+            "the local flip survives the stale board"
+        );
+        assert_eq!(local.len(), 1, "not confirmed yet — the id stays");
+        // The board catches up: the row is failed FROM THE BOARD, and the
+        // local knowledge is spent.
+        let failed = with_id(env(), "e1", 0, "failed", None);
+        refresh(&mut mail, &mut cursor, "", &[failed], &mut local);
+        assert_eq!(mail[0].state, "failed");
+        assert!(
+            local.is_empty(),
+            "the board confirmed — the id is forgotten"
+        );
+    }
+
+    #[test]
+    fn refresh_forgets_a_local_withdraw_whose_row_is_gone() {
+        let survivor = with_id(env(), "e2", 5_000, "queued", None);
+        let mut mail = vec![];
+        let mut cursor = 0;
+        let mut local = vec!["e-gone".to_string()];
+        refresh(&mut mail, &mut cursor, "", &[survivor], &mut local);
+        assert!(local.is_empty(), "a vanished row spends the id (no leak)");
+        assert_eq!(mail.len(), 1);
     }
 
     #[test]
@@ -577,7 +652,7 @@ mod render_smoke_tests {
         let b = with_id(env(), "e2", 5_000, "queued", None);
         let mut mail = vec![a.clone()];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "wave156", &[a, b]);
+        refresh(&mut mail, &mut cursor, "wave156", &[a, b], &mut Vec::new());
         assert_eq!(mail[cursor].id, "e1", "still on a inside the filter");
     }
 
@@ -586,7 +661,7 @@ mod render_smoke_tests {
         let a = env();
         let mut mail = vec![a];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "", &[]);
+        refresh(&mut mail, &mut cursor, "", &[], &mut Vec::new());
         assert!(mail.is_empty());
         assert_eq!(cursor, 0, "clamped, not underflowed");
     }
