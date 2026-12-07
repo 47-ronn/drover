@@ -971,6 +971,12 @@ pub(crate) struct Ui {
     /// Panes of the selected agent (from `pane_list`).
     pub(crate) panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
     pub(crate) pane_idx: usize,
+    /// The pane the cursor points at (its target) — the strip's list is
+    /// refreshed by the tick poll, and a pane dying above or a new one
+    /// starting above must not slide the cursor onto a neighbor: the
+    /// screen and the typing stay with the pane the operator aimed at
+    /// (the wave-746 roster lesson, pane edition).
+    pub(crate) pane_sel: Option<String>,
     /// The pane NAME the operator just asked to start (PaneForm ⏎): the
     /// moment it shows up in `pane_list`, it becomes the selected pane —
     /// the input targets what you started, not the pane that happened to
@@ -2086,7 +2092,8 @@ impl Ui {
         self.scroll = 0;
         self.history = 0;
         self.pane_idx = 0;
-        // A pending start belongs to the agent it was asked on.
+        self.pane_sel = None; // the pin belonged to the previous host's list
+                              // A pending start belongs to the agent it was asked on.
         self.pending_pane = None;
         self.switch_refresh();
     }
@@ -2171,6 +2178,7 @@ impl Ui {
             self.panes.clear();
             self.screen.clear();
             self.pane_idx = 0;
+            self.pane_sel = None; // the pin belonged to the other host's list
             self.strip_host = Some(name.clone());
         }
         if self.send_only_check(&name).is_err() {
@@ -2259,6 +2267,7 @@ impl Ui {
         self.flush_direct();
         self.direct = false;
         self.pane_idx = idx;
+        self.pane_sel = self.panes.get(idx).map(|p| p.target.clone());
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.mouse_sel = None; // a drag belongs to the pane it was drawn on
         self.mouse_gest = Default::default();
@@ -2380,6 +2389,7 @@ impl Ui {
         if name.is_empty() {
             self.panes.clear();
             self.pane_idx = 0;
+            self.pane_sel = None;
             self.screen.clear();
             return;
         }
@@ -2416,14 +2426,35 @@ impl Ui {
         );
     }
 
-    /// Merge a fresh PaneList: clamp the selection, resolve a pending start,
-    /// filter the console's own pty (the wave-31 mirror loop).
+    /// Merge a fresh PaneList: the selection follows ITS pane (the
+    /// wave-746 roster lesson, pane edition — a pane dying above or a new
+    /// one starting above must not slide the cursor onto a neighbor: the
+    /// screen and the typing stay with the aimed pane); a pane gone from
+    /// the host unpins and the cursor clamps in range. Then a pending
+    /// start resolves, the console's own pty is filtered (the wave-31
+    /// mirror loop).
     fn apply_pane_list(&mut self, panes: Vec<drover_core::remote_agents_shared::PaneInfo>) {
-        self.pane_idx = self.pane_idx.min(panes.len().saturating_sub(1));
         self.panes = filter_own_panes(panes, self.own_session.as_deref());
+        match self.pane_sel.clone() {
+            Some(t) => match self.panes.iter().position(|p| p.target == t) {
+                Some(i) => self.pane_idx = i,
+                None => {
+                    self.pane_sel = None;
+                    self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1));
+                }
+            },
+            None => self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1)),
+        }
+        let had_pending = self.pending_pane.is_some();
         let (idx, left) =
             resolve_pending_pane(&self.panes, self.pane_idx, self.pending_pane.take());
         self.pane_idx = idx;
+        if had_pending && left.is_none() {
+            // A pending start JUST resolved: the started pane takes the
+            // cursor — record it (ordinary merges keep the re-aim's
+            // verdict above, including the honest unpin).
+            self.pane_sel = self.panes.get(idx).map(|p| p.target.clone());
+        }
         self.pending_pane = left;
     }
 
@@ -2816,6 +2847,7 @@ fn app(
         sel_name: String::new(),
         panes: Vec::new(),
         pane_idx: 0,
+        pane_sel: None,
         pending_pane: None,
         screen: String::new(),
         scroll: 0,
@@ -5261,6 +5293,7 @@ mod freeze_tests {
             sel_name: String::new(),
             panes,
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: "the last screen we had".into(),
             scroll: 0,
@@ -5799,6 +5832,7 @@ mod job_tests {
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -6801,6 +6835,7 @@ mod key_close_tests {
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -8274,6 +8309,7 @@ mod key_close_tests {
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -8405,6 +8441,7 @@ mod key_close_tests {
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -8921,6 +8958,7 @@ pub(crate) mod direct_mode_tests {
                 dead: false,
             }],
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -10111,6 +10149,7 @@ mod workflow_filter_tests {
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -10464,6 +10503,7 @@ mod journal_tests {
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -10609,6 +10649,7 @@ mod journal_tests {
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
+            pane_sel: None,
             pending_pane: None,
             screen: String::new(),
             scroll: 0,
@@ -12880,5 +12921,136 @@ mod wf_reaim_tests {
         handle_key(&mut ui, &board, key(KeyCode::Char('k'))).unwrap();
         assert_eq!(ui.wf_idx, 0);
         assert_eq!(ui.wf_sel_id, "a");
+    }
+}
+
+#[cfg(test)]
+mod pane_reaim_tests {
+    //! The pane cursor follows ITS pane through a strip refresh (the
+    //! wave-746 roster lesson, pane edition): a pane dying above the
+    //! aimed one, or a new pane starting above it, used to slide the bare
+    //! index onto a NEIGHBOR — the screen (and the typing) followed
+    //! without a keypress (the alien-screen class). The strip's merge
+    //! re-aims by the recorded target; a pane gone from the host unpins.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+
+    fn pane(target: &str, window: &str) -> drover_core::remote_agents_shared::PaneInfo {
+        drover_core::remote_agents_shared::PaneInfo {
+            target: target.into(),
+            pane_id: format!("%{}", window),
+            session: "ra".into(),
+            window: window.into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    fn ui_with_panes() -> Ui {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.panes = vec![
+            pane("ra:shell.0", "0"),
+            pane("ra:shell.1", "1"),
+            pane("ra:shell.2", "2"),
+        ];
+        ui
+    }
+
+    /// THE pin: aim at the middle pane; the first pane dies outside; the
+    /// fresh list merges — the cursor must still name ra:shell.1. The
+    /// bare clamp left it on ra:shell.2: the screen (and the typing)
+    /// followed onto a pane nobody aimed at.
+    #[test]
+    fn the_pane_cursor_follows_its_pane_when_one_above_dies() {
+        let mut ui = ui_with_panes();
+        ui.select_pane(1);
+        assert_eq!(ui.pane_sel.as_deref(), Some("ra:shell.1"));
+        let fresh = vec![pane("ra:shell.1", "1"), pane("ra:shell.2", "2")];
+        ui.apply_pane_list(fresh);
+        assert_eq!(
+            ui.panes.get(ui.pane_idx).map(|p| p.target.as_str()),
+            Some("ra:shell.1"),
+            "the cursor stayed with the aimed pane"
+        );
+    }
+
+    /// A pane STARTING above the selection slides the rows down — the
+    /// cursor stays with the aimed pane, never rides the newcomer.
+    #[test]
+    fn the_pane_cursor_stays_put_when_a_pane_starts_above() {
+        let mut ui = ui_with_panes();
+        ui.select_pane(1);
+        let fresh = vec![
+            pane("ra:new.9", "9"),
+            pane("ra:shell.0", "0"),
+            pane("ra:shell.1", "1"),
+            pane("ra:shell.2", "2"),
+        ];
+        ui.apply_pane_list(fresh);
+        assert_eq!(
+            ui.panes.get(ui.pane_idx).map(|p| p.target.as_str()),
+            Some("ra:shell.1"),
+            "the newcomer above did not steal the cursor"
+        );
+        assert_eq!(ui.pane_idx, 2, "the cursor moved WITH the aimed pane");
+    }
+
+    /// The aimed pane gone from the host: the pin clears, the cursor
+    /// clamps into what remains; the merge stays idempotent after that.
+    #[test]
+    fn an_aimed_pane_gone_unpins_and_clamps() {
+        let mut ui = ui_with_panes();
+        ui.select_pane(1);
+        let fresh = vec![pane("ra:shell.0", "0"), pane("ra:shell.2", "2")];
+        ui.apply_pane_list(fresh);
+        assert!(ui.pane_sel.is_none(), "the gone pane unpins");
+        assert_eq!(ui.pane_idx, 1, "clamped into what remains");
+        ui.apply_pane_list(vec![pane("ra:shell.0", "0"), pane("ra:shell.2", "2")]);
+        assert_eq!(
+            ui.panes.get(ui.pane_idx).map(|p| p.target.as_str()),
+            Some("ra:shell.2"),
+            "post-unpin merges keep the range honest"
+        );
+    }
+
+    /// A pending start wins and records the pin when it resolves (the
+    /// operator asked for THAT pane); while unresolved the selection is
+    /// left alone.
+    #[test]
+    fn a_pending_start_resolves_and_records_the_pin() {
+        let mut ui = ui_with_panes();
+        ui.pending_pane = Some("3".into());
+        ui.apply_pane_list(vec![
+            pane("ra:shell.0", "0"),
+            pane("ra:shell.1", "1"),
+            pane("ra:shell.2", "2"),
+            pane("ra:shell.3", "3"),
+        ]);
+        assert_eq!(
+            ui.panes.get(ui.pane_idx).map(|p| p.target.as_str()),
+            Some("ra:shell.3"),
+            "the started pane took the cursor"
+        );
+        assert_eq!(ui.pane_sel.as_deref(), Some("ra:shell.3"), "pin recorded");
+    }
+
+    /// An agent switch drops the pin with the strip: the same target
+    /// name on another host must not resurrect the old selection.
+    #[test]
+    fn an_agent_switch_drops_the_pin() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![
+                crate::ui::direct_mode_tests::agent("kkk"),
+                crate::ui::direct_mode_tests::agent("local"),
+            ];
+        }
+        ui.panes = vec![pane("ra:shell.0", "0")];
+        ui.select_pane(0);
+        assert!(ui.pane_sel.is_some());
+        ui.select_agent(1);
+        assert!(ui.pane_sel.is_none(), "the pin died with the host's list");
     }
 }
