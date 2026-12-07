@@ -371,6 +371,12 @@ export function sessionRows(snap: Snapshot): SessionRow[] {
         // launcher groups by them.
         profile_id: SESSION_PROFILE_ID,
         profile_name: SESSION_PROFILE_NAME,
+        // The row's agent is the host whose autoscan index holds the
+        // dialog, the workspace is the one desk — their dialog renders
+        // the agent identity from these words (a missing agent_name
+        // crashed their shell's render, wave 760's live find).
+        agent_name: agent.name,
+        workspace_id: SESSION_WORKSPACE_ID,
         state: d.live ? "active" : "stopped",
         updated_at: at,
       });
@@ -1734,12 +1740,36 @@ function isTerminalCatalogStreamUrl(url: string): { workspaceId: string | null }
 // The one transport seam: terminal stream upgrades ride the event bus,
 // every other WebSocket stays native — except the doors mapped below
 // (usage ready-quiet, the window-manager stream's one desk, the catalogs).
-function installTerminalSocket(): void {
+// An unmapped door is reported once per path — the registry line is the
+// inventory of the doors the fleet does not serve.
+const unmappedWsPaths = new Set<string>();
+
+export function installTerminalSocket(): void {
   const Native = globalThis.WebSocket;
   if (!Native || (Native as unknown as { __drover?: boolean }).__drover) return;
   class DroverWebSocket extends Native {
     constructor(url: string | URL, protocols?: string | string[]) {
-      const u = String(url);
+      // Their stream builders name paths RELATIVE (`/api/sessions/catalog-
+      // stream?…` — their WebSocketEventSource resolves against the page
+      // before opening). A native WebSocket refuses a relative url outright
+      // — a SyntaxError thrown from THIS constructor, one unhandled
+      // rejection, and their boundary paints the dead "route stopped"
+      // screen (found live: Session → Toggle sessions, wave 760). The seam
+      // resolves exactly as their facade does and speaks its scheme rule
+      // too (not https: dials ws:) — the page scheme (tauri://) has no
+      // websocket twin, and a url that skips the facade's normalization
+      // dies the same death. The fallback keeps its honest native life:
+      // the connect fails, their facade backs off, their poll fallback
+      // carries the door.
+      let u = String(url);
+      try {
+        const resolved = new URL(u, globalThis.location?.href ?? "http://drover.local");
+        resolved.protocol =
+          resolved.protocol === "https:" ? "wss:" : resolved.protocol === "wss:" ? "wss:" : "ws:";
+        u = resolved.toString();
+      } catch {
+        // keep the raw word — the native constructor's refusal is honest
+      }
       if (isProfilesLogStreamUrl(u)) {
         const shell = tauri();
         if (shell !== null) {
@@ -1783,7 +1813,28 @@ function installTerminalSocket(): void {
           return new DroverTerminalSocket(u, shell) as unknown as DroverWebSocket;
         }
       }
-      super(u, protocols);
+      // the unmapped door gets its registry line ONCE per path (their
+      // facade retries with backoff — a line per retry would drown the
+      // log). Then the honest native life: connect fails, they back off.
+      // If even the native constructor refuses the word (WebKit won't dial
+      // a ws:// url from a tauri:// page — found live, wave 760), the
+      // quiet socket carries the door: alive, nothing to say — a stream
+      // of a door the fleet does not serve IS silence.
+      let path = u;
+      try {
+        path = new URL(u).pathname;
+      } catch {
+        // the raw word then
+      }
+      if (!unmappedWsPaths.has(path)) {
+        unmappedWsPaths.add(path);
+        report(`WS ${path}`, "unmapped");
+      }
+      try {
+        super(u, protocols);
+      } catch {
+        return new DroverQuietSocket() as unknown as DroverWebSocket;
+      }
     }
   }
   (DroverWebSocket as unknown as { __drover?: boolean }).__drover = true;
@@ -4846,11 +4897,65 @@ export function seedDeskFocus(
   }
 }
 
+// The error eye (wave 760, the #22 class): their shell swallows render
+// crashes behind its error boundary ("The route stopped before CompozyOS
+// could render this screen") — a dead surface with no words anywhere.
+// The eye is the honest instrument: any uncaught error or rejection rides
+// the app's own log, so a wave reads WHY a surface died. First stack line
+// only — the message is the news, the noise is not.
+export function installErrorEye(): void {
+  if (typeof window === "undefined") return;
+  const eye = (kind: string, detail: unknown): void => {
+    const t = tauri();
+    if (!t) return;
+    let word = "";
+    if (detail instanceof Error) {
+      const lines = (detail.stack ?? "").split("\n").slice(1, 7).map((line) => line.trim());
+      word = `${detail.message} ||| ${lines.join(" ||| ")}`;
+    } else if (typeof detail === "string") {
+      word = detail;
+    } else {
+      try {
+        word = JSON.stringify(detail);
+      } catch {
+        word = String(detail);
+      }
+    }
+    void t.core.invoke("front_report", { view: "eye", detail: `${kind} ${word.slice(0, 400)}` }).catch(() => {});
+  };
+  window.addEventListener("error", (event) => eye("error", event.error ?? event.message));
+  window.addEventListener("unhandledrejection", (event) => eye("rejection", event.reason));
+  // React's boundary catches render throws BEFORE they reach window error —
+  // console.error is the channel they do travel by. Report each distinct
+  // first-line once: a boundary retry loop must not flood the log.
+  const seen = new Set<string>();
+  const originalError = console.error.bind(console);
+  console.error = (...parts: unknown[]): void => {
+    const word = parts
+      .map((part) =>
+        part instanceof Error
+          ? `${part.message} ||| ${(part.stack ?? "").split("\n").slice(1, 4).join(" ||| ")}`
+          : typeof part === "string"
+            ? part
+            : ""
+      )
+      .filter(Boolean)
+      .join(" ||| ")
+      .slice(0, 900);
+    if (word !== "" && !seen.has(word)) {
+      seen.add(word);
+      eye("console", word);
+    }
+    originalError(...parts);
+  };
+}
+
 export function installDroverBridge(): void {
   if (!tauri()) return; // plain-browser dev keeps the proxy target rule
   globalThis.fetch = droverFetch as typeof globalThis.fetch;
   installTerminalSocket();
   installEventSourceShim();
+  installErrorEye();
   void tauri()!.core
     .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s22)" })
     .catch(() => {});

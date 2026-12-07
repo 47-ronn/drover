@@ -71,6 +71,7 @@ import {
   wmSnapshotFrame,
   wmHeartbeatFrame,
   DroverWindowManagerSocket,
+  installTerminalSocket,
   resetWindowManagerDesk,
   wmApplyCommand,
   paletteWorkflowLabel,
@@ -206,6 +207,11 @@ test("rows come from the dialogs index, newest activity first", () => {
   // the required birth-time field carries the same last-activity word —
   // the index has no birth time, and nothing invents one
   assert.equal(live.created_at, live.updated_at);
+  // their dialog renders the row's AGENT IDENTITY from these words — a
+  // missing agent_name sent undefined into humanizeAgentSlug and crashed
+  // their shell's render (wave 760's live find: Session → Toggle sessions)
+  assert.equal(live.agent_name, "kkk", "the host whose dialog it is");
+  assert.equal(live.workspace_id, "drover", "the one desk");
 });
 
 test("counts are the fleet's own words, each with its source", () => {
@@ -231,10 +237,21 @@ test("the catalog page carries the whole index in one honest page", async () => 
   assert.equal(body.page.needs_you, 1);
   assert.equal(body.page.working, 1);
   assert.ok(!("next_cursor" in body.page));
-  // wire rows stay lean: only the fields the openapi says
+  // wire rows stay lean: only the fields their openapi says — plus the
+  // agent/workspace words their dialog renders the row's identity from
   assert.deepEqual(
     Object.keys(body.sessions[0]).sort(),
-    ["created_at", "id", "name", "profile_id", "profile_name", "state", "updated_at"],
+    [
+      "agent_name",
+      "created_at",
+      "id",
+      "name",
+      "profile_id",
+      "profile_name",
+      "state",
+      "updated_at",
+      "workspace_id",
+    ],
   );
   assert.equal(body.sessions[0].profile_name, "default"); // the registry's word
 });
@@ -441,6 +458,34 @@ test("migration has nothing to migrate; the stream door stays honestly unmapped"
   assert.equal(stream.status, 503);
   const refused = await stream.json();
   assert.match(refused.message, /not mapped/);
+});
+
+test("a relative stream url lives: the seam resolves it as their facade does", () => {
+  // Their WebSocketEventSource resolves `new URL(path, location)` before
+  // opening — but newer builders name paths relative, and a NATIVE
+  // WebSocket refuses one outright: a SyntaxError from the seam's
+  // constructor, one unhandled rejection, their boundary's dead screen
+  // (found live: Session → Toggle sessions, wave 760).
+  shell();
+  installTerminalSocket();
+  const sock = new WebSocket("/api/sessions/catalog-stream?scope=all");
+  assert.equal(sock.readyState, 1, "the catalog socket took the door — no native throw");
+  sock.close();
+  // an unmapped relative door keeps its honest native life (absolutized,
+  // not dead): node's WebSocket accepts the absolute word, stays CONNECTING
+  let noise = null;
+  const other = new WebSocket("/api/something/else/stream");
+  assert.equal(other.readyState, 0, "native took the unmapped door, alive and connecting");
+  other.onopen = () => other.close();
+  other.onerror = (event) => { noise = event; };
+  assert.equal(noise, null, "construction threw nothing");
+  // a word even the NATIVE constructor refuses (unparseable after the raw
+  // word survived resolution): the quiet socket carries it — alive, silent,
+  // and the shell does NOT die on a stream the fleet does not serve
+  const refused = new WebSocket("ws://[::z]/worktrees/catalog-stream");
+  assert.equal(refused.readyState, 1, "the quiet socket carries the refused door");
+  refused.close();
+  delete globalThis.__TAURI__;
 });
 
 test("identity and update-check stamps are ONE process — stable across answers", async () => {
