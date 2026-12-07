@@ -7588,6 +7588,50 @@ mod key_close_tests {
         );
     }
 
+    #[test]
+    fn an_answered_question_re_arms_the_announce_without_clear() {
+        // Wave 788: the strip leaves ◐ the moment the shell is back at its
+        // prompt (the answered question in the history no longer holds it)
+        // — and a NEW question announces again. Live before the fix: ◐
+        // stuck until /clear, and no announce could ever fire twice.
+        let mut ui = bare_ui();
+        ui.note_pane_text(
+            "kkk",
+            "ra:bash.0",
+            "bash",
+            "kkk@host$ read -p 'a? [y/n]' x\na? [y/n]",
+            false,
+        );
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert!(ui.toasts.is_empty(), "first sighting is a seed, not news");
+        ui.note_pane_text(
+            "kkk",
+            "ra:bash.0",
+            "bash",
+            "kkk@host$ read -p 'a? [y/n]' x\na? [y/n]y\ngot=y\nkkk@host$",
+            false,
+        );
+        assert_eq!(
+            ui.pane_state("kkk", "ra:bash.0"),
+            Some(AgentState::Idle),
+            "the fresh prompt is the decisive word — ◐ must not stick"
+        );
+        ui.note_pane_text(
+            "kkk",
+            "ra:bash.0",
+            "bash",
+            "kkk@host$ read -p 'b? [y/n]' z\nb? [y/n]",
+            false,
+        );
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert_eq!(
+            ui.toasts.len(),
+            1,
+            "the second question speaks — the answer re-armed the announce: {:?}",
+            ui.toasts
+        );
+    }
+
     fn esc() -> KeyEvent {
         let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         k.kind = KeyEventKind::Press;

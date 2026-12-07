@@ -177,9 +177,16 @@ pub fn detect(screen: &str, dead: bool) -> AgentState {
 ///  * dead and waiting always win.
 pub fn detect_active(screen: &str, command: &str, dead: bool, changed: bool) -> AgentState {
     match detect(screen, dead) {
-        // a shell sitting at its prompt is idle, even if the prompt just
-        // redrew after a command finished…
-        AgentState::Idle if is_shell(command) && shell_at_prompt(screen) => AgentState::Idle,
+        // a shell sitting at its prompt is idle — even when an OLD question
+        // is still visible above it (wave 788, found live: after `y` the
+        // strip held ◐ forever, because the answered question stayed in
+        // the screen history and the hay-wide waiting markers kept
+        // matching). A fresh prompt is the decisive word for a shell: the
+        // answer was taken. Agent CLIs keep the hay-wide markers — their
+        // dialogs sit mid-screen with their own chrome below.
+        AgentState::Waiting | AgentState::Idle if is_shell(command) && shell_at_prompt(screen) => {
+            AgentState::Idle
+        }
         // …otherwise output streaming (`changed`) or a silently running
         // command (not at a prompt) means working.
         AgentState::Idle if changed => AgentState::Working,
@@ -408,6 +415,46 @@ Should I keep the public API stable?";
         assert_eq!(detect_active(s, "bash", false, false), AgentState::Working);
         // …while the same shape on an agent CLI (not a shell) stays idle
         assert_eq!(detect_active(s, "opencode", false, false), AgentState::Idle);
+    }
+
+    #[test]
+    fn an_answered_question_under_a_fresh_prompt_is_idle_not_waiting() {
+        // Wave 788, the live shape: the question AND its answer stay in the
+        // screen history, the shell is back at its prompt — the pane is not
+        // waiting, whatever the hay-wide markers say.
+        let answered = "\
+kkk@host ~/dev/drover $ read -p 'approve? [y/n]' x
+approve? [y/n]y
+got=y
+kkk@host ~/dev/drover $";
+        assert_eq!(
+            detect(answered, false),
+            AgentState::Waiting,
+            "the raw detector still sees the marker — detect_active is the judge"
+        );
+        assert_eq!(
+            detect_active(answered, "bash", false, false),
+            AgentState::Idle
+        );
+        // an agent CLI on the SAME screen keeps its dialog detection: the
+        // chrome below the question is its own, not a shell prompt.
+        assert_eq!(
+            detect_active(answered, "opencode", false, false),
+            AgentState::Waiting
+        );
+    }
+
+    #[test]
+    fn a_question_at_the_bottom_of_a_script_still_waits() {
+        // The guard must not overreach: a shell question that is the LAST
+        // thing on screen (no prompt came back) is still waiting on you.
+        let live = "\
+kkk@host ~/dev/drover $ ./release-checks
+Continue? [y/n]";
+        assert_eq!(
+            detect_active(live, "bash", false, false),
+            AgentState::Waiting
+        );
     }
 
     #[test]
