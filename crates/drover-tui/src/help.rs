@@ -89,6 +89,8 @@ F3 event journal (from any view): what the engine/peer observed — the
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard)
 mouse:       click a host / a workflow / needs-you · wheel scrolls
+             drag selects + copies · double-click a word (drag from
+             it extends by whole words) · hold an edge to scroll
 notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
              fallback, once per transition); [ui] notify = osc9|bell|off
              in <config-dir>/config.toml

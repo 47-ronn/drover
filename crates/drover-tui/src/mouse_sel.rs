@@ -14,15 +14,24 @@
 //! char-boundary safety, same toast. Known simplification, shared with
 //! copy_mode's own cursor: wrapped rows (`Wrap`) paint several screen rows
 //! while the mapping is one buffer row per screen row.
+//!
+//! The gesture completes like herdr's: a double-click selects the WORD
+//! under the cell (and the drag that follows extends by whole words),
+//! and a drag held at the pane's top/bottom edge walks the buffer
+//! (`Gestures.drag_edge` + the idle tick — mouse events only arrive on
+//! movement, so a HELD edge must be fed by the tick, herdr
+//! selection_autoscroll).
 
-use crate::copy_mode::{yankable, CopyState, Pos};
+use crate::copy_mode::{clamp_to, yankable, CopyState, Pos};
 
 /// A selection gesture on the screen body: the anchor cell (button down)
-/// and the cursor cell (where the pointer is now).
+/// and the cursor cell (where the pointer is now). `word` marks a
+/// double-click gesture: the drag extends by WHOLE WORDS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MouseSel {
     pub anchor: Pos,
     pub cursor: Pos,
+    pub word: bool,
 }
 
 impl MouseSel {
@@ -48,6 +57,77 @@ impl MouseSel {
     /// `y` (same slicing, clamps, blank-line rule). `None` on empty text.
     pub fn yank_text(&self, lines: &[String]) -> Option<String> {
         yankable(&self.as_copy(), lines)
+    }
+}
+
+/// Double-click detection + the edge-hold of a live drag — one struct so
+/// `Ui` carries a single constructor line (the `Hit::default` precedent).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Gestures {
+    /// The last press on the pane body: a second press on the SAME cell
+    /// within the window is a double-click — the word gesture.
+    pub last_press: Option<PanePress>,
+    /// The pane edge a live drag is held at (`edge_zone`): the idle tick
+    /// walks the buffer while it is set. Cleared by the release, any key
+    /// press, and every agent/pane switch.
+    pub drag_edge: Option<i32>,
+}
+
+/// A press on the pane body, for double-click detection.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PanePress {
+    pub col: u16,
+    pub row: u16,
+    pub at: std::time::Instant,
+}
+
+/// herdr's double-click window (`is_double_click_for`).
+const DOUBLE_CLICK_MS: u64 = 350;
+
+impl PanePress {
+    /// The same cell, again, inside the window.
+    pub fn is_double_click_for(&self, col: u16, row: u16, now: std::time::Instant) -> bool {
+        self.col == col
+            && self.row == row
+            && now.duration_since(self.at).as_millis() as u64 <= DOUBLE_CLICK_MS
+    }
+}
+
+/// The cursor cell a drag event lands on. A plain drag uses the raw
+/// clamped cell; a word gesture drags WHOLE WORDS (herdr
+/// `drag_word_selection`): forward of the anchor the word END under the
+/// pointer, backward its word START. A pointer on whitespace keeps the
+/// raw cell — the honest boundary of the gesture stays where it is.
+pub(crate) fn drag_cursor(sel: &MouseSel, lines: &[String], raw: Pos) -> Pos {
+    let clamped = clamp_to(lines, raw);
+    if !sel.word {
+        return clamped;
+    }
+    let (row, col) = (clamped.row, clamped.col);
+    let span = crate::copy_mode::word_span(lines, row, col);
+    if clamped >= sel.anchor {
+        span.map_or(clamped, |(_, we)| Pos { row, col: we })
+    } else {
+        span.map_or(clamped, |(ws, _)| Pos { row, col: ws })
+    }
+}
+
+/// The autoscroll zone while a drag is live: `+1` = the pointer holds the
+/// pane's top edge (walk back in time), `-1` = the bottom edge (toward
+/// live). The border row AND its first inner row count — a flick along
+/// the frame should not have to aim at one exact row.
+pub(crate) fn edge_zone(screen: ratatui::prelude::Rect, row: u16) -> Option<i32> {
+    if screen.height < 4 {
+        return None; // a tiny box has overlapping zones — no autoscroll
+    }
+    let top = screen.y + 1;
+    let bottom = screen.y + screen.height - 2;
+    if row <= top {
+        Some(1)
+    } else if row >= bottom {
+        Some(-1)
+    } else {
+        None
     }
 }
 
@@ -113,6 +193,7 @@ mod tests {
         let click = MouseSel {
             anchor: p,
             cursor: p,
+            word: false,
         };
         assert!(
             !click.is_drag(),
@@ -121,6 +202,7 @@ mod tests {
         let drag = MouseSel {
             anchor: p,
             cursor: Pos { row: 5, col: 2 },
+            word: false,
         };
         assert!(drag.is_drag(), "any cell change makes the gesture a drag");
     }
@@ -132,12 +214,14 @@ mod tests {
         let fwd = MouseSel {
             anchor: Pos { row: 0, col: 6 },
             cursor: Pos { row: 1, col: 4 },
+            word: false,
         };
         assert_eq!(fwd.yank_text(&ls), Some("beta\ngamma".into()));
         // Backward drag (the pointer went up): the same text, normalized.
         let back = MouseSel {
             anchor: fwd.cursor,
             cursor: fwd.anchor,
+            word: false,
         };
         assert_eq!(
             back.yank_text(&ls),
@@ -155,9 +239,124 @@ mod tests {
         let sel = MouseSel {
             anchor: Pos { row: 0, col: 8 },
             cursor: Pos { row: 1, col: 0 },
+            word: false,
         };
         assert_eq!(sel.yank_text(&ls), Some("\n".into()));
         // Empty text stays honest: nothing to copy.
         assert_eq!(sel.yank_text(&[]), None);
+    }
+
+    // === the gesture completes (herdr parity, BACKLOG #30) =================
+
+    #[test]
+    fn a_double_click_inside_the_window_is_detected() {
+        let press = PanePress {
+            col: 30,
+            row: 5,
+            at: std::time::Instant::now(),
+        };
+        assert!(
+            press.is_double_click_for(30, 5, std::time::Instant::now()),
+            "same cell again within the window = a double-click"
+        );
+        assert!(
+            !press.is_double_click_for(31, 5, std::time::Instant::now()),
+            "a different cell is a new gesture, not a double-click"
+        );
+        let old = PanePress {
+            col: 30,
+            row: 5,
+            at: std::time::Instant::now() - std::time::Duration::from_millis(400),
+        };
+        assert!(
+            !old.is_double_click_for(30, 5, std::time::Instant::now()),
+            "past the window: two slow clicks are just two clicks"
+        );
+    }
+
+    #[test]
+    fn a_plain_drag_keeps_the_raw_cell() {
+        let ls = lines(&["alpha beta", "gamma delta"]);
+        let sel = MouseSel {
+            anchor: Pos { row: 0, col: 0 },
+            cursor: Pos { row: 0, col: 0 },
+            word: false,
+        };
+        // (1,2) lands inside "gamma" — a plain drag stops exactly there.
+        assert_eq!(
+            drag_cursor(&sel, &ls, Pos { row: 1, col: 2 }),
+            Pos { row: 1, col: 2 }
+        );
+    }
+
+    #[test]
+    fn a_word_drag_extends_by_whole_words() {
+        let ls = lines(&["alpha beta", "gamma delta"]);
+        let word_sel = |anchor: Pos| MouseSel {
+            anchor,
+            cursor: anchor,
+            word: true,
+        };
+        // Forward: the pointer inside "gamma" grows the cursor to gamma's
+        // END — the drag takes whole words, not chars.
+        assert_eq!(
+            drag_cursor(
+                &word_sel(Pos { row: 0, col: 6 }),
+                &ls,
+                Pos { row: 1, col: 2 }
+            ),
+            Pos { row: 1, col: 4 },
+            "forward of the anchor = the word end under the pointer"
+        );
+        // Backward: the pointer inside "alpha"'s tail starts the cursor at
+        // alpha's FIRST char — the covered range stays word-aligned.
+        assert_eq!(
+            drag_cursor(
+                &word_sel(Pos { row: 1, col: 2 }),
+                &ls,
+                Pos { row: 0, col: 3 }
+            ),
+            Pos { row: 0, col: 0 },
+            "backward of the anchor = the word start under the pointer"
+        );
+        // Whitespace under the pointer keeps the raw cell.
+        assert_eq!(
+            drag_cursor(
+                &word_sel(Pos { row: 0, col: 0 }),
+                &ls,
+                Pos { row: 0, col: 5 }
+            ),
+            Pos { row: 0, col: 5 },
+            "the space between the words is an honest boundary"
+        );
+    }
+
+    #[test]
+    fn edge_zones_are_the_frame_plus_one_inner_row() {
+        // The pane box at (26, 1), 118×36: top edge rows ≤ 2, bottom ≥ 35.
+        let screen = rect(26, 1, 118, 36);
+        assert_eq!(edge_zone(screen, screen.y), Some(1), "the top border");
+        assert_eq!(
+            edge_zone(screen, screen.y + 1),
+            Some(1),
+            "the first inner row"
+        );
+        assert_eq!(
+            edge_zone(screen, screen.y + screen.height - 2),
+            Some(-1),
+            "the last inner row"
+        );
+        assert_eq!(
+            edge_zone(screen, screen.y + screen.height - 1),
+            Some(-1),
+            "the bottom border"
+        );
+        assert_eq!(
+            edge_zone(screen, 15),
+            None,
+            "the middle of the pane is not an edge"
+        );
+        // A tiny box has overlapping zones — no autoscroll there.
+        assert_eq!(edge_zone(rect(0, 0, 10, 3), 1), None);
     }
 }

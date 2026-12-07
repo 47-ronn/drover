@@ -171,6 +171,9 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             // (mouse_sel). Nothing is visible yet — a selection exists from
             // the first DRAG cell; the release decides (mouse_sel.rs). A
             // press on the strip/sidebar/needs-you never reaches here.
+            // Copy mode owns selection while it is open: the mouse drives
+            // its cursor/anchor (charwise, like `v`) instead of planting a
+            // parallel gesture; its `y` stays the copy verb.
             if ui.view == View::Screen && ui.hit.has(ui.hit.screen, col, row) && ui.pane().is_some()
             {
                 let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
@@ -178,30 +181,83 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     &lines,
                     crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
                 );
-                ui.mouse_sel = Some(crate::mouse_sel::MouseSel {
-                    anchor: pos,
-                    cursor: pos,
-                });
+                if let Some(st) = ui.copy.as_mut() {
+                    *st = crate::copy_mode::CopyState {
+                        cursor: pos,
+                        anchor: Some(pos),
+                        linewise: false,
+                    };
+                    return;
+                }
+                let now = std::time::Instant::now();
+                let double_click = ui
+                    .mouse_gest
+                    .last_press
+                    .is_some_and(|p| p.is_double_click_for(col, row, now));
+                ui.mouse_gest.last_press = Some(crate::mouse_sel::PanePress { col, row, at: now });
+                // A double-click plants the WORD under the cell (herdr
+                // word_selection; drover owns the buffer, no round-trip).
+                // Whitespace keeps the plain click: nothing to select.
+                let sel = if double_click {
+                    crate::copy_mode::word_span(&lines, pos.row, pos.col).map_or(
+                        crate::mouse_sel::MouseSel {
+                            anchor: pos,
+                            cursor: pos,
+                            word: false,
+                        },
+                        |(ws, we)| crate::mouse_sel::MouseSel {
+                            anchor: crate::copy_mode::Pos {
+                                row: pos.row,
+                                col: ws,
+                            },
+                            cursor: crate::copy_mode::Pos {
+                                row: pos.row,
+                                col: we,
+                            },
+                            word: true,
+                        },
+                    )
+                } else {
+                    crate::mouse_sel::MouseSel {
+                        anchor: pos,
+                        cursor: pos,
+                        word: false,
+                    }
+                };
+                ui.mouse_sel = Some(sel);
             }
         }
         // The drag grows the selection in buffer coordinates (same currency
-        // as copy_mode), so wheel scrolling mid-drag stays honest.
+        // as copy_mode), so wheel scrolling mid-drag stays honest. A word
+        // gesture extends by WHOLE WORDS; a copy-mode drag extends the copy
+        // selection. Holding an edge arms the tick's autoscroll.
         MouseEventKind::Drag(MouseButton::Left) => {
             if ui.view != View::Screen {
                 return;
             }
-            if let Some(sel) = ui.mouse_sel.as_mut() {
-                let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
-                sel.cursor = crate::copy_mode::clamp_to(
+            let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+            if let Some(st) = ui.copy.as_mut() {
+                st.cursor = crate::copy_mode::clamp_to(
                     &lines,
                     crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
                 );
+                return;
+            }
+            if let Some(sel) = ui.mouse_sel.as_mut() {
+                let raw = crate::copy_mode::clamp_to(
+                    &lines,
+                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                );
+                sel.cursor = crate::mouse_sel::drag_cursor(sel, &lines, raw);
+                ui.mouse_gest.drag_edge = crate::mouse_sel::edge_zone(ui.hit.screen, row);
             }
         }
         // The release is the verdict: a just-click dies quietly, a release
         // outside the pane cancels, a real drag copies AT ONCE
-        // (herdr's copy_on_select default — no second keystroke).
+        // (herdr's copy_on_select default — no second keystroke). Any
+        // release also drops the edge-hold.
         MouseEventKind::Up(MouseButton::Left) => {
+            ui.mouse_gest.drag_edge = None;
             let Some(sel) = ui.mouse_sel.take() else {
                 return;
             };
@@ -213,9 +269,13 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             // The release cell counts too: a fast flick can skip the drag
             // motions and go straight from press to release.
             let mut sel = sel;
-            sel.cursor = crate::copy_mode::clamp_to(
+            sel.cursor = crate::mouse_sel::drag_cursor(
+                &sel,
                 &lines,
-                crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                crate::copy_mode::clamp_to(
+                    &lines,
+                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                ),
             );
             let Some(text) = sel.yank_text(&lines) else {
                 toast(ui, "nothing to copy on this line".into(), true);
@@ -705,6 +765,208 @@ mod mouse_sel_tests {
         assert!(
             ui.mouse_sel.is_none(),
             "a selection belongs to the pane it was drawn on — never under a foreign header"
+        );
+    }
+
+    // === the gesture completes (herdr parity, BACKLOG #30) =================
+
+    #[test]
+    fn a_double_click_selects_the_word_under_the_cell() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        // Two press+release pairs on the same cell inside the window. The
+        // cell (27+6, 2) is buffer (0,6) — the 'b' of "beta" (cols 6..9).
+        handle_mouse(&mut ui, &b, press(33, 2));
+        handle_mouse(&mut ui, &b, release(33, 2));
+        assert!(
+            ui.toasts.is_empty(),
+            "the first click is a just-click: nothing copied yet"
+        );
+        handle_mouse(&mut ui, &b, press(33, 2));
+        let sel = ui.mouse_sel.expect("the double-click plants the gesture");
+        assert_eq!(
+            (sel.anchor, sel.cursor, sel.word),
+            (
+                crate::copy_mode::Pos { row: 0, col: 6 },
+                crate::copy_mode::Pos { row: 0, col: 9 },
+                true
+            ),
+            "the word's inclusive span, not the bare cell"
+        );
+        handle_mouse(&mut ui, &b, release(33, 2));
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("copied 4 chars · OSC52")),
+            "release copies the word at once (copy_on_select)"
+        );
+        assert!(ui.mouse_sel.is_none(), "the gesture ends at the release");
+        assert!(
+            ui.mouse_gest.drag_edge.is_none(),
+            "the release drops the edge hold too"
+        );
+    }
+
+    #[test]
+    fn a_word_drag_takes_whole_words() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        // Double-click "beta" (buffer (0,6)), then drag into "gamma" —
+        // buffer (1,2), 'a'. The word gesture grows to gamma's END (1,4),
+        // so the yank covers "beta\ngamma" — 10 chars.
+        handle_mouse(&mut ui, &b, press(33, 2));
+        handle_mouse(&mut ui, &b, release(33, 2));
+        handle_mouse(&mut ui, &b, press(33, 2));
+        handle_mouse(&mut ui, &b, drag(29, 3));
+        let sel = ui.mouse_sel.expect("the drag grows the word gesture");
+        assert_eq!(
+            sel.cursor,
+            crate::copy_mode::Pos { row: 1, col: 4 },
+            "forward of the anchor = the word end under the pointer"
+        );
+        handle_mouse(&mut ui, &b, release(29, 3));
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("copied 10 chars · OSC52")),
+            "whole words ride along: {:?}",
+            ui.toasts.last().map(|t| t.text())
+        );
+    }
+
+    #[test]
+    fn two_slow_clicks_are_two_clicks() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        // A stale press (outside the 350ms window): the second press is a
+        // fresh gesture, not a double-click.
+        ui.mouse_gest.last_press = Some(crate::mouse_sel::PanePress {
+            col: 33,
+            row: 2,
+            at: std::time::Instant::now() - std::time::Duration::from_millis(400),
+        });
+        handle_mouse(&mut ui, &b, press(33, 2));
+        let sel = ui
+            .mouse_sel
+            .expect("a plain click still plants the gesture");
+        assert!(
+            !sel.word && sel.anchor == sel.cursor,
+            "past the window: the bare cell, no word span"
+        );
+        handle_mouse(&mut ui, &b, release(33, 2));
+        assert!(ui.toasts.is_empty(), "a click copies nothing");
+    }
+
+    #[test]
+    fn a_double_click_on_whitespace_selects_nothing() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        // "alpha beta" col 5 is the space: the honest answer is no
+        // selection, not a glyph-wide yank of the separator.
+        handle_mouse(&mut ui, &b, press(32, 2));
+        handle_mouse(&mut ui, &b, release(32, 2));
+        handle_mouse(&mut ui, &b, press(32, 2));
+        let sel = ui.mouse_sel.expect("the gesture plants, but plain");
+        assert!(
+            !sel.word && sel.anchor == sel.cursor,
+            "whitespace keeps the bare cell"
+        );
+        handle_mouse(&mut ui, &b, release(32, 2));
+        assert!(ui.toasts.is_empty(), "no word, no yank");
+    }
+
+    #[test]
+    fn a_key_press_clears_the_double_click_memory() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(33, 2));
+        handle_key(&mut ui, &b, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.mouse_gest.last_press.is_none(),
+            "the keyboard takes the screen back ENTIRELY — the next click is a first click"
+        );
+    }
+
+    #[test]
+    fn copy_mode_drag_drives_the_copy_state_not_a_parallel_gesture() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        // Enter copy mode through the real handler (F2), then press+drag.
+        handle_key(&mut ui, &b, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_some(), "copy mode is on");
+        // Press (30, 3) is buffer (1,3) — the drag plants anchor AND cursor
+        // there (charwise, like `v`), no mouse_sel alongside.
+        handle_mouse(&mut ui, &b, press(30, 3));
+        assert!(ui.mouse_sel.is_none(), "no parallel gesture in copy mode");
+        let st = ui.copy.expect("copy mode owns the selection");
+        assert_eq!(
+            (st.cursor, st.anchor, st.linewise),
+            (
+                crate::copy_mode::Pos { row: 1, col: 3 },
+                Some(crate::copy_mode::Pos { row: 1, col: 3 }),
+                false
+            ),
+            "the press anchors the copy selection"
+        );
+        // Drag (35, 4) is buffer (2,8): the cursor extends, anchor stays.
+        handle_mouse(&mut ui, &b, drag(35, 4));
+        let st = ui.copy.expect("copy mode still owns it");
+        assert_eq!(
+            (st.cursor, st.anchor),
+            (
+                crate::copy_mode::Pos { row: 2, col: 8 },
+                Some(crate::copy_mode::Pos { row: 1, col: 3 })
+            ),
+            "the drag extends the copy selection"
+        );
+        // The release stays silent: copy mode's `y` is the copy verb.
+        handle_mouse(&mut ui, &b, release(35, 4));
+        assert!(
+            ui.toasts.is_empty(),
+            "no auto-yank in copy mode — its own keys speak"
+        );
+    }
+
+    #[test]
+    fn a_drag_at_the_pane_edge_arms_the_tick_autoscroll() {
+        let mut ui = sel_ui();
+        // Room to scroll: 6 lines in a 2-line viewport → max_scroll 4.
+        ui.screen_h = 2;
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(40, 10));
+        // Drag to the top edge (row 2 = the box's first inner row, y=1+1):
+        // the zone arms; the tick walks back in time.
+        handle_mouse(&mut ui, &b, drag(40, 2));
+        assert_eq!(ui.mouse_gest.drag_edge, Some(1), "the top edge arms");
+        ui.step_drag_autoscroll();
+        assert_eq!(ui.scroll, 3, "one tick = one wheel step back");
+        ui.step_drag_autoscroll();
+        assert_eq!(ui.scroll, 4, "clamped at max_scroll");
+        // Drag to the bottom edge (row 35 = y+h-2): walking toward live.
+        handle_mouse(&mut ui, &b, drag(40, 36));
+        assert_eq!(ui.mouse_gest.drag_edge, Some(-1), "the bottom edge arms");
+        ui.step_drag_autoscroll();
+        assert_eq!(ui.scroll, 1);
+        ui.step_drag_autoscroll();
+        assert_eq!(ui.scroll, 0, "clamped at live");
+        // Back in the middle: the zone disarms, the tick goes quiet.
+        handle_mouse(&mut ui, &b, drag(40, 15));
+        assert_eq!(ui.mouse_gest.drag_edge, None);
+        ui.step_drag_autoscroll();
+        assert_eq!(ui.scroll, 0, "no edge, no scroll");
+    }
+
+    #[test]
+    fn the_release_drops_the_edge_hold() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(40, 10));
+        handle_mouse(&mut ui, &b, drag(40, 2));
+        assert_eq!(ui.mouse_gest.drag_edge, Some(1));
+        handle_mouse(&mut ui, &b, release(40, 2));
+        assert_eq!(
+            ui.mouse_gest.drag_edge, None,
+            "a released drag must not keep ticking the scroll"
         );
     }
 }

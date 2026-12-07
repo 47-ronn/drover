@@ -1036,6 +1036,9 @@ pub(crate) struct Ui {
     /// cleared by any key press or an agent/pane switch — the selection
     /// must never paint under a foreign pane's header.
     pub(crate) mouse_sel: Option<crate::mouse_sel::MouseSel>,
+    /// Double-click detection + the edge-hold of a live drag (mouse_sel::
+    /// Gestures): one struct, the `Hit::default` precedent.
+    pub(crate) mouse_gest: crate::mouse_sel::Gestures,
     pub(crate) modal: Option<Modal>,
     pub(crate) detail: Option<Detail>,
     pub(crate) toasts: Vec<Toast>,
@@ -2076,6 +2079,7 @@ impl Ui {
         self.record_sel_name(idx);
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.mouse_sel = None; // a drag belongs to the pane it was drawn on
+        self.mouse_gest = Default::default();
         self.scroll = 0;
         self.history = 0;
         self.pane_idx = 0;
@@ -2217,6 +2221,7 @@ impl Ui {
         self.pane_idx = idx;
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.mouse_sel = None; // a drag belongs to the pane it was drawn on
+        self.mouse_gest = Default::default();
         self.scroll = 0;
         self.history = 0;
         // Another pane's text must not sit under this pane's header even
@@ -2481,6 +2486,21 @@ impl Ui {
             }
         }
     }
+
+    /// The idle tick walks the buffer while a drag is held at the pane's
+    /// edge (herdr selection_autoscroll): mouse events only arrive on
+    /// MOVEMENT, so a held edge must be fed by the tick. Three lines per
+    /// tick — the same step the wheel uses; `scroll_by` clamps and crosses
+    /// the live boundary through the read worker like any scroll.
+    pub(crate) fn step_drag_autoscroll(&mut self) {
+        if self.mouse_sel.is_none() {
+            return; // no live gesture: the edge memory must not drive
+        }
+        if let Some(d) = self.mouse_gest.drag_edge {
+            self.scroll_by(d * 3);
+        }
+    }
+
     /// Enter copy mode (P1.1): pin a snapshot, put the cursor on the last
     /// visible line, and pull scrollback so history is copyable. Screen
     /// re-reads pause while copying. No pane → nothing to copy.
@@ -2491,6 +2511,7 @@ impl Ui {
         // Copy mode owns selection from here: the mouse gesture hands over
         // (its range is not this snapshot's currency).
         self.mouse_sel = None;
+        self.mouse_gest = Default::default();
         self.copy = Some(CopyState::default()); // refresh_screen sees copy.is_some()
         self.refresh_screen(); // loads self.scrollback
         let lines: Vec<&str> = self.screen.lines().collect();
@@ -2780,6 +2801,7 @@ fn app(
         copy_last: None,
         copy_hit: None,
         mouse_sel: None,
+        mouse_gest: Default::default(),
         modal: None,
         detail: None,
         // Boot notes (workflows.d skips, wave 146) surface as the FIRST
@@ -2891,6 +2913,10 @@ fn app(
             // screen must answer at the poll rate (4 Hz) and the typed burst
             // is flushed once the keyboard goes quiet. Otherwise ~1 Hz.
             ui.ticks = ui.ticks.wrapping_add(1);
+            // A drag held at the pane's edge keeps walking the buffer:
+            // events only arrive on movement, the tick is what makes a
+            // HELD edge scroll (mouse_sel.rs, herdr selection_autoscroll).
+            ui.step_drag_autoscroll();
             // BACKLOG #20: the strip's pane LIST gets a cheap PaneList every
             // ~10 s — a pane killed outside drops without an agent switch, a
             // pane started elsewhere appears. Screen/Hosts views, nothing
@@ -2939,6 +2965,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
     // pretending otherwise (the palette's re-routes pass through here too:
     // a deliberate action clears the gesture either way).
     ui.mouse_sel = None;
+    ui.mouse_gest = Default::default();
 
     // Quit is reachable EVERYWHERE — a modal must never swallow the exit
     // (the "dead keyboard" bug: with a form open, ctrl+q did nothing and
@@ -5216,6 +5243,7 @@ mod freeze_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -5753,6 +5781,7 @@ mod job_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -6754,6 +6783,7 @@ mod key_close_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -8226,6 +8256,7 @@ mod key_close_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -8356,6 +8387,7 @@ mod key_close_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -8871,6 +8903,7 @@ pub(crate) mod direct_mode_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -10059,6 +10092,7 @@ mod workflow_filter_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -10411,6 +10445,7 @@ mod journal_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -10555,6 +10590,7 @@ mod journal_tests {
             copy_last: None,
             copy_hit: None,
             mouse_sel: None,
+            mouse_gest: Default::default(),
             modal: None,
             detail: None,
             toasts: Vec::new(),

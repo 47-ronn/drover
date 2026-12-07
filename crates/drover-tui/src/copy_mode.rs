@@ -247,6 +247,32 @@ fn next_word_end(lines: &[String], row: usize, col: usize) -> usize {
     col
 }
 
+/// The word under the cell, as `(start_col, end_col)` — end INCLUSIVE, the
+/// currency `yankable` slices with. The double-click's answer (herdr
+/// word_selection, simplified honest: drover owns the buffer locally, no
+/// round-trip). `None` on a whitespace cell / an empty line — a double-
+/// click on the space between words selects nothing.
+pub fn word_span(lines: &[String], row: usize, col: usize) -> Option<(usize, usize)> {
+    let line = lines.get(row)?;
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let col = col.min(chars.len() - 1);
+    if !is_word(chars[col]) {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && is_word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col;
+    while end + 1 < chars.len() && is_word(chars[end + 1]) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
 // === search (P1.1 dobor): / prompt, Enter jump, n/N repeat =================
 
 /// All match START positions of `needle`, row-major. Literal match (no
@@ -748,6 +774,28 @@ mod tests {
             "blank line = nothing to copy"
         );
         assert_eq!(yankable(&st(0, 0), &[]), None, "empty screen = nothing");
+    }
+
+    #[test]
+    fn word_span_is_the_inclusive_span_under_the_cell() {
+        let ls = lines(&["alpha beta", "", "  pad"]);
+        // The word under 'b' of "beta": cols 6..9 inclusive — the currency
+        // yankable slices with (the end col needs no +1 at the call site).
+        assert_eq!(word_span(&ls, 0, 6), Some((6, 9)));
+        assert_eq!(
+            word_span(&ls, 0, 9),
+            Some((6, 9)),
+            "the end col finds the same word"
+        );
+        assert_eq!(word_span(&ls, 0, 0), Some((0, 4)));
+        // Whitespace and empty rows: honest None — no selection.
+        assert_eq!(word_span(&ls, 0, 5), None, "the space between words");
+        assert_eq!(word_span(&ls, 1, 0), None, "an empty line");
+        assert_eq!(word_span(&ls, 2, 0), None, "leading spaces are not a word");
+        assert_eq!(word_span(&ls, 2, 2), Some((2, 4)));
+        // Past the line end clamps onto the last char's word.
+        assert_eq!(word_span(&ls, 0, 99), Some((6, 9)));
+        assert_eq!(word_span(&ls, 99, 0), None, "no such row");
     }
 
     #[test]
