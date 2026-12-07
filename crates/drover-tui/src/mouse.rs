@@ -38,7 +38,11 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             } else if ui.view == View::Screen {
                 ui.scroll_by(-3);
             } else if ui.view == View::Workflows {
-                let n = board_rows(board).len();
+                // The wheel moves within the SAME rows the keys do — the
+                // filtered list. The unfiltered count let the cursor past
+                // the shown end: no highlight, mute verbs (the invisible
+                // selection, the hosts-wheel's class).
+                let n = crate::workflows::wf_rows(board, ui).len();
                 if n > 0 {
                     ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
                 }
@@ -144,7 +148,18 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 };
                 if let Some(id) = id {
                     ui.view = View::Workflows;
-                    let rows = board_rows(board);
+                    // The jump's intent is to SEE this workflow: it lands
+                    // within the SHOWN rows. If the applied filter hides
+                    // the target, the filter gives way — a jump onto a
+                    // hidden row is the invisible-selection class.
+                    let shown = crate::workflows::wf_rows(board, ui);
+                    let rows = if shown.iter().any(|(w, _)| w.id == id) {
+                        shown
+                    } else {
+                        ui.wf_filter.query.clear();
+                        ui.wf_filter.typing = false;
+                        board_rows(board)
+                    };
                     ui.wf_idx = rows.iter().position(|(w, _)| w.id == id).unwrap_or(0);
                 }
                 return;
@@ -1231,5 +1246,163 @@ mod hosts_wheel_tests {
         assert!(ui.panes.is_empty(), "a send-only host hosts no strip");
         assert!(ui.screen.is_empty(), "no foreign screen under the wheel");
         assert_eq!(ui.scroll, 0, "the scroll belongs to the old host");
+    }
+}
+
+#[cfg(test)]
+mod board_wheel_tests {
+    //! The board's wheel and the needs-you jump speak the SAME rows the
+    //! keys speak — the FILTERED list. Both used to map through the
+    //! unfiltered rows: the wheel could push the cursor past the shown
+    //! end (no highlight, mute verbs) and a needs-you jump could land on
+    //! a row the applied filter hides — the invisible-selection class.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::layout::Rect;
+
+    fn click(col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn wheel_down() -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 40,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn five_parked() -> (Ui, Board) {
+        let (mut ui, _cap) = ui_with_engine();
+        let now = drover_core::now_ms();
+        let mk = |id: &str, name: &str| drover_core::workflow::Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![
+                mk("a", "w651a"),
+                mk("b", "w651b"),
+                mk("c", "w651c"),
+                mk("d", "w651d"),
+                mk("e", "w651e"),
+            ];
+        }
+        ui.view = View::Screen;
+        ui.hit.needs = Rect::new(0, 20, 26, 6);
+        let b = ui.board.blocking_read().clone();
+        (ui, b)
+    }
+
+    /// The wheel's cursor must stay inside the rows the board SHOWS: with
+    /// one workflow surviving the filter, wheel downs beyond the first row
+    /// clamp at it — the selection never sits on a hidden row. The old
+    /// unfiltered count walked the cursor to index 3 of a one-row list.
+    #[test]
+    fn the_wheel_moves_within_the_shown_rows_under_a_filter() {
+        let (mut ui, b) = five_parked();
+        ui.view = View::Workflows;
+        ui.wf_filter.query = "w651c".into();
+        ui.wf_filter.typing = false;
+        for _ in 0..4 {
+            handle_mouse(&mut ui, &b, wheel_down());
+        }
+        let shown = crate::workflows::wf_rows(&b, &ui);
+        assert_eq!(ui.wf_idx, 0, "clamped at the one shown row");
+        assert!(
+            shown.get(ui.wf_idx).is_some(),
+            "the cursor sits on a row the board paints"
+        );
+        // The keyboard shares the currency: j from the same spot stays in
+        // the shown rows too (the wheel is no looser than the keys).
+        crate::ui::handle_key(&mut ui, &b, key(KeyCode::Char('j'))).unwrap();
+        assert_eq!(ui.wf_idx, 0);
+    }
+
+    /// Typing is the same context for the wheel: the live matches are the
+    /// rows, and the wheel never walks past them mid-word.
+    #[test]
+    fn the_wheel_stays_within_the_matches_while_typing() {
+        let (mut ui, b) = five_parked();
+        ui.view = View::Workflows;
+        ui.wf_filter.query = "w651a".into();
+        ui.wf_filter.typing = true;
+        for _ in 0..7 {
+            handle_mouse(&mut ui, &b, wheel_down());
+        }
+        let shown = crate::workflows::wf_rows(&b, &ui);
+        assert_eq!(shown.len(), 1, "the live matches narrowed to one");
+        assert_eq!(ui.wf_idx, shown.len() - 1, "clamped at the last match");
+        assert!(shown.get(ui.wf_idx).is_some());
+    }
+
+    /// A needs-you click under an applied filter must land the selection
+    /// on a VISIBLE row: the filter that hides the target gives way.
+    #[test]
+    fn a_needs_you_jump_is_visible_when_the_filter_hides_the_target() {
+        let (mut ui, b) = five_parked();
+        ui.wf_filter.query = "w651a".into(); // shown: only `a`; target `c` hidden
+        ui.wf_filter.typing = false;
+        handle_mouse(&mut ui, &b, click(10, 23)); // inner row 2 → "c"
+        assert_eq!(ui.view, View::Workflows);
+        assert!(
+            ui.wf_filter.is_off(),
+            "the filter hiding the target cleared"
+        );
+        let rows = board_rows(&b);
+        assert_eq!(
+            rows.get(ui.wf_idx).map(|(w, _)| w.id.as_str()),
+            Some("c"),
+            "the jump names the clicked run on the unpainted board"
+        );
+    }
+
+    /// A filter that SHOWS the target survives the jump — the selection
+    /// lands within the filtered rows (index spaces differ from the full
+    /// list; the mapping must run through the shown rows).
+    #[test]
+    fn a_needs_you_jump_keeps_a_filter_that_shows_the_target() {
+        let (mut ui, b) = five_parked();
+        ui.wf_filter.query = "w651c".into(); // shown: only `c`
+        ui.wf_filter.typing = false;
+        handle_mouse(&mut ui, &b, click(10, 23)); // inner row 2 → "c"
+        assert_eq!(ui.view, View::Workflows);
+        assert_eq!(ui.wf_filter.query, "w651c", "a showing filter stays");
+        let shown = crate::workflows::wf_rows(&b, &ui);
+        assert_eq!(
+            shown.get(ui.wf_idx).map(|(w, _)| w.id.as_str()),
+            Some("c"),
+            "the selection is the target INSIDE the shown rows"
+        );
     }
 }
