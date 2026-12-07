@@ -2010,7 +2010,228 @@ export function paletteCommandsOf(snap: Snapshot | null): Array<Record<string, u
       [],
       { keywords: ["drover", "rescan", "refresh", "scan", "d"], retry_safe: true },
     ),
+    // ---- their chrome's own commands (the daemon's shell sections) ----
+    // The menubar gates EVERY item on the registry (`registry.byId.has`):
+    // without these rows the Window menu renders an EMPTY box and
+    // Session/Go/Help/workspace-picker lose their gated rows — the
+    // owner's «меню молчат» (BACKLOG 0.9, found live: an empty Window
+    // dropdown fired zero fetches). Declarations mirror their
+    // daemon-shaped fixture (os/mocks/cmd-palette-fixtures.ts) and their
+    // client-op dispatch table (cmd-palette-window-ops.ts): the fleet
+    // only DECLARES, execution is their chrome's own JS. Chords spell
+    // modifiers out in THEIR grammar (meta|control|alt|shift — the 708
+    // lesson) and speak Linux (control+), not the fixture's macOS meta+.
+    ...chromeCommands(),
   ];
+}
+
+/** The availability predicates over their closed context-key set (ADR-006). */
+const STACKED_PREDICATE = [
+  { key: "window.stacked", value: true, reason: "needs a window in a split" },
+];
+const TWO_WINDOWS_PREDICATE = [
+  {
+    key: "desktop.windowCount",
+    operator: "greater_than_or_equal",
+    value: 2,
+    reason: "needs two windows on this desktop",
+  },
+];
+const FOCUSED_PREDICATE = [
+  { key: "window.focused", value: true, reason: "needs a focused window" },
+];
+
+/**
+ * One of their chrome's own rows: `client_op` executed by their dispatch
+ * table (op = the command id), or `navigate` into their settings/apps.
+ * The exact key-set their OpenAPI CmdPaletteCommand carries; `when`
+ * predicates ride only where their fixture declares them — the client's
+ * own evaluator judges them against its live window-manager state.
+ */
+function chromeCommand(
+  id: string,
+  title: string,
+  icon: string,
+  section: string,
+  opts: {
+    keywords?: string[];
+    exempt?: boolean;
+    bindings?: string[];
+    when?: Array<{ key: string; value: unknown; operator?: string; reason?: string }>;
+    action?: { kind: string; op?: string; app?: string; pathname?: string };
+    execution?: { retry_safe: boolean; single_flight: boolean };
+  } = {}
+): Record<string, unknown> {
+  return {
+    id,
+    title,
+    section,
+    source: PALETTE_SOURCE,
+    icon,
+    alias: null,
+    keywords: opts.keywords ?? [],
+    arguments: [],
+    action:
+      opts.action ??
+      ({ kind: "client_op", op: id } as Record<string, unknown>),
+    availability_exempt: opts.exempt ?? false,
+    available: true,
+    reason: "",
+    destructive: false,
+    confirmation: null,
+    execution: opts.execution ?? { retry_safe: true, single_flight: false },
+    bindings: opts.bindings ?? [],
+    ...(opts.when ? { when: opts.when } : {}),
+  };
+}
+
+/** The dock apps their Go menu and dock strip serve (`app.open.<id>`). */
+const DOCK_APPS: Array<[string, string, string]> = [
+  ["dashboard", "Open Dashboard", "layout-dashboard"],
+  ["terminal", "Open Terminal", "square-terminal"],
+  ["agents", "Open Agents", "bot"],
+  ["files", "Open Files", "folder"],
+  ["tasks", "Open Tasks", "list-checks"],
+  ["loops", "Open Loops", "repeat"],
+  ["automations", "Open Automations", "zap"],
+  ["marketplace", "Open Marketplace", "store"],
+  ["usage", "Open Usage", "gauge"],
+];
+
+/** The settings surfaces their compozy-menu and help-menu gate on. */
+const SETTINGS_PAGES: Array<[string, string, string]> = [
+  ["settings.general", "Settings → General", "settings"],
+  ["settings.appearance", "Settings → Appearance", "palette"],
+  ["settings.layouts", "Settings → Layouts", "panels-top-left"],
+  ["settings.shortcuts", "Settings → Shortcuts", "keyboard"],
+  ["settings.observability", "Settings → Observability", "activity"],
+];
+
+function chromeCommands(): Array<Record<string, unknown>> {
+  return [
+    chromeCommand("session.new", "New session", "square-terminal", "Shell", {
+      exempt: true,
+      bindings: ["control+KeyN"],
+    }),
+    chromeCommand("shell.sessions.toggle", "Toggle sessions", "list", "Shell"),
+    chromeCommand("workspace.picker", "Workspace picker", "folders", "Shell", { exempt: true }),
+    chromeCommand("shortcuts.cheatsheet", "Keyboard shortcuts", "keyboard", "Shell", {
+      exempt: true,
+      bindings: ["control+Slash"],
+    }),
+    ...DOCK_APPS.map(([id, title, icon]) =>
+      chromeCommand(`app.open.${id}`, title, icon, "Apps", {
+        action: { kind: "navigate", app: id },
+      }),
+    ),
+    ...SETTINGS_PAGES.map(([id, title, icon]) =>
+      chromeCommand(id, title, icon, "Settings", {
+        action: {
+          kind: "navigate",
+          app: "settings",
+          pathname: `/${id.replace("settings.", "settings/")}`,
+        },
+      }),
+    ),
+    chromeCommand("window.close", "Close window", "x-square", "Window", {
+      bindings: ["control+KeyW"],
+      execution: { retry_safe: false, single_flight: true },
+    }),
+    chromeCommand("window.unsplit", "Move to new tab", "panel-top", "Window", {
+      when: STACKED_PREDICATE,
+    }),
+    chromeCommand("window.swap.left", "Swap left", "arrow-left", "Tiling", {
+      when: STACKED_PREDICATE,
+    }),
+    chromeCommand("window.swap.right", "Swap right", "arrow-right", "Tiling", {
+      when: STACKED_PREDICATE,
+    }),
+    chromeCommand("window.swap.up", "Swap up", "arrow-up", "Tiling", {
+      when: STACKED_PREDICATE,
+    }),
+    chromeCommand("window.swap.down", "Swap down", "arrow-down", "Tiling", {
+      when: STACKED_PREDICATE,
+    }),
+    chromeCommand("layout.arrange.main-stack", "Main and stack", "columns-2", "Layout", {
+      when: TWO_WINDOWS_PREDICATE,
+    }),
+    chromeCommand("layout.arrange.columns", "Columns", "columns-2", "Layout", {
+      when: TWO_WINDOWS_PREDICATE,
+    }),
+    chromeCommand("layout.arrange.grid", "Grid", "layout-grid", "Layout", {
+      when: TWO_WINDOWS_PREDICATE,
+    }),
+    chromeCommand("layout.balance", "Balance sizes", "columns-2", "Layout", {
+      when: STACKED_PREDICATE,
+    }),
+    ...Array.from({ length: 9 }, (_, i) =>
+      chromeCommand(`window.move_to_desktop.${i + 1}`, `Move to desktop ${i + 1}`, "panel-top", "Window", {
+        when: FOCUSED_PREDICATE,
+      }),
+    ),
+    chromeCommand("desktop.overview", "Desktops overview", "layout-grid", "Window"),
+  ];
+}
+
+// ---- the model catalog's fleet half (0.9) ----
+
+/** One row of the app's provider catalog (serde-CatalogProvider's shape). */
+type FleetCatalogRow = {
+  name: string;
+  provider: string;
+  host: string;
+  host_id: string;
+  command_available: boolean;
+  authenticated: boolean;
+  default_model: string | null;
+  models: string[];
+};
+
+/** The catalog's memory door (`provider_catalog`) — answered from MEMORY,
+ * a poll never burns the wire (the 676 rule; the 60 s tick warms it). */
+async function fleetCatalogRows(): Promise<FleetCatalogRow[]> {
+  const t = tauri();
+  if (!t) return [];
+  try {
+    const cat = (await t.core.invoke("provider_catalog")) as {
+      providers?: FleetCatalogRow[];
+    };
+    return cat.providers ?? [];
+  } catch {
+    return [];
+  }
+}
+
+function fleetModelEntries(rows: FleetCatalogRow[]): Array<Record<string, unknown>> {
+  return rows.flatMap((row) =>
+    row.models.map((m) => ({
+      model_id: m,
+      provider_id: row.name,
+      display_name: m.includes("/") ? m.slice(m.indexOf("/") + 1) : m,
+      availability_state: row.authenticated ? "available_live" : "unavailable_live",
+      available: row.authenticated,
+      curated: row.default_model === m,
+      featured: false,
+      hidden: false,
+      deprecated: false,
+      stale: false,
+      sources: [
+        { source_id: row.host_id, source_kind: "opencode", priority: 1, stale: false },
+      ],
+    })),
+  );
+}
+
+function fleetModelSources(rows: FleetCatalogRow[]): Array<Record<string, unknown>> {
+  return rows.map((row) => ({
+    provider_id: row.name,
+    source_id: row.host_id,
+    source_kind: "opencode",
+    refresh_state: "ready",
+    priority: 1,
+    row_count: row.models.length,
+    stale: false,
+  }));
 }
 
 export function paletteCatalogOf(snap: Snapshot | null): Response {
@@ -3989,6 +4210,25 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   if (method === "GET" && path === "/api/cmd-palette/commands") {
     report(key, "mapped");
     return snapshot().then((s) => paletteCatalogOf(s));
+  }
+
+  // ---- the model catalog (0.9): the fleet's provider rows ARE the ----
+  // ---- catalog their New agent picker eats. ----
+  // Unmapped, the picker answered 503 twice per open and the form said
+  // «No providers are configured for this scope» while the fleet had six
+  // scanned rows (found live). One catalog row (provider × host) speaks
+  // its `provider/…` lines as model entries; the auth slot is the
+  // availability word — an unauthenticated row stays VISIBLE and
+  // disabled (their picker's own needs-auth pattern), never hidden.
+  // The provider id is the row's own `provider@host` (the
+  // settings/providers mapping's id — 694).
+  if (method === "GET" && path === "/api/model-catalog/models") {
+    report(key, "mapped");
+    return fleetCatalogRows().then((rows) => json(200, { models: fleetModelEntries(rows) }));
+  }
+  if (method === "GET" && path === "/api/model-catalog/sources/status") {
+    report(key, "mapped");
+    return fleetCatalogRows().then((rows) => json(200, { sources: fleetModelSources(rows) }));
   }
   // The invoke door: their palette's ⏎ on a fleet command — the bridge
   // executes through the app's own guarded tauri doors (never its own

@@ -1015,16 +1015,17 @@ impl std::io::Write for ReceiptWriter<'_> {
     }
 }
 
-/// The mobile config surface's pure half (0.7 slice 2): a phone has no
-/// argv and no per-app env — `am start` carries neither — so the room
-/// rides a file. Desktop never reads it (flags and env already speak
-/// there; a stray file must not change a desktop's behavior), which is
-/// why the helpers below are `allow(dead_code)` on desktop yet still
-/// TESTED there: the wire's half that can be pure must not drift.
-/// The token lives in this file on the phone — same rule as the room
-/// token in the E2E command line: never in logs, never in a commit.
+/// The room file's fields — the config surface of both ends a launcher
+/// cannot speak for: a phone has no argv and no per-app env (`am start`
+/// carries neither — 0.7 slice 2), and a desktop icon launch carries
+/// neither either (P0 0.9: without a room the app fell to the default
+/// relay with no token, and every menu answered an empty fleet). On the
+/// phone the file is `files/drover.toml`; on the desktop it is
+/// `~/.config/drover/room.toml`, beside the console's `config.toml` —
+/// one ladder for both: flag > env > file > default. The token lives in
+/// the file — same rule as the room token in the E2E command line:
+/// never in logs, never in a commit.
 #[derive(Debug, Default, Clone, PartialEq)]
-#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
 struct RoomFile {
     relay: Option<String>,
     room: Option<String>,
@@ -1033,10 +1034,9 @@ struct RoomFile {
     name: Option<String>,
 }
 
-/// The `[room]` block out of a drover.toml body. Absent block or broken
+/// The `[room]` block out of a room-file body. Absent block or broken
 /// toml is `None` — the caller treats the file as if it were absent,
 /// never guesses. Blank values are dropped: `token = ""` is no token.
-#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
 fn parse_room_toml(text: &str) -> Option<RoomFile> {
     let value: toml::Value = toml::from_str(text).ok()?;
     let table = value.get("room")?.as_table()?;
@@ -1084,15 +1084,49 @@ fn mobile_db_default(files_dir: &std::path::Path) -> std::path::PathBuf {
 /// The room file carries the token: once read, it is tightened to
 /// owner-only (file 600, dir 700) — the same courtesy an ssh server
 /// does an accepted key. The push that leaves it world-readable is the
-/// operator's shortcut; drover closes the hole behind itself instead of
-/// pretending the operator always remembers. Unix-only (mode bits).
+/// Unix-only (mode bits).
 #[cfg(unix)]
-#[allow(dead_code)] // the mobile wire's pure half; tested on every desktop
 fn tighten_room_file_privacy(file: &std::path::Path, dir: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
+}
+
+/// The desktop room file's path, given the user's config dir — the same
+/// home the console already keeps (`config.toml`, `AGENTS.md`): the room
+/// file sits beside them. The console never reads it (it takes a
+/// `[ui]`-only `config.toml`), and the app never reads `config.toml` —
+/// each surface keeps its own file.
+fn room_file_in(config_dir: &std::path::Path) -> std::path::PathBuf {
+    config_dir.join("room.toml")
+}
+
+/// The desktop room file: the user's real config dir.
+fn desktop_room_file() -> std::path::PathBuf {
+    room_file_in(&drover_core::config::config_dir())
+}
+
+/// The room file fills the fields the launch did not carry — the
+/// console's own ladder (flag, then env, then file, then default) with
+/// the file slotting in before the default. A word already present (a
+/// flag or an env var) wins; the file never overrides it.
+fn apply_room_file(cli: &mut Cli, rf: RoomFile) {
+    if cli.relay.is_none() {
+        cli.relay = rf.relay;
+    }
+    if cli.room.is_none() {
+        cli.room = rf.room;
+    }
+    if cli.token.is_none() {
+        cli.token = rf.token;
+    }
+    if cli.id.is_none() {
+        cli.id = rf.id;
+    }
+    if cli.name.is_none() {
+        cli.name = rf.name;
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1157,21 +1191,7 @@ pub fn run() {
                                 name = rf.name.is_some(),
                                 "room file: read (keys present, values never logged)"
                             );
-                            if cli.relay.is_none() {
-                                cli.relay = rf.relay;
-                            }
-                            if cli.room.is_none() {
-                                cli.room = rf.room;
-                            }
-                            if cli.token.is_none() {
-                                cli.token = rf.token;
-                            }
-                            if cli.id.is_none() {
-                                cli.id = rf.id;
-                            }
-                            if cli.name.is_none() {
-                                cli.name = rf.name;
-                            }
+                            apply_room_file(&mut cli, rf);
                             db_from_file = Some(mobile_db_default(&files_dir));
                         }
                         None => {
@@ -1202,6 +1222,65 @@ pub fn run() {
         }
         db_from_file
     };
+    #[cfg(not(mobile))]
+    let mut cli = cli;
+    // Desktop wire (P0 0.9): a launch from a desktop icon carries
+    // neither flags nor env — without a room the app fell to the default
+    // relay with no token, and every menu answered an empty fleet (the
+    // owner's «оно ничего не выдает»). The room file at the user's
+    // config dir fills the fields the launch cannot carry — the mobile
+    // room file's exact ladder and privacy, the same silence about
+    // values. Absence is warned loudly: it IS the «empty menus» report.
+    #[cfg(not(mobile))]
+    {
+        let path = desktop_room_file();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match parse_room_toml(&text) {
+                Some(rf) => {
+                    if let Some(dir) = path.parent() {
+                        if let Err(e) = tighten_room_file_privacy(&path, dir) {
+                            tracing::warn!(
+                                path = %path.display(),
+                                error = %e,
+                                "room file: privacy NOT tightened — the token file stays as written"
+                            );
+                        } else {
+                            tracing::info!(
+                                path = %path.display(),
+                                "room file: privacy tightened (file 600, dir 700)"
+                            );
+                        }
+                    }
+                    tracing::info!(
+                        path = %path.display(),
+                        relay = rf.relay.is_some(),
+                        room = rf.room.is_some(),
+                        token = rf.token.is_some(),
+                        id = rf.id.is_some(),
+                        name = rf.name.is_some(),
+                        "room file: read (keys present, values never logged)"
+                    );
+                    apply_room_file(&mut cli, rf);
+                }
+                None => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "room file: unparsable — ignored (no [room] block or broken toml)"
+                    );
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    path = %path.display(),
+                    "room file: absent — a desktop launch carries no room, the app \
+                     falls to its default (write the file or pass --relay/--room/--token)"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "room file: unreadable");
+            }
+        }
+    }
     #[cfg(not(mobile))]
     let db_from_file: Option<std::path::PathBuf> = None;
     let cfg = Config::resolve(
@@ -1549,6 +1628,70 @@ mod room_file_tests {
             "no [room] block — nothing to speak"
         );
         assert_eq!(parse_room_toml(""), None, "an empty file is no file");
+    }
+
+    #[test]
+    fn the_desktop_room_file_sits_beside_the_consoles_config() {
+        // `config_dir()` already ends in `drover` — the console's home.
+        let drover_dir = std::path::Path::new("/home/op/.config/drover");
+        assert_eq!(
+            room_file_in(drover_dir),
+            std::path::Path::new("/home/op/.config/drover/room.toml"),
+            "one home, one file per surface: the room file beside config.toml"
+        );
+    }
+
+    #[test]
+    fn the_room_file_fills_unset_fields_and_never_overrides_a_launch_word() {
+        let mut cli = Cli {
+            relay: Some("ws://from-flag:4312".into()),
+            room: None,
+            token: None,
+            id: None,
+            name: None,
+            db: None,
+            no_local_agent: false,
+            local_runner: None,
+        };
+        apply_room_file(
+            &mut cli,
+            RoomFile {
+                relay: Some("ws://from-file:4312".into()),
+                room: Some("drover".into()),
+                token: Some("tok".into()),
+                id: None,
+                name: None,
+            },
+        );
+        assert_eq!(
+            cli.relay.as_deref(),
+            Some("ws://from-flag:4312"),
+            "flag > file: an explicit launch word is never overridden"
+        );
+        assert_eq!(cli.room.as_deref(), Some("drover"));
+        assert_eq!(cli.token.as_deref(), Some("tok"));
+        assert_eq!(
+            cli.id, None,
+            "absent in both — stays absent for the default"
+        );
+    }
+
+    #[test]
+    fn a_roomless_launch_stays_wholly_unset_for_the_default_relay() {
+        let mut cli = Cli {
+            relay: None,
+            room: None,
+            token: None,
+            id: None,
+            name: None,
+            db: None,
+            no_local_agent: false,
+            local_runner: None,
+        };
+        apply_room_file(&mut cli, RoomFile::default());
+        assert_eq!(cli.relay, None);
+        assert_eq!(cli.room, None);
+        assert_eq!(cli.token, None);
     }
 
     #[test]
