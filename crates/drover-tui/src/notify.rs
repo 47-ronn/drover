@@ -423,6 +423,7 @@ mod tests {
             reply: None,
             created_at: 1,
             delivered_at: None,
+            delivery_note: None,
         };
         let prev = std::collections::HashMap::new();
         // First sight: seeds silently (history is not news).

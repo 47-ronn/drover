@@ -5539,6 +5539,7 @@ mod key_close_tests {
                         reply: Some("r".into()),
                         created_at: 1,
                         delivered_at: None,
+                        delivery_note: None,
                     },
                     scroll: 0,
                     row: 0,
@@ -8310,6 +8311,7 @@ mod src_picker_tests {
             reply: reply.map(std::convert::Into::into),
             created_at: at,
             delivered_at: None,
+            delivery_note: None,
         };
         {
             let mut b = ui.board.blocking_write();
@@ -8411,6 +8413,7 @@ mod src_picker_tests {
             reply: reply.map(std::convert::Into::into),
             created_at: at,
             delivered_at: None,
+            delivery_note: None,
         };
         {
             let mut b = ui.board.blocking_write();

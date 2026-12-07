@@ -88,6 +88,18 @@ pub(crate) fn resolve_wf(
     Ok((store.find_by_name(id_or_name)?, named))
 }
 
+/// What the `drover inbox` row's tail says: the reply when it exists (the
+/// agent's answer), else — for a QUEUED letter — its delivery note (the
+/// engine's newest why: "delivery retry: …"), else the bare state word.
+/// The tail is the quick-scan truth; a stuck `queued` with no why reads
+/// the same as a fresh one, and that is exactly what must not happen.
+fn inbox_tail(e: &drover_core::envelope::Envelope) -> String {
+    e.reply
+        .clone()
+        .or_else(|| e.delivery_note.clone())
+        .unwrap_or_else(|| e.state.clone())
+}
+
 /// The ambiguity note, printed when a name matched more than one run.
 fn ambiguity_note(id_or_name: &str, named: usize) {
     if named > 1 {
@@ -250,7 +262,7 @@ pub(crate) async fn manage(
                 // truncation marker rides the line — `…`, not `truncate`'s
                 // newline-marked suffix. The verbatim reply is
                 // `drover inbox --full <id>`'s job.
-                let raw = e.reply.clone().unwrap_or_else(|| e.state.clone());
+                let raw = inbox_tail(&e);
                 let tail = crate::ui::shorten(
                     &crate::workflows::note_oneline(&drover_core::workflow::strip_ansi(&raw)),
                     60,
@@ -356,6 +368,7 @@ pub(crate) async fn manage(
 
 #[cfg(test)]
 mod cli_tests {
+    use super::inbox_tail;
     use super::list_row;
     use super::manage;
     use super::resolve_wf;
@@ -553,5 +566,47 @@ mod cli_tests {
             "cancel on an ended row is an honest no-op"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The inbox row's tail (wave 742): a queued letter speaks its newest
+    /// delivery why instead of the bare word `queued` — the quick-scan
+    /// surface must tell "fresh" from "the host refuses". The reply still
+    /// wins; other states keep the bare word.
+    #[test]
+    fn inbox_tail_says_the_delivery_why_on_a_stuck_letter() {
+        use drover_core::envelope::Envelope;
+        let mk = |state: &str, reply: Option<&str>, note: Option<&str>| Envelope {
+            id: "e".into(),
+            to_agent: "kkk".into(),
+            topic: "t".into(),
+            payload: "p".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(std::convert::Into::into),
+            created_at: 1,
+            delivered_at: None,
+            delivery_note: note.map(std::convert::Into::into),
+        };
+        let stuck = mk(
+            "queued",
+            None,
+            Some("delivery retry: autonomous mode is not enabled"),
+        );
+        assert_eq!(
+            inbox_tail(&stuck),
+            "delivery retry: autonomous mode is not enabled",
+            "the why replaces the bare `queued`"
+        );
+        let answered = mk(
+            "replied",
+            Some("the answer"),
+            Some("delivery retry: ancient"),
+        );
+        assert_eq!(inbox_tail(&answered), "the answer", "the reply wins");
+        let fresh = mk("queued", None, None);
+        assert_eq!(inbox_tail(&fresh), "queued", "no why — the bare word");
+        let failed = mk("failed", None, None);
+        assert_eq!(inbox_tail(&failed), "failed");
     }
 }

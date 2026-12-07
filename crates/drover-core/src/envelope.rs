@@ -49,6 +49,14 @@ pub struct Envelope {
     /// Delivered timestamp (Unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<u64>,
+    /// WHY a QUEUED letter still waits: the engine's newest delivery word
+    /// ("delivery retry: …" / "delivery timed out — …"), verbatim with the
+    /// ANSI stripped (the store fills it on read; wave 742 live find — the
+    /// inbox could only say "waiting for delivery", the host's refusal
+    /// lived in `drover log`). `None` on every other state: delivered /
+    /// replied / failed carry their own visible truths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_note: Option<String>,
 }
 
 impl Envelope {
@@ -62,6 +70,17 @@ impl Envelope {
     pub fn is_delivered(&self) -> bool {
         self.state == "delivered"
     }
+}
+
+/// Is this journal line a DELIVERY word — the honest why a queued letter
+/// still waits? `deliver_envelopes` records exactly these two shapes (the
+/// retry reason, the frozen-host timeout); the pin keeps every consumer of
+/// [`Envelope::delivery_note`] in sync with the engine's words — if the
+/// engine changes its vocabulary, this test-backed predicate breaks loudly
+/// instead of silently filtering the why away.
+#[must_use]
+pub fn delivery_word(detail: &str) -> bool {
+    detail.starts_with("delivery retry:") || detail.starts_with("delivery timed out")
 }
 
 /// The prompt actually dispatched to the destination: the message with a
@@ -97,7 +116,38 @@ mod tests {
             reply: None,
             created_at: 42,
             delivered_at: None,
+            delivery_note: None,
         }
+    }
+
+    #[test]
+    fn delivery_word_pins_the_engines_vocabulary() {
+        // The two shapes deliver_envelopes writes (engine.rs) — a queued
+        // letter's why. Anything else (the plain queue line, a delivered
+        // mark) is not a why.
+        assert!(delivery_word(
+            "delivery retry: 057b6cd4: autonomous mode is not enabled on this host"
+        ));
+        assert!(delivery_word(
+            "delivery timed out — the host is slow; retrying"
+        ));
+        assert!(!delivery_word("queued for kkk — topic 'w742-letter'"));
+        assert!(!delivery_word("delivered → task t-1"));
+        assert!(!delivery_word(""));
+    }
+
+    #[test]
+    fn delivery_note_serializes_only_when_present() {
+        // Old stores / older readers: the field rides serde-default, and a
+        // clean envelope dumps without it (the dump stays stable).
+        let plain = serde_json::to_string(&env()).unwrap();
+        assert!(!plain.contains("delivery_note"), "{plain}");
+        let mut stuck = env();
+        stuck.delivery_note = Some("delivery retry: host refuses".into());
+        let s = serde_json::to_string(&stuck).unwrap();
+        assert!(s.contains("delivery retry: host refuses"), "{s}");
+        let back: Envelope = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back.delivery_note, None, "old json loads as None");
     }
 
     #[test]

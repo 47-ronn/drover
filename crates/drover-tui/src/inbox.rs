@@ -205,10 +205,19 @@ pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
                 other => format!("unknown: {other}"),
             }
         ),
-        format!("topic  {}", e.topic),
-        String::new(),
-        "── payload ──".into(),
     ];
+    // WHY a queued letter still waits (wave 742 live find): the engine's
+    // newest delivery word, verbatim, carried by the read model. The
+    // `note` label is the workflow contract's word for the engine's own
+    // voice about the state.
+    if let Some(note) = e.delivery_note.as_deref() {
+        if !note.is_empty() {
+            out.push(format!("note   {note}"));
+        }
+    }
+    out.push(format!("topic  {}", e.topic));
+    out.push(String::new());
+    out.push("── payload ──".into());
     out.extend(crate::transcript::clean_lines(e.payload.trim()));
     if !out.last().is_some_and(std::string::String::is_empty) {
         out.push(String::new());
@@ -497,6 +506,7 @@ mod render_smoke_tests {
             reply: None,
             created_at: 0,
             delivered_at: None,
+            delivery_note: None,
         }
     }
 
@@ -642,7 +652,39 @@ mod tests {
             reply: reply.map(std::convert::Into::into),
             created_at: at,
             delivered_at: None,
+            delivery_note: None,
         }
+    }
+
+    #[test]
+    fn inbox_detail_says_why_a_queued_letter_waits() {
+        // Wave 742 live find: a letter queued on a refusing host showed
+        // only "waiting for delivery" — the engine's why lived in
+        // `drover log`. The note line rides the read model, verbatim.
+        let mut stuck = env("queued", None, 100);
+        stuck.delivery_note =
+            Some("delivery retry: 057b6cd4: autonomous mode is not enabled on this host".into());
+        let lines = inbox_detail(&stuck, 0);
+        let note = lines
+            .iter()
+            .find(|l| l.starts_with("note "))
+            .expect("the why line is in the detail");
+        assert!(
+            note.contains("autonomous mode is not enabled"),
+            "verbatim: {note}"
+        );
+        // Placement: the note speaks right after the state line, before
+        // the topic (the state's own sentence and its why read together).
+        let state_i = lines.iter().position(|l| l.starts_with("state ")).unwrap();
+        let note_i = lines.iter().position(|l| l.starts_with("note ")).unwrap();
+        let topic_i = lines.iter().position(|l| l.starts_with("topic ")).unwrap();
+        assert!(state_i < note_i && note_i < topic_i, "note sits between");
+        // No note — no line (a fresh letter carries no noise).
+        let clean = inbox_detail(&env("queued", None, 200), 0);
+        assert!(
+            clean.iter().all(|l| !l.starts_with("note ")),
+            "no why — no note line"
+        );
     }
 
     #[test]

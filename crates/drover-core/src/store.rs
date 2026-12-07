@@ -534,6 +534,7 @@ impl Store {
             reply: None,
             created_at: now_ms(),
             delivered_at: None,
+            delivery_note: None,
         };
         {
             let conn = self.db.lock().unwrap();
@@ -623,7 +624,39 @@ impl Store {
         for e in rows {
             out.push(e?);
         }
+        drop(stmt);
+        drop(conn);
+        // The why of a queued letter rides its NEWEST journal event (the
+        // delivery words the engine writes). Fill after the row read — the
+        // events query re-takes the connection mutex (never nest it).
+        self.fill_delivery_notes(&mut out);
         Ok(out)
+    }
+
+    /// For every QUEUED envelope: its newest journal event, when that is a
+    /// delivery word ("delivery retry: …" / "delivery timed out — …"),
+    /// ANSI-stripped (the board-notes invariant), verbatim otherwise.
+    /// Other states keep `None` — delivered/replied/failed say their truth
+    /// through task_id/reply/the ✗ mark; a stale why would be noise.
+    fn fill_delivery_notes(&self, envs: &mut [crate::envelope::Envelope]) {
+        let queued: Vec<String> = envs
+            .iter()
+            .filter(|e| e.is_queued())
+            .map(|e| e.id.clone())
+            .collect();
+        for id in queued {
+            let Ok(events) = self.events(&id) else {
+                continue;
+            };
+            let Some(newest) = events.last() else {
+                continue;
+            };
+            let note = crate::envelope::delivery_word(&newest.detail)
+                .then(|| crate::workflow::strip_ansi(&newest.detail));
+            if let Some(env) = envs.iter_mut().find(|e| e.id == id) {
+                env.delivery_note = note;
+            }
+        }
     }
 
     /// Envelopes still waiting to be delivered.
@@ -734,6 +767,9 @@ fn row_to_env(row: &rusqlite::Row) -> rusqlite::Result<Envelope> {
         reply: row.get(7)?,
         created_at: row.get::<_, i64>(8)?.max(0) as u64,
         delivered_at: row.get::<_, Option<i64>>(9)?.map(|t| t.max(0) as u64),
+        // The why is joined below (fill_delivery_notes) — the row has no
+        // such column, the journal is its source.
+        delivery_note: None,
     })
 }
 
@@ -1194,6 +1230,54 @@ mod tests {
         // A different envelope is unaffected.
         let env2 = s.queue_envelope("local", "t2", "b2", "me").unwrap();
         assert_eq!(s.events(&env2.id).unwrap().len(), 1);
+    }
+
+    /// The why of a stuck letter rides the read model (wave 742 live find:
+    /// a letter queued on a host that refuses autonomous dispatch showed
+    /// only "waiting for delivery" — the refusal lived in `drover log`).
+    /// The NEWEST delivery word becomes `delivery_note`, ANSI-stripped;
+    /// the plain queue line is not a why; delivery clears it.
+    #[test]
+    fn queued_envelopes_carry_their_newest_delivery_word() {
+        let s = tmp_store("envnote");
+        let env = s.queue_envelope("local", "proof", "body", "me").unwrap();
+        // Freshly queued: the newest event is the plain queue line — no
+        // why yet, no note.
+        let got = s.envelopes().unwrap();
+        assert!(got[0].delivery_note.is_none(), "no why before a knock");
+        // The host knocks back: the newest delivery word IS the note,
+        // verbatim (ANSI stripped).
+        s.record_new_only(
+            "message",
+            &env.id,
+            "delivery retry: \x1b[91m057b6cd4: autonomous mode is not enabled on this host",
+        )
+        .unwrap();
+        let got = s.envelopes().unwrap();
+        assert_eq!(
+            got[0].delivery_note.as_deref(),
+            Some("delivery retry: 057b6cd4: autonomous mode is not enabled on this host"),
+            "the why rides the envelope, ANSI gone"
+        );
+        // A changed reason is the news — the note follows the newest word.
+        s.record_new_only(
+            "message",
+            &env.id,
+            "delivery timed out — the host is slow; retrying",
+        )
+        .unwrap();
+        let got = s.envelopes().unwrap();
+        assert_eq!(
+            got[0].delivery_note.as_deref(),
+            Some("delivery timed out — the host is slow; retrying"),
+        );
+        // Delivered: the why is spent (task_id/reply speak now).
+        s.set_envelope_delivered(&env.id, "t-9").unwrap();
+        let got = s.envelopes().unwrap();
+        assert!(
+            got[0].delivery_note.is_none(),
+            "a delivered letter keeps no stale why"
+        );
     }
 
     /// Audit: the events table grew unbounded — every transition inserts,
