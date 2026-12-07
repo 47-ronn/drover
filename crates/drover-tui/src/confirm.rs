@@ -45,6 +45,20 @@ fn do_action(ui: &mut Ui, action: Action) {
                 let _ = ui.wake.try_send(());
             }
         }
+        Action::StopResumeTask { task, host } => {
+            // The stop DETACHES like its wire siblings (wave 745): the
+            // keypress returns at once, the ack speaks from the drain, and
+            // the task's END arrives through the engine's resume poll (the
+            // journal row flips to `ended <status>` there).
+            ui.send_detached(
+                &host,
+                SendKind::ResumeStop {
+                    task: task.clone(),
+                    host: host.clone(),
+                },
+                drover_core::remote_agents_shared::Command::TaskCancel { id: task },
+            );
+        }
     }
 }
 
@@ -67,6 +81,7 @@ pub(crate) fn confirm_rows(question: &str) -> (&'static str, Vec<Line<'static>>)
 mod behavior_tests {
     use super::*;
     use crate::ui::direct_mode_tests::ui_with_engine;
+    use crate::ui::Modal;
     use crossterm::event::KeyModifiers;
     use drover_core::workflow::Workflow;
 
@@ -201,5 +216,113 @@ mod behavior_tests {
         // The ack speaks from the drain now (wave 745): the wire proof is
         // above, the operator's feedback is the toast — never silent.
         ui.drain_until_toast("killed ra:shell.0");
+    }
+
+    #[test]
+    fn x_on_a_live_resume_row_opens_the_stop_confirm_and_y_cancels_on_the_wire() {
+        // Wave 770: `X` in the journal stops a LIVE resumed task — the
+        // waves-767/769 pain (a hanging resume was killed with kill -9
+        // OUTSIDE the product). The guard drives the REAL journal handler:
+        // X on the row a live task speaks through opens the confirm, esc
+        // closes it cleanly, X → y sends TaskCancel to the wire, and the
+        // ack speaks from the drain.
+        crate::ui::direct_mode_tests::FAKE_WIRE_CANCELS
+            .lock()
+            .unwrap()
+            .clear();
+        let (mut ui, _cap) = ui_with_engine();
+        ui.store
+            .track_resume_task("local", "Echo w770-alive", "task-aaaaw770-rest-of-it")
+            .unwrap();
+        let short = drover_core::engine::short_id("task-aaaaw770-rest-of-it");
+        let entries = vec![drover_core::board::JournalLine {
+            t: 0,
+            agent: Some("local".into()),
+            line: format!("resumed \"Echo w770-alive\" on local → task {short}"),
+        }];
+        let open_journal = |ui: &mut Ui| {
+            ui.modal = Some(Modal::Journal {
+                entries: entries.clone(),
+                query: String::new(),
+                cursor: 0,
+                hx: 0,
+            });
+        };
+        open_journal(&mut ui);
+        crate::journal::journal_key(&mut ui, entries.clone(), String::new(), 0, 0, &key('X'))
+            .unwrap();
+        let Some(Modal::Confirm { question, then_do }) = std::mem::take(&mut ui.modal) else {
+            panic!("X on a live resume row must open the stop confirm");
+        };
+        assert!(
+            question.contains("local") && question.contains(&short) && question.contains("w770"),
+            "the confirm names the dialog, the host and the task: {question}"
+        );
+        // Esc is always a no (the key_close invariant) — and the confirm
+        // never resurrects itself.
+        confirm_key(
+            &mut ui,
+            *then_do,
+            &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "esc closes and stays closed");
+        // X again → y: the stop rides the wire detached (wave 745).
+        open_journal(&mut ui);
+        crate::journal::journal_key(&mut ui, entries, String::new(), 0, 0, &key('X')).unwrap();
+        let Some(Modal::Confirm { then_do, .. }) = std::mem::take(&mut ui.modal) else {
+            panic!("the second X must open the stop confirm again");
+        };
+        confirm_key(&mut ui, *then_do, &key('y')).unwrap();
+        assert!(ui.modal.is_none(), "y closes too");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            let cancels = crate::ui::direct_mode_tests::FAKE_WIRE_CANCELS
+                .lock()
+                .unwrap();
+            if cancels.contains(&"task-aaaaw770-rest-of-it".to_string()) {
+                break;
+            }
+            drop(cancels);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let cancels = crate::ui::direct_mode_tests::FAKE_WIRE_CANCELS
+            .lock()
+            .unwrap();
+        assert!(
+            cancels.contains(&"task-aaaaw770-rest-of-it".to_string()),
+            "y sent the TaskCancel to the wire: {cancels:?}"
+        );
+        drop(cancels);
+        ui.drain_until_toast("stop sent");
+    }
+
+    #[test]
+    fn x_on_a_non_resume_row_refuses_and_keeps_the_journal_open() {
+        // The honest refusal: X is a stop, not a filter letter's twin — a
+        // row no live resumed task speaks through stays put, the journal
+        // is NOT closed (the invisible-modal class).
+        let (mut ui, _cap) = ui_with_engine();
+        let entries = vec![drover_core::board::JournalLine {
+            t: 0,
+            agent: Some("local".into()),
+            line: "host joined".into(),
+        }];
+        ui.modal = Some(Modal::Journal {
+            entries: entries.clone(),
+            query: String::new(),
+            cursor: 0,
+            hx: 0,
+        });
+        crate::journal::journal_key(&mut ui, entries, String::new(), 0, 0, &key('X')).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Journal { .. })),
+            "a refusal keeps the journal open"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text().contains("not one")),
+            "the refusal speaks: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
     }
 }

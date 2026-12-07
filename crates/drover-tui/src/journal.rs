@@ -1,17 +1,20 @@
 //! Orchestrator event journal (P2 #9) — `F3` opens the tail of what the
 //! engine/peer observed: connection lifecycle, hosts joining/leaving, task
 //! transitions, auto-scans. Type to filter by host or text, `j/k`/arrows
-//! move, `PgUp/PgDn` page, `g/G` jump, `esc` close.
+//! move, `PgUp/PgDn` page, `g/G` jump, `esc` close. `X` on a row that a
+//! LIVE resumed task speaks through stops that task on the host (wave 770
+//! — the hanging resumes of 767/769 died by kill -9 outside the product).
 //!
 //! The board collected these lines for a long time with nobody reading them;
 //! the console is what finally looks at the pipe. The filter is substring +
 //! case-insensitive across the host and the line, so `kkk` narrows to one
 //! host and `fail` to failed transitions. Empty query = everything.
 
-use crate::ui::{Modal, Ui, PAL};
+use crate::ui::{toast, Action, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use drover_core::board::JournalLine;
+use drover_core::store::ResumeTask;
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -111,6 +114,21 @@ pub fn age(ms: u64) -> String {
     }
 }
 
+/// The live resumed task a journal row points at, if any: the resume
+/// family's rows carry the task's short id (`resumed "…" on <agent> →
+/// task <id8>`, `task <id8> queued|running on <agent>`), and the store's
+/// LIVE rows are the truth about what may still be stopped — an ended or
+/// vanished task left that list at its end, so its rows match nothing.
+/// An 8-char id is a prefix match by design; the confirm question names
+/// the dialog and the host, so the operator sees WHAT they stop. Pure
+/// (unit-tested).
+pub fn resume_stop_target<'a>(live: &'a [ResumeTask], row: &JournalLine) -> Option<&'a ResumeTask> {
+    live.iter().find(|rt| {
+        row.line
+            .contains(&drover_core::engine::short_id(&rt.task_id))
+    })
+}
+
 /// The journal modal's keys — the interactive layer over the pure
 /// filtering: j/k move, PgUp/PgDn page, g/G ends, ←/→ hscroll long
 /// lines, type-to-filter (letters feed, Enter keeps), esc closes.
@@ -200,6 +218,52 @@ pub(crate) fn journal_key(
         }
         KeyCode::End | KeyCode::Char('G') => {
             reopen(ui, entries, query, n.saturating_sub(1), hx);
+            Ok(())
+        }
+        KeyCode::Char('X') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            // STOP the live resumed task this row speaks about (wave 770,
+            // the waves-767/769 pain): the row the cursor is on is the
+            // thing you mean. The store's live rows decide — anything
+            // else refuses honestly and the journal STAYS OPEN (no
+            // resurrecting, no lost filter). Lowercase x keeps feeding
+            // the filter: matching is case-insensitive, nothing is lost.
+            let Some(selected) = crate::journal::visible(&entries, &query)
+                .get(cursor)
+                .copied()
+            else {
+                return Ok(());
+            };
+            let live = ui.store.live_resume_tasks().unwrap_or_default();
+            match resume_stop_target(&live, selected) {
+                Some(rt) => {
+                    // The question names the dialog and the host — the
+                    // operator confirms a CONCRETE stop, never an id
+                    // alone (the peer uuid lesson, wave 766).
+                    let title = drover_core::workflow::strip_ansi(rt.dialog.trim());
+                    let mut title: String = title.chars().take(40).collect();
+                    if rt.dialog.chars().count() > 40 {
+                        title.push('…');
+                    }
+                    ui.modal = Some(Modal::Confirm {
+                        question: format!(
+                            "stop the resumed \"{title}\" task {} on {}?",
+                            drover_core::engine::short_id(&rt.task_id),
+                            rt.agent
+                        ),
+                        then_do: Box::new(Action::StopResumeTask {
+                            task: rt.task_id.clone(),
+                            host: rt.agent.clone(),
+                        }),
+                    });
+                }
+                None => {
+                    toast(
+                        ui,
+                        "X stops a live resumed task — this row is not one".into(),
+                        true,
+                    );
+                }
+            }
             Ok(())
         }
         KeyCode::Backspace => {
@@ -512,5 +576,41 @@ mod tests {
         refresh(&mut entries, &[], &mut cursor);
         assert!(entries.is_empty());
         assert_eq!(cursor, 0);
+    }
+
+    fn live(dialog: &str, task_id: &str) -> ResumeTask {
+        ResumeTask {
+            id: 1,
+            agent: "local".into(),
+            dialog: dialog.into(),
+            task_id: task_id.into(),
+            announced: true,
+            status: "live".into(),
+            created_at: 0,
+            ended_at: None,
+            status_word: Some("running".into()),
+        }
+    }
+
+    #[test]
+    fn resume_stop_target_matches_live_resume_rows_only() {
+        // Wave 770: `X` stops what a row SPEAKS about — the store's live
+        // rows are the truth; an ended row's task left the list, so its
+        // line matches nothing.
+        let rt = live("Echo w770-alive", "task-aaaaw770-rest-of-it");
+        let live = vec![rt];
+        let short = drover_core::engine::short_id("task-aaaaw770-rest-of-it");
+        let start = ev(
+            Some("local"),
+            &format!("resumed \"Echo w770-alive\" on local → task {short}"),
+        );
+        let middle = ev(Some("local"), &format!("task {short} running on local"));
+        assert!(resume_stop_target(&live, &start).is_some());
+        assert!(resume_stop_target(&live, &middle).is_some());
+        let plain = ev(Some("local"), "host joined");
+        assert!(resume_stop_target(&live, &plain).is_none());
+        // The end speaks only about a task that is no longer live.
+        let ended = ev(Some("local"), &format!("task {short} ended failed — boom"));
+        assert!(resume_stop_target(&[], &ended).is_none());
     }
 }

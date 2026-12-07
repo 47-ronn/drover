@@ -589,6 +589,11 @@ pub(crate) enum SendKind {
         host: String,
         envelope: String,
     },
+    /// The journal's `X` on a live resumed task (wave 770): cancel it on
+    /// the host. The END itself arrives through the engine's resume poll —
+    /// the journal row speaks `ended <status>` there, the ack only says
+    /// whether the cancel landed.
+    ResumeStop { task: String, host: String },
     /// The tick's background screen poll (wave 745): a fresh pane text for
     /// the visible pane. Speaks only in pixels — a failed poll is no news
     /// (the poll_panes rule), never a toast.
@@ -855,8 +860,20 @@ pub(crate) fn detect_cli_templates(cmd: &models::ReqCmd<'_>, agent: &str) -> Vec
 
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
-    KillPane { agent: String, target: String },
-    CancelWorkflow { id: String },
+    KillPane {
+        agent: String,
+        target: String,
+    },
+    CancelWorkflow {
+        id: String,
+    },
+    /// The journal's `X` on a live resumed task (wave 770): cancel it on
+    /// the host — the waves-767/769 pain (a hanging resume was stopped
+    /// with kill -9 OUTSIDE the product) closes here.
+    StopResumeTask {
+        task: String,
+        host: String,
+    },
 }
 
 // === toasts ===============================================================
@@ -1351,6 +1368,7 @@ impl Ui {
                     // the drain keeps it silent (no news), and
                     // poll_screen_detached never routes failures here.
                     SendKind::ScreenRead { .. } => ("screen", false),
+                    SendKind::ResumeStop { .. } => ("stop", false),
                     SendKind::Withdraw { .. } => unreachable!("handled above"),
                 };
                 if leaves_direct {
@@ -1464,6 +1482,23 @@ impl Ui {
         {
             let cancel = result.map_err(anyhow::Error::msg);
             self.finish_withdraw(cancel, task, host, envelope);
+            return;
+        }
+        // The resume stop speaks the wave-744 contract's words (both
+        // outcomes): "stop sent" only on a CONFIRMED TaskCancel — a down
+        // host must not be told dead. The task's END is a separate honest
+        // event: the engine's resume poll flips the journal row to
+        // `ended <status>` when the host reports it.
+        if let SendKind::ResumeStop { task, host } = kind {
+            let short: String = task.chars().take(8).collect();
+            match result {
+                Ok(_) => toast(
+                    self,
+                    format!("stop sent — task {short} on {host}; the journal speaks its end"),
+                    false,
+                ),
+                Err(e) => toast(self, format!("stop did not land ({e})"), true),
+            }
             return;
         }
         // A background screen poll speaks only in pixels: a fresh text IS
@@ -8386,6 +8421,11 @@ pub(crate) mod direct_mode_tests {
     pub(crate) static FAKE_WIRE_KILLS: std::sync::Mutex<Vec<String>> =
         std::sync::Mutex::new(Vec::new());
 
+    /// Wave 770: TaskCancel ids the fake wire has seen (the journal
+    /// stop-confirm's guard, the kill capture's sibling).
+    pub(crate) static FAKE_WIRE_CANCELS: std::sync::Mutex<Vec<String>> =
+        std::sync::Mutex::new(Vec::new());
+
     /// Wave 748: opt-in pane answers for the detached-read guards. A test
     /// sets them through [`FakePaneAnswers`] (Drop clears — even on a
     /// failed assert) and the fake wire answers PaneList/PaneRead from
@@ -8496,6 +8536,10 @@ pub(crate) mod direct_mode_tests {
                             &cmd
                         {
                             FAKE_WIRE_KILLS.lock().unwrap().push(target.clone());
+                        }
+                        if let drover_core::remote_agents_shared::Command::TaskCancel { id } = &cmd
+                        {
+                            FAKE_WIRE_CANCELS.lock().unwrap().push(id.clone());
                         }
                         if let drover_core::remote_agents_shared::Command::PaneSend {
                             text,

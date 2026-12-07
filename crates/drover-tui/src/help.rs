@@ -80,7 +80,9 @@ F3 event journal (from any view): what the engine/peer observed — the
               (resumed → task on the host, ended <status> — its end lands
               here). Live: follows events while the modal is open.
               Type to filter by host or text · j/k move · ←/→ hscroll ·
-              PgUp/PgDn page · g/G top/end · esc close.
+              PgUp/PgDn page · g/G top/end · X stops the live resumed task
+              the row speaks about (a confirm; the journal speaks its end) ·
+              esc close.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard)
