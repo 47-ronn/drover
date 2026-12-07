@@ -314,7 +314,16 @@ async fn tick(
 /// truth (a flaky link must not wipe the tree); an absent server is an
 /// ANSWER: zero panes, honestly.
 fn pane_list_says_no_server(err: &str) -> bool {
+    // tmux's two honest "nothing listens there" wordings. The second is
+    // the live wire's own line (wave 757): a fresh companion's
+    // TMUX_TMPDIR has no socket dir until its first server boots —
+    // connect() answers ENOENT, which is the same definitive answer.
+    // The `tmux list-panes:` prefix is the marker that the words are
+    // tmux's, not a transport's (a link's connect error also says
+    // "error connecting" — that one keeps the last truth).
     err.contains("no server running")
+        || (err.contains("tmux list-panes: error connecting to")
+            && err.contains("(No such file or directory)"))
 }
 
 /// agent NAME for the wire (requests address peers by name).
@@ -386,6 +395,20 @@ mod tests {
         // never a silent stale row.
         assert!(pane_list_says_no_server(
             "057b6cd4-0ca6: tmux list-panes: no server running on /tmp/tmux-1000/default"
+        ));
+        // The second honest wording, verbatim from the live wire (wave
+        // 757, boot B): the socket DIR doesn't exist yet (a fresh
+        // companion's TMUX_TMPDIR before its first server) — same
+        // definitive answer, previously a lying "failed" warn every
+        // poll.
+        assert!(pane_list_says_no_server(
+            "17308396-4f4a-4cdd-a2d3-86ba0fb785b8: tmux list-panes: error connecting to /tmp/opencode/local-agent/tmux/tmux-1000/default (No such file or directory)"
+        ));
+        // A TRANSPORT connect error shares the words but not the tmux
+        // prefix — keeps the last truth (a flaky link must not wipe the
+        // tree).
+        assert!(!pane_list_says_no_server(
+            "ssh: error connecting to host-b (No such file or directory)"
         ));
         // Transport trouble keeps the last truth: not this class.
         assert!(!pane_list_says_no_server(
