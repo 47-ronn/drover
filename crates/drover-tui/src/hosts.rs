@@ -149,7 +149,9 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
     // honesty as the card body — the frame tells the truth before the key).
     let card_title = match board.agents.get(host_ai) {
         Some(a) if !a.accepts_commands => " host card — send-only: it runs nothing ".to_string(),
-        _ => " host card — ⏎ dialogs · / search · m model · K key · d re-scan ".to_string(),
+        _ => {
+            " host card — ⏎ dialogs · / search · S fleet · m model · K key · d re-scan ".to_string()
+        }
     };
     f.render_widget(
         Paragraph::new(card)
@@ -385,6 +387,16 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                     .unwrap_or_else(|| models::DEFAULT_KEY_PROVIDER.into()),
                 value: TextEditor::new("", true),
             });
+        }
+        KeyCode::Char('S') => {
+            // The FLEET search (wave 786): one query, every drivable host's
+            // own BM25 index — the dialogs live on the hosts, and finding
+            // "where did we discuss this" should not mean visiting each
+            // machine to retype the query. A view verb: no row decides it.
+            ui.modal = Some(Modal::FleetSearchForm {
+                query: TextEditor::new("", true),
+            });
+            ui.fleet_search = None;
         }
         KeyCode::Char('/') => {
             // Search the host's whole dialog history (the agent's own BM25

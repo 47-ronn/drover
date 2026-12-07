@@ -1018,6 +1018,97 @@ pub(crate) fn search_form_rows(query: &TextEditor) -> (&'static str, Vec<Line<'s
     )
 }
 
+/// The FLEET search form's rows (wave 786): the same single editor — one
+/// query, every drivable host's index.
+pub(crate) fn fleet_search_form_rows(
+    query: &TextEditor,
+) -> (&'static str, Vec<Line<'static>>, usize) {
+    (
+        " search the whole fleet's history ",
+        vec![
+            Line::from(Span::styled(
+                "one query, every drivable host's own BM25 index:",
+                Style::new().fg(PAL.subtext),
+            )),
+            Line::from(""),
+            form_line("query", query, true),
+            Line::from(""),
+            Line::from(Span::styled(
+                "⏎ searches the fleet · esc cancel",
+                Style::new().fg(PAL.subtext),
+            )),
+        ],
+        2, // the editor row
+    )
+}
+
+/// The fleet search form's keys: letters feed the query; Enter fans ONE
+/// search out to every drivable host (detached — the form stays with the
+/// query on screen, wave-747 contract; the merged hits replace it in the
+/// drain). esc cancels.
+pub(crate) fn fleet_search_form_key(ui: &mut Ui, mut q: TextEditor, key: &KeyEvent) -> Result<()> {
+    match key.code {
+        KeyCode::Esc => {
+            ui.modal = None;
+            ui.fleet_search = None;
+        }
+        KeyCode::Enter if !q.trim().is_empty() => {
+            // One ask per DRIVABLE host, in roster order (the merge's
+            // presentation order). A send-only peer keeps no index and is
+            // skipped by the same accepts_commands truth every fleet verb
+            // speaks — never asked, never missed.
+            let asked: Vec<String> = ui
+                .agents()
+                .iter()
+                .filter(|a| a.accepts_commands)
+                .map(|a| a.name.clone())
+                .collect();
+            if asked.is_empty() {
+                toast(ui, "no drivable hosts to search".into(), true);
+                ui.modal = Some(Modal::FleetSearchForm { query: q });
+                return Ok(());
+            }
+            let query = q.trim().to_string();
+            ui.fleet_search = Some(crate::ui::FleetPending {
+                query: query.clone(),
+                asked: asked.clone(),
+                answers: Vec::new(),
+            });
+            for agent in asked {
+                let cmd = drover_core::remote_agents_shared::Command::SessionSearch {
+                    query: query.clone(),
+                    providers: Vec::new(),
+                    limit: Some(30),
+                };
+                let host = agent.clone();
+                let q2 = query.clone();
+                crate::ui::spawn_wire_job(ui, &agent, cmd, move |outcome| {
+                    crate::ui::JobDone::FleetPiece {
+                        agent: host,
+                        query: q2,
+                        outcome: outcome.map(|res| match res {
+                            drover_core::remote_agents_shared::CommandResult::SessionSearch {
+                                hits,
+                            } => hits,
+                            // A host that answers without a list searched
+                            // nothing (the per-host wrap's same honesty).
+                            _ => Vec::new(),
+                        }),
+                    }
+                });
+            }
+            // The form STAYS with the query on screen; the merged hits
+            // replace it in the drain (wave-747 contract, fleet edition).
+            ui.modal = Some(Modal::FleetSearchForm { query: q });
+        }
+        _ => {
+            q.handle_key(key);
+            ui.modal = Some(Modal::FleetSearchForm { query: q });
+        }
+    }
+    Ok(())
+}
+
 // === the fold: windowing around the focused line (BACKLOG #18) ============
 
 /// One line's DISPLAY height: its wrap math at `inner_w` (the same model

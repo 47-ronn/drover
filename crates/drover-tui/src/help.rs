@@ -65,7 +65,8 @@ drover — the console
               j/k move · ←/→ (or space) fold/unfold · click opens a branch
               ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
               ⏎ on a pane = jump to it · m model · K key · d re-scan
-              / search history
+              / search history · S search the whole fleet (every
+              drivable host's index — the merged hits name the host)
               a CLI with many panes caps them (8) + … N more · ⏎ show all row
 
 ctrl+k        command palette (workflows & hosts — the management views):

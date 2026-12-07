@@ -214,6 +214,10 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             query.insert(&line);
             ui.modal = Some(Modal::SearchForm { agent, query });
         }
+        Some(Modal::FleetSearchForm { mut query }) => {
+            query.insert(&line);
+            ui.modal = Some(Modal::FleetSearchForm { query });
+        }
         // Type-to-filter modals take the plain-String path.
         Some(Modal::Palette {
             items,

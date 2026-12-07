@@ -42,6 +42,9 @@ fn every_modal_is_esc_closable_and_ctrl_q_reachable() {
         "ResumeForm",
         "SearchForm",
         "SearchHits",
+        "FleetSearchForm",
+        "FleetHits",
+        "FleetTranscript",
         "TranscriptView",
         "TaskTranscript",
         "SrcPicker",
@@ -101,7 +104,9 @@ fn route_sample(closed: &mut bool, modal: Modal, key: crossterm::event::KeyEvent
         }
         // Esc on a transcript goes BACK to the hits, not to nothing — the
         // contract is "Esc always leaves the current modal", which it does.
-        Modal::TranscriptView { .. } => {
+        // The fleet transcript (wave 786) is the same shape: Esc returns to
+        // the fleet hits.
+        Modal::TranscriptView { .. } | Modal::FleetTranscript { .. } => {
             if is_esc {
                 *closed = true;
             }
@@ -207,6 +212,34 @@ fn sample_modal(name: &str) -> Modal {
                 cwd: None,
             }],
             cursor: 0,
+        },
+        "FleetSearchForm" => Modal::FleetSearchForm {
+            query: TextEditor::new("", true),
+        },
+        "FleetHits" => Modal::FleetHits {
+            rows: vec![crate::fleet_search::FleetRow {
+                agent: "local".into(),
+                hit: drover_core::remote_agents_shared::SessionSearchHit {
+                    provider: "opencode".into(),
+                    session_id: "ses_1".into(),
+                    title: "t".into(),
+                    role: "user".into(),
+                    snippet: "s".into(),
+                    ts: None,
+                    seq: 0,
+                    score: 1.0,
+                    match_count: 1,
+                    cwd: None,
+                },
+            }],
+            cursor: 0,
+            notes: Vec::new(),
+        },
+        "FleetTranscript" => Modal::FleetTranscript {
+            rows: Vec::new(),
+            cursor: 0,
+            notes: Vec::new(),
+            messages: Vec::new(),
         },
         "TranscriptView" => Modal::TranscriptView {
             agent: "local".into(),

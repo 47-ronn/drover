@@ -343,17 +343,40 @@ pub(crate) enum Modal {
     },
     /// Search one host's whole dialog history (the agent's own BM25 index).
     SearchForm { agent: String, query: TextEditor },
+    /// Search EVERY drivable host's dialog history with one query (wave
+    /// 786): the dialogs live on the hosts and the operator does not
+    /// remember which machine holds the conversation. The form stays until
+    /// the merged hits replace it (the 747 contract, fleet edition —
+    /// same query only).
+    FleetSearchForm { query: TextEditor },
     /// Ranked hits of a history search; ⏎ opens the cited context window.
     SearchHits {
         agent: String,
         hits: Vec<drover_core::remote_agents_shared::SessionSearchHit>,
         cursor: usize,
     },
+    /// The fleet search's merged hits: rows tagged with the host that owns
+    /// the dialog (grouped by host in roster order — scores are never
+    /// compared across hosts), the failed hosts as honest notes.
+    FleetHits {
+        rows: Vec<crate::fleet_search::FleetRow>,
+        cursor: usize,
+        notes: Vec<String>,
+    },
     /// A windowed transcript around one hit; Esc goes back to the hits.
     TranscriptView {
         agent: String,
         hits: Vec<drover_core::remote_agents_shared::SessionSearchHit>,
         cursor: usize,
+        messages: Vec<drover_core::remote_agents_shared::SessionMessage>,
+    },
+    /// A windowed transcript around one FLEET hit (its own host answers);
+    /// Esc goes back to the fleet hits — with their notes (the failed
+    /// hosts' words ride along through the peek).
+    FleetTranscript {
+        rows: Vec<crate::fleet_search::FleetRow>,
+        cursor: usize,
+        notes: Vec<String>,
         messages: Vec<drover_core::remote_agents_shared::SessionMessage>,
     },
     /// Yes/no confirm.
@@ -524,6 +547,15 @@ pub(crate) enum JobDone {
         outcome:
             std::result::Result<Vec<drover_core::remote_agents_shared::SessionSearchHit>, String>,
     },
+    /// One host's answer in the FLEET search (wave 786): the drain
+    /// accumulates while the same-query fleet form is open; the last piece
+    /// merges every host's answer in roster order.
+    FleetPiece {
+        agent: String,
+        query: String,
+        outcome:
+            std::result::Result<Vec<drover_core::remote_agents_shared::SessionSearchHit>, String>,
+    },
     /// The src picker's task list (open path and Tab): fills the picker for
     /// THAT host, or opens it over the form the press came from (carried —
     /// the modal's own editors were emptied by the press).
@@ -537,6 +569,17 @@ pub(crate) enum JobDone {
     /// answered without a transcript (the hits view stays).
     Cited {
         agent: String,
+        session_id: String,
+        seq: u32,
+        outcome: std::result::Result<
+            Option<Vec<drover_core::remote_agents_shared::SessionMessage>>,
+            String,
+        >,
+    },
+    /// The cited-context jump from the FLEET hits (wave 786): the hit's own
+    /// host answers; the fleet hits must still be open with the cursor on
+    /// that hit. `None` = answered without a transcript (the hits stay).
+    FleetCited {
         session_id: String,
         seq: u32,
         outcome: std::result::Result<
@@ -988,6 +1031,13 @@ pub(crate) struct Ui {
     /// answers Ok to a duplicate name and starts nothing — the success
     /// toast lied forever).
     pub(crate) pending_pane: Option<PendingStart>,
+    /// The fleet search in flight (FleetSearchForm ⏎, wave 786): one ask
+    /// per drivable host; the answers accumulate until every host has
+    /// spoken, then merge in roster order. The query rides along — an
+    /// edited query means a newer search is due, and stale pieces are
+    /// dropped (the drain_searched contract, fleet edition). A closed or
+    /// replaced form makes every piece inert: the drain requires the form.
+    pub(crate) fleet_search: Option<FleetPending>,
     /// Last pane screen (from `pane_read`), rendered as-is.
     pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
@@ -1159,6 +1209,24 @@ pub(crate) struct PendingStart {
 /// detached list lands right after the ask; the tick's poll ~10 s later —
 /// two silent checks ≈ 10–20 s, then the words instead of eternal silence.
 const PENDING_PANE_POLLS: u32 = 2;
+
+/// The fleet search's in-flight state (wave 786): the hosts that were asked
+/// (roster order — the merge's presentation order) and the answers as they
+/// arrive (any order). Ready when every asked host has spoken.
+pub(crate) struct FleetPending {
+    pub(crate) query: String,
+    pub(crate) asked: Vec<String>,
+    pub(crate) answers: Vec<(
+        String,
+        Result<Vec<drover_core::remote_agents_shared::SessionSearchHit>, String>,
+    )>,
+}
+
+impl FleetPending {
+    fn ready(&self) -> bool {
+        self.answers.len() >= self.asked.len()
+    }
+}
 
 /// The verdict a fresh pane list returns on a pending start (wave 783,
 /// BACKLOG #31: the pane list is the judge of "did it appear").
@@ -1524,6 +1592,11 @@ impl Ui {
                     query,
                     outcome,
                 } => self.drain_searched(agent, query, outcome),
+                JobDone::FleetPiece {
+                    agent,
+                    query,
+                    outcome,
+                } => self.drain_fleet_piece(agent, query, outcome),
                 JobDone::HostTasks {
                     agent,
                     form,
@@ -1535,6 +1608,11 @@ impl Ui {
                     seq,
                     outcome,
                 } => self.drain_cited(agent, session_id, seq, outcome),
+                JobDone::FleetCited {
+                    session_id,
+                    seq,
+                    outcome,
+                } => self.drain_fleet_cited(session_id, seq, outcome),
                 JobDone::PaneStarted {
                     agent,
                     name,
@@ -1735,6 +1813,131 @@ impl Ui {
                 });
             }
             Err(e) => toast(self, format!("search: {e}"), true),
+        }
+    }
+
+    /// One host's answer in the fleet search (wave 786). The same-query
+    /// fleet form must still be open — a retyped query means a newer search
+    /// is due, a closed form is never resurrected. The last piece merges
+    /// every host's answer in roster order (the asked order, not arrival).
+    fn drain_fleet_piece(
+        &mut self,
+        agent: String,
+        query: String,
+        outcome: std::result::Result<
+            Vec<drover_core::remote_agents_shared::SessionSearchHit>,
+            String,
+        >,
+    ) {
+        let same = matches!(
+            &self.modal,
+            Some(Modal::FleetSearchForm { query: q })
+                if q.as_str() == query
+        ) && self.fleet_search.as_ref().is_some_and(|p| p.query == query);
+        if !same {
+            return;
+        }
+        let Some(p) = &mut self.fleet_search else {
+            unreachable!("checked above");
+        };
+        p.answers.push((agent, outcome));
+        if !p.ready() {
+            return; // still waiting for the rest of the fleet
+        }
+        let pending = self.fleet_search.take().expect("checked above");
+        let pieces: Vec<_> = pending
+            .asked
+            .iter()
+            .map(|a| {
+                pending
+                    .answers
+                    .iter()
+                    .find(|(x, _)| x == a)
+                    .cloned()
+                    .expect("ready means every asked host answered")
+            })
+            .collect();
+        let (rows, notes) = crate::fleet_search::fleet_merge(&pieces);
+        if rows.is_empty() {
+            // Honest empty answer — and the failed hosts still speak.
+            let mut body = format!(
+                "no hits for {:?} across {} hosts",
+                pending.query,
+                pending.asked.len()
+            );
+            for n in &notes {
+                body.push_str(&format!("\n{n}"));
+            }
+            self.modal = Some(Modal::Info {
+                title: " fleet history search ".into(),
+                body,
+                scroll: 0,
+            });
+        } else {
+            self.modal = Some(Modal::FleetHits {
+                rows,
+                cursor: 0,
+                notes,
+            });
+        }
+    }
+
+    /// The fleet cited-context jump (wave 786): the fleet hits must still
+    /// be open with the cursor on the cited hit — a moved cursor means the
+    /// operator is reading another row. An answer without a transcript
+    /// keeps the hits (the per-host drain's shape).
+    fn drain_fleet_cited(
+        &mut self,
+        session_id: String,
+        seq: u32,
+        outcome: std::result::Result<
+            Option<Vec<drover_core::remote_agents_shared::SessionMessage>>,
+            String,
+        >,
+    ) {
+        let still = matches!(
+            &self.modal,
+            Some(Modal::FleetHits { rows, cursor, .. })
+                if rows
+                    .get(*cursor)
+                    .is_some_and(|r| r.hit.session_id == session_id && r.hit.seq == seq)
+        );
+        if !still {
+            return;
+        }
+        let Some(Modal::FleetHits {
+            rows,
+            cursor,
+            notes,
+        }) = self.modal.take()
+        else {
+            unreachable!("matched above");
+        };
+        match outcome {
+            Ok(Some(messages)) => {
+                self.modal = Some(Modal::FleetTranscript {
+                    rows,
+                    cursor,
+                    notes,
+                    messages,
+                });
+            }
+            Ok(None) => {
+                // The host answered without a transcript: the view stays.
+                self.modal = Some(Modal::FleetHits {
+                    rows,
+                    cursor,
+                    notes,
+                });
+            }
+            Err(e) => {
+                toast(self, format!("transcript: {e}"), true);
+                self.modal = Some(Modal::FleetHits {
+                    rows,
+                    cursor,
+                    notes,
+                });
+            }
         }
     }
 
@@ -2969,6 +3172,7 @@ fn app(
         pane_idx: 0,
         pane_sel: None,
         pending_pane: None,
+        fleet_search: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,
@@ -4127,6 +4331,109 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             prompt,
         } => crate::forms::resume_form_key(ui, agent, provider, id, title, prompt, key),
         Modal::SearchForm { agent, query } => crate::forms::search_form_key(ui, agent, query, key),
+        Modal::FleetSearchForm { query } => crate::forms::fleet_search_form_key(ui, query, key),
+        Modal::FleetHits {
+            rows,
+            cursor,
+            notes,
+        } => {
+            let n = rows.len();
+            let mut c = cursor;
+            // Esc closed / Enter opened a transcript → don't re-create hits.
+            let mut left = false;
+            match key.code {
+                KeyCode::Esc => {
+                    ui.modal = None;
+                    ui.fleet_search = None;
+                    left = true;
+                }
+                KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n - 1),
+                KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
+                // The same paging as the per-host list (the wave-10 board
+                // pattern; the window in `fleet_hits_rows` is
+                // FLEET_HITS_VISIBLE rows).
+                KeyCode::PageDown | KeyCode::PageUp => {
+                    c = crate::wf_filter::page_cursor(
+                        c,
+                        n,
+                        crate::fleet_search::FLEET_HITS_VISIBLE,
+                        key.code == KeyCode::PageDown,
+                    );
+                }
+                KeyCode::Char('g') => c = 0,
+                KeyCode::Char('G') => c = n.saturating_sub(1),
+                KeyCode::Enter => {
+                    left = true;
+                    // Jump to the cited context: the hit's OWN host answers
+                    // (the context lives on that machine), same detached
+                    // ask as the per-host jump; the transcript lands in the
+                    // drain — and only while the cursor still sits on THIS
+                    // hit.
+                    let Some(r) = rows.get(c) else {
+                        ui.modal = None;
+                        ui.fleet_search = None;
+                        return Ok(());
+                    };
+                    if let Err(e) = ui.send_only_check(&r.agent) {
+                        toast(ui, format!("transcript: {e}"), true);
+                        return Ok(());
+                    }
+                    let (session_id, seq) = (r.hit.session_id.clone(), r.hit.seq);
+                    let (agent, provider, id, around) = (
+                        r.agent.clone(),
+                        r.hit.provider.clone(),
+                        r.hit.session_id.clone(),
+                        Some(r.hit.seq),
+                    );
+                    let cmd = drover_core::remote_agents_shared::Command::SessionGet {
+                        provider,
+                        id,
+                        around_seq: around,
+                        window: Some(6),
+                    };
+                    spawn_wire_job(ui, &agent, cmd, move |outcome| {
+                        let outcome = outcome.map(|res| {
+                            match res {
+                            drover_core::remote_agents_shared::CommandResult::SessionTranscript {
+                                messages,
+                            } => Some(messages),
+                            _ => None,
+                        }
+                        });
+                        JobDone::FleetCited {
+                            session_id,
+                            seq,
+                            outcome,
+                        }
+                    });
+                }
+                _ => {}
+            }
+            if !left {
+                ui.modal = Some(Modal::FleetHits {
+                    rows: rows.clone(),
+                    cursor: c,
+                    notes: notes.clone(),
+                });
+            }
+            Ok(())
+        }
+        Modal::FleetTranscript {
+            rows,
+            cursor,
+            notes,
+            ..
+        } => {
+            // Esc/⏎ back to the fleet hits (the window stays a quick peek).
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                ui.modal = Some(Modal::FleetHits {
+                    rows,
+                    cursor,
+                    notes,
+                });
+            }
+            Ok(())
+        }
         Modal::SearchHits {
             agent,
             hits,
@@ -4804,6 +5111,15 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 crate::forms::form_height(&rows, inner_w, area.height),
             )
         }
+        Modal::FleetSearchForm { query } => {
+            let (_, rows, _) = crate::forms::fleet_search_form_rows(query);
+            let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
+            centered_abs(
+                area,
+                62,
+                crate::forms::form_height(&rows, inner_w, area.height),
+            )
+        }
         // The fixed-content PICKERS + confirm: content-sized heights (the
         // wave-86 lesson, third application). A percent height works by
         // coincidence at one terminal size and clips the modal's OWN rows
@@ -4997,9 +5313,35 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             let (t, l, f) = crate::forms::search_form_rows(query);
             (t, l, Some(f))
         }
+        Modal::FleetSearchForm { query } => {
+            let (t, l, f) = crate::forms::fleet_search_form_rows(query);
+            (t, l, Some(f))
+        }
         Modal::SearchHits { hits, cursor, .. } => {
             let (t, l) = crate::transcript::hits_rows(hits, *cursor);
             (t, l, None)
+        }
+        Modal::FleetHits {
+            rows,
+            cursor,
+            notes,
+        } => {
+            let (t, l) = crate::fleet_search::fleet_hits_rows(rows, *cursor, notes);
+            (t, l, None)
+        }
+        Modal::FleetTranscript {
+            rows,
+            cursor,
+            notes: _,
+            messages,
+        } => {
+            // The context of the fleet hit: the hit's own host speaks in the
+            // header (`fleet_view_rows`); the notes ride along (esc returns
+            // them to the hits) but stay out of the peek itself. No hit
+            // under the cursor = nothing to draw (the per-host None shape).
+            let Some(r) = rows.get(*cursor) else { return };
+            let l = crate::fleet_search::fleet_view_rows(r, messages);
+            (" cited context ", l, None)
         }
         Modal::TranscriptView {
             hits,
@@ -5478,6 +5820,7 @@ mod freeze_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: "the last screen we had".into(),
             scroll: 0,
             screen_h: 10,
@@ -6018,6 +6361,7 @@ mod job_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -7022,6 +7366,7 @@ mod key_close_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -7246,7 +7591,13 @@ mod key_close_tests {
     /// surface must carry the same verb set as the surfaces it explains.
     #[test]
     fn help_documents_every_hosts_view_verb() {
-        for verb in ["m model", "K key", "d re-scan", "/ search"] {
+        for verb in [
+            "m model",
+            "K key",
+            "d re-scan",
+            "/ search",
+            "S search the whole fleet",
+        ] {
             assert!(crate::help::HELP.contains(verb), "HELP carries `{verb}`");
         }
     }
@@ -7731,6 +8082,26 @@ mod key_close_tests {
                 },
             ),
             (
+                "FleetSearchForm",
+                Modal::FleetSearchForm {
+                    query: TextEditor::new("", true),
+                },
+            ),
+            (
+                "FleetHits",
+                Modal::FleetHits {
+                    rows: vec![crate::fleet_search::FleetRow {
+                        agent: "local".into(),
+                        hit: sample_hit(),
+                    }],
+                    cursor: 0,
+                    notes: Vec::new(),
+                },
+            ),
+            // FleetTranscript is deliberately absent (like TranscriptView /
+            // SrcPicker): Esc goes BACK to the fleet hits — "still a modal"
+            // is the contract there, pinned by a dedicated routing test.
+            (
                 "Confirm",
                 Modal::Confirm {
                     question: "sure?".into(),
@@ -7852,6 +8223,21 @@ mod key_close_tests {
             started_at: None,
             finished_at: None,
             exit_code: Some(0),
+        }
+    }
+
+    fn sample_hit() -> drover_core::remote_agents_shared::SessionSearchHit {
+        drover_core::remote_agents_shared::SessionSearchHit {
+            provider: "opencode".into(),
+            session_id: "s1".into(),
+            title: "dialog".into(),
+            role: "user".into(),
+            snippet: "match".into(),
+            ts: None,
+            seq: 0,
+            score: 1.0,
+            match_count: 1,
+            cwd: None,
         }
     }
 
@@ -8497,6 +8883,7 @@ mod key_close_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -8630,6 +9017,7 @@ mod key_close_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -8970,6 +9358,17 @@ pub(crate) mod direct_mode_tests {
     pub(crate) static FAKE_WIRE_CANCELS: std::sync::Mutex<Vec<String>> =
         std::sync::Mutex::new(Vec::new());
 
+    /// Wave 786: the search-family asks the fake wire has seen, as
+    /// `(host, kind, tag)` — `search` carries the query, `get` the session
+    /// id. The fleet fan-out's guard reads this: a hit from host X must
+    /// ask host X for its context, and the fleet ask must reach every
+    /// drivable host (the fake answers Ok, so success is otherwise
+    /// unobservable). Statics are shared across parallel tests — assert
+    /// through a per-test UNIQUE needle, never on the whole vec (the
+    /// kill-capture's rule).
+    pub(crate) static FAKE_WIRE_ASKS: std::sync::Mutex<Vec<(String, &'static str, String)>> =
+        std::sync::Mutex::new(Vec::new());
+
     /// Wave 748: opt-in pane answers for the detached-read guards. A test
     /// sets them through [`FakePaneAnswers`] (Drop clears — even on a
     /// failed assert) and the fake wire answers PaneList/PaneRead from
@@ -9025,7 +9424,9 @@ pub(crate) mod direct_mode_tests {
         std::thread::spawn(move || {
             while let Some(msg) = rx.blocking_recv() {
                 match msg {
-                    UiRequest::Cmd { cmd, reply, .. } => {
+                    UiRequest::Cmd {
+                        agent, cmd, reply, ..
+                    } => {
                         // P3 #10: the arm form's src picker lists the dst
                         // host's live tasks — answer with two fake ones.
                         // (matches! binds nothing, so `cmd` stays usable below.)
@@ -9084,6 +9485,26 @@ pub(crate) mod direct_mode_tests {
                         if let drover_core::remote_agents_shared::Command::TaskCancel { id } = &cmd
                         {
                             FAKE_WIRE_CANCELS.lock().unwrap().push(id.clone());
+                        }
+                        if let drover_core::remote_agents_shared::Command::SessionSearch {
+                            query,
+                            ..
+                        } = &cmd
+                        {
+                            FAKE_WIRE_ASKS.lock().unwrap().push((
+                                agent.clone(),
+                                "search",
+                                query.clone(),
+                            ));
+                        }
+                        if let drover_core::remote_agents_shared::Command::SessionGet {
+                            id, ..
+                        } = &cmd
+                        {
+                            FAKE_WIRE_ASKS
+                                .lock()
+                                .unwrap()
+                                .push((agent.clone(), "get", id.clone()));
                         }
                         if let drover_core::remote_agents_shared::Command::PaneSend {
                             text,
@@ -9148,6 +9569,7 @@ pub(crate) mod direct_mode_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 10,
@@ -10442,6 +10864,7 @@ mod workflow_filter_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -10797,6 +11220,7 @@ mod journal_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -10944,6 +11368,7 @@ mod journal_tests {
             pane_idx: 0,
             pane_sel: None,
             pending_pane: None,
+            fleet_search: None,
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
@@ -13590,5 +14015,364 @@ mod pane_reaim_tests {
         assert!(ui.pane_sel.is_some());
         ui.select_agent(1);
         assert!(ui.pane_sel.is_none(), "the pin died with the host's list");
+    }
+}
+
+/// The FLEET history search (wave 786): `S` on [3] fans ONE query out to
+/// every drivable host's own BM25 index; the merged hits land in the drain
+/// (same-query form only), rows tagged with the host that owns the dialog,
+/// failures as notes. The cited-context ask goes to the hit's OWN host.
+#[cfg(test)]
+mod fleet_search_tests {
+    use super::direct_mode_tests::{ui_with_engine, FAKE_WIRE_ASKS};
+    use super::*;
+    use drover_core::remote_agents_shared::SessionSearchHit;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn hit(i: usize) -> SessionSearchHit {
+        SessionSearchHit {
+            provider: "opencode".into(),
+            session_id: format!("s{i}"),
+            title: format!("dialog {i}"),
+            role: "user".into(),
+            snippet: format!("match {i}"),
+            ts: None,
+            seq: i as u32,
+            score: 1.0,
+            match_count: 1,
+            cwd: None,
+        }
+    }
+
+    fn fleet_form(query: &str) -> Modal {
+        Modal::FleetSearchForm {
+            query: crate::text_editor::TextEditor::new(query, true),
+        }
+    }
+
+    /// The roster the fleet tests drive: local first, ra0 second (both
+    /// drivable), drover last (send-only — it keeps no index and must
+    /// never be asked).
+    fn fleet_roster(ui: &mut Ui) {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![
+            direct_mode_tests::agent("local"),
+            direct_mode_tests::agent("ra0"),
+            {
+                let mut a = direct_mode_tests::agent("drover");
+                a.accepts_commands = false;
+                a
+            },
+        ];
+    }
+
+    #[test]
+    fn s_on_the_hosts_view_opens_the_fleet_search_form() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        ui.view = View::Hosts;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('S'))).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+            "S opens the fleet search form: {:?}",
+            ui.modal
+        );
+        // The per-host `/` keeps its own door: lowercase s is not it.
+        ui.modal = None;
+        handle_key(&mut ui, &board, press(KeyCode::Char('s'))).unwrap();
+        assert!(
+            !matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+            "lowercase s must not open the fleet form"
+        );
+    }
+
+    #[test]
+    fn the_fleet_ask_reaches_every_drivable_host_and_never_a_send_only_one() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        fleet_roster(&mut ui);
+        // A UNIQUE needle: the capture static is shared across parallel
+        // tests — the assert filters by it (the kill-capture's rule).
+        ui.modal = Some(fleet_form("needle-flt-786"));
+        let board = ui.board.blocking_read().clone();
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the fan-out must not park the console"
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+            "the form stays with the query on screen"
+        );
+        let pending = ui.fleet_search.as_ref().expect("the ask is pending");
+        assert_eq!(
+            pending.asked,
+            vec!["local".to_string(), "ra0".to_string()],
+            "roster order, drivable only"
+        );
+        // The spawned workers reach the fake wire: one search ask per
+        // drivable host, never to the send-only peer. (The fake answers Ok
+        // — no list — so each piece comes back empty and the drain still
+        // completes honestly.)
+        ui.drain_until(&|ui| ui.fleet_search.is_none());
+        let asks = FAKE_WIRE_ASKS.lock().unwrap().clone();
+        let mut mine: Vec<&str> = asks
+            .iter()
+            .filter(|(_, k, q)| *k == "search" && q == "needle-flt-786")
+            .map(|(a, _, _)| a.as_str())
+            .collect();
+        mine.sort();
+        assert_eq!(
+            mine,
+            vec!["local", "ra0"],
+            "one ask per drivable host: {asks:?}"
+        );
+        assert!(
+            asks.iter().all(|(a, _, _)| a != "drover"),
+            "a send-only peer is never asked: {asks:?}"
+        );
+        let Some(Modal::Info { body, .. }) = &ui.modal else {
+            panic!("all-empty answers land as the honest Info: {:?}", ui.modal);
+        };
+        assert!(body.contains("no hits for"), "{body}");
+        assert!(body.contains("across 2 hosts"), "{body}");
+    }
+
+    #[test]
+    fn a_fleet_with_no_drivable_hosts_refuses_honestly_and_the_form_stays() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        {
+            let mut b = ui.board.blocking_write();
+            let mut a = direct_mode_tests::agent("drover");
+            a.accepts_commands = false;
+            b.agents = vec![a];
+        }
+        ui.modal = Some(fleet_form("needle"));
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("no drivable hosts to search")),
+            "the refusal speaks: {:?}",
+            ui.toasts
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+            "the form stays (nothing was asked)"
+        );
+    }
+
+    #[test]
+    fn the_merged_hits_land_in_roster_order_and_a_failed_host_speaks_a_note() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        fleet_roster(&mut ui);
+        ui.modal = Some(fleet_form("needle"));
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        // Pieces arrive out of order: ra0 first (a failure), local last
+        // (two hits). The merge presents roster order, not arrival order.
+        ui.job_tx
+            .send(JobDone::FleetPiece {
+                agent: "ra0".into(),
+                query: "needle".into(),
+                outcome: Err("no reply within the bound".into()),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+            "one piece of two — the form keeps waiting"
+        );
+        ui.job_tx
+            .send(JobDone::FleetPiece {
+                agent: "local".into(),
+                query: "needle".into(),
+                outcome: Ok(vec![hit(1), hit(2)]),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        let Some(Modal::FleetHits { rows, notes, .. }) = &ui.modal else {
+            panic!("the last piece merges: {:?}", ui.modal);
+        };
+        let hosts: Vec<&str> = rows.iter().map(|r| r.agent.as_str()).collect();
+        assert_eq!(hosts, vec!["local", "local"], "roster order wins");
+        let seqs: Vec<u32> = rows.iter().map(|r| r.hit.seq).collect();
+        assert_eq!(seqs, vec![1, 2], "per-host rank preserved");
+        assert_eq!(notes, &vec!["ra0: no reply within the bound".to_string()]);
+    }
+
+    #[test]
+    fn a_stale_fleet_piece_never_replaces_a_retyped_or_closed_form() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        fleet_roster(&mut ui);
+        ui.modal = Some(fleet_form("needle"));
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        // The operator edits the query: the pending answer belongs to an
+        // older search — the form must survive untouched.
+        handle_key(&mut ui, &board, press(KeyCode::Char('x'))).unwrap();
+        ui.job_tx
+            .send(JobDone::FleetPiece {
+                agent: "local".into(),
+                query: "needle".into(),
+                outcome: Ok(vec![hit(1)]),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+            "a stale piece never replaces the retyped form"
+        );
+        // Closed form: the hits are never resurrected out of nowhere.
+        ui.modal = None;
+        ui.fleet_search = None;
+        ui.job_tx
+            .send(JobDone::FleetPiece {
+                agent: "ra0".into(),
+                query: "needle".into(),
+                outcome: Ok(vec![hit(1)]),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "a closed surface is never resurrected");
+    }
+
+    #[test]
+    fn enter_on_a_fleet_hit_asks_the_hits_own_host_for_the_context() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        // A UNIQUE session id: the capture static is shared across parallel
+        // tests — the assert filters by it (the kill-capture's rule).
+        let mut h = hit(7);
+        h.session_id = "s-flt-786-get".into();
+        // ra0 must EXIST (the send-only guard checks the roster) — the
+        // focused host stays local, so a hit row on ra0 discriminates the
+        // aim: the ask must go to the ROW's host, not the focused one.
+        fleet_roster(&mut ui);
+        ui.modal = Some(Modal::FleetHits {
+            rows: vec![
+                crate::fleet_search::FleetRow {
+                    agent: "ra0".into(),
+                    hit: h,
+                },
+                crate::fleet_search::FleetRow {
+                    agent: "local".into(),
+                    hit: hit(8),
+                },
+            ],
+            cursor: 0,
+            notes: vec!["kkk: the host is slow".to_string()],
+        });
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        // The spawned worker races the test — wait for the CAPTURE itself
+        // (a bounded poll on the shared static), not for a modal flip: the
+        // fake's Ok keeps the hits, so the modal never changes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let asks = FAKE_WIRE_ASKS.lock().unwrap().clone();
+            if asks
+                .iter()
+                .any(|(a, k, id)| a == "ra0" && *k == "get" && id == "s-flt-786-get")
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the context ask never reached the hit's own host: {asks:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // The fake wire answers SessionGet with plain Ok (no transcript) —
+        // the drain keeps the hits; the CAPTURE is the proof of the aim.
+        ui.drain_jobs();
+        let asks = FAKE_WIRE_ASKS.lock().unwrap().clone();
+        let mine: Vec<&(String, &str, String)> = asks
+            .iter()
+            .filter(|(_, k, id)| *k == "get" && id == "s-flt-786-get")
+            .collect();
+        assert_eq!(
+            mine,
+            vec![&("ra0".to_string(), "get", "s-flt-786-get".to_string())],
+            "the hit's OWN host answers the context ask: {asks:?}"
+        );
+        let Some(Modal::FleetHits { cursor, notes, .. }) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(*cursor, 0, "a no-transcript answer keeps the view");
+        assert_eq!(
+            notes,
+            &vec!["kkk: the host is slow".to_string()],
+            "the notes survive the peek"
+        );
+    }
+
+    #[test]
+    fn a_fleet_transcript_lands_and_esc_returns_to_the_hits_with_the_notes() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        let rows = vec![crate::fleet_search::FleetRow {
+            agent: "ra0".into(),
+            hit: hit(7),
+        }];
+        ui.modal = Some(Modal::FleetHits {
+            rows: rows.clone(),
+            cursor: 0,
+            notes: vec!["kkk: the host is slow".to_string()],
+        });
+        ui.job_tx
+            .send(JobDone::FleetCited {
+                session_id: "s7".into(),
+                seq: 7,
+                outcome: Ok(Some(vec![
+                    drover_core::remote_agents_shared::SessionMessage {
+                        role: "user".into(),
+                        text: "the matched turn".into(),
+                        ts: None,
+                        waiting: None,
+                    },
+                ])),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        let Some(Modal::FleetTranscript {
+            rows: tr,
+            notes,
+            messages,
+            ..
+        }) = &ui.modal
+        else {
+            panic!("the transcript opens: {:?}", ui.modal);
+        };
+        assert_eq!(tr[0].agent, "ra0");
+        assert_eq!(notes.len(), 1, "the notes ride along");
+        assert_eq!(messages.len(), 1);
+        // Esc returns to the fleet hits — with the notes (the failed
+        // hosts' words survive the peek).
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+        let Some(Modal::FleetHits {
+            rows: back,
+            notes: back_notes,
+            cursor,
+            ..
+        }) = &ui.modal
+        else {
+            panic!("esc returns to the hits: {:?}", ui.modal);
+        };
+        assert_eq!(back[0].hit.session_id, "s7");
+        assert_eq!(back_notes.len(), 1);
+        assert_eq!(*cursor, 0);
     }
 }
