@@ -233,3 +233,83 @@ fn at_the_cap_no_show_all_row_appears() {
     assert_eq!(rows.iter().filter(|r| r.kind == TreeKind::Pane).count(), 8);
     assert!(!rows.iter().any(|r| r.kind == TreeKind::More));
 }
+
+// === wave 784: the tree cursor follows ITS row ===========================
+// The rows rebuild on every publish and pane poll; a bare `tree_idx`
+// pointed at a PLACE — a pane dying above the aimed row slid the cursor
+// onto a neighbor and the card and the verbs spoke a row nobody aimed at.
+// The re-aim finds the aimed row's key; a row that is gone keeps the
+// cursor's clamped PLACE and re-keys it (the eye keeps its row).
+
+use crate::ui::{retarget_tree_idx, tree_key};
+
+fn two_pane_rows() -> (Vec<crate::ui::TreeRow>, Board) {
+    let b = board_fixture();
+    let panes = vec![pane("one", "opencode"), pane("two", "opencode")];
+    let rows = build_tree(&b, 0, &panes, &open_opencode_cli());
+    (rows, b)
+}
+
+#[test]
+fn the_tree_cursor_follows_its_pane_row_when_one_above_dies() {
+    let (rows, b) = two_pane_rows();
+    let one = rows.iter().position(|r| r.label == "one:opencode").unwrap();
+    let two = rows.iter().position(|r| r.label == "two:opencode").unwrap();
+    assert!(one < two, "one sits above two: {one} < {two}");
+    // The cursor is aimed at `two` (its key).
+    let key = tree_key(&rows[two], &b);
+    // `one` dies outside: the fresh rows lost it, `two` moved up.
+    let fresh = build_tree(&b, 0, &[pane("two", "opencode")], &open_opencode_cli());
+    let (idx, sel) = retarget_tree_idx(&fresh, &b, two, Some(&key));
+    assert_eq!(
+        fresh[idx].label, "two:opencode",
+        "the cursor followed the aimed pane row"
+    );
+    assert_eq!(sel.as_deref(), Some(key.as_str()));
+}
+
+#[test]
+fn the_tree_cursor_follows_when_a_pane_starts_above() {
+    let (rows, b) = two_pane_rows();
+    let two = rows.iter().position(|r| r.label == "two:opencode").unwrap();
+    let key = tree_key(&rows[two], &b);
+    // A new pane lands ABOVE `two` (tmux order): rows slide down.
+    let fresh = build_tree(
+        &b,
+        0,
+        &[
+            pane("zero", "opencode"),
+            pane("one", "opencode"),
+            pane("two", "opencode"),
+        ],
+        &open_opencode_cli(),
+    );
+    let (idx, sel) = retarget_tree_idx(&fresh, &b, two, Some(&key));
+    assert_eq!(fresh[idx].label, "two:opencode", "the aim, not the place");
+    assert_eq!(sel.as_deref(), Some(key.as_str()));
+}
+
+#[test]
+fn a_row_that_is_gone_keeps_the_clamped_place_and_rekeys() {
+    let (rows, b) = two_pane_rows();
+    let two = rows.iter().position(|r| r.label == "two:opencode").unwrap();
+    let key = tree_key(&rows[two], &b);
+    // The aimed pane is gone entirely: the cursor keeps its PLACE (the eye
+    // keeps its row) and the place's row becomes the new aim.
+    let fresh = build_tree(&b, 0, &[pane("one", "opencode")], &open_opencode_cli());
+    let (idx, sel) = retarget_tree_idx(&fresh, &b, two, Some(&key));
+    assert_eq!(
+        idx,
+        two.min(fresh.len() - 1),
+        "clamped, no jump to the ends"
+    );
+    assert_eq!(sel.as_deref(), Some(tree_key(&fresh[idx], &b).as_str()));
+}
+
+#[test]
+fn no_aim_yet_keeps_the_clamped_place() {
+    let (rows, b) = two_pane_rows();
+    let (idx, sel) = retarget_tree_idx(&rows, &b, 1, None);
+    assert_eq!(idx, 1, "nothing aimed: nothing moves");
+    assert_eq!(sel, None, "and no aim is invented");
+}

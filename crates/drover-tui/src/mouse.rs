@@ -68,6 +68,9 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     let rows = hosts_tree(board, ui);
                     if idx < rows.len() {
                         ui.tree_idx = idx;
+                        // The click is an aim: the reshapes between now and
+                        // the next keypress follow this row's key (wave 784).
+                        ui.tree_sel = Some(tree_key(&rows[idx], board));
                         let r = rows[idx].clone();
                         // Click = select, and open the branch if there is one
                         // (the compozy "click a parent → its children drop

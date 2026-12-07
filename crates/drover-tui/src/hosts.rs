@@ -164,11 +164,13 @@ fn focus_host(ui: &mut Ui, ai: usize) -> bool {
 /// After a focus move the row under tree_idx can be a different host —
 /// re-seat it on the focused host, or the card shows one host while the
 /// verbs act on another (live: the card said `drover` and `m` opened
-/// `local`'s model picker).
+/// `local`'s model picker). The move is recorded as an aim: the reshapes
+/// between keypresses follow the key (wave 784).
 fn reseat(ui: &mut Ui, board: &Board) {
     let rows = hosts_tree(board, ui);
     if let Some(i) = rows.iter().position(|r| r.agent_idx == ui.agent_idx) {
         ui.tree_idx = i;
+        ui.tree_sel = rows.get(i).map(|r| tree_key(r, board));
     }
 }
 
@@ -176,7 +178,8 @@ fn reseat(ui: &mut Ui, board: &Board) {
 /// The wheel used to drive a silent agent re-aim instead (`model_idx`):
 /// nothing on \[3\] moved (the cursor and the card follow `tree_idx`), and
 /// the next \[1\] landing switched to a host nobody had seen selected —
-/// the "the mouse drives the invisible" class.
+/// the "the mouse drives the invisible" class. The step records the new
+/// row's key: the reshapes between keypresses re-aim by it (wave 784).
 pub(crate) fn step_tree_cursor(ui: &mut Ui, board: &Board, down: bool) {
     let rows = hosts_tree(board, ui);
     let n = rows.len();
@@ -190,6 +193,7 @@ pub(crate) fn step_tree_cursor(ui: &mut Ui, board: &Board, down: bool) {
         idx.saturating_sub(1)
     };
     if let Some(r) = rows.get(ui.tree_idx) {
+        ui.tree_sel = Some(tree_key(r, board));
         if focus_host(ui, r.agent_idx) {
             reseat(ui, board);
         }
@@ -221,6 +225,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             } else if row.caret.trim() == "▾" {
                 ui.tree_idx = (idx + 1).min(n - 1);
                 if let Some(r) = rows.get(ui.tree_idx) {
+                    ui.tree_sel = Some(tree_key(r, board));
                     if focus_host(ui, r.agent_idx) {
                         reseat(ui, board);
                     }
@@ -236,6 +241,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 for i in (0..idx).rev() {
                     if rows[i].prefix.chars().count() < depth {
                         ui.tree_idx = i;
+                        ui.tree_sel = Some(tree_key(&rows[i], board));
                         if focus_host(ui, rows[i].agent_idx) {
                             reseat(ui, board);
                         }

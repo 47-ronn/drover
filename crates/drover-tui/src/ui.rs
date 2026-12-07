@@ -1027,6 +1027,14 @@ pub(crate) struct Ui {
     pub(crate) wf_item_of: Vec<usize>,
     /// Hosts view: the tree row under the cursor.
     pub(crate) tree_idx: usize,
+    /// The tree row the cursor is aimed at (its [`tree_key`]) — the rows
+    /// rebuild on every publish and every pane poll (a pane dying above,
+    /// a host joining, a scan recounting a sibling's subtree), and a bare
+    /// index points at a PLACE: the card and the verbs would speak a row
+    /// nobody aimed at (the 745/781/782 lesson, tree edition). Each tick
+    /// — and each pane merge — re-aims by the key; a row that is gone
+    /// keeps the cursor's PLACE, clamped: the eye keeps its row.
+    pub(crate) tree_sel: Option<String>,
     /// First tree row painted (manual windowing → click mapping stays exact).
     pub(crate) tree_offset: usize,
     /// Open tree branches ("host:ID" / "cli:ID:label").
@@ -2287,6 +2295,18 @@ impl Ui {
             .unwrap_or_default();
     }
 
+    /// Re-aim the tree cursor by ITS row (wave 784, the pane-merge and
+    /// tick reshape): the tree's rows rebuild from the roster, the pane
+    /// list and the folds — the index follows the identity or keeps its
+    /// clamped place ([retarget_tree_idx]).
+    pub(crate) fn retarget_tree(&mut self, board: &Board) {
+        let rows = hosts_tree(board, self);
+        let key = self.tree_sel.clone();
+        let (idx, sel) = retarget_tree_idx(&rows, board, self.tree_idx, key.as_deref());
+        self.tree_idx = idx;
+        self.tree_sel = sel;
+    }
+
     /// Re-aim the agent selection by NAME after the roster moved under it
     /// (wave 745 live find). The roster is the engine's — sorted in publish,
     /// managed hosts first — so a peer leaving or a host joining shifts rows
@@ -2297,10 +2317,14 @@ impl Ui {
     /// only — the panes and the screen stay truthful. The agent gone from
     /// the roster: the explicit-switch semantics ([Self::select_agent]
     /// resets panes/screen/copy), plus a toast — feedback is never
-    /// invisible (wave 134).
+    /// invisible (wave 134). And even when the agent is where it was, the
+    /// TREE rows may have reshaped under the cursor (its panes polled, a
+    /// sibling host's subtree recounted) — the tree re-aim runs either way
+    /// (wave 784: the early return used to skip it).
     pub(crate) fn retarget_agent(&mut self, board: &Board) {
         let name_at = board.agents.get(self.agent_idx).map(|a| a.name.as_str());
         if name_at == Some(self.sel_name.as_str()) {
+            self.retarget_tree(board);
             return;
         }
         if let Some(i) = board.agents.iter().position(|a| a.name == self.sel_name) {
@@ -2308,10 +2332,7 @@ impl Ui {
             // The tree cursor is a ROW index and the rows moved with the
             // roster — re-seat it on the same host (the hosts.rs reseat
             // rule: the card and the verbs must name what the cursor is on).
-            let rows = hosts_tree(board, self);
-            if let Some(t) = rows.iter().position(|r| r.agent_idx == i) {
-                self.tree_idx = t;
-            }
+            self.retarget_tree(board);
             return;
         }
         // The watched host is no longer in the roster.
@@ -2541,6 +2562,12 @@ impl Ui {
                 }
             }
         }
+        // The merge reshaped the tree's pane rows (the focused host's
+        // subtree) — the tree cursor follows ITS row, not its place
+        // (wave 784; the tick alone left a whole poll-cadence window where
+        // the card named a neighbor).
+        let board = self.board.blocking_read().clone();
+        self.retarget_tree(&board);
     }
 
     /// The verdict's aim: the resolved pane takes the cursor and the pin
@@ -2958,6 +2985,7 @@ fn app(
         hit: Hit::default(),
         wf_item_of: Vec::new(),
         tree_idx: 0,
+        tree_sel: None,
         tree_offset: 0,
         expanded: std::collections::HashSet::new(),
         pane_activity: std::collections::HashMap::new(),
@@ -3711,6 +3739,32 @@ pub(crate) fn tree_key(row: &TreeRow, board: &Board) -> String {
         TreeKind::Pane => format!("pane:{id}:{}", row.label),
         TreeKind::More => row.more_key.clone().unwrap_or_default(),
     }
+}
+
+/// The tree cursor follows ITS row (the 745/781/782 lesson, tree edition,
+/// wave 784): the rows rebuild on every publish and every pane poll, and a
+/// bare `tree_idx` points at a PLACE — a pane dying above or a host joining
+/// slides the cursor onto a neighbor, and the card and the verbs speak a
+/// row nobody aimed at. The re-aim finds the aimed row's key. A row that is
+/// GONE (killed outside, pruned, its host left) keeps the cursor's PLACE,
+/// clamped — the eye keeps its row — and the place's key becomes the new
+/// aim (the last word is the operator's). No aim yet (boot): the cursor
+/// stays clamped where it is.
+pub(crate) fn retarget_tree_idx(
+    rows: &[TreeRow],
+    board: &Board,
+    idx: usize,
+    key: Option<&str>,
+) -> (usize, Option<String>) {
+    let clamp = |i: usize| i.min(rows.len().saturating_sub(1));
+    let Some(key) = key else {
+        return (clamp(idx), None);
+    };
+    if let Some(i) = rows.iter().position(|r| tree_key(r, board) == key) {
+        return (i, Some(key.to_string()));
+    }
+    let i = clamp(idx);
+    (i, rows.get(i).map(|r| tree_key(r, board)))
 }
 
 /// The `expanded` key that reveals the full pane list of an open CLI
@@ -5440,6 +5494,7 @@ mod freeze_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -5979,6 +6034,7 @@ mod job_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -6982,6 +7038,7 @@ mod key_close_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -8456,6 +8513,7 @@ mod key_close_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -8588,6 +8646,7 @@ mod key_close_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -9105,6 +9164,7 @@ pub(crate) mod direct_mode_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -10398,6 +10458,7 @@ mod workflow_filter_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -10752,6 +10813,7 @@ mod journal_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -10898,6 +10960,7 @@ mod journal_tests {
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
+            tree_sel: None,
             tree_offset: 0,
             expanded: std::collections::HashSet::new(),
             pane_activity: std::collections::HashMap::new(),
@@ -13152,6 +13215,141 @@ mod wf_reaim_tests {
         handle_key(&mut ui, &board, key(KeyCode::Char('k'))).unwrap();
         assert_eq!(ui.wf_idx, 0);
         assert_eq!(ui.wf_sel_id, "a");
+    }
+}
+
+#[cfg(test)]
+mod hosts_tree_reaim_tests {
+    //! The tree cursor follows ITS row (wave 784 — the 745/781/782
+    //! lesson, tree edition): the \[3\] rows rebuild on every publish and
+    //! every pane poll, and a bare `tree_idx` pointed at a PLACE — a pane
+    //! dying above the aimed row (killed outside) slid the cursor onto a
+    //! neighbor, and the card and the verbs spoke a row nobody aimed at.
+    //! The merge (apply_pane_list) and the tick (retarget_agent, both
+    //! paths) re-aim by the recorded `tree_key`.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+
+    /// Install the roster in the SHARED board (what publish does) — the
+    /// fixture board ships empty.
+    fn roster(ui: &mut Ui, names: &[&str]) -> Board {
+        let mut b = ui.board.blocking_write();
+        b.agents = names
+            .iter()
+            .map(|n| crate::ui::direct_mode_tests::agent(n))
+            .collect();
+        b.clone()
+    }
+
+    fn pane(target: &str, window: &str) -> drover_core::remote_agents_shared::PaneInfo {
+        drover_core::remote_agents_shared::PaneInfo {
+            target: target.into(),
+            pane_id: format!("%{}", window),
+            session: "ra".into(),
+            window: window.into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    /// kkk selected, its three bash panes under the synthetic shell node,
+    /// tree unfolded down to the pane rows, cursor aimed at the MIDDLE
+    /// `ra1` (a pane dies above AND a live row stays below — the old
+    /// clamp landed on the neighbor, so the pin discriminates).
+    fn aimed_ui() -> (Ui, Board, usize) {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = roster(&mut ui, &["kkk"]);
+        ui.agent_idx = 0;
+        ui.panes = vec![
+            pane("ra:ra0.0", "ra0"),
+            pane("ra:ra1.0", "ra1"),
+            pane("ra:ra2.0", "ra2"),
+        ];
+        ui.expanded.insert("host:id-kkk".into());
+        ui.expanded.insert("cli:id-kkk:shell".into());
+        let rows = hosts_tree(&board, &ui);
+        let aim = rows
+            .iter()
+            .position(|r| r.label == "ra1:bash")
+            .expect("the ra1 pane row is in the tree");
+        ui.tree_idx = aim;
+        ui.tree_sel = Some(tree_key(&rows[aim], &board));
+        (ui, board, aim)
+    }
+
+    /// THE pin: the aimed row keeps the cursor through a merge that
+    /// removed the pane ABOVE it (killed outside, the poll applied it).
+    /// The clamp alone would have landed on ra2 — the neighbor.
+    #[test]
+    fn the_tree_cursor_follows_its_pane_row_when_one_above_dies() {
+        let (mut ui, board, aim) = aimed_ui();
+        ui.apply_pane_list(vec![pane("ra:ra1.0", "ra1"), pane("ra:ra2.0", "ra2")]);
+        let rows = hosts_tree(&board, &ui);
+        let ra1 = rows
+            .iter()
+            .position(|r| r.label == "ra1:bash")
+            .expect("ra1 survives the merge");
+        assert_ne!(ra1, aim, "the rows really moved (the pin discriminates)");
+        assert_eq!(
+            ui.tree_idx,
+            ra1,
+            "the cursor followed the aimed row (the old place now holds {:?})",
+            rows.get(aim).map(|r| r.label.as_str())
+        );
+        assert_eq!(
+            rows[ui.tree_idx].label, "ra1:bash",
+            "the card names the aim"
+        );
+    }
+
+    /// The aimed pane is gone entirely: the cursor keeps its clamped
+    /// PLACE and the place's row becomes the new aim (the eye keeps its
+    /// row; the verbs name what the eye sees).
+    #[test]
+    fn a_gone_pane_row_clamps_and_rekeys() {
+        let (mut ui, board, aim) = aimed_ui();
+        ui.apply_pane_list(vec![pane("ra:ra0.0", "ra0")]);
+        let rows = hosts_tree(&board, &ui);
+        assert_eq!(ui.tree_idx, aim.min(rows.len() - 1), "clamped, no jump");
+        assert_eq!(
+            ui.tree_sel.as_deref(),
+            Some(tree_key(&rows[ui.tree_idx], &board).as_str()),
+            "the place's row is the new aim"
+        );
+    }
+
+    /// The retarget_agent EARLY RETURN used to skip the tree entirely:
+    /// the watched agent still standing while its SUBTREE reshaped left
+    /// the cursor on a neighbor. The agent path re-aims now too (and a
+    /// roster shift keeps the cursor on its host row through it).
+    #[test]
+    fn a_roster_shift_keeps_the_tree_cursor_on_its_host_row() {
+        let (mut ui, board, _aim) = aimed_ui();
+        let kkk = board.agents.iter().position(|a| a.name == "kkk").unwrap();
+        ui.record_sel_name(kkk);
+        let rows = hosts_tree(&board, &ui);
+        let host_row = rows.iter().position(|r| r.agent_idx == kkk).unwrap();
+        ui.tree_idx = host_row;
+        ui.tree_sel = Some(tree_key(&rows[host_row], &board));
+        // A host joins ABOVE kkk: the roster (sorted in publish) shifts.
+        let mut joined = board.clone();
+        joined
+            .agents
+            .insert(0, crate::ui::direct_mode_tests::agent("zed"));
+        ui.retarget_agent(&joined);
+        let rows2 = hosts_tree(&joined, &ui);
+        let kkk2 = joined.agents.iter().position(|x| x.name == "kkk").unwrap();
+        let host_row2 = rows2.iter().position(|r| r.agent_idx == kkk2).unwrap();
+        assert_eq!(
+            ui.tree_idx, host_row2,
+            "the cursor rode kkk's host row through the shift"
+        );
+        assert_eq!(
+            ui.tree_sel.as_deref(),
+            Some(tree_key(&rows2[ui.tree_idx], &joined).as_str()),
+            "the aim stays truthful after the reseat"
+        );
     }
 }
 
