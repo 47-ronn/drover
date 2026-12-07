@@ -770,6 +770,12 @@ pub(crate) struct Ui {
     pub(crate) view: View,
     /// Sidebar agent selection (index into board.agents).
     pub(crate) agent_idx: usize,
+    /// The NAME the selection is aimed at — the roster re-aim's key (wave
+    /// 745 live find): the roster is the engine's (sorted in publish), so a
+    /// peer leaving or a host joining shifts rows UNDER a bare index and it
+    /// starts pointing at a neighbour. Every selection change records the
+    /// name; each tick re-aims by it ([Self::retarget_agent]).
+    pub(crate) sel_name: String,
     /// Panes of the selected agent (from `pane_list`).
     pub(crate) panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
     pub(crate) pane_idx: usize,
@@ -1432,6 +1438,7 @@ impl Ui {
         self.flush_direct();
         self.direct = false;
         self.agent_idx = idx;
+        self.record_sel_name(idx);
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.scroll = 0;
         self.history = 0;
@@ -1440,6 +1447,63 @@ impl Ui {
         self.pending_pane = None;
         self.refresh_panes();
         self.refresh_screen();
+    }
+
+    /// Aim at an agent WITHOUT the event-driven refresh: the send-only
+    /// branch clears the strip itself (no panes will ever come), and the
+    /// hosts-view wheel just moves the cursor. The name rides along — the
+    /// roster re-aim ([Self::retarget_agent]) is keyed on it, so a roster
+    /// change under a cursor-moved selection still lands on the same host.
+    pub(crate) fn point_agent(&mut self, idx: usize) {
+        self.agent_idx = idx;
+        self.record_sel_name(idx);
+    }
+
+    fn record_sel_name(&mut self, idx: usize) {
+        self.sel_name = self
+            .agents()
+            .get(idx)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+    }
+
+    /// Re-aim the agent selection by NAME after the roster moved under it
+    /// (wave 745 live find). The roster is the engine's — sorted in publish,
+    /// managed hosts first — so a peer leaving or a host joining shifts rows
+    /// while `agent_idx` keeps pointing at the PLACE: the local strip and
+    /// its screen hung under the drover header, and ctrl+k built "kill on
+    /// drover" out of local's panes (the "alien screen under a new header"
+    /// class, 729's sibling). Same agent at a new index: move the index
+    /// only — the panes and the screen stay truthful. The agent gone from
+    /// the roster: the explicit-switch semantics ([Self::select_agent]
+    /// resets panes/screen/copy), plus a toast — feedback is never
+    /// invisible (wave 134).
+    pub(crate) fn retarget_agent(&mut self, board: &Board) {
+        let name_at = board.agents.get(self.agent_idx).map(|a| a.name.as_str());
+        if name_at == Some(self.sel_name.as_str()) {
+            return;
+        }
+        if let Some(i) = board.agents.iter().position(|a| a.name == self.sel_name) {
+            self.agent_idx = i;
+            // The tree cursor is a ROW index and the rows moved with the
+            // roster — re-seat it on the same host (the hosts.rs reseat
+            // rule: the card and the verbs must name what the cursor is on).
+            let rows = hosts_tree(board, self);
+            if let Some(t) = rows.iter().position(|r| r.agent_idx == i) {
+                self.tree_idx = t;
+            }
+            return;
+        }
+        // The watched host is no longer in the roster.
+        let gone = std::mem::take(&mut self.sel_name);
+        self.select_agent(0);
+        if !gone.is_empty() {
+            toast(
+                self,
+                format!("{gone} left the roster — screen reset"),
+                false,
+            );
+        }
     }
 
     /// Select a pane of the current agent: new screen, back to live.
@@ -1926,6 +1990,7 @@ fn app(
         send_tx,
         view: View::Screen,
         agent_idx: 0,
+        sel_name: String::new(),
         panes: Vec::new(),
         pane_idx: 0,
         pending_pane: None,
@@ -1972,7 +2037,10 @@ fn app(
         scrollback,
         poll_ticks,
     };
-    // First paint: prime the pane list for the top agent.
+    // First paint: prime the pane list for the top agent — and record its
+    // name, so the first tick's roster re-aim sees the selection already
+    // in sync (no double refresh).
+    ui.record_sel_name(0);
     ui.refresh_panes();
     ui.refresh_screen();
     loop {
@@ -1987,6 +2055,10 @@ fn app(
             return Err(anyhow!(QUIT));
         }
         let snapshot: Board = ui.board.blocking_read().clone();
+        // The roster may have moved under the selection (a peer left, a host
+        // joined): re-aim by name BEFORE anything consumes agent_idx —
+        // toasts, render, keys (wave 745 live find).
+        ui.retarget_agent(&snapshot);
         // Deliver finished async user-verb jobs (model lists, transcripts)
         // into the modal that started them — BEFORE the draw, so a reply
         // that landed during the last poll paints immediately.
@@ -2171,6 +2243,16 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                 View::Workflows => View::Hosts,
                 View::Hosts => View::Screen,
             };
+            // Landing on the screen view re-targets the strip/screen to the
+            // agent under the cursor — the digit jumps do the same. The
+            // hosts-view wheel moves the selection WITHOUT a refresh (a
+            // cursor move, not a switch), so cycling back with Tab used to
+            // hang the PREVIOUS agent's panes under the new header (the
+            // "alien screen under a new header" class, wave 745/#24).
+            if ui.view == View::Screen {
+                ui.refresh_panes();
+                ui.refresh_screen();
+            }
             return Ok(());
         }
         KeyCode::Char('r') if ui.view != View::Screen => {
@@ -4155,6 +4237,7 @@ mod freeze_tests {
             send_tx,
             view: View::Screen,
             agent_idx: 0,
+            sel_name: String::new(),
             panes,
             pane_idx: 0,
             pending_pane: None,
@@ -4668,6 +4751,7 @@ mod job_tests {
             send_tx,
             view: View::Hosts,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
             pending_pane: None,
@@ -5578,6 +5662,7 @@ mod key_close_tests {
             send_tx,
             view: View::Hosts,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
             pending_pane: None,
@@ -7039,6 +7124,7 @@ mod key_close_tests {
             send_tx,
             view: View::Workflows,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
             pending_pane: None,
@@ -7163,6 +7249,7 @@ mod key_close_tests {
             send_tx,
             view: View::Workflows,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
             pending_pane: None,
@@ -7586,6 +7673,7 @@ pub(crate) mod direct_mode_tests {
             send_tx,
             view: View::Screen,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: vec![drover_core::remote_agents_shared::PaneInfo {
                 target: "ra:test.0".into(),
                 pane_id: "%1".into(),
@@ -7736,6 +7824,183 @@ pub(crate) mod direct_mode_tests {
 }
 
 #[cfg(test)]
+mod roster_reaim_tests {
+    //! Wave 745 live find (#24): the roster is the engine's (sorted in
+    //! publish, managed hosts first) — a peer leaving or a host joining
+    //! shifts rows UNDER the bare index, and the strip/screen hung under
+    //! another host's header (ctrl+k built "kill on drover" out of local's
+    //! panes). The selection is keyed by NAME: re-aim moves the index, a
+    //! gone host resets the strip honestly, like an explicit switch.
+
+    use super::direct_mode_tests::{agent, ui_with_engine};
+    use super::*;
+    use drover_core::remote_agents_shared::PaneInfo;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    /// Replace the roster in the SHARED board (what publish does) and return
+    /// the snapshot clone (what the console loop passes to retarget).
+    fn roster(ui: &mut Ui, names: &[&str]) -> Board {
+        let mut b = ui.board.blocking_write();
+        b.agents = names.iter().map(|n| agent(n)).collect();
+        b.clone()
+    }
+
+    #[test]
+    fn a_host_joining_in_front_moves_the_index_not_the_target() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0); // watching `local`, index 0
+                               // A managed host joined and sorts in front: `local` is now index 1.
+        let board = roster(&mut ui, &["kkk", "local"]);
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_idx, 1, "the selection follows the NAME");
+        assert_eq!(ui.agent_name(), "local");
+        assert_eq!(ui.sel_name, "local");
+    }
+
+    #[test]
+    fn reaim_moves_only_the_index_and_keeps_the_strip() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        // The pane strip and the screen belong to `local` — a re-aim is a
+        // pure index move, they must stay (no reset, no wire).
+        ui.panes = vec![PaneInfo {
+            target: "ra:keep.0".into(),
+            pane_id: "%9".into(),
+            session: "ra".into(),
+            window: "keep".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = roster(&mut ui, &["kkk", "local", "ghost"]);
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_idx, 1);
+        assert_eq!(ui.panes.len(), 1, "the strip stays: same agent, new place");
+        assert!(ui.toasts.is_empty(), "a silent re-aim makes no noise");
+    }
+
+    #[test]
+    fn the_watched_host_leaving_resets_the_strip_and_speaks() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0); // watching `local`
+        ui.panes = vec![PaneInfo {
+            target: "ra:gone.0".into(),
+            pane_id: "%8".into(),
+            session: "ra".into(),
+            window: "gone".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.screen = "stale screen".into();
+        // `local` left the room: only `kkk` remains.
+        let board = roster(&mut ui, &["kkk"]);
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_idx, 0, "the selection lands on the survivor");
+        assert_eq!(ui.sel_name, "kkk");
+        assert!(ui.panes.is_empty(), "the stale strip is reset");
+        assert!(ui.screen.is_empty(), "the stale screen is reset");
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("local left")),
+            "a roster-driven reset says what happened: {:?}",
+            ui.toasts
+        );
+    }
+
+    #[test]
+    fn the_reset_is_quiet_on_the_second_tick_of_the_same_empty_roster() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0); // watching `local`
+        let board = roster(&mut ui, &[]);
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_idx, 0);
+        assert_eq!(ui.sel_name, "");
+        assert_eq!(ui.toasts.len(), 1, "the lost host spoke once");
+        // A second tick on the still-empty roster stays quiet (idempotent).
+        ui.retarget_agent(&board);
+        assert_eq!(ui.toasts.len(), 1, "no repeated toast on a settled reset");
+    }
+
+    #[test]
+    fn point_agent_records_the_name_so_wheel_moves_survive_a_roster_change() {
+        let (mut ui, _cap) = ui_with_engine();
+        let _ = roster(&mut ui, &["kkk", "local"]);
+        ui.point_agent(1); // the hosts-view wheel / send-only focus path
+        assert_eq!(
+            ui.sel_name, "local",
+            "the aim is recorded, not just the index"
+        );
+        // The roster reshuffles: the wheel-moved selection still lands on local.
+        let board = roster(&mut ui, &["local", "kkk"]);
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_idx, 0);
+        assert_eq!(ui.agent_name(), "local");
+    }
+
+    #[test]
+    fn m_on_an_empty_board_opens_the_inbox_and_esc_closes_it() {
+        // BACKLOG #25 resolution (wave 746, live-proven): the wave-745
+        // "Tab/M dead on [2] until Esc" was a CAPTURE-SLICE artifact — the
+        // inbox paints centered (rows 8+ of 44), the hunt sliced rows 1-6
+        // and saw "nothing". The routing itself is correct: M opens the
+        // inbox on the EMPTY board, the open inbox swallows Tab/F3/digits
+        // (its keys own the keyboard), one Esc closes it and revives the
+        // list views. This pin keeps that contract honest.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        ui.view = View::Screen;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [2]
+        assert_eq!(ui.view, View::Workflows);
+        handle_key(&mut ui, &board, press(KeyCode::Char('M'))).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Inbox { .. })),
+            "M opens the inbox on an empty board"
+        );
+        // While it is open, the list-view verbs are ITS keys.
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        assert!(ui.modal.is_some(), "F3 does not cut through the open inbox");
+        handle_key(&mut ui, &board, press(KeyCode::Char('3'))).unwrap();
+        assert_eq!(ui.view, View::Workflows, "digits do not cut through");
+        // One Esc closes it — silently and completely (never re-created).
+        handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+        assert!(ui.modal.is_none(), "Esc closes the inbox");
+        handle_key(&mut ui, &board, press(KeyCode::Char('3'))).unwrap();
+        assert_eq!(ui.view, View::Hosts, "the keyboard is alive again");
+    }
+
+    #[test]
+    fn tab_landing_on_the_screen_refreshes_the_strip() {
+        // The digit jumps refresh on landing on [1]; Tab cycles the same
+        // views and hung the PREVIOUS agent's panes under the new header
+        // (the hosts-view wheel moves the selection without a refresh).
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        ui.panes = vec![PaneInfo {
+            target: "ra:stale.0".into(),
+            pane_id: "%7".into(),
+            session: "ra".into(),
+            window: "stale".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.view = View::Screen;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [2]
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [3]
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [1]
+        assert_eq!(ui.view, View::Screen);
+        // The fake wire answers PaneList with plain Ok → the refresh CLEARS
+        // the list; a stale strip would have survived (the old code did not
+        // refresh on Tab at all).
+        assert!(ui.panes.is_empty(), "landing on [1] re-targets the strip");
+    }
+}
+
+#[cfg(test)]
 mod workflow_filter_tests {
     //! P2 #6: `/` starts a live filter on the workflows board, printable +
     //! Backspace type it, Enter keeps it applied, Esc clears + exits. Pins the
@@ -7767,6 +8032,7 @@ mod workflow_filter_tests {
             send_tx,
             view: View::Workflows,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
             pending_pane: None,
@@ -8097,6 +8363,7 @@ mod journal_tests {
             send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
             view: View::Workflows,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
             pending_pane: None,
@@ -8236,6 +8503,7 @@ mod journal_tests {
             send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
             view: View::Workflows,
             agent_idx: 0,
+            sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
             pending_pane: None,

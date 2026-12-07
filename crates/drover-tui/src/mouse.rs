@@ -24,7 +24,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 ui.wf_idx = ui.wf_idx.saturating_sub(1);
             } else {
                 ui.model_idx = ui.model_idx.saturating_sub(1);
-                ui.agent_idx = ui.model_idx;
+                ui.point_agent(ui.model_idx);
             }
         }
         MouseEventKind::ScrollDown => {
@@ -39,7 +39,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 let n = ui.agents().len();
                 if n > 0 {
                     ui.model_idx = (ui.model_idx + 1).min(n - 1);
-                    ui.agent_idx = ui.model_idx;
+                    ui.point_agent(ui.model_idx);
                 }
             }
         }
@@ -71,7 +71,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                                 if a.accepts_commands {
                                     ui.select_agent(r.agent_idx);
                                 } else {
-                                    ui.agent_idx = r.agent_idx;
+                                    ui.point_agent(r.agent_idx);
                                     ui.panes.clear();
                                     ui.screen.clear();
                                 }

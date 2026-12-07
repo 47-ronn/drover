@@ -159,7 +159,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         if a.accepts_commands {
             ui.select_agent(ai);
         } else {
-            ui.agent_idx = ai;
+            ui.point_agent(ai);
             ui.panes.clear();
             ui.screen.clear();
             ui.scroll = 0;
