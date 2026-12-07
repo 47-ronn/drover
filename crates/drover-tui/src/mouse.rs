@@ -26,9 +26,10 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 ui.scroll_by(3);
             } else if ui.view == View::Workflows {
                 ui.wf_idx = ui.wf_idx.saturating_sub(1);
-            } else {
-                ui.model_idx = ui.model_idx.saturating_sub(1);
-                ui.point_agent(ui.model_idx);
+            } else if ui.view == View::Hosts {
+                // The wheel drives the SAME cursor the j/k keys drive: one
+                // tree row per step, the focus (and the card) follow it.
+                crate::hosts::step_tree_cursor(ui, board, false);
             }
         }
         MouseEventKind::ScrollDown => {
@@ -41,12 +42,8 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 if n > 0 {
                     ui.wf_idx = (ui.wf_idx + 1).min(n - 1);
                 }
-            } else {
-                let n = ui.agents().len();
-                if n > 0 {
-                    ui.model_idx = (ui.model_idx + 1).min(n - 1);
-                    ui.point_agent(ui.model_idx);
-                }
+            } else if ui.view == View::Hosts {
+                crate::hosts::step_tree_cursor(ui, board, true);
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
@@ -1132,5 +1129,107 @@ mod mouse_sel_tests {
             1,
             "the row above the box cancels: still exactly one yank toast"
         );
+    }
+}
+
+#[cfg(test)]
+mod hosts_wheel_tests {
+    //! The wheel on [3] drives the SAME cursor the j/k keys drive: one
+    //! tree row per step, the focus (and the card) following it. The old
+    //! wheel moved a silent `model_idx` re-aim instead — nothing visible
+    //! moved on [3] (the cursor and the card follow `tree_idx`), and the
+    //! next [1] landing switched to a host nobody had seen selected ("the
+    //! mouse drives the invisible", the stale-sidebar class).
+
+    use super::*;
+    use crate::ui::direct_mode_tests::{agent, ui_with_engine};
+    use crossterm::event::{KeyModifiers, MouseEventKind};
+
+    fn wheel(kind: MouseEventKind) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn hosts_ui(names: &[&str]) -> (Ui, Board) {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = names.iter().map(|n| agent(n)).collect();
+        }
+        ui.view = View::Hosts;
+        let b = ui.board.blocking_read().clone();
+        (ui, b)
+    }
+
+    /// The root pin: the wheel moves the VISIBLE cursor, and the focus
+    /// (with the recorded name) follows it. The old code moved only a
+    /// silent agent re-aim — `tree_idx` stayed put and nothing on [3]
+    /// answered the wheel.
+    #[test]
+    fn the_hosts_wheel_walks_the_tree_and_the_focus_follows() {
+        let (mut ui, b) = hosts_ui(&["kkk", "local"]);
+        handle_mouse(&mut ui, &b, wheel(MouseEventKind::ScrollDown));
+        assert_eq!(ui.tree_idx, 1, "one wheel = one tree row");
+        assert_eq!(ui.agent_idx, 1, "the focus followed the cursor");
+        assert_eq!(
+            ui.sel_name, "local",
+            "the aim is recorded (roster changes re-aim by name)"
+        );
+        let rows = hosts_tree(&b, &ui);
+        assert_eq!(
+            rows[ui.tree_idx].agent_idx, ui.agent_idx,
+            "the card names the host the cursor is on"
+        );
+        handle_mouse(&mut ui, &b, wheel(MouseEventKind::ScrollUp));
+        assert_eq!(ui.tree_idx, 0, "the wheel walks back");
+        assert_eq!(ui.agent_idx, 0);
+    }
+
+    /// The edges clamp exactly like the keys do.
+    #[test]
+    fn the_hosts_wheel_stops_at_the_edges() {
+        let (mut ui, b) = hosts_ui(&["kkk", "local"]);
+        handle_mouse(&mut ui, &b, wheel(MouseEventKind::ScrollUp));
+        assert_eq!(ui.tree_idx, 0, "clamped at the first row");
+        assert_eq!(ui.agent_idx, 0, "no focus move past the top");
+        handle_mouse(&mut ui, &b, wheel(MouseEventKind::ScrollDown));
+        handle_mouse(&mut ui, &b, wheel(MouseEventKind::ScrollDown));
+        assert_eq!(ui.tree_idx, 1, "clamped at the last row");
+        assert_eq!(ui.agent_idx, 1);
+    }
+
+    /// A send-only host under the wheel takes the point path: the strip
+    /// and the screen clear (nothing foreign survives the move) and the
+    /// aim is recorded — the same contract the j/k keys keep.
+    #[test]
+    fn the_wheel_onto_a_send_only_host_points_without_a_wire() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            let mut ghost = agent("ghost");
+            ghost.accepts_commands = false;
+            b.agents = vec![agent("kkk"), ghost];
+        }
+        ui.view = View::Hosts;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:old.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "old".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.screen = "stale screen".into();
+        let b = ui.board.blocking_read().clone();
+        handle_mouse(&mut ui, &b, wheel(MouseEventKind::ScrollDown));
+        assert_eq!(ui.agent_idx, 1);
+        assert_eq!(ui.sel_name, "ghost", "the aim is recorded even send-only");
+        assert!(ui.panes.is_empty(), "a send-only host hosts no strip");
+        assert!(ui.screen.is_empty(), "no foreign screen under the wheel");
+        assert_eq!(ui.scroll, 0, "the scroll belongs to the old host");
     }
 }

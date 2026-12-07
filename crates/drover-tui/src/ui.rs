@@ -1000,7 +1000,6 @@ pub(crate) struct Ui {
     pub(crate) wf_idx: usize,
     /// P2 #6 live filter on the workflows board (`/` to type, Esc to clear).
     pub(crate) wf_filter: crate::wf_filter::WfFilter,
-    pub(crate) model_idx: usize,
     /// Last seen workflow states — the console turns transitions into
     /// toasts (a workflow that needs you or ends must not go unnoticed).
     pub(crate) seen_wf: std::collections::HashMap<String, String>,
@@ -2787,7 +2786,6 @@ fn app(
         ticks: 0,
         wf_idx: 0,
         wf_filter: crate::wf_filter::WfFilter::default(),
-        model_idx: 0,
         seen_wf: std::collections::HashMap::new(),
         seen_env: std::collections::HashMap::new(),
         hit: Hit::default(),
@@ -5229,7 +5227,6 @@ mod freeze_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -5767,7 +5764,6 @@ mod job_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -6769,7 +6765,6 @@ mod key_close_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -8242,7 +8237,6 @@ mod key_close_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -8373,7 +8367,6 @@ mod key_close_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -8889,7 +8882,6 @@ pub(crate) mod direct_mode_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -9125,7 +9117,8 @@ mod roster_reaim_tests {
     fn point_agent_records_the_name_so_wheel_moves_survive_a_roster_change() {
         let (mut ui, _cap) = ui_with_engine();
         let _ = roster(&mut ui, &["kkk", "local"]);
-        ui.point_agent(1); // the hosts-view wheel / send-only focus path
+        ui.point_agent(1); // the send-only focus path (also the wheel
+                           // onto a send-only tree row)
         assert_eq!(
             ui.sel_name, "local",
             "the aim is recorded, not just the index"
@@ -10078,7 +10071,6 @@ mod workflow_filter_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -10431,7 +10423,6 @@ mod journal_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),
@@ -10576,7 +10567,6 @@ mod journal_tests {
             ticks: 0,
             wf_idx: 0,
             wf_filter: crate::wf_filter::WfFilter::default(),
-            model_idx: 0,
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
             hit: Hit::default(),

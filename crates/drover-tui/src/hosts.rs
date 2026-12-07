@@ -140,6 +140,62 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
     );
 }
 
+/// Keep the card and the wire data on the host under the cursor. Returns
+/// true when the focus MOVED — that reshapes the tree (pane children
+/// attach to the focused host only), so the caller must re-seat the cursor.
+fn focus_host(ui: &mut Ui, ai: usize) -> bool {
+    if ai == ui.agent_idx {
+        return false;
+    }
+    let a = ui.agents();
+    let Some(a) = a.get(ai) else { return false };
+    if a.accepts_commands {
+        ui.select_agent(ai);
+    } else {
+        ui.point_agent(ai);
+        ui.panes.clear();
+        ui.screen.clear();
+        ui.scroll = 0;
+    }
+    true
+}
+
+/// The cursor is a ROW index into a tree whose SHAPE follows the focus.
+/// After a focus move the row under tree_idx can be a different host —
+/// re-seat it on the focused host, or the card shows one host while the
+/// verbs act on another (live: the card said `drover` and `m` opened
+/// `local`'s model picker).
+fn reseat(ui: &mut Ui, board: &Board) {
+    let rows = hosts_tree(board, ui);
+    if let Some(i) = rows.iter().position(|r| r.agent_idx == ui.agent_idx) {
+        ui.tree_idx = i;
+    }
+}
+
+/// One step of the tree cursor — the j/k keys AND the wheel share it.
+/// The wheel used to drive a silent agent re-aim instead (`model_idx`):
+/// nothing on \[3\] moved (the cursor and the card follow `tree_idx`), and
+/// the next \[1\] landing switched to a host nobody had seen selected —
+/// the "the mouse drives the invisible" class.
+pub(crate) fn step_tree_cursor(ui: &mut Ui, board: &Board, down: bool) {
+    let rows = hosts_tree(board, ui);
+    let n = rows.len();
+    if n == 0 {
+        return;
+    }
+    let idx = ui.tree_idx.min(n - 1);
+    ui.tree_idx = if down {
+        (idx + 1).min(n - 1)
+    } else {
+        idx.saturating_sub(1)
+    };
+    if let Some(r) = rows.get(ui.tree_idx) {
+        if focus_host(ui, r.agent_idx) {
+            reseat(ui, board);
+        }
+    }
+}
+
 pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let rows = hosts_tree(board, ui);
     let n = rows.len();
@@ -147,36 +203,6 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         return Ok(());
     }
     let idx = ui.tree_idx.min(n - 1);
-    // Keep the card and the wire data on the host under the cursor. Returns
-    // true when the focus MOVED — that reshapes the tree (pane children
-    // attach to the focused host only), so the caller must re-seat the cursor.
-    let focus_host = |ui: &mut Ui, ai: usize| -> bool {
-        if ai == ui.agent_idx {
-            return false;
-        }
-        let a = ui.agents();
-        let Some(a) = a.get(ai) else { return false };
-        if a.accepts_commands {
-            ui.select_agent(ai);
-        } else {
-            ui.point_agent(ai);
-            ui.panes.clear();
-            ui.screen.clear();
-            ui.scroll = 0;
-        }
-        true
-    };
-    // The cursor is a ROW index into a tree whose SHAPE follows the focus.
-    // After a focus move the row under tree_idx can be a different host —
-    // re-seat it on the focused host, or the card shows one host while the
-    // verbs act on another (live: the card said `drover` and `m` opened
-    // `local`'s model picker).
-    let reseat = |ui: &mut Ui, board: &Board| {
-        let rows = hosts_tree(board, ui);
-        if let Some(i) = rows.iter().position(|r| r.agent_idx == ui.agent_idx) {
-            ui.tree_idx = i;
-        }
-    };
     let row = rows[idx].clone();
     let row_key = tree_key(&row, board);
     let toggle = |ui: &mut Ui, key: String| {
@@ -185,22 +211,8 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         }
     };
     match key.code {
-        KeyCode::Down | KeyCode::Char('j') => {
-            ui.tree_idx = (idx + 1).min(n - 1);
-            if let Some(r) = rows.get(ui.tree_idx) {
-                if focus_host(ui, r.agent_idx) {
-                    reseat(ui, board);
-                }
-            }
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            ui.tree_idx = idx.saturating_sub(1);
-            if let Some(r) = rows.get(ui.tree_idx) {
-                if focus_host(ui, r.agent_idx) {
-                    reseat(ui, board);
-                }
-            }
-        }
+        KeyCode::Down | KeyCode::Char('j') => step_tree_cursor(ui, board, true),
+        KeyCode::Up | KeyCode::Char('k') => step_tree_cursor(ui, board, false),
         KeyCode::Right | KeyCode::Char('l' | ' ') => {
             // Open (or, if already open, step into the first child).
             if row.caret.trim() == "▸" {
