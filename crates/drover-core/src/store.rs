@@ -73,7 +73,7 @@ pub struct ResumeTask {
     /// The host whose agent runs the task (roster NAME — the probe's word).
     pub agent: String,
     /// The dialog label the operator resumed (the TUI's title; the app's
-    /// provider-native session id — whatever the door had).
+    /// cached dialog title — whatever the door had).
     pub dialog: String,
     /// The host's queued task id (`TaskGet`'s word).
     pub task_id: String,
@@ -85,6 +85,10 @@ pub struct ResumeTask {
     pub created_at: u64,
     /// Unix ms — when the poll saw the end (None while live).
     pub ended_at: Option<u64>,
+    /// The host's own word for the live task (queued / running) — spoken
+    /// in the journal on CHANGE only (the wave-735 rule: the middle is
+    /// news exactly when it moves).
+    pub status_word: Option<String>,
 }
 
 pub struct Store {
@@ -495,7 +499,7 @@ impl Store {
     pub fn live_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
         let conn = self.db.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at \
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
                FROM resume_tasks WHERE status = 'live' ORDER BY id",
         )?;
         let rows = stmt.query_map([], row_to_resume)?;
@@ -522,11 +526,25 @@ impl Store {
     pub fn resume_task_by_task_id(&self, task_id: &str) -> Result<Option<ResumeTask>> {
         let conn = self.db.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at \
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
                FROM resume_tasks WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
         )?;
         let mut rows = stmt.query_map([task_id], row_to_resume)?;
         rows.next().transpose().map_err(Into::into)
+    }
+
+    /// The host's word for the live task (queued / running) — the row
+    /// remembers what was last SPOKEN (the engine speaks on change only).
+    pub fn set_resume_task_status_word(&self, id: i64, word: &str) -> Result<()> {
+        self.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE resume_tasks SET status_word = ?2 WHERE id = ?1",
+                rusqlite::params![id, word],
+            )
+            .context("set resume task status word")?;
+        Ok(())
     }
 
     /// The cached dialog title for (agent, provider, session id) — the
@@ -1039,14 +1057,15 @@ fn init_schema(conn: &Connection) -> Result<()> {
     // F3 journal speaks the end of the work (the toast was the whole story).
     conn.execute(
         "CREATE TABLE IF NOT EXISTS resume_tasks (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            agent      TEXT NOT NULL,
-            dialog     TEXT NOT NULL,
-            task_id    TEXT NOT NULL,
-            announced  INTEGER NOT NULL DEFAULT 0,
-            status     TEXT NOT NULL DEFAULT 'live',
-            created_at INTEGER NOT NULL,
-            ended_at   INTEGER
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent       TEXT NOT NULL,
+            dialog      TEXT NOT NULL,
+            task_id     TEXT NOT NULL,
+            announced   INTEGER NOT NULL DEFAULT 0,
+            status      TEXT NOT NULL DEFAULT 'live',
+            created_at  INTEGER NOT NULL,
+            ended_at    INTEGER,
+            status_word TEXT
         )",
         [],
     )
@@ -1056,6 +1075,17 @@ fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .context("create resume_tasks index")?;
+
+    // v0.3 migration (BACKLOG #29, wave 769): the host's own word for a
+    // LIVE resume-task (queued / running) rides the row on change — the
+    // wave-735 lesson for fired tasks, resumed dialogs live the same
+    // serialization (one slow dialog queues the next invisibly). ALTER for
+    // the stores the 767 binary made (the CREATE above already carries the
+    // column for fresh ones).
+    if !has_column(conn, "resume_tasks", "status_word") {
+        conn.execute("ALTER TABLE resume_tasks ADD COLUMN status_word TEXT", [])
+            .context("migrate resume_tasks.status_word")?;
+    }
     Ok(())
 }
 
@@ -1070,6 +1100,7 @@ fn row_to_resume(r: &rusqlite::Row<'_>) -> rusqlite::Result<ResumeTask> {
         status: r.get(5)?,
         created_at: r.get::<_, i64>(6)?.max(0) as u64,
         ended_at: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u64),
+        status_word: r.get(8)?,
     })
 }
 
@@ -1854,6 +1885,12 @@ mod tests {
         assert!(
             s.resume_task_by_task_id("task-none").unwrap().is_none(),
             "an untracked id answers None, not an error"
+        );
+        // The host's middle word rides the row (spoken on change only).
+        s.set_resume_task_status_word(live[0].id, "queued").unwrap();
+        assert_eq!(
+            s.live_resume_tasks().unwrap()[0].status_word.as_deref(),
+            Some("queued")
         );
         // The engine announces once, then the poll sees the end — the row
         // leaves the live list (a finished resume never burns a wire call).

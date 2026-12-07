@@ -1124,6 +1124,15 @@ pub fn resume_start_line(dialog: &str, agent: &str, task_id: &str) -> String {
     format!("resumed \"{cut}\" on {agent} → task {}", short_id(task_id))
 }
 
+/// Journal row for a resumed dialog's task whose MIDDLE moved: the host's
+/// own word (queued / running) rides on change only — a resume stuck
+/// behind the host's serialized dialogs is real waiting, and silence
+/// would read as dead. Pure (unit-tested).
+#[must_use]
+pub fn resume_status_line(task_id: &str, word: &str, agent: &str) -> String {
+    format!("task {} {word} on {agent}", short_id(task_id))
+}
+
 /// Journal row for a resumed dialog's END: the status plus an honest
 /// one-line gist of the output (`task_output` — a non-empty result wins,
 /// an error is not shadowed, ANSI never travels; newlines collapse — a
@@ -1175,12 +1184,11 @@ async fn step_resume_tasks<F: Fleet>(
                 TaskStatus::Done | TaskStatus::Failed => {
                     let output = task_output(&t);
                     let line = resume_end_line(&rt.task_id, t.status, &output);
-                    store.end_resume_task(rt.id, status_word(t.status))?;
-                    // The journal line is the gist; the FULL output is the
-                    // receipt — recorded as run evidence under the task's
-                    // own id, so `drover log <task-id>` reads what the work
-                    // actually said (the transcript door a resume has, in
-                    // the CLI's scripting surface).
+                    store.end_resume_task(rt.id, status_word(t.status))?; // The journal line is the gist; the FULL output is the
+                                                                          // receipt — recorded as run evidence under the task's
+                                                                          // own id, so `drover log <task-id>` reads what the work
+                                                                          // actually said (the transcript door a resume has, in
+                                                                          // the CLI's scripting surface).
                     let detail = format!(
                         "resumed \"{}\" on {} — {}\n{}",
                         rt.dialog,
@@ -1200,9 +1208,21 @@ async fn step_resume_tasks<F: Fleet>(
                         status_word(t.status)
                     );
                 }
-                // queued / running: the end is the news, not the middle —
-                // the dialog's live dot on the host card already shows it.
-                TaskStatus::Queued | TaskStatus::Running => {}
+                // queued / running: the END is the news, but the MIDDLE
+                // speaks when it MOVES — the companion serializes a host's
+                // dialogs, so `queued` is real waiting (the wave-735
+                // lesson for fired tasks, resumed dialogs live it too):
+                // the word rides on CHANGE only, silence otherwise.
+                TaskStatus::Queued | TaskStatus::Running => {
+                    let word = status_word(t.status);
+                    if rt.status_word.as_deref() != Some(word) {
+                        store.set_resume_task_status_word(rt.id, word)?;
+                        events.push(WfNote {
+                            agent: Some(rt.agent.clone()),
+                            line: resume_status_line(&rt.task_id, word, &rt.agent),
+                        });
+                    }
+                }
             },
             Probe::Missing => {
                 let line = format!("task {} vanished on {}", short_id(&rt.task_id), rt.agent);
@@ -1827,18 +1847,62 @@ mod tests {
         s.track_resume_task("local", "Echo", "task-bbbb2222")
             .unwrap();
         let fleet = FakeFleet::with_task("local", "task-bbbb2222", TaskStatus::Running, "");
-        // First tick: only the start (the middle is not news — the live
-        // dot on the host card already shows it).
+        // First tick: the start and the host's FIRST word (running) — the
+        // acceptance is news at once.
         let ev = tick(&s, &fleet, "drover").await;
-        assert_eq!(ev.len(), 1, "the start only: {ev:?}");
+        assert_eq!(ev.len(), 2, "start + first word: {ev:?}");
         assert!(ev[0].line.starts_with("resumed "), "{:?}", ev[0].line);
+        assert_eq!(
+            ev[1].line, "task task-bbb running on local",
+            "{:?}",
+            ev[1].line
+        );
         assert!(s.live_resume_tasks().unwrap()[0].announced);
+        // Still running: silence — neither the start nor the word repeats.
+        let ev2 = tick(&s, &fleet, "drover").await;
+        assert!(ev2.is_empty(), "the middle is not news twice: {ev2:?}");
         // The host finishes between ticks: the end line lands, alone.
         let mut fleet = fleet;
         fleet.finish("local", "task-bbbb2222", TaskStatus::Done);
+        let ev3 = tick(&s, &fleet, "drover").await;
+        assert_eq!(ev3.len(), 1, "the end only: {ev3:?}");
+        assert!(ev3[0].line.contains("ended done"), "{:?}", ev3[0].line);
+        assert!(s.live_resume_tasks().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resume_task_middle_words_speak_on_change_only() {
+        let s = tmp_store("resume-words");
+        s.track_resume_task("local", "Echo", "task-eeee5555")
+            .unwrap();
+        let mut fleet = FakeFleet::with_task("local", "task-eeee5555", TaskStatus::Running, "");
+        // First tick: the start AND the first word (running) — the host
+        // accepted the work; both are news at once.
+        let ev = tick(&s, &fleet, "drover").await;
+        let lines: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+        assert_eq!(lines.len(), 2, "start + first word: {lines:?}");
+        assert_eq!(lines[1], "task task-eee running on local", "{lines:?}");
+        assert_eq!(
+            s.live_resume_tasks().unwrap()[0].status_word.as_deref(),
+            Some("running")
+        );
+        // Still running: silence — the same word is not news twice.
         let ev2 = tick(&s, &fleet, "drover").await;
-        assert_eq!(ev2.len(), 1, "the end only: {ev2:?}");
-        assert!(ev2[0].line.contains("ended done"), "{:?}", ev2[0].line);
+        assert!(ev2.is_empty(), "no repeated word: {ev2:?}");
+        // The host flips it QUEUED (the serialization flip): the word moves,
+        // the journal hears it once.
+        fleet.finish("local", "task-eeee5555", TaskStatus::Queued);
+        let ev3 = tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            ev3.iter().map(|n| n.line.as_str()).collect::<Vec<_>>(),
+            vec!["task task-eee queued on local"],
+            "the flip is spoken: {ev3:?}"
+        );
+        // Then the end: the verdict lands, the middle words stop.
+        fleet.finish("local", "task-eeee5555", TaskStatus::Done);
+        let ev4 = tick(&s, &fleet, "drover").await;
+        assert_eq!(ev4.len(), 1, "only the end: {ev4:?}");
+        assert!(ev4[0].line.contains("ended done"), "{:?}", ev4[0].line);
         assert!(s.live_resume_tasks().unwrap().is_empty());
     }
 
@@ -1897,6 +1961,11 @@ mod tests {
         assert_eq!(
             resume_end_line("task-aaaa1111-…", TaskStatus::Done, "alive-again"),
             "task task-aaa ended done — alive-again"
+        );
+        // The middle word rides verbatim (queued / running on the host).
+        assert_eq!(
+            resume_status_line("task-aaaa1111-…", "queued", "local"),
+            "task task-aaa queued on local"
         );
         assert_eq!(
             resume_end_line(
