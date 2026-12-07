@@ -542,11 +542,14 @@ pub(crate) enum JobDone {
         cli: usize,
         outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
     },
-    /// A detached pane list for the host a pane was just started on —
-    /// applied only while the operator is still there.
-    Panes {
+    /// A detached pane read answered late (wave 748): the switch/poll/peek
+    /// enqueued and returned, the answer lands in the drain by the kind's
+    /// own rules. A failed read is "no news" — the surface keeps its last
+    /// honest frame, the tick re-asks.
+    Read {
+        kind: ReadKind,
         agent: String,
-        panes: std::result::Result<Vec<drover_core::remote_agents_shared::PaneInfo>, String>,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
     },
     /// The `d` re-scan: the outcome speaks from the drain, words pre-computed
     /// by the worker (success / verbatim error / the still-running note).
@@ -599,6 +602,42 @@ pub(crate) enum SendKind {
 /// sends).
 pub(crate) const SEND_QUEUE_CAP: usize = 32;
 
+/// How many pane READS may sit in flight before the console silently drops
+/// further ones. Reads are freshness, not commands: a dropped read is the
+/// poll's "no news" (the strip/screen keep their last honest frame, the
+/// tick re-asks), so unlike sends they never toast — a silent host must not
+/// fill the screen with read complaints every second.
+pub(crate) const READ_QUEUE_CAP: usize = 32;
+
+/// One detached pane read (wave 748, the tail of the wave-22/23/745/747
+/// class): the switch fills, the kill follow-up and the tick's peek/poll
+/// all enqueue and return; a single FIFO worker (`drover-reads`) parks on
+/// each 2-s reply bound OFF the console thread and reports as
+/// [`JobDone::Read`].
+pub(crate) struct ReadJob {
+    pub(crate) agent: String,
+    pub(crate) cmd: drover_core::remote_agents_shared::Command,
+    pub(crate) kind: ReadKind,
+}
+
+/// Which surface a detached read was FOR — the drain applies each by its
+/// own rules (the poll's "no news" for a failed read, never an error
+/// toast: reads are freshness, not commands).
+pub(crate) enum ReadKind {
+    /// The pane LIST: the switch fill, the kill follow-up, the ~10 s tick
+    /// poll. Lands through [`Ui::drain_panes`] (apply + prune), keyed by
+    /// agent — another host's list is dropped, never clamps this one.
+    List,
+    /// A pane TEXT for the activity marks (the tick's peek): lands in
+    /// `note_pane_text` while that pane is still in the strip; never the
+    /// screen.
+    Peek { target: String },
+    /// A pane TEXT for the SCREEN surface (pane select, the view landing,
+    /// the read that follows a landed list): lands only while the operator
+    /// is still on that pane — and never under copy mode's pin.
+    Screen { target: String, history: u32 },
+}
+
 /// Job ids are globally unique: a stale drain result can never match a newer
 /// modal opened for the same verb (m → esc → m must not fill the new picker
 /// with the old host's list).
@@ -636,6 +675,31 @@ pub(crate) fn spawn_wire_job<F>(
                 models::run_bounded(&req, &agent, cmd, drover_core::models::CMD_REPLY_TIMEOUT)
                     .map_err(|e| e.to_string());
             let _ = tx.send(wrap(outcome));
+        });
+}
+
+/// The single read worker (wave 748): consumes `ReadJob`s FIFO, parks on
+/// each 2-s reply bound off the console thread, and reports every outcome
+/// to the job channel. Separate from the send worker on purpose: on a
+/// slow-or-silent host the tick's reads must never crowd typed keys out of
+/// the send queue — typing wins, freshness waits.
+pub(crate) fn spawn_read_worker(
+    req: mpsc::Sender<UiRequest>,
+    rx: std::sync::mpsc::Receiver<ReadJob>,
+    job_tx: std::sync::mpsc::Sender<JobDone>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("drover-reads".into())
+        .spawn(move || {
+            for job in rx {
+                let outcome = models::run_bounded(&req, &job.agent, job.cmd, BG_CMD_TIMEOUT)
+                    .map_err(|e| e.to_string());
+                let _ = job_tx.send(JobDone::Read {
+                    kind: job.kind,
+                    agent: job.agent,
+                    outcome,
+                });
+            }
         });
 }
 
@@ -854,6 +918,19 @@ pub(crate) struct Ui {
     /// single `drover-sends` worker answers into `jobs`. Nothing in the key
     /// handler parks on the wire.
     pub(crate) send_tx: std::sync::mpsc::SyncSender<SendJob>,
+    /// Detached pane reads (wave 748): the switch fills, the kill
+    /// follow-up and the tick's peek/poll enqueue here and the single
+    /// `drover-reads` worker answers into `jobs`. A channel of its own, so
+    /// freshness never crowds typed keys out of the send queue.
+    pub(crate) read_tx: std::sync::mpsc::SyncSender<ReadJob>,
+    /// Which agent the pane strip (and the screen with it) currently
+    /// DESCRIBES. The wheel on [3] moves the selection without touching the
+    /// strip, so after a wheel move the strip belongs to the PREVIOUS
+    /// agent — the landing on [1] must clear it (the "alien screen under a
+    /// new header" class, wave 745/#24), while a plain Tab cycle (same
+    /// agent) keeps the frame and lets fresh data replace it in place —
+    /// no flash (wave 748).
+    pub(crate) strip_host: Option<String>,
 
     pub(crate) view: View,
     /// Sidebar agent selection (index into board.agents).
@@ -1070,13 +1147,13 @@ impl Ui {
     }
     /// 1 Hz peek at every pane of the selected agent (not just the visible
     /// one), so `● working / ◐ waiting / ✓ idle` is honest across the strip
-    /// and the tree. Same wired `PaneRead` as the screen view, through
-    /// `Ui::cmd_bg` (send-only peers fail fast; every call is time-bounded).
-    /// PACED: one pass touches at most [`Self::PEEK_PER_TICK`] panes,
-    /// round-robin from `ticks` — a silent host costs the console at most
-    /// `PEEK_PER_TICK × BG_CMD_TIMEOUT` per pass (it used to sweep every
-    /// pane serially at the full 30 s bound each: minutes of frozen UI,
-    /// wave 21).
+    /// and the tree. Same wired `PaneRead` as the screen view — but since
+    /// wave 748 the reads ENQUEUE (one per pane, at most
+    /// [`Self::PEEK_PER_TICK`] per pass, round-robin from `ticks`) and the
+    /// `drover-reads` worker parks on the reply bounds off the console
+    /// thread: even a silent host costs the loop only the enqueue
+    /// (it used to sweep every pane serially at the full 30 s bound each:
+    /// minutes of frozen UI, wave 21).
     const PEEK_PER_TICK: usize = 2;
 
     /// The pane-LIST poll cadence in ticks (250 ms each): ~10 s. The strip's
@@ -1113,17 +1190,16 @@ impl Ui {
             if skip.as_deref() == Some(p.target.as_str()) {
                 continue;
             }
-            if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self
-                .cmd_bg(
-                    &name,
-                    drover_core::remote_agents_shared::Command::PaneRead {
-                        target: p.target.clone(),
-                        history: 0,
-                    },
-                )
-            {
-                self.note_pane_text(&name, &p.target, &p.command, &text, p.dead);
-            }
+            self.read_detached(
+                &name,
+                drover_core::remote_agents_shared::Command::PaneRead {
+                    target: p.target.clone(),
+                    history: 0,
+                },
+                ReadKind::Peek {
+                    target: p.target.clone(),
+                },
+            );
             peeked += 1;
         }
     }
@@ -1194,6 +1270,29 @@ impl Ui {
                 self.send_failed(&job.kind, "the send worker is gone — dropped", agent)
             }
         }
+    }
+
+    /// Enqueue one detached pane READ (wave 748): the switch fill, the
+    /// kill follow-up and the tick's peek/poll all leave the console
+    /// thread here. Send-only hosts refuse at the door (roster check, no
+    /// thread — the §5 instant-fail invariant). A full read queue is "no
+    /// news" (the poll's rule): the surface keeps its last honest frame
+    /// and the tick re-asks — reads are freshness, never commands, so a
+    /// silent host must not toast the operator every second.
+    fn read_detached(
+        &mut self,
+        agent: &str,
+        cmd: drover_core::remote_agents_shared::Command,
+        kind: ReadKind,
+    ) {
+        if self.send_only_check(agent).is_err() {
+            return;
+        }
+        let _ = self.read_tx.try_send(ReadJob {
+            agent: agent.to_string(),
+            cmd,
+            kind,
+        });
     }
 
     /// The tick's screen poll, detached (wave 745): the loop asks the
@@ -1332,7 +1431,11 @@ impl Ui {
                     cli,
                     outcome,
                 } => self.drain_pane_started(agent, name, cli, outcome),
-                JobDone::Panes { agent, panes } => self.drain_panes(agent, panes),
+                JobDone::Read {
+                    kind,
+                    agent,
+                    outcome,
+                } => self.drain_read(kind, agent, outcome),
                 JobDone::Scanned { words, err } => toast(self, words, err),
             }
         }
@@ -1377,8 +1480,16 @@ impl Ui {
                     target,
                 } => {
                     toast(self, format!("killed {target} on {kill_agent}"), false);
-                    self.refresh_panes();
-                    self.refresh_screen();
+                    // The strip (and the screen that follows it) learn about
+                    // the kill from the read worker (wave 748): the old
+                    // inline refresh parked the drain — and the whole
+                    // console loop — for 2×2 s on a host that stopped
+                    // answering.
+                    self.read_detached(
+                        &kill_agent,
+                        drover_core::remote_agents_shared::Command::PaneList,
+                        ReadKind::List,
+                    );
                 }
                 SendKind::Compose { .. } => self.apply_screen_echo(&agent, screen),
                 _ => {} // direct keys and pastes: success IS the pane itself
@@ -1406,7 +1517,11 @@ impl Ui {
         }
         let on_it =
             self.agent_name() == agent && self.pane().map(|p| p.target == target).unwrap_or(false);
-        if on_it {
+        // Copy mode pins its snapshot: a read that was already in flight
+        // when the mode was entered must not swap the text under the
+        // cursor (wave 748 — in-flight reads are the norm now, the pin
+        // needs its own guard, not just the tick's enqueue guards).
+        if on_it && self.copy.is_none() {
             self.screen = text;
             self.history = want;
         }
@@ -1620,24 +1735,13 @@ impl Ui {
                 self.pending_pane = Some(name.clone());
                 // The strip learns about the pane off-thread: a detached
                 // pane list for THAT host, applied only while the operator
-                // is still there. The console never waits for it.
+                // is still there. The console never waits for it (wave 748:
+                // it rides the read worker like every other pane read).
                 if self.agent_name() == agent {
-                    let host = agent.clone();
-                    spawn_wire_job(
-                        self,
-                        agent.as_str(),
+                    self.read_detached(
+                        &agent,
                         drover_core::remote_agents_shared::Command::PaneList,
-                        move |outcome| {
-                            // Only a real pane list applies; any other
-                            // answer is "no news" (the poll's rule).
-                            let panes = outcome.and_then(|res| match res {
-                                drover_core::remote_agents_shared::CommandResult::PaneList {
-                                    panes,
-                                } => Ok(panes),
-                                _ => Err("no pane list".into()),
-                            });
-                            JobDone::Panes { agent: host, panes }
-                        },
+                        ReadKind::List,
                     );
                 }
             }
@@ -1659,6 +1763,87 @@ impl Ui {
         }
         if let Ok(list) = panes {
             self.apply_pane_list(list);
+            self.strip_host = Some(agent.clone());
+            self.prune_pane_activity(&agent);
+            // The screen follows its list (wave 748): a switch cleared it
+            // at press — when the strip came back with a pane, the read
+            // worker fetches that pane's text. Only an EMPTY screen asks:
+            // a periodic poll landing on a live screen would only pile
+            // redundant reads on the worker (the tick's own poll already
+            // keeps the screen fresh), and copy mode's pin is not touched.
+            if self.view == View::Screen
+                && self.copy.is_none()
+                && self.screen.is_empty()
+                && self.pane().is_some()
+            {
+                let p = self.pane().unwrap().target.clone();
+                let name = self.agent_name();
+                self.read_detached(
+                    &name,
+                    drover_core::remote_agents_shared::Command::PaneRead {
+                        target: p.clone(),
+                        history: 0,
+                    },
+                    ReadKind::Screen {
+                        target: p,
+                        history: 0,
+                    },
+                );
+            }
+        }
+    }
+
+    /// One detached read landed (wave 748): each kind applies by its own
+    /// rules — the list through drain_panes, a peek into the activity
+    /// marks, a screen only while the operator is still on that pane (and
+    /// never under copy mode's pin). A failed read is "no news": the
+    /// surface keeps its last honest frame, the tick re-asks.
+    fn drain_read(
+        &mut self,
+        kind: ReadKind,
+        agent: String,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+    ) {
+        match kind {
+            ReadKind::List => {
+                let panes = outcome.and_then(|res| match res {
+                    drover_core::remote_agents_shared::CommandResult::PaneList { panes } => {
+                        Ok(panes)
+                    }
+                    _ => Err("no pane list".into()),
+                });
+                self.drain_panes(agent, panes);
+            }
+            ReadKind::Peek { target } => {
+                // Freshness for the activity marks: the pane must still be
+                // in THIS agent's strip (its command/dead labels live
+                // there); a peek for a host the operator already left is
+                // dropped — switching back re-peeks.
+                let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) =
+                    outcome
+                else {
+                    return;
+                };
+                if self.agent_name() != agent {
+                    return;
+                }
+                if let Some(p) = self.panes.iter().find(|p| p.target == target) {
+                    let (pane_target, command, dead) =
+                        (p.target.clone(), p.command.clone(), p.dead);
+                    self.note_pane_text(&agent, &pane_target, &command, &text, dead);
+                }
+            }
+            ReadKind::Screen { target, history } => {
+                let text = match outcome {
+                    Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) => {
+                        Some(text)
+                    }
+                    _ => None, // no news: the last honest frame stands
+                };
+                if let Some(text) = text {
+                    self.apply_screen_echo(&agent, Some((target, history, text)));
+                }
+            }
         }
     }
 
@@ -1809,8 +1994,76 @@ impl Ui {
         self.pane_idx = 0;
         // A pending start belongs to the agent it was asked on.
         self.pending_pane = None;
-        self.refresh_panes();
-        self.refresh_screen();
+        self.switch_refresh();
+    }
+
+    /// The authoritative switch's refresh, OFF the console thread (wave
+    /// 748, the wave-747 tail): the press CLEARS at once — another agent's
+    /// panes or screen must never sit under the new header even for the
+    /// reply bound (the "alien screen under a new header" class) — and the
+    /// fresh pane list lands from the read worker. A send-only host (or an
+    /// empty name): the clear IS the whole answer, no job. A host that
+    /// stopped answering: the strip/screen stay honestly empty until the
+    /// next tick poll — the old code parked the keypress 2×2 s to learn
+    /// the same thing.
+    pub(crate) fn switch_refresh(&mut self) {
+        let name = self.agent_name();
+        self.panes.clear();
+        self.screen.clear();
+        self.strip_host = Some(name.clone());
+        if name.is_empty() || self.send_only_check(&name).is_err() {
+            return;
+        }
+        self.read_detached(
+            &name,
+            drover_core::remote_agents_shared::Command::PaneList,
+            ReadKind::List,
+        );
+    }
+
+    /// The VIEW landing's refresh ([1] re-entered from the lists, same
+    /// cursor): if the strip still describes the selected agent, nothing
+    /// is stale enough to clear — the frame on display is this agent's
+    /// own, real data — so no flash; a fresh list and a fresh screen ride
+    /// the read worker and replace it in place. If the strip belongs to
+    /// ANOTHER agent (the hosts-view wheel moved the cursor without a
+    /// refresh), this IS a switch: clear at press — another agent's panes
+    /// must never sit under the new header even for the reply bound.
+    pub(crate) fn landing_refresh(&mut self) {
+        let name = self.agent_name();
+        if name.is_empty() {
+            return;
+        }
+        if self.strip_host.as_deref() != Some(name.as_str()) {
+            // Alien strip: the wheel moved the selection under it. Clear,
+            // take ownership, and let the list land from the worker.
+            self.panes.clear();
+            self.screen.clear();
+            self.pane_idx = 0;
+            self.strip_host = Some(name.clone());
+        }
+        if self.send_only_check(&name).is_err() {
+            return;
+        }
+        self.read_detached(
+            &name,
+            drover_core::remote_agents_shared::Command::PaneList,
+            ReadKind::List,
+        );
+        if let Some(p) = self.pane() {
+            let want = if self.scroll > 0 { self.scrollback } else { 0 };
+            self.read_detached(
+                &name,
+                drover_core::remote_agents_shared::Command::PaneRead {
+                    target: p.target.clone(),
+                    history: want,
+                },
+                ReadKind::Screen {
+                    target: p.target.clone(),
+                    history: want,
+                },
+            );
+        }
     }
 
     /// Aim at an agent WITHOUT the event-driven refresh: the send-only
@@ -1878,8 +2131,25 @@ impl Ui {
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.scroll = 0;
         self.history = 0;
+        // Another pane's text must not sit under this pane's header even
+        // for the reply bound: clear at press, the fresh screen lands from
+        // the read worker (wave 748; the old inline read parked the key
+        // 2 s on a silent host).
         self.screen.clear();
-        self.refresh_screen();
+        let name = self.agent_name();
+        if let Some(p) = self.pane() {
+            self.read_detached(
+                &name,
+                drover_core::remote_agents_shared::Command::PaneRead {
+                    target: p.target.clone(),
+                    history: 0,
+                },
+                ReadKind::Screen {
+                    target: p.target.clone(),
+                    history: 0,
+                },
+            );
+        }
     }
 
     /// Turn workflow state transitions into toasts — a run that needs you or
@@ -1965,10 +2235,13 @@ impl Ui {
         }
     }
 
-    /// Refresh the pane list for the selected agent. EVENT-driven (boot,
-    /// agent switch, view switch, ctrl+p): a failed probe CLEARS the list —
-    /// the caller just did something authoritative, stale panes must not
-    /// survive it.
+    /// Refresh the pane list for the selected agent. EVENT-driven (boot):
+    /// a failed probe CLEARS the list — the caller just did something
+    /// authoritative, stale panes must not survive it. The ONLY inline
+    /// caller left is the boot's first paint (pre-loop, no keypress);
+    /// every switch/landing/poll since wave 748 rides the read worker
+    /// ([`Self::switch_refresh`] / [`Self::landing_refresh`] /
+    /// [`Self::poll_panes`]).
     pub(crate) fn refresh_panes(&mut self) {
         let name = self.agent_name();
         if name.is_empty() {
@@ -1980,6 +2253,7 @@ impl Ui {
         match self.cmd_bg(&name, drover_core::remote_agents_shared::Command::PaneList) {
             Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) => {
                 self.apply_pane_list(panes);
+                self.strip_host = Some(name.clone());
             }
             _ => {
                 self.panes.clear();
@@ -1992,20 +2266,21 @@ impl Ui {
     /// strip's LIST must age with reality, not only on events — a pane
     /// killed outside (`tmux kill-window`, a dead host) used to hang with
     /// `✓` until an agent switch, and a pane started by someone else never
-    /// appeared. The difference from [`Self::refresh_panes`]: a failed
-    /// probe KEEPS the list — one silent poll is no news, not "no panes"
-    /// (the strip must not flash empty on a flaky host).
+    /// appeared. Since wave 748 the probe ENQUEUES (the read worker parks
+    /// on the reply bound off the console thread). The difference from the
+    /// switch's authoritative fill: a failed probe KEEPS the list — one
+    /// silent poll is no news, not "no panes" (the strip must not flash
+    /// empty on a flaky host).
     pub(crate) fn poll_panes(&mut self) {
         let name = self.agent_name();
         if name.is_empty() {
             return;
         }
-        if let Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) =
-            self.cmd_bg(&name, drover_core::remote_agents_shared::Command::PaneList)
-        {
-            self.apply_pane_list(panes);
-            self.prune_pane_activity(&name);
-        }
+        self.read_detached(
+            &name,
+            drover_core::remote_agents_shared::Command::PaneList,
+            ReadKind::List,
+        );
     }
 
     /// Merge a fresh PaneList: clamp the selection, resolve a pending start,
@@ -2050,6 +2325,12 @@ impl Ui {
     /// Read the selected pane's screen. Live (scroll 0) reads the visible
     /// screen only; scrolled reads reach back into scrollback so `PageUp` can
     /// actually show what happened before.
+    ///
+    /// INLINE BY DESIGN (the wave-748 exceptions): the boot's first paint
+    /// (pre-loop), copy mode's entry (the operator asked for a pinned
+    /// snapshot — motions would otherwise run against stale text), and the
+    /// scroll's live-boundary crossing. Every switch/landing/tick read
+    /// rides the read worker instead.
     pub(crate) fn refresh_screen(&mut self) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
@@ -2342,6 +2623,11 @@ fn app(
     // finished at the keyboard).
     let (send_tx, send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
     spawn_send_worker(req.clone(), send_rx, job_tx.clone());
+    // The single read worker (wave 748): the switch fills, the kill
+    // follow-up and the tick's peek/poll enqueue — the console never waits
+    // for a pane read either.
+    let (read_tx, read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
+    spawn_read_worker(req.clone(), read_rx, job_tx.clone());
     let mut ui = Ui {
         own_session: detect_own_session(),
         board,
@@ -2352,6 +2638,8 @@ fn app(
         job_tx,
         jobs,
         send_tx,
+        read_tx,
+        strip_host: None,
         view: View::Screen,
         agent_idx: 0,
         sel_name: String::new(),
@@ -2407,6 +2695,7 @@ fn app(
     ui.record_sel_name(0);
     ui.refresh_panes();
     ui.refresh_screen();
+    ui.strip_host = Some(ui.agent_name());
     loop {
         // The liveness breath (the watchdog's heart): first thing every
         // iteration — a stall between breaths is what it exists to catch.
@@ -2613,9 +2902,10 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             // cursor move, not a switch), so cycling back with Tab used to
             // hang the PREVIOUS agent's panes under the new header (the
             // "alien screen under a new header" class, wave 745/#24).
+            // Wave 748: the landing refresh rides the read worker — the
+            // keypress never waits for the wire.
             if ui.view == View::Screen {
-                ui.refresh_panes();
-                ui.refresh_screen();
+                ui.landing_refresh();
             }
             return Ok(());
         }
@@ -2659,8 +2949,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                 _ => View::Hosts,
             };
             if ui.view == View::Screen {
-                ui.refresh_panes();
-                ui.refresh_screen();
+                ui.landing_refresh();
             }
             return Ok(());
         }
@@ -4488,7 +4777,7 @@ mod freeze_tests {
         }
     }
 
-    fn pane_of(target: &str) -> drover_core::remote_agents_shared::PaneInfo {
+    pub(crate) fn pane_of(target: &str) -> drover_core::remote_agents_shared::PaneInfo {
         drover_core::remote_agents_shared::PaneInfo {
             target: target.into(),
             pane_id: target.into(),
@@ -4524,6 +4813,8 @@ mod freeze_tests {
     /// the strip when the wire answers without a list (one silent probe is
     /// no news, not "no panes" — the strip must not flash empty on a flaky
     /// host), while the EVENT-driven refresh stays authoritative (a reset).
+    /// Wave 748: the poll rides the read worker, so the answer is driven
+    /// through the drain (deterministic, not racy).
     #[test]
     fn the_tick_poll_keeps_panes_when_the_wire_answers_no_list() {
         let (mut ui, _cap) = ui_with_engine();
@@ -4531,15 +4822,22 @@ mod freeze_tests {
         shell.window = "shell".into();
         ui.apply_pane_list(vec![pane_of("ra:bash.0"), shell]);
         assert_eq!(ui.panes.len(), 2);
-        // The fake answers Ok (NOT a PaneList) — the poll keeps the strip.
-        ui.poll_panes();
+        // The wire answered no list (plain Ok) — the poll keeps the strip.
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::List,
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+            })
+            .unwrap();
+        ui.drain_jobs();
         assert_eq!(
             ui.panes.len(),
             2,
             "a failed pane-list probe is no news, not 'no panes'"
         );
         // The event-driven refresh is a reset: stale panes must not survive
-        // an agent switch / boot / ctrl+p.
+        // a boot / an authoritative switch.
         ui.refresh_panes();
         assert!(ui.panes.is_empty(), "the event-driven refresh clears");
     }
@@ -4586,7 +4884,7 @@ mod freeze_tests {
     /// live link, exactly the wave-21 situation. `stall = false`: it answers
     /// `PaneRead` instantly (a healthy host), recording the targets it saw.
     #[allow(clippy::type_complexity)]
-    fn ui_on_engine(
+    pub(crate) fn ui_on_engine(
         panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
         stall: bool,
     ) -> (
@@ -4637,6 +4935,8 @@ mod freeze_tests {
         // STALLING engine — the send must leave the handler, park the
         // WORKER (not the console), and still reach this wire.
         spawn_send_worker(req.clone(), send_rx, job_tx.clone());
+        let (read_tx, read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
+        spawn_read_worker(req.clone(), read_rx, job_tx.clone());
         let ui = Ui {
             own_session: None,
             board,
@@ -4647,6 +4947,8 @@ mod freeze_tests {
             job_tx,
             jobs,
             send_tx,
+            read_tx,
+            strip_host: Some("silent".into()),
             view: View::Screen,
             agent_idx: 0,
             sel_name: String::new(),
@@ -4712,6 +5014,23 @@ mod freeze_tests {
         let (mut ui, _, targets) = ui_on_engine(panes, false);
         ui.view = View::Hosts; // in Screen the visible pane is read separately
         ui.peek_panes();
+        // Wave 748: the peeks ENQUEUE — the two reads cross the wire from
+        // the read worker a moment later. Wait for them (deadline, not a
+        // sleep): the enqueue itself returns at once.
+        let wait_for = |targets: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, n: usize| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if targets.lock().unwrap().len() >= n {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!(
+                "the reads never crossed the wire; targets={:?}",
+                targets.lock().unwrap()
+            );
+        };
+        wait_for(&targets, 2);
         assert_eq!(
             targets.lock().unwrap().as_slice(),
             ["ra:0.0".to_string(), "ra:1.0".to_string()],
@@ -4719,6 +5038,7 @@ mod freeze_tests {
         );
         ui.ticks = 3; // the round-robin base advances with the poll tick
         ui.peek_panes();
+        wait_for(&targets, 4);
         assert_eq!(
             targets.lock().unwrap().as_slice(),
             ["ra:0.0", "ra:1.0", "ra:3.0", "ra:4.0"].map(std::string::ToString::to_string),
@@ -5149,6 +5469,7 @@ mod job_tests {
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        let (read_tx, _read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
         Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -5161,6 +5482,8 @@ mod job_tests {
             job_tx,
             jobs,
             send_tx,
+            read_tx,
+            strip_host: None,
             view: View::Hosts,
             agent_idx: 0,
             sel_name: String::new(),
@@ -6062,6 +6385,7 @@ mod key_close_tests {
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        let (read_tx, _read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
         Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -6072,6 +6396,8 @@ mod key_close_tests {
             job_tx,
             jobs,
             send_tx,
+            read_tx,
+            strip_host: None,
             view: View::Hosts,
             agent_idx: 0,
             sel_name: String::new(),
@@ -7524,6 +7850,7 @@ mod key_close_tests {
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        let (read_tx, _read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
         let mut ui = Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -7534,6 +7861,8 @@ mod key_close_tests {
             job_tx,
             jobs,
             send_tx,
+            read_tx,
+            strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
             sel_name: String::new(),
@@ -7649,6 +7978,7 @@ mod key_close_tests {
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        let (read_tx, _read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
         let mut ui = Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -7659,6 +7989,8 @@ mod key_close_tests {
             job_tx,
             jobs,
             send_tx,
+            read_tx,
+            strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
             sel_name: String::new(),
@@ -7997,6 +8329,45 @@ pub(crate) mod direct_mode_tests {
     pub(crate) static FAKE_WIRE_KILLS: std::sync::Mutex<Vec<String>> =
         std::sync::Mutex::new(Vec::new());
 
+    /// Wave 748: opt-in pane answers for the detached-read guards. A test
+    /// sets them through [`FakePaneAnswers`] (Drop clears — even on a
+    /// failed assert) and the fake wire answers PaneList/PaneRead from
+    /// them; unset, the fake answers plain `Ok` as before.
+    pub(crate) static FAKE_WIRE_PANES: std::sync::Mutex<
+        Vec<drover_core::remote_agents_shared::PaneInfo>,
+    > = std::sync::Mutex::new(Vec::new());
+    pub(crate) static FAKE_WIRE_TEXT: std::sync::Mutex<Option<String>> =
+        std::sync::Mutex::new(None);
+
+    /// RAII guard: set the fake answers for the test's duration, always
+    /// clear — a panicked assert must not leak its fixture into a later
+    /// test. The guard holds a GLOBAL fixture lock: tests run in parallel
+    /// and a static cleared mid-flight by another test's Drop once raced a
+    /// read worker's round-trip (found as a flaky kill test) — holders
+    /// serialize instead.
+    pub(crate) static FAKE_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub(crate) struct FakePaneAnswers(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    impl FakePaneAnswers {
+        pub(crate) fn panes(panes: Vec<drover_core::remote_agents_shared::PaneInfo>) -> Self {
+            let guard = Self(FAKE_WIRE_LOCK.lock().unwrap());
+            *FAKE_WIRE_PANES.lock().unwrap() = panes;
+            guard
+        }
+        /// Chain AFTER `panes` — one guard per test (a second take would
+        /// deadlock on the non-reentrant fixture lock).
+        pub(crate) fn with_text(self, text: &str) -> Self {
+            *FAKE_WIRE_TEXT.lock().unwrap() = Some(text.to_string());
+            self
+        }
+    }
+    impl Drop for FakePaneAnswers {
+        fn drop(&mut self) {
+            FAKE_WIRE_PANES.lock().unwrap().clear();
+            *FAKE_WIRE_TEXT.lock().unwrap() = None;
+        }
+    }
+
     pub(crate) fn ui_with_engine() -> (
         Ui,
         std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
@@ -8013,6 +8384,47 @@ pub(crate) mod direct_mode_tests {
                         // (matches! binds nothing, so `cmd` stays usable below.)
                         let is_task_list =
                             matches!(cmd, drover_core::remote_agents_shared::Command::TaskList);
+                        // Wave 748: opt-in pane answers for the
+                        // detached-read guards. Empty statics keep the old
+                        // plain-Ok default (a PaneList answer of `Ok` =
+                        // "the wire answered no list"). Computed BEFORE the
+                        // PaneSend destructure below moves `cmd`.
+                        let answer = if is_task_list {
+                            Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
+                                tasks: vec![
+                                    task(
+                                        "t-1",
+                                        "build backend",
+                                        drover_core::remote_agents_shared::TaskStatus::Running,
+                                    ),
+                                    task(
+                                        "t-2",
+                                        "audit deps",
+                                        drover_core::remote_agents_shared::TaskStatus::Done,
+                                    ),
+                                ],
+                            })
+                        } else {
+                            match &cmd {
+                                drover_core::remote_agents_shared::Command::PaneList => {
+                                    let fake = FAKE_WIRE_PANES.lock().unwrap().clone();
+                                    if fake.is_empty() {
+                                        Ok(drover_core::remote_agents_shared::CommandResult::Ok)
+                                    } else {
+                                        Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes: fake })
+                                    }
+                                }
+                                drover_core::remote_agents_shared::Command::PaneRead { .. } => {
+                                    match FAKE_WIRE_TEXT.lock().unwrap().clone() {
+                                        Some(text) => Ok(
+                                            drover_core::remote_agents_shared::CommandResult::PaneText { text },
+                                        ),
+                                        None => Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                                    }
+                                }
+                                _ => Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                            }
+                        };
                         // The kill confirm's wire proof (wave 724): a
                         // PaneKill the fake receives is parked here for the
                         // test to read (the fake itself answers Ok). Borrow
@@ -8031,24 +8443,6 @@ pub(crate) mod direct_mode_tests {
                         {
                             let _ = cap_tx.send((text, enter, keys));
                         }
-                        let answer = if is_task_list {
-                            Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
-                                tasks: vec![
-                                    task(
-                                        "t-1",
-                                        "build backend",
-                                        drover_core::remote_agents_shared::TaskStatus::Running,
-                                    ),
-                                    task(
-                                        "t-2",
-                                        "audit deps",
-                                        drover_core::remote_agents_shared::TaskStatus::Done,
-                                    ),
-                                ],
-                            })
-                        } else {
-                            Ok(drover_core::remote_agents_shared::CommandResult::Ok)
-                        };
                         let _ = reply.send(answer);
                     }
                     UiRequest::Rescan { reply, .. } => {
@@ -8073,6 +8467,10 @@ pub(crate) mod direct_mode_tests {
         // so the capture-based guards (direct typing, kill confirm) drive
         // the same FIFO path production does.
         spawn_send_worker(req.clone(), send_rx, job_tx.clone());
+        // The REAL read worker (wave 748): switch fills and tick reads ride
+        // the same FIFO path production does.
+        let (read_tx, read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
+        spawn_read_worker(req.clone(), read_rx, job_tx.clone());
         let ui = Ui {
             own_session: None,
             board,
@@ -8083,6 +8481,8 @@ pub(crate) mod direct_mode_tests {
             job_tx,
             jobs,
             send_tx,
+            read_tx,
+            strip_host: Some("local".into()),
             view: View::Screen,
             agent_idx: 0,
             sel_name: String::new(),
@@ -8385,30 +8785,44 @@ mod roster_reaim_tests {
     }
 
     #[test]
-    fn tab_landing_on_the_screen_refreshes_the_strip() {
-        // The digit jumps refresh on landing on [1]; Tab cycles the same
-        // views and hung the PREVIOUS agent's panes under the new header
-        // (the hosts-view wheel moves the selection without a refresh).
+    fn tab_landing_keeps_the_owned_strip_and_clears_the_alien_one() {
+        // Wave 748, the wave-745/#24 contract made precise: a plain Tab
+        // cycle (same agent) keeps the strip — the frame on display is the
+        // agent's own, real data, and the fresh read replaces it in place
+        // (no flash). But the hosts-view wheel moves the selection WITHOUT
+        // a refresh, so after a wheel move the strip belongs to the
+        // PREVIOUS agent — landing on [1] must clear it AT PRESS: another
+        // agent's panes never sit under the new header, even for the
+        // reply bound.
         let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("local"), agent("kkk")];
+        }
         ui.record_sel_name(0);
-        ui.panes = vec![PaneInfo {
-            target: "ra:stale.0".into(),
-            pane_id: "%7".into(),
-            session: "ra".into(),
-            window: "stale".into(),
-            command: "bash".into(),
-            dead: false,
-        }];
+        // The strip describes local (the harness preloaded it).
         ui.view = View::Screen;
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [2]
         handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [3]
         handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [1]
         assert_eq!(ui.view, View::Screen);
-        // The fake wire answers PaneList with plain Ok → the refresh CLEARS
-        // the list; a stale strip would have survived (the old code did not
-        // refresh on Tab at all).
-        assert!(ui.panes.is_empty(), "landing on [1] re-targets the strip");
+        assert!(
+            !ui.panes.is_empty(),
+            "the agent's own strip survives its own landing (no flash)"
+        );
+        // The wheel moves the cursor to kkk without touching the strip:
+        // local's panes are now ALIEN on this selection.
+        ui.point_agent(1);
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [2]
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [3]
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [1]
+        assert_eq!(ui.agent_name(), "kkk");
+        assert!(
+            ui.panes.is_empty(),
+            "the alien strip clears at press — local's panes never hang under kkk's header"
+        );
+        assert_eq!(ui.strip_host.as_deref(), Some("kkk"));
     }
 }
 
@@ -8644,9 +9058,12 @@ mod detached_verb_tests {
         // The detached pane list lands it (same host only) — the pending
         // ask resolves onto the started pane.
         ui.job_tx
-            .send(JobDone::Panes {
+            .send(JobDone::Read {
+                kind: ReadKind::List,
                 agent: "local".into(),
-                panes: Ok(vec![pane("ra:shell.0", "shell")]),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneList {
+                    panes: vec![pane("ra:shell.0", "shell")],
+                }),
             })
             .unwrap();
         ui.drain_jobs();
@@ -8655,9 +9072,12 @@ mod detached_verb_tests {
         assert_eq!(ui.pending_pane, None, "the ask resolved");
         // A pane list for ANOTHER host lands nowhere.
         ui.job_tx
-            .send(JobDone::Panes {
+            .send(JobDone::Read {
+                kind: ReadKind::List,
                 agent: "kkk".into(),
-                panes: Ok(vec![pane("ra:other.0", "other")]),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneList {
+                    panes: vec![pane("ra:other.0", "other")],
+                }),
             })
             .unwrap();
         ui.drain_jobs();
@@ -8800,6 +9220,225 @@ mod detached_verb_tests {
 }
 
 #[cfg(test)]
+mod detached_read_tests {
+    //! Wave 748 — the last pane reads leave the console thread: the switch
+    //! fill clears at press and lands from the read worker; a screen read
+    //! only lands while the operator is on that pane and never under copy
+    //! mode's pin; a silent switch parks nothing and resurrects nothing.
+
+    use super::direct_mode_tests::{agent, ui_with_engine, FakePaneAnswers};
+    use super::freeze_tests::{pane_of, ui_on_engine};
+    use super::*;
+    use drover_core::remote_agents_shared::PaneInfo;
+
+    fn pane(target: &str, window: &str) -> PaneInfo {
+        PaneInfo {
+            target: target.into(),
+            pane_id: target.into(),
+            session: "ra".into(),
+            window: window.into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    /// The switch clears at press (no alien frame under the new header)
+    /// and never parks; the fresh strip lands from the read worker.
+    #[test]
+    fn select_agent_clears_at_press_and_fills_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("local"), agent("kkk")];
+        }
+        ui.record_sel_name(0);
+        let _answers = FakePaneAnswers::panes(vec![pane("ra:build.0", "build")]);
+        let t0 = std::time::Instant::now();
+        ui.select_agent(1);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the agent switch must not park on the wire"
+        );
+        assert_eq!(ui.agent_name(), "kkk", "the switch happened");
+        assert!(
+            ui.panes.is_empty() && ui.screen.is_empty(),
+            "local's strip/screen cleared at press, not at reply"
+        );
+        // The strip lands from the read worker — owned by kkk now.
+        ui.drain_until(&|ui| !ui.panes.is_empty());
+        assert_eq!(
+            ui.panes
+                .iter()
+                .map(|p| p.target.as_str())
+                .collect::<Vec<_>>(),
+            ["ra:build.0"],
+            "the fresh strip is kkk's, not local's"
+        );
+        assert_eq!(ui.strip_host.as_deref(), Some("kkk"), "ownership moved");
+    }
+
+    /// A silent host: the switch parks nothing, the cleared surface holds
+    /// (no resurrection when the read finally fails), and the next tick
+    /// re-asks.
+    #[test]
+    fn a_silent_switch_never_parks_and_holds_no_alien_frame() {
+        let panes = vec![pane_of("ra:0.0"), pane_of("ra:1.0")];
+        let (mut ui, _seen, _targets) = ui_on_engine(panes, true); // stall
+        ui.screen = "the last screen we had".into();
+        let t0 = std::time::Instant::now();
+        ui.select_agent(0);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the switch cleared instead of parking on the stalled read"
+        );
+        assert!(
+            ui.panes.is_empty() && ui.screen.is_empty(),
+            "the alien frame went at press — the empty strip IS the honest state"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        ui.drain_jobs();
+        assert!(
+            ui.panes.is_empty() && ui.screen.is_empty(),
+            "a failed read brings nothing back — no news, no resurrection"
+        );
+    }
+
+    /// A screen read lands only while the operator is still on that pane:
+    /// a late answer for a pane the operator left drops — another pane's
+    /// text never hangs under this header. Driven by drain injections so
+    /// the landing order is deterministic.
+    #[test]
+    fn a_screen_read_lands_only_while_the_operator_is_on_the_pane() {
+        let (mut ui, _cap) = ui_with_engine();
+        let mut second = pane("ra:second.0", "second");
+        second.window = "second".into();
+        ui.apply_pane_list(vec![pane("ra:test.0", "test"), second.clone()]);
+        ui.select_pane(0); // the operator sits on ra:test.0; screen cleared
+                           // The operator moves to the second pane BEFORE the first read lands.
+        ui.select_pane(1);
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::Screen {
+                    target: "ra:test.0".into(),
+                    history: 0,
+                },
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+                    text: "late text for the first pane".into(),
+                }),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.screen.is_empty(),
+            "late text for a pane the operator left lands nowhere"
+        );
+        // The read for the pane the operator IS on fills the screen.
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::Screen {
+                    target: "ra:second.0".into(),
+                    history: 0,
+                },
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+                    text: "the second pane's screen".into(),
+                }),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(ui.screen, "the second pane's screen");
+    }
+
+    /// Copy mode pins its snapshot: a read already in flight when the mode
+    /// was entered must not swap the text under the cursor. The activity
+    /// marks still take the fresh text (per-pane data, not the surface).
+    #[test]
+    fn copy_mode_pin_survives_an_in_flight_screen_read() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.select_pane(0); // the screen cleared; a read is in flight
+        ui.copy = Some(CopyState {
+            cursor: crate::copy_mode::Pos { row: 0, col: 0 },
+            anchor: None,
+            linewise: false,
+        });
+        // The in-flight read lands while the mode is pinned.
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::Screen {
+                    target: "ra:test.0".into(),
+                    history: 0,
+                },
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+                    text: "late text".into(),
+                }),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(
+            ui.pane_activity
+                .get("local\u{0}ra:test.0")
+                .map(|a| a.last_text.as_str()),
+            Some("late text"),
+            "the marks still take the fresh text"
+        );
+        assert!(
+            ui.screen.is_empty(),
+            "the pinned copy surface did not swap under the cursor"
+        );
+    }
+
+    /// The kill ack speaks from the drain and the strip follows from the
+    /// read worker — the old inline refresh parked the drain 2×2 s on a
+    /// silent host.
+    #[test]
+    fn the_kill_ack_kicks_the_list_and_never_parks_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        let _answers =
+            FakePaneAnswers::panes(vec![pane("ra:rest.0", "rest")]).with_text("rest's screen");
+        ui.apply_pane_list(vec![pane("ra:shell.0", "shell"), pane("ra:rest.0", "rest")]);
+        ui.pane_idx = 0;
+        ui.job_tx
+            .send(JobDone::Sent {
+                kind: SendKind::KillPane {
+                    agent: "local".into(),
+                    target: "ra:shell.0".into(),
+                },
+                agent: "local".into(),
+                result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                screen: None,
+            })
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        ui.drain_until_toast("killed ra:shell.0 on local");
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the drain speaks at once — no wire bound inside drain_jobs"
+        );
+        // The follow-up list lands: the killed pane is gone, the selection
+        // clamped, the screen follows with the fresh pane's text.
+        ui.drain_until(&|ui| !ui.screen.is_empty());
+        assert_eq!(ui.panes[0].target, "ra:rest.0", "the killed pane dropped");
+        assert_eq!(ui.pane_idx, 0, "the selection clamped into the fresh list");
+        assert_eq!(ui.screen, "rest's screen", "the screen followed the strip");
+    }
+
+    /// The tick's pane-list poll on a stalled host: enqueue and return.
+    #[test]
+    fn the_tick_poll_enqueues_and_returns_at_once_on_a_stalling_host() {
+        let panes = vec![pane_of("ra:0.0")];
+        let (mut ui, _seen, _targets) = ui_on_engine(panes, true); // stall
+        let t0 = std::time::Instant::now();
+        ui.poll_panes();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the ~10 s tick poll must not park the loop on the wire"
+        );
+    }
+}
+
+#[cfg(test)]
 mod workflow_filter_tests {
     //! P2 #6: `/` starts a live filter on the workflows board, printable +
     //! Backspace type it, Enter keeps it applied, Esc clears + exits. Pins the
@@ -8819,6 +9458,7 @@ mod workflow_filter_tests {
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
         let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        let (read_tx, _read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
         Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -8829,6 +9469,8 @@ mod workflow_filter_tests {
             job_tx,
             jobs,
             send_tx,
+            read_tx,
+            strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
             sel_name: String::new(),
@@ -9160,6 +9802,8 @@ mod journal_tests {
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,
             send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
+            read_tx: std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP).0,
+            strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
             sel_name: String::new(),
@@ -9300,6 +9944,8 @@ mod journal_tests {
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,
             send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
+            read_tx: std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP).0,
+            strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
             sel_name: String::new(),

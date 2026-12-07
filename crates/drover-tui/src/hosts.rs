@@ -424,8 +424,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         }
         KeyCode::Esc => {
             ui.view = View::Screen;
-            ui.refresh_panes();
-            ui.refresh_screen();
+            ui.landing_refresh();
         }
         _ => {}
     }
