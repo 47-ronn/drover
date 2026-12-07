@@ -94,28 +94,59 @@ itself (engine + companion + relay peer) lives in the app process; the
 webview is their view over **drover's transport bridge**
 (`compozy/web/src/integrations/drover-bridge.ts` — the one sanctioned
 integration point): their client resolves `fetch` at call time by
-design, so the bridge wraps it and maps the fleet endpoints to
-drover-core's snapshot — computers ← hosts, agent-instances ←
-hosts+workflows (their `needs_attention` carries our NEEDS YOU),
+design, so the bridge wraps it and answers every door their chrome
+opens with drover-core's snapshot, spoken in their own envelopes —
+their zod contracts parse our rows. Computers ← hosts, agent-instances
+← hosts + workflows (their `needs_attention` carries our NEEDS YOU),
 account gate off (the app is the peer), onboarding/workspaces/shell
-answered — and logs every not-yet-mapped call to the app log as the
-registry for the next chunks. Run it from the repo:
+answered.
+
+What their chrome does today, all through the bridge (their components
+untouched):
+
+- **Terminals are live**: their terminal tab rides our pane cache over
+  the v3 frame protocol — index, attach, catalog stream, honest exit,
+  `/read` tail. Their launcher's "create a daemon PTY" is refused in
+  their error envelope (panes belong to tmux on the hosts).
+- **Sessions stream**: catalog, prompt/stop, queue/steer — mapped to
+  the fleet's dialogs and their running tasks.
+- **The ⌘K palette carries the fleet verbs** (arm / approve / cancel /
+  re-scan): a whole workflow lifecycle — arm → NEEDS YOU → approve →
+  done — runs without leaving their UI, and their dashboard speaks the
+  fleet (needs-you cards, completed runs).
+- **The bridge executes their window-manager commands** on one desk
+  (open / navigate / close / focus / tab / layout) and answers with the
+  snapshot their runtime applies; a stale revision is a 409 their
+  recovery re-reads.
+- **External links leave the app** through the system browser — the
+  webview is not a browser.
+- **Models** are the fleet's own scan (`provider@host` rows; keys stay
+  masked in the hosts' `auth.json`). Settings *writes* stay honestly
+  unmapped — config lives in `config.toml`, not in the webview.
+
+A door nothing serves logs one registry line to the app log — today
+that is exactly one, their worktrees catalog stream (their facade
+falls back to polling the mapped catalog). Run it from the repo:
 
 ```bash
 cargo run --release -p drover-app --features drover-app/custom-protocol -- \
   --relay wss://… --room … --token …
 ```
 
-The compozy front builds standalone (`npx vite build` in
+Zero flags also works — the desktop app reads
+`~/.config/drover/room.toml` (flag > env > file > default):
+
+```toml
+[room]
+relay = "wss://…"
+room = "…"
+token = "…"        # stays on the machine, never logged
+```
+
+The compozy front builds standalone (`bun run build` in
 `crates/drover-app/compozy/web`; `cargo tauri build` regenerates it via
 `beforeBuildCommand`). Without the vendored workspace a bare `cargo
 build` embeds an honest stub page.
-
-What stays console-only for now (0.6 integration is gradual): sessions
-(their largest surface — mapped next), terminals (their WS v3 transport
-→ Tauri events), and the rest of the registry; the console TUI drives
-everything today — workflows (arm/approve/cancel), the pane terminal,
-dialogs with BM25 search, the journal.
 
 ### Android (0.7, in progress)
 
@@ -134,14 +165,15 @@ token = "…"        # stays on the phone, never logged
 ```
 
 Resolution order matches the console: flag > env > file > default (the
-desktop never reads the file). The store lives in the app files dir
+phone's file lives in the app's private dir; the desktop reads
+`~/.config/drover/room.toml`). The store lives in the app files dir
 (`files/drover/workflows.db`), the app log is receipted to
 `cache/drover-app.log` (Android has no stdout for app processes — read
 it with `adb shell run-as dev.drover.app cat cache/drover-app.log`),
 and NEEDS YOU asks for `POST_NOTIFICATIONS` at boot (Android 13+)
-before the first toast. The arm/approve surface on the phone is still
-the console's today; the workflow store is per-peer, so a phone hears
-what is parked in its own store.
+before the first toast. The phone's chrome is the same front over the
+same bridge; the workflow store is per-peer, so a phone hears what is
+parked in its own store.
 
 ## Install
 
@@ -236,6 +268,7 @@ messages: queued ──(engine tick: TaskDispatch)──▶ delivered ──(tas
 | --- | --- |
 | `crates/drover-core` | The engine: relay peer (wire protocol), workflow state machine, SQLite store, board model |
 | `crates/drover-tui` | The `drover` binary: ratatui console + CLI subcommands |
+| `crates/drover-app` | Tauri 2 desktop/Android app: drover-core in process, compozy's front over the transport bridge |
 
 ## Relation to remote-agents
 
