@@ -125,6 +125,25 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
             }
         }
     }
+    // On a pane row, lead with that pane: it is what the cursor is on and
+    // what ⏎ opens (the CLI row's focus line, pane edition — the reseat
+    // contract's "the card names what the cursor is on").
+    if let Some(r) = rows.get(ui.tree_idx) {
+        if r.kind == TreeKind::Pane {
+            if let Some(pi) = r.pane_idx {
+                if let Some(p) = ui.panes.get(pi) {
+                    card.insert(
+                        0,
+                        Line::from(vec![
+                            Span::styled("focus ", Style::new().fg(PAL.subtext)),
+                            Span::styled(p.target.clone(), Style::new().fg(PAL.accent).bold()),
+                            Span::styled("  — ⏎ opens this pane", Style::new().fg(PAL.subtext)),
+                        ]),
+                    );
+                }
+            }
+        }
+    }
     // The title must not advertise verbs the card's host refuses: on a
     // send-only peer every one of them fails fast with a toast (same wave-7
     // honesty as the card body — the frame tells the truth before the key).
@@ -397,7 +416,13 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             }
             TreeKind::Pane => {
                 // A pane row is a door into the screen view on that pane.
-                ui.agent_idx = row.agent_idx;
+                // The aim goes through point_agent like every other write
+                // (the wave-746 invariant): a raw index write is unrecorded,
+                // and an unrecorded focus is the tick's roster re-aim
+                // snapping back under the dove-into pane's screen — the
+                // alien-screen class, latent while pane rows only exist for
+                // the focused host, fatal the day they don't.
+                ui.point_agent(row.agent_idx);
                 if let Some(pi) = row.pane_idx {
                     ui.view = View::Screen;
                     ui.select_pane(pi);

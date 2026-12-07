@@ -12490,6 +12490,54 @@ mod hosts_card_tests {
         assert!(t.contains("no reply within 60s"), "and names it: {t}");
         assert!(t.contains("d re-scans"), "and says what to do: {t}");
     }
+
+    /// Wave 785: on a PANE row the card names the pane — what the cursor
+    /// sits on and what ⏎ opens (the CLI row's focus line, pane edition;
+    /// the reseat contract's "the card names what the cursor is on").
+    #[test]
+    fn the_card_names_the_pane_row_the_cursor_sits_on() {
+        let b = Board {
+            agents: vec![agent("a1", "kkk", true)],
+            ..Default::default()
+        };
+        let mut ui = super::key_close_tests::bare_ui();
+        *ui.board.blocking_write() = b.clone();
+        ui.view = View::Hosts;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:bash.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "bash".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.expanded.insert("host:a1".into());
+        ui.expanded.insert("cli:a1:shell".into());
+        let rows = crate::ui::hosts_tree(&b, &ui);
+        ui.tree_idx = rows
+            .iter()
+            .position(|r| r.kind == crate::ui::TreeKind::Pane)
+            .expect("the pane row is in the tree");
+        let (w, h) = (110u16, 20u16);
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            crate::hosts::render_hosts(f, &b, &mut ui, ratatui::layout::Rect::new(0, 0, w, h))
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<String>();
+        assert!(
+            s.contains("focus ra:bash.0"),
+            "the card names the aimed pane: {s}"
+        );
+        assert!(
+            s.contains("⏎ opens this pane"),
+            "the card says what the door opens: {s}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -12567,6 +12615,63 @@ mod hosts_verb_tests {
             command: "bash".into(),
             dead: false,
         }
+    }
+
+    /// Wave 785: the ⏎ door on a pane row dives into the screen view with
+    /// the aim RECORDED (point_agent, the wave-746 invariant) — a raw
+    /// index write would be unrecorded, and the tick's roster re-aim
+    /// would snap the focus back under the dove-into pane's screen (the
+    /// alien-screen class, latent while pane rows only exist for the
+    /// focused host). The pin also holds the door's own contract: the
+    /// view lands on the pane, the pane is aimed, the aim agrees.
+    #[test]
+    fn the_pane_row_enter_door_records_the_aim_and_lands_on_the_pane() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut b = Board {
+            agents: vec![host("a1", "kkk", true)],
+            ..Default::default()
+        };
+        b.detected.insert(
+            "a1".into(),
+            vec![Detected {
+                kind: AgentKind::Opencode,
+                home: "/home/kkk".into(),
+            }],
+        );
+        *ui.board.blocking_write() = b.clone();
+        ui.record_sel_name(0);
+        ui.panes = vec![bash_pane()];
+        ui.expanded.insert("host:a1".into());
+        ui.expanded.insert("cli:a1:shell".into());
+        let rows = hosts_tree(&b, &ui);
+        // The door's precondition, pinned: pane rows exist for the focused
+        // host only — the raw write today could only ever be a no-op.
+        assert!(
+            rows.iter()
+                .all(|r| r.kind != TreeKind::Pane || r.agent_idx == 0),
+            "pane rows belong to the focused host"
+        );
+        let aim = rows
+            .iter()
+            .position(|r| r.kind == TreeKind::Pane)
+            .expect("the pane row is in the tree");
+        ui.tree_idx = aim;
+        ui.tree_sel = Some(tree_key(&rows[aim], &b));
+        ui.view = View::Hosts;
+
+        handle_key(&mut ui, &b, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.view, View::Screen, "the door dives into the pane");
+        assert_eq!(ui.agent_idx, 0, "the focus stays on the pane's host");
+        assert_eq!(ui.sel_name, "kkk", "the aim is RECORDED (point_agent)");
+        assert_eq!(
+            ui.pane_sel.as_deref(),
+            Some("ra:bash.0"),
+            "the dove-into pane is aimed"
+        );
+        assert!(
+            ui.screen.is_empty(),
+            "the fresh screen lands from the worker"
+        );
     }
 
     /// THE LIVE BUG: the card showed `drover` (the row under the cursor)
