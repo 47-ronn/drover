@@ -81,6 +81,8 @@ import {
   ACTIVE_WORKSPACE_KEY,
   deskFocusEnvelope,
   seedDeskFocus,
+  mapAgentCatalog,
+  workspaceDetailOf,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
 // Their wm refusal enum (packages/client/src/generated/openapi/
 // compozy-openapi.d.ts → ContractWindowManagerErrorPayload.code): a word
@@ -593,15 +595,15 @@ test("the read door refuses an unknown pane and an unmapped view their way", asy
   delete globalThis.__TAURI__;
 });
 
-test("terminal sub-paths are not masquerading terminals", async () => {
-  // input-requests (their os-attention door) must fall to the honest
-  // unmapped line, not to a lying terminal_not_found 404.
+test("terminal input-requests answer the fleet's empty truth — never a masquerading terminal", async () => {
+  // the os-attention door (slice 23): their chrome polls it every beat.
+  // The fleet has no structured input queue — the honest answer is the
+  // empty lists in their envelope; what it must never be is a terminal
+  // answer (their terminal_not_found 404) or a made-up request row.
   shell(STATE);
   const res = await droverFetch("http://local/api/workspaces/kkk/terminals/input-requests");
-  assert.equal(res.status, 503);
-  const refused = await res.json();
-  assert.match(refused.message, /not mapped/);
-  assert.ok(!("error" in refused)); // their terminal-404 envelope, not this one
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { pending: [], resolved: [] });
   delete globalThis.__TAURI__;
 });
 
@@ -3666,4 +3668,102 @@ test("a corrupt envelope is left alone — their migration owns repair", () => {
   assert.equal(seedDeskFocus(broken), false);
   assert.equal(broken.getItem(ACTIVE_WORKSPACE_KEY), "{not json");
   assert.equal(seedDeskFocus(null), false);
+});
+
+// ---- the focused-desk doors (slice 23): their desk-focused chrome polls
+// ---- five workspace-scoped reads the pre-seed inventory never saw; the
+// ---- registry caught them as honest 503s on every boot. The mapping is
+// ---- their envelopes around the fleet's truths — and honest emptiness
+// ---- where the fleet has no rows.
+
+test("the agents catalog speaks the hosts — send-only excluded, metrics from the dialog index", async () => {
+  const body = await (await mapAgentCatalog(STATE)).json();
+  assert.deepEqual(
+    body.agents.map((r) => r.agent.name),
+    ["kkk", "host-b"],
+  );
+  const kkk = body.agents[0].agent;
+  // their AgentPayload required keys — the fleet's definition words are
+  // empty, the identity words are the host's own
+  for (const key of ["name", "label", "provider", "prompt", "definition_digest", "origin", "resolved_appearance"]) {
+    assert.ok(key in kkk, `agent payload carries ${key}`);
+  }
+  assert.equal(kkk.provider, "drover");
+  assert.equal(kkk.prompt, "");
+  assert.equal(kkk.origin, "workspace");
+  // the metrics are the host's dialogs: kkk has 3 rows, 2 live
+  assert.deepEqual(kkk === body.agents[0].agent && body.agents[0].sessions, {
+    total: 3,
+    active: 2,
+    failed: 0,
+    runtime_seconds: 0,
+    last_activity_at: new Date(1764762000000).toISOString(),
+  });
+  // facets: busy = a working/waiting pane (kkk), idle = the rest
+  assert.deepEqual(body.facets, { total: 2, active: 1, idle: 1, categories: [] });
+  assert.equal(body.next_cursor, "");
+  assert.deepEqual(body.page, { has_more: false, limit: 2, total: 2 });
+  assert.equal(body.sessions_available, true);
+});
+
+test("the workspace detail repeats the desk's words; arrays carry only fleet truths", () => {
+  const first = workspaceDetailOf(STATE);
+  const second = workspaceDetailOf(STATE);
+  // their WorkspacePayload required keys
+  const ws = first.workspace;
+  for (const key of ["id", "name", "root_dir", "add_dirs", "created_at", "updated_at"]) {
+    assert.ok(key in ws, `workspace carries ${key}`);
+  }
+  assert.equal(ws.id, "drover");
+  assert.equal(ws.root_dir, "/");
+  // the boot stamp, not a per-answer churn — two reads, one word
+  assert.equal(ws.created_at, second.workspace.created_at);
+  // sessions ride the session page's own payload builder (one truth,
+  // two scopes): every dialog row, none invented
+  const ids = first.sessions.map((s) => s.id).sort();
+  assert.deepEqual(ids, ["ses_a", "ses_b", "ses_c", "ses_d"]);
+  const live = first.sessions.find((s) => s.id === "ses_a");
+  assert.equal(live.state, "active");
+  assert.equal(live.badge, "idle"); // their alive-but-quiet word, slice 17's rule
+  // agents are the catalog's own rows
+  assert.deepEqual(
+    first.agents.map((a) => a.name),
+    ["kkk", "host-b"],
+  );
+});
+
+test("the empty-truth doors answer their envelopes under any workspace label", async () => {
+  shell(STATE);
+  const folders = await droverFetch("http://local/api/workspaces/drover/session-folders");
+  assert.equal(folders.status, 200);
+  assert.deepEqual(await folders.json(), { folders: [] });
+  const input = await droverFetch(
+    "http://local/api/workspaces/whatever/terminals/input-requests",
+  );
+  assert.equal(input.status, 200);
+  assert.deepEqual(await input.json(), { pending: [], resolved: [] });
+  const trees = await droverFetch("http://local/api/workspaces/drover/worktrees");
+  assert.equal(trees.status, 200);
+  const treeBody = await trees.json();
+  assert.deepEqual(treeBody.discovered, []);
+  assert.deepEqual(treeBody.worktrees, []);
+  // their WorktreeRepoPayload: the desk is the fleet — the diagnostic
+  // field carries the why, the booleans carry the no
+  assert.equal(treeBody.repo.git_available, false);
+  assert.equal(treeBody.repo.git_backed, false);
+  assert.ok(treeBody.repo.diagnostic.length > 0);
+  // the detail door under the same rule (one fleet, every scope label)
+  const detail = await droverFetch("http://local/api/workspaces/whatever");
+  assert.equal(detail.status, 200);
+  assert.equal((await detail.json()).workspace.id, "drover");
+  delete globalThis.__TAURI__;
+});
+
+test("without the shell the focused-desk doors fail honestly", async () => {
+  shell(null);
+  const detail = await droverFetch("http://local/api/workspaces/drover");
+  assert.equal(detail.status, 503);
+  const catalog = await droverFetch("http://local/api/agents/catalog");
+  assert.equal(catalog.status, 503);
+  delete globalThis.__TAURI__;
 });

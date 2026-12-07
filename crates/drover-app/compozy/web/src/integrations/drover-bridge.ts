@@ -247,6 +247,96 @@ function mapInstances(snap: Snapshot): Response {
   });
 }
 
+// ---- the focused-desk doors (0.6 slice 23): the desk-focused chrome
+// ---- (the seed of slice 12) polls workspace-scoped reads the pre-seed
+// ---- inventory (slices 8–17) never saw — the live registry caught five
+// ---- honest 503s on every boot. One fleet under every scope label, the
+// ---- loop door's rule: the {ws} word in the path is theirs, the answer
+// ---- is the fleet's.
+
+// The agents catalog: an agent per capable host — the same rows
+// /api/agent-instances speaks, in their catalog envelope. The fleet's
+// definition words (prompt, digest) are empty — no agent files live
+// here; the metrics are the host's dialog index (total / the live
+// mark), last activity honest or null when the host has no dialogs.
+export function agentCatalogRows(snap: Snapshot): Array<Record<string, unknown>> {
+  return snap.agents
+    .filter((a) => !a.send_only)
+    .map((a) => {
+      const dialogs = a.dialogs ?? [];
+      const live = dialogs.filter((d) => d.live).length;
+      const last = dialogs.reduce((m, d) => Math.max(m, d.updated || 0), 0);
+      return {
+        agent: {
+          name: a.name,
+          label: a.name,
+          provider: "drover",
+          prompt: "",
+          definition_digest: "",
+          origin: "workspace",
+          resolved_appearance: {},
+          workspace_id: "drover",
+        },
+        scopes: [],
+        sessions: {
+          total: dialogs.length,
+          active: live,
+          failed: 0,
+          runtime_seconds: 0,
+          last_activity_at: last > 0 ? iso(last) : null,
+        },
+      };
+    });
+}
+
+// GET /api/workspaces/{ws}: their WorkspaceDetailPayload. The workspace
+// repeats the list door's words (the desk, root "/", the boot stamp —
+// not a per-answer churn); the arrays carry only truths the fleet has:
+// sessions ← the dialog index through the session page's own payload
+// builder, agents ← the catalog's own rows.
+export function workspaceDetailOf(snap: Snapshot): Record<string, unknown> {
+  const sessions = snap.agents
+    .flatMap((a) => (a.dialogs ?? []).map((d) => d.id))
+    .map((id) => sessionDetailOf(snap, SESSION_WORKSPACE_ID, id))
+    .filter((r): r is Record<string, unknown> => r !== null);
+  return {
+    workspace: {
+      id: "drover",
+      name: "drover",
+      root_dir: "/",
+      add_dirs: [],
+      created_at: BOOTED_AT,
+      updated_at: BOOTED_AT,
+      root_missing: false,
+    },
+    agents: agentCatalogRows(snap).map((r) => (r as { agent: unknown }).agent),
+    sessions,
+  };
+}
+
+export function mapAgentCatalog(snap: Snapshot): Response {
+  const rows = agentCatalogRows(snap);
+  // busy = the host's own panes say working/waiting (their facets split
+  // the catalog by activity); categories — the fleet has none.
+  const busy = snap.agents.filter(
+    (a) =>
+      !a.send_only &&
+      a.panes.some((p) => p.state === "working" || p.state === "waiting"),
+  ).length;
+  return json(200, {
+    agents: rows,
+    facets: {
+      total: rows.length,
+      active: busy,
+      idle: rows.length - busy,
+      categories: [],
+    },
+    next_cursor: "",
+    page: { has_more: false, limit: rows.length, total: rows.length },
+    sessions_available: true,
+  });
+}
+
 // ---- the sessions catalog (0.6 chunk 2): their main view runs on the
 // ---- fleet's truth. Rows ← the hosts' dialog index (the same index the
 // ---- console's [3] hosts carries); counts ← the fleet's own words:
@@ -3288,6 +3378,52 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
         ],
       }),
     );
+  }
+
+  // The focused-desk doors (slice 23): their chrome polls these on every
+  // boot now that the desk is focused — the registry said so before the
+  // mapping did. The {ws} label is theirs; the answers are the fleet's.
+  const wsDetail = /^\/api\/workspaces\/([^/]+)$/.exec(path);
+  if (wsDetail && method === "GET") {
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? json(200, workspaceDetailOf(s)) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+  const wsFolders = /^\/api\/workspaces\/([^/]+)\/session-folders$/.exec(path);
+  if (wsFolders && method === "GET") {
+    // The fleet's dialog index is flat — no folders exist to order.
+    report(key, "mapped");
+    return Promise.resolve(json(200, { folders: [] }));
+  }
+  const wsWorktrees = /^\/api\/workspaces\/([^/]+)\/worktrees$/.exec(path);
+  if (wsWorktrees && method === "GET") {
+    // The desk is the fleet — no repository is indexed. Their launcher
+    // reads repo truth for its "where it opens" groups; the honest word
+    // rides their own diagnostic field, not a fake repo.
+    report(key, "mapped");
+    return Promise.resolve(
+      json(200, {
+        discovered: [],
+        repo: {
+          git_available: false,
+          git_backed: false,
+          diagnostic: "drover: the desk is the fleet — no repository is indexed",
+        },
+        worktrees: [],
+      }),
+    );
+  }
+  const wsInputRequests = /^\/api\/workspaces\/([^/]+)\/terminals\/input-requests$/.exec(path);
+  if (wsInputRequests && method === "GET") {
+    // The fleet has no structured input queue — a pane waiting on you is
+    // instances.needs_attention and a loop-request gate, not this shape.
+    report(key, "mapped");
+    return Promise.resolve(json(200, { pending: [], resolved: [] }));
+  }
+  if (method === "GET" && path === "/api/agents/catalog") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapAgentCatalog(s) : errorPayload(503, "drover: no snapshot")));
   }
   if (method === "GET" && path === "/api/settings/update") {
     // The app updates are drover's business (the owner releases) — the
