@@ -202,6 +202,23 @@ fn shell_at_prompt(screen: &str) -> bool {
         || last.is_empty()
 }
 
+/// Should the console ANNOUNCE this pane's transition? (wave 787) The
+/// waiting state is on the strip and the tree, but an operator deep in a
+/// workflow or watching another pane never looks there — the pane that
+/// holds a question for them must speak, the same compozy rule as the
+/// needs-you transition (P1.3), pane edition. Pure policy:
+///  * `watching` panes never announce — the operator is looking at that
+///    very screen, the question is already in front of them;
+///  * a FIRST sighting is never news (the same seed rule as `seen_wf`:
+///    a pane that was already waiting before we ever peeked it shows its
+///    ◐ from the first frame — announcing on boot would re-tell history);
+///  * only the *transition* into `waiting` speaks once — waiting→waiting
+///    (even with fresh text) is the same transition, and a new question
+///    after an answered one (`waiting→idle→waiting`) is news again.
+pub fn announce_waiting(prev: Option<AgentState>, now: AgentState, watching: bool) -> bool {
+    !watching && prev.is_some() && prev != Some(AgentState::Waiting) && now == AgentState::Waiting
+}
+
 // ── tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -399,5 +416,58 @@ Should I keep the public API stable?";
         assert!(is_shell("sh"));
         assert!(!is_shell("opencode"));
         assert!(!is_shell("claude"));
+    }
+
+    #[test]
+    fn the_waiting_transition_announces_once_per_transition() {
+        // working → waiting: the pane just took the question — announce.
+        assert!(announce_waiting(
+            Some(AgentState::Working),
+            AgentState::Waiting,
+            false
+        ));
+        // idle → waiting: same news, announce.
+        assert!(announce_waiting(
+            Some(AgentState::Idle),
+            AgentState::Waiting,
+            false
+        ));
+        // waiting → waiting (fresh text, same transition): silence.
+        assert!(!announce_waiting(
+            Some(AgentState::Waiting),
+            AgentState::Waiting,
+            false
+        ));
+        // answered, then a new question: news again.
+        assert!(announce_waiting(
+            Some(AgentState::Idle),
+            AgentState::Waiting,
+            false
+        ));
+        // not waiting at all: nothing to say.
+        assert!(!announce_waiting(
+            Some(AgentState::Working),
+            AgentState::Working,
+            false
+        ));
+        assert!(!announce_waiting(
+            Some(AgentState::Waiting),
+            AgentState::Dead,
+            false
+        ));
+    }
+
+    #[test]
+    fn the_first_sighting_and_the_watched_pane_never_announce() {
+        // First sighting (no previous state): the ◐ on the strip already
+        // speaks from the first frame — boot history is not news.
+        assert!(!announce_waiting(None, AgentState::Waiting, false));
+        // The pane the screen view aims at: the question is already in
+        // front of the operator — announcing it would be noise.
+        assert!(!announce_waiting(
+            Some(AgentState::Working),
+            AgentState::Waiting,
+            true
+        ));
     }
 }

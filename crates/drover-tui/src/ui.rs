@@ -261,6 +261,17 @@ pub(crate) enum View {
     Hosts,
 }
 
+/// The views where the strip's activity peeks run. The screen view polls
+/// its aimed pane separately and peeks the siblings; the tree needs the
+/// states for its pane rows; the board too (wave 787): a pane that takes
+/// its question while the operator reads the board is exactly the one the
+/// waiting-announce is for — without the peeks there the state never
+/// moves and nothing speaks. (The same bounded read queue as the tree's
+/// view; no new wire surface.)
+pub(crate) fn peek_covers(v: View) -> bool {
+    matches!(v, View::Screen | View::Hosts | View::Workflows)
+}
+
 impl View {
     fn title(self) -> &'static str {
         match self {
@@ -1307,8 +1318,14 @@ impl Ui {
             .map(|a| a.state)
     }
     /// Record a freshly read screen for a pane and re-detect its state.
+    /// Wave 787: the transition INTO waiting announces itself — a quiet
+    /// toast plus the same terminal notification NEEDS YOU uses, so the
+    /// pane that took a question speaks even when the operator is deep in
+    /// the board or watching a sibling pane (`announce_waiting` holds the
+    /// policy: transition-only, seed never, watched pane never).
     fn note_pane_text(&mut self, agent: &str, target: &str, command: &str, text: &str, dead: bool) {
         let key = pane_key(agent, target);
+        let prev = self.pane_activity.get(&key).map(|a| a.state);
         let changed = self
             .pane_activity
             .get(&key)
@@ -1321,6 +1338,19 @@ impl Ui {
                 last_text: text.to_string(),
             },
         );
+        let watching = self.view == View::Screen
+            && self.agent_name() == agent
+            && self.pane().is_some_and(|p| p.target == target);
+        if agent_state::announce_waiting(prev, state, watching) {
+            // Quiet (not the red loud): an agent holding a question is
+            // worth knowing, not alarming — the loud red stays NEEDS YOU.
+            toast(self, format!("◐ {target} ({agent}) waits for you"), false);
+            emit_terminal_notification(
+                self.notify_mode,
+                self.term_caps,
+                &format!("drover: {target} ({agent}) waits for you"),
+            );
+        }
     }
     /// 1 Hz peek at every pane of the selected agent (not just the visible
     /// one), so `● working / ◐ waiting / ✓ idle` is honest across the strip
@@ -3341,8 +3371,15 @@ fn app(
                         ui.poll_screen_detached();
                         ui.peek_panes(); // …and the rest of the strip (P1.2)
                     }
-                    // …and peek every pane on the selected host in the tree.
-                    View::Hosts if ui.modal.is_none() && ui.detail.is_none() => {
+                    // …and peek every pane on the selected host in the tree
+                    // AND on the board (wave 787): the pane that takes its
+                    // question while the operator reads the board is exactly
+                    // the one the waiting-announce is for — without the
+                    // peeks there the state never moves and nothing speaks.
+                    _ if crate::ui::peek_covers(ui.view)
+                        && ui.modal.is_none()
+                        && ui.detail.is_none() =>
+                    {
                         ui.peek_panes();
                     }
                     _ => {}
@@ -7432,6 +7469,123 @@ mod key_close_tests {
         // unknown pane / empty target → None
         assert_eq!(ui.pane_state("kkk", "nope"), None);
         assert_eq!(ui.pane_state("kkk", ""), None);
+    }
+
+    #[test]
+    fn a_waiting_transition_announces_one_quiet_toast() {
+        // The view is Hosts in bare_ui — the operator is not watching the
+        // pane, so the transition into waiting may speak.
+        let mut ui = bare_ui();
+        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
+        let n = ui.toasts.len();
+        ui.note_pane_text(
+            "kkk",
+            "ra:bash.0",
+            "bash",
+            "kkk@host$\nContinue? [y/n]",
+            false,
+        );
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert_eq!(ui.toasts.len(), n + 1, "the transition speaks once");
+        let t = ui.toasts.last().unwrap();
+        assert!(
+            t.text.contains("ra:bash.0") && t.text.contains("waits for you"),
+            "the toast names the pane: {:?}",
+            t.text
+        );
+        assert!(!t.err, "quiet — the loud red stays NEEDS YOU");
+        // waiting → waiting with fresh text is the SAME transition: silence.
+        ui.note_pane_text(
+            "kkk",
+            "ra:bash.0",
+            "bash",
+            "kkk@host$\nContinue? [y/n] (hit y)",
+            false,
+        );
+        assert_eq!(ui.toasts.len(), n + 1, "no repeat while it waits");
+    }
+
+    #[test]
+    fn the_first_sighting_of_a_waiting_pane_stays_silent() {
+        // A pane that was already waiting before the first peek shows its
+        // ◐ from the first frame — announcing it would re-tell history.
+        let mut ui = bare_ui();
+        ui.note_pane_text("kkk", "ra:q.0", "bash", "Continue? [y/n]", false);
+        assert_eq!(ui.pane_state("kkk", "ra:q.0"), Some(AgentState::Waiting));
+        assert!(
+            ui.toasts.is_empty(),
+            "seed is not news: toasts={:?}",
+            ui.toasts
+        );
+    }
+
+    #[test]
+    fn the_watched_pane_takes_its_question_silently_and_a_sibling_speaks() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents.push(crate::ui::direct_mode_tests::agent("kkk"));
+        }
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:bash.0".into(),
+            pane_id: "ra:bash.0".into(),
+            session: "ra".into(),
+            window: "0".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.agent_idx = 0;
+        ui.pane_idx = 0;
+        // The aimed pane takes a question: it is already in front of the
+        // operator — no toast.
+        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text(
+            "kkk",
+            "ra:bash.0",
+            "bash",
+            "kkk@host$\nContinue? [y/n]",
+            false,
+        );
+        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert!(
+            ui.toasts.is_empty(),
+            "the watched pane stays silent: toasts={:?}",
+            ui.toasts
+        );
+        // A SIBLING pane of the same host still announces — the operator
+        // is watching ra:bash.0, not ra:sib.0.
+        ui.panes.push(drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:sib.0".into(),
+            pane_id: "ra:sib.0".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        });
+        ui.note_pane_text("kkk", "ra:sib.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text("kkk", "ra:sib.0", "bash", "kkk@host$\napprove?", false);
+        assert_eq!(ui.toasts.len(), 1, "the sibling pane speaks");
+        assert!(
+            ui.toasts[0].text.contains("ra:sib.0"),
+            "the sibling is the one named: {:?}",
+            ui.toasts[0].text
+        );
+    }
+
+    #[test]
+    fn the_board_view_keeps_the_strip_peeks_running() {
+        // Wave 787: the announce reads the peeks — a view that stops the
+        // peeks stops the announce with it (found live: on the board the
+        // pane took its question and nothing spoke, because the loop only
+        // peeked Screen and Hosts).
+        assert!(peek_covers(View::Screen));
+        assert!(peek_covers(View::Hosts));
+        assert!(
+            peek_covers(View::Workflows),
+            "the board must peek: the operator deep in the board is exactly \
+             the reader the announce is for"
+        );
     }
 
     fn esc() -> KeyEvent {
