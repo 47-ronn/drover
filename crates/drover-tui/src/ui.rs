@@ -495,6 +495,62 @@ pub(crate) enum JobDone {
         result: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
         screen: Option<(String, u32, String)>,
     },
+    /// A detached USER verb answered late (wave 747, the tail of the
+    /// wave-22/23/745 class): the key returned at once, the answer lands in
+    /// the drain with the verb's own words. The modal-identity rule holds —
+    /// a closed/replaced surface is never resurrected; the drain drops what
+    /// has nothing to land on.
+    /// Resume: the form closed at submit; the toast is the answer.
+    Resumed {
+        agent: String,
+        title: String,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+    },
+    /// History search: the form stays open until the hits replace it (same
+    /// host AND same query — an edited query means a newer search is due).
+    Searched {
+        agent: String,
+        query: String,
+        outcome:
+            std::result::Result<Vec<drover_core::remote_agents_shared::SessionSearchHit>, String>,
+    },
+    /// The src picker's task list (open path and Tab): fills the picker for
+    /// THAT host, or opens it over the form the press came from (carried —
+    /// the modal's own editors were emptied by the press).
+    HostTasks {
+        agent: String,
+        form: Option<ArmFormData>,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+    },
+    /// The cited-context jump from the hits view: opens the transcript only
+    /// while the cursor still sits on the cited hit; `None` = the host
+    /// answered without a transcript (the hits view stays).
+    Cited {
+        agent: String,
+        session_id: String,
+        seq: u32,
+        outcome: std::result::Result<
+            Option<Vec<drover_core::remote_agents_shared::SessionMessage>>,
+            String,
+        >,
+    },
+    /// Pane start (ctrl+p ⏎): the toast is the answer; the strip learns
+    /// about the pane from a follow-up detached pane list.
+    PaneStarted {
+        agent: String,
+        name: String,
+        cli: usize,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+    },
+    /// A detached pane list for the host a pane was just started on —
+    /// applied only while the operator is still there.
+    Panes {
+        agent: String,
+        panes: std::result::Result<Vec<drover_core::remote_agents_shared::PaneInfo>, String>,
+    },
+    /// The `d` re-scan: the outcome speaks from the drain, words pre-computed
+    /// by the worker (success / verbatim error / the still-running note).
+    Scanned { words: String, err: bool },
 }
 
 /// One detached pane verb (wave 745, the last of the wave-22/23/24 class in
@@ -549,6 +605,38 @@ pub(crate) const SEND_QUEUE_CAP: usize = 32;
 fn next_job_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// One detached USER wire verb (wave 747, the tail of the wave-22/23/745
+/// class): the key handler spawns, returns at once, and the answer lands in
+/// the drain with the verb's own words. The worker keeps the FULL
+/// command-reply bound — the console never waits, and a slow-but-alive host
+/// still gets its answer (a silent one costs the drain a verbatim error).
+/// The caller owns the send-only guard at press time: a peer that runs
+/// nothing refuses instantly, before any thread exists.
+pub(crate) fn spawn_wire_job<F>(
+    ui: &Ui,
+    agent: &str,
+    cmd: drover_core::remote_agents_shared::Command,
+    wrap: F,
+) where
+    F: FnOnce(
+            std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+        ) -> JobDone
+        + Send
+        + 'static,
+{
+    let tx = ui.job_tx.clone();
+    let req = ui.req.clone();
+    let agent = agent.to_string();
+    let _ = std::thread::Builder::new()
+        .name("drover-job".into())
+        .spawn(move || {
+            let outcome =
+                models::run_bounded(&req, &agent, cmd, drover_core::models::CMD_REPLY_TIMEOUT)
+                    .map_err(|e| e.to_string());
+            let _ = tx.send(wrap(outcome));
+        });
 }
 
 /// The single sender worker (wave 745): consumes `SendJob`s FIFO, parks on
@@ -1043,7 +1131,7 @@ impl Ui {
     /// would freeze the console for the reply bound. Fail fast instead:
     /// selecting such a host is a no-op, not a hang. Found live: clicking
     /// drover in the sidebar deadlocked the UI for a minute.
-    fn send_only_check(&self, agent: &str) -> Result<()> {
+    pub(crate) fn send_only_check(&self, agent: &str) -> Result<()> {
         if let Some(a) = self
             .agents()
             .into_iter()
@@ -1054,18 +1142,6 @@ impl Ui {
             }
         }
         Ok(())
-    }
-    /// Issue one wire command and await its reply (bounded, user-initiated:
-    /// a modal opening, a transcript, a pane start — the 30 s
-    /// [`drover_core::models::CMD_REPLY_TIMEOUT`]).
-    pub(crate) fn cmd(
-        &self,
-        agent: &str,
-        cmd: drover_core::remote_agents_shared::Command,
-    ) -> Result<drover_core::remote_agents_shared::CommandResult> {
-        self.send_only_check(agent)?;
-        use drover_core::models::Cmd;
-        models::ReqCmd(&self.req).run(agent, cmd)
     }
     /// Background wire read (1 Hz pane/screen peeks, pane lists): same
     /// send-only guard, but a SHORT reply bound. Background data is worth
@@ -1229,6 +1305,35 @@ impl Ui {
                     result,
                     screen,
                 } => self.drain_sent(kind, agent, result, screen),
+                JobDone::Resumed {
+                    agent,
+                    title,
+                    outcome,
+                } => self.drain_resumed(agent, title, outcome),
+                JobDone::Searched {
+                    agent,
+                    query,
+                    outcome,
+                } => self.drain_searched(agent, query, outcome),
+                JobDone::HostTasks {
+                    agent,
+                    form,
+                    outcome,
+                } => self.drain_host_tasks(agent, form, outcome),
+                JobDone::Cited {
+                    agent,
+                    session_id,
+                    seq,
+                    outcome,
+                } => self.drain_cited(agent, session_id, seq, outcome),
+                JobDone::PaneStarted {
+                    agent,
+                    name,
+                    cli,
+                    outcome,
+                } => self.drain_pane_started(agent, name, cli, outcome),
+                JobDone::Panes { agent, panes } => self.drain_panes(agent, panes),
+                JobDone::Scanned { words, err } => toast(self, words, err),
             }
         }
     }
@@ -1307,21 +1412,280 @@ impl Ui {
         }
     }
 
+    // === detached user verbs (wave 747) ===================================
+    // Each speaks with the verb's own words — the ones its sync call used
+    // to say inline — and drops what has nothing to land on (a closed or
+    // replaced surface is never resurrected; the invisible-modal bug class,
+    // by construction).
+
+    /// Resume: the form closed at submit; wherever the operator is now, the
+    /// toast is the true answer about THAT dispatch.
+    fn drain_resumed(
+        &mut self,
+        agent: String,
+        title: String,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+    ) {
+        match outcome {
+            Ok(drover_core::remote_agents_shared::CommandResult::TaskQueued { id: task }) => {
+                toast(
+                    self,
+                    format!(
+                        "resumed \"{}\" on {agent} → task {}",
+                        shorten(&title, 30),
+                        task.chars().take(8).collect::<String>()
+                    ),
+                    false,
+                );
+            }
+            Ok(_) => toast(self, "resume queued".into(), false),
+            Err(e) => toast(self, format!("resume: {e}"), true),
+        }
+    }
+
+    /// History search: the form the answer belongs to must STILL be open,
+    /// same host, same query — an edited query means a newer search is due
+    /// (its own answer will replace this one's slot honestly).
+    fn drain_searched(
+        &mut self,
+        agent: String,
+        query: String,
+        outcome: std::result::Result<
+            Vec<drover_core::remote_agents_shared::SessionSearchHit>,
+            String,
+        >,
+    ) {
+        let same = matches!(
+            &self.modal,
+            Some(Modal::SearchForm { agent: a, query: q })
+                if *a == agent && q.as_str() == query
+        );
+        if !same {
+            return;
+        }
+        match outcome {
+            Ok(hits) if hits.is_empty() => {
+                self.modal = Some(Modal::Info {
+                    title: " history search ".into(),
+                    body: format!("no hits for {query:?} on {agent}"),
+                    scroll: 0,
+                });
+            }
+            Ok(hits) => {
+                self.modal = Some(Modal::SearchHits {
+                    agent,
+                    hits,
+                    cursor: 0,
+                });
+            }
+            Err(e) => toast(self, format!("search: {e}"), true),
+        }
+    }
+
+    /// The src picker's task list. Two landing spots: the OPEN picker for
+    /// that host (the Tab case) refills; the arm form still on screen (the
+    /// open path) gains the picker over its CURRENT fields — unless the
+    /// operator re-aimed dst meanwhile (the answer names another host).
+    fn drain_host_tasks(
+        &mut self,
+        agent: String,
+        form: Option<ArmFormData>,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+    ) {
+        let tasks = match outcome {
+            Ok(drover_core::remote_agents_shared::CommandResult::TaskList { tasks }) => Some(tasks),
+            Ok(_) => None, // the host answered without a list: "old host?" below
+            Err(e) => {
+                toast(self, format!("{agent}: {e}"), true);
+                return;
+            }
+        };
+        // Peek first, act after: the modal identity decides the landing
+        // spot, and each spot takes/replaces the modal once.
+        let in_picker = matches!(
+            &self.modal,
+            Some(Modal::SrcPicker(p)) if p.agent == agent
+        );
+        let in_form = matches!(&self.modal, Some(Modal::ArmForm(_)));
+        if in_picker {
+            let Some(Modal::SrcPicker(p)) = &mut self.modal else {
+                unreachable!("matched above");
+            };
+            if let Some(tasks) = tasks {
+                p.tasks = tasks;
+                p.cursor = 0;
+            } else {
+                // The picker's host stopped listing tasks: say it, keep what
+                // the picker had (the Tab words, verbatim).
+                toast(self, format!("{agent}: no task list (old host?)"), true);
+            }
+        } else if in_form {
+            // The open path lands only with the form it carried (the
+            // press emptied the modal's own editors), and only while an
+            // arm form is still what the operator sees.
+            let Some(form) = form else {
+                return;
+            };
+            let Some(tasks) = tasks else {
+                // The open path's own words for a listless answer.
+                toast(
+                    self,
+                    format!("{agent}: no task list (old host?) — arm via --src a:t"),
+                    true,
+                );
+                return;
+            };
+            open_src_picker_with_tasks(self, form, &agent, tasks);
+        }
+        // else: closed/replaced — never resurrected.
+    }
+
+    /// The cited-context jump: the hits view must still be open, and the
+    /// cursor still ON the hit that was cited — a moved cursor means the
+    /// operator is reading another row; ⏎ again re-asks. An answer without
+    /// a transcript keeps the hits silently (the old `Ok(_) => {}`).
+    fn drain_cited(
+        &mut self,
+        agent: String,
+        session_id: String,
+        seq: u32,
+        outcome: std::result::Result<
+            Option<Vec<drover_core::remote_agents_shared::SessionMessage>>,
+            String,
+        >,
+    ) {
+        let still = matches!(
+            &self.modal,
+            Some(Modal::SearchHits { agent: a, hits, cursor })
+                if *a == agent
+                    && hits
+                        .get(*cursor)
+                        .is_some_and(|h| h.session_id == session_id && h.seq == seq)
+        );
+        if !still {
+            return;
+        }
+        let Some(Modal::SearchHits {
+            agent,
+            hits,
+            cursor,
+        }) = self.modal.take()
+        else {
+            unreachable!("matched above");
+        };
+        match outcome {
+            Ok(Some(messages)) => {
+                self.modal = Some(Modal::TranscriptView {
+                    agent,
+                    hits,
+                    cursor,
+                    messages,
+                });
+            }
+            Ok(None) => {
+                // The host answered without a transcript: the view stays.
+                self.modal = Some(Modal::SearchHits {
+                    agent,
+                    hits,
+                    cursor,
+                });
+            }
+            Err(e) => {
+                toast(self, format!("transcript: {e}"), true);
+                self.modal = Some(Modal::SearchHits {
+                    agent,
+                    hits,
+                    cursor,
+                });
+            }
+        }
+    }
+
+    /// Pane start: the toast is the answer (the verb's own words); the
+    /// started pane is aimed at (wave 703) the moment a pane list lands it.
+    fn drain_pane_started(
+        &mut self,
+        agent: String,
+        name: String,
+        cli: usize,
+        outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+    ) {
+        match outcome {
+            Ok(_) => {
+                toast(
+                    self,
+                    format!("pane '{name}' ({}) on {agent}", crate::ui::cli_label(cli)),
+                    false,
+                );
+                self.pending_pane = Some(name.clone());
+                // The strip learns about the pane off-thread: a detached
+                // pane list for THAT host, applied only while the operator
+                // is still there. The console never waits for it.
+                if self.agent_name() == agent {
+                    let host = agent.clone();
+                    spawn_wire_job(
+                        self,
+                        agent.as_str(),
+                        drover_core::remote_agents_shared::Command::PaneList,
+                        move |outcome| {
+                            // Only a real pane list applies; any other
+                            // answer is "no news" (the poll's rule).
+                            let panes = outcome.and_then(|res| match res {
+                                drover_core::remote_agents_shared::CommandResult::PaneList {
+                                    panes,
+                                } => Ok(panes),
+                                _ => Err("no pane list".into()),
+                            });
+                            JobDone::Panes { agent: host, panes }
+                        },
+                    );
+                }
+            }
+            Err(e) => toast(self, format!("start pane: {e}"), true),
+        }
+    }
+
+    /// A detached pane list for the host a pane was just started on: same
+    /// authority as the event-driven refresh (apply), but a failure is the
+    /// poll's "no news" — the tick re-checks in ~10 s, the strip must not
+    /// flash empty behind a pane that was just asked for.
+    fn drain_panes(
+        &mut self,
+        agent: String,
+        panes: std::result::Result<Vec<drover_core::remote_agents_shared::PaneInfo>, String>,
+    ) {
+        if self.agent_name() != agent {
+            return;
+        }
+        if let Ok(list) = panes {
+            self.apply_pane_list(list);
+        }
+    }
+
     /// Test-only: drain jobs until a toast containing `needle` shows up —
     /// the detached sends' acks arrive one frame after the keypress — with
     /// a deadline so a broken worker fails fast instead of hanging.
     #[cfg(test)]
     pub(crate) fn drain_until_toast(&mut self, needle: &str) {
+        self.drain_until(&|ui| ui.toasts.iter().any(|t| t.text.contains(needle)));
+    }
+
+    /// Drain jobs until `ready` holds (the detached user verbs land one
+    /// frame after the keypress) — with a deadline so a broken worker fails
+    /// fast instead of hanging the test.
+    #[cfg(test)]
+    pub(crate) fn drain_until(&mut self, ready: &impl Fn(&Ui) -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             self.drain_jobs();
-            if self.toasts.iter().any(|t| t.text.contains(needle)) {
+            if ready(self) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!(
-            "no toast containing {needle:?} within the deadline; got {:?}",
+            "the ready condition never held within the deadline; modal={:?} toasts={:?}",
+            self.modal.is_some(),
             self.toasts
         );
     }
@@ -2532,7 +2896,7 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
 /// the picker, so g/Esc return to it. An empty task list falls back to the
 /// CLI's `--src a:t` text form.
 pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
-    use drover_core::remote_agents_shared::{Command, CommandResult};
+    use drover_core::remote_agents_shared::Command;
     // P3 #10-добор: the picker cycles ALL command-capable hosts, not just
     // dst — sources may live anywhere in the room.
     let hosts = crate::src_picker::src_hosts(&ui.agents());
@@ -2552,34 +2916,65 @@ pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
         .get(host_idx)
         .cloned()
         .unwrap_or_else(|| dst.to_string());
-    match ui.cmd(&start, Command::TaskList) {
-        Ok(CommandResult::TaskList { tasks }) => {
-            if tasks.is_empty() {
-                toast(
-                    ui,
-                    format!("no tasks on {start} yet — arm via --src a:t"),
-                    true,
-                );
-            } else {
-                ui.modal = Some(Modal::SrcPicker(SrcPickerState {
-                    form,
-                    agent: start,
-                    hosts,
-                    host_idx,
-                    tasks,
-                    picked: Vec::new(),
-                    cursor: 0,
-                }));
-            }
-        }
-        Ok(CommandResult::Ok) => toast(
-            ui,
-            format!("{dst}: no task list (old host?) — arm via --src a:t"),
-            true,
-        ),
-        Ok(other) => toast(ui, format!("sources: unexpected answer {other:?}"), true),
-        Err(e) => toast(ui, format!("sources: {e}"), true),
+    // Send-only guard at press (wave 747): a peer that runs nothing
+    // refuses before any thread exists — no loading limbo (§5 invariant).
+    if let Err(e) = ui.send_only_check(&start) {
+        toast(ui, format!("sources: {e}"), true);
+        return;
     }
+    // The wire read detached (the tail of the wave-22/23 class): the form
+    // rides with the job (the press emptied the modal's own editors); the
+    // answer lands in the drain and builds the picker over it.
+    let host = start.clone();
+    spawn_wire_job(ui, start.as_str(), Command::TaskList, move |outcome| {
+        JobDone::HostTasks {
+            agent: host,
+            form: Some(form),
+            outcome,
+        }
+    });
+}
+
+/// The picker construction with tasks in hand — the shared tail of the
+/// press-time open path and of the drain's landing (wave 747). The form is
+/// carried as-is (g/Esc return to what the operator actually typed).
+fn open_src_picker_with_tasks(
+    ui: &mut Ui,
+    form: ArmFormData,
+    dst: &str,
+    tasks: Vec<drover_core::remote_agents_shared::AutonomousTask>,
+) {
+    let hosts = crate::src_picker::src_hosts(&ui.agents());
+    if hosts.is_empty() {
+        toast(
+            ui,
+            "no command-capable hosts — type agent:task in the src row".into(),
+            true,
+        );
+        return;
+    }
+    let host_idx = hosts.iter().position(|h| h == dst).unwrap_or(0);
+    let start = hosts
+        .get(host_idx)
+        .cloned()
+        .unwrap_or_else(|| dst.to_string());
+    if tasks.is_empty() {
+        toast(
+            ui,
+            format!("no tasks on {start} yet — arm via --src a:t"),
+            true,
+        );
+        return;
+    }
+    ui.modal = Some(Modal::SrcPicker(SrcPickerState {
+        form,
+        agent: start.clone(),
+        hosts,
+        host_idx,
+        tasks,
+        picked: Vec::new(),
+        cursor: 0,
+    }));
 }
 
 // === hosts view: the fleet as a tree =====================================
@@ -2853,23 +3248,26 @@ pub(crate) fn rescan(ui: &mut Ui, a: &drover_core::AgentInfo) {
     );
     match sent {
         Ok(()) => {
-            // BOUNDED wait: the engine serves the scan at its own pace (two
-            // wire commands, each up to a minute on a dead host) and writes
-            // the board directly — the console parks at most RESCAN_WAIT and
-            // toasts honestly. The unbounded `blocking_recv` here was the
-            // same freeze class as the background peeks (wave 21).
-            match drover_core::models::recv_bounded(rx, RESCAN_WAIT) {
-                Ok(Ok(())) => toast(ui, format!("re-scanned {}", a.name), false),
-                Ok(Err(e)) => toast(ui, e, true),
-                Err(_) => toast(
-                    ui,
-                    format!(
-                        "scan of {} still running — board updates when it lands",
-                        a.name
-                    ),
-                    false,
-                ),
-            }
+            // The WAIT moved off the console (wave 747 — the last bounded
+            // park in a key path, this one 10 s): the worker keeps the
+            // RESCAN_WAIT bound and the outcome speaks from the drain with
+            // the same three words. The engine writes the board directly —
+            // the operator sees it land whenever it lands.
+            toast(ui, format!("scan of {} started", a.name), false);
+            let (name, job_tx) = (a.name.clone(), ui.job_tx.clone());
+            let _ = std::thread::Builder::new()
+                .name("drover-scan".into())
+                .spawn(move || {
+                    let (words, err) = match drover_core::models::recv_bounded(rx, RESCAN_WAIT) {
+                        Ok(Ok(())) => (format!("re-scanned {name}"), false),
+                        Ok(Err(e)) => (e, true),
+                        Err(_) => (
+                            format!("scan of {name} still running — board updates when it lands"),
+                            false,
+                        ),
+                    };
+                    let _ = job_tx.send(JobDone::Scanned { words, err });
+                });
         }
         Err(e) => toast(ui, e.to_string(), true),
     }
@@ -3036,35 +3434,49 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 KeyCode::Enter => {
                     left = true;
                     // Jump to the cited context: a window around the hit.
+                    // Detached (wave 747): the ask spawns, the hits view
+                    // stays; the transcript lands in the drain — and only
+                    // while the cursor still sits on THIS hit.
                     let Some(h) = hits.get(c) else {
                         ui.modal = None;
                         return Ok(());
                     };
-                    match ui.cmd(
-                        &agent,
-                        drover_core::remote_agents_shared::Command::SessionGet {
-                            provider: h.provider.clone(),
-                            id: h.session_id.clone(),
-                            around_seq: Some(h.seq),
-                            window: Some(6),
-                        },
-                    ) {
-                        Ok(
+                    if let Err(e) = ui.send_only_check(&agent) {
+                        toast(ui, format!("transcript: {e}"), true);
+                        return Ok(());
+                    }
+                    let (session_id, seq) = (h.session_id.clone(), h.seq);
+                    let (agent2, provider, id, around) = (
+                        agent.clone(),
+                        h.provider.clone(),
+                        h.session_id.clone(),
+                        Some(h.seq),
+                    );
+                    let cmd = drover_core::remote_agents_shared::Command::SessionGet {
+                        provider,
+                        id,
+                        around_seq: around,
+                        window: Some(6),
+                    };
+                    let hits_ref = agent.as_str();
+                    spawn_wire_job(ui, hits_ref, cmd, move |outcome| {
+                        // The old arms, folded: a transcript opens the view; ANY
+                        // other answer keeps the hits silently (`Ok(_) => {}`).
+                        let outcome = outcome.map(|res| {
+                            match res {
                             drover_core::remote_agents_shared::CommandResult::SessionTranscript {
                                 messages,
-                            },
-                        ) => {
-                            let (a, hs) = (agent.clone(), hits.clone());
-                            ui.modal = Some(Modal::TranscriptView {
-                                agent: a,
-                                hits: hs,
-                                cursor: c,
-                                messages,
-                            });
+                            } => Some(messages),
+                            _ => None,
                         }
-                        Ok(_) => {}
-                        Err(e) => toast(ui, format!("transcript: {e}"), true),
-                    }
+                        });
+                        JobDone::Cited {
+                            agent: agent2,
+                            session_id,
+                            seq,
+                            outcome,
+                        }
+                    });
                 }
                 _ => {}
             }
@@ -8001,6 +8413,393 @@ mod roster_reaim_tests {
 }
 
 #[cfg(test)]
+mod detached_verb_tests {
+    //! Wave 747 — the wave-22/23/745 tail: the USER verbs stopped parking
+    //! the console. Resume/search/picker/pane-start/rescan spawn a worker
+    //! and return at once; the answer lands in the drain with the verb's
+    //! own words; a closed or re-aimed surface is never resurrected.
+
+    use super::direct_mode_tests::ui_with_engine;
+    use super::*;
+    use drover_core::remote_agents_shared::{PaneInfo, SessionMessage, SessionSearchHit};
+
+    fn press(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn hit(i: usize) -> SessionSearchHit {
+        SessionSearchHit {
+            provider: "opencode".into(),
+            session_id: format!("s{i}"),
+            title: format!("dialog {i}"),
+            role: "user".into(),
+            snippet: format!("match {i}"),
+            ts: None,
+            seq: i as u32,
+            score: 1.0,
+            match_count: 1,
+            cwd: None,
+        }
+    }
+
+    fn pane(target: &str, window: &str) -> PaneInfo {
+        PaneInfo {
+            target: target.into(),
+            pane_id: target.into(),
+            session: "ra".into(),
+            window: window.into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    /// The arm form with a prefilled spine (the picker tests' builder): the
+    /// spine guard (wave 143) refuses an empty contract before the picker.
+    fn arm_form(dst: &str) -> Modal {
+        Modal::ArmForm(ArmFormData {
+            join_any: false,
+            field: 8,
+            name: TextEditor::new("wf-spine", true),
+            dst: TextEditor::from(dst),
+            prompt: TextEditor::new("p", true),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
+            gate: false,
+            src: TextEditor::new("", true),
+        })
+    }
+
+    #[test]
+    fn resume_enter_returns_at_once_and_the_answer_speaks_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::ResumeForm {
+            agent: "local".into(),
+            provider: "opencode".into(),
+            id: "s9".into(),
+            title: "fix the build".into(),
+            prompt: crate::text_editor::TextEditor::new("go", true),
+        });
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the resume ask must not park the console"
+        );
+        assert!(ui.modal.is_none(), "the form closes at submit");
+        assert!(
+            ui.toasts.is_empty(),
+            "the answer is not in yet — no words invented at press"
+        );
+        // The fake wire answers Ok → the drain speaks the verb's words.
+        ui.drain_until_toast("resume queued");
+    }
+
+    #[test]
+    fn a_resume_failure_speaks_verbatim_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.job_tx
+            .send(JobDone::Resumed {
+                agent: "local".into(),
+                title: "fix".into(),
+                outcome: Err("no reply within the bound".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("resume: no reply within the bound");
+    }
+
+    #[test]
+    fn search_enter_keeps_the_form_and_the_drain_fills_hits() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::SearchForm {
+            agent: "local".into(),
+            query: crate::text_editor::TextEditor::new("needle", true),
+        });
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the search ask must not park the console"
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::SearchForm { .. })),
+            "the form stays with the query on screen"
+        );
+        // The fake wire answers Ok (no list) → "no hits" Info.
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::Info { .. })));
+        let Some(Modal::Info { body, .. }) = &ui.modal else {
+            unreachable!()
+        };
+        assert!(body.contains("no hits for"), "honest empty answer: {body}");
+        assert!(body.contains("needle"), "the query names the search");
+    }
+
+    #[test]
+    fn a_search_answer_for_a_closed_or_retyped_form_is_dropped() {
+        // Retyped query: the answer belongs to an older search — the form
+        // the operator is typing into must survive untouched.
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::SearchForm {
+            agent: "local".into(),
+            query: crate::text_editor::TextEditor::new("needle", true),
+        });
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('x'))).unwrap();
+        ui.job_tx
+            .send(JobDone::Searched {
+                agent: "local".into(),
+                query: "needle".into(),
+                outcome: Ok(vec![hit(1)]),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            matches!(ui.modal, Some(Modal::SearchForm { .. })),
+            "a stale answer never replaces the form"
+        );
+        // Closed form: the hits are never resurrected out of nowhere.
+        ui.modal = None;
+        ui.job_tx
+            .send(JobDone::Searched {
+                agent: "local".into(),
+                query: "needle".into(),
+                outcome: Ok(vec![hit(1)]),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "a closed surface is never resurrected");
+    }
+
+    #[test]
+    fn rescan_press_returns_at_once_and_speaks_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        ui.view = View::Hosts;
+        let host = ui.agent().expect("focused host");
+        let t0 = std::time::Instant::now();
+        rescan(&mut ui, &host);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the scan ask must not park the console for RESCAN_WAIT"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("scan of local started")),
+            "the press says the scan is on its way: {:?}",
+            ui.toasts
+        );
+        // The fake wire answers the scan Ok → the drain closes the loop.
+        ui.drain_until_toast("re-scanned local");
+        // The still-running note is the worker's honest timeout word.
+        ui.job_tx
+            .send(JobDone::Scanned {
+                words: "scan of local still running — board updates when it lands".into(),
+                err: false,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("still running — board updates when it lands")),
+            "the timeout keeps its words"
+        );
+    }
+
+    #[test]
+    fn pane_start_returns_at_once_and_the_strip_lands_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::PaneForm {
+            field: 1,
+            agent: crate::text_editor::TextEditor::new("local", true),
+            name: crate::text_editor::TextEditor::new("", true),
+            cli_idx: 0,
+        });
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the pane-start ask must not park the console"
+        );
+        assert!(ui.modal.is_none(), "the form closes at submit");
+        assert!(ui.toasts.is_empty(), "no words invented at press");
+        // The fake wire answers Ok → the toast (the verb's words) + the aim.
+        ui.drain_until_toast("pane 'shell'");
+        assert_eq!(
+            ui.pending_pane.as_deref(),
+            Some("shell"),
+            "wave 703: the started pane is aimed at"
+        );
+        // The detached pane list lands it (same host only) — the pending
+        // ask resolves onto the started pane.
+        ui.job_tx
+            .send(JobDone::Panes {
+                agent: "local".into(),
+                panes: Ok(vec![pane("ra:shell.0", "shell")]),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.panes.iter().any(|p| p.target == "ra:shell.0"));
+        assert_eq!(ui.pane_idx, 0, "the started pane is selected");
+        assert_eq!(ui.pending_pane, None, "the ask resolved");
+        // A pane list for ANOTHER host lands nowhere.
+        ui.job_tx
+            .send(JobDone::Panes {
+                agent: "kkk".into(),
+                panes: Ok(vec![pane("ra:other.0", "other")]),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(!ui.panes.iter().any(|p| p.target == "ra:other.0"));
+    }
+
+    #[test]
+    fn a_pane_start_failure_speaks_verbatim_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.job_tx
+            .send(JobDone::PaneStarted {
+                agent: "local".into(),
+                name: "shell".into(),
+                cli: 0,
+                outcome: Err("the host is gone".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("start pane: the host is gone");
+        assert_eq!(ui.pending_pane, None, "a failed start aims nowhere");
+    }
+
+    #[test]
+    fn cited_jump_lands_only_while_the_cursor_is_on_the_cited_hit() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::SearchHits {
+            agent: "local".into(),
+            hits: vec![hit(1), hit(2)],
+            cursor: 0,
+        });
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the cited-context ask must not park the console"
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::SearchHits { .. })),
+            "the hits view stays while the answer is in flight"
+        );
+        ui.job_tx
+            .send(JobDone::Cited {
+                agent: "local".into(),
+                session_id: "s1".into(),
+                seq: 1,
+                outcome: Ok(Some(vec![SessionMessage {
+                    role: "user".into(),
+                    text: "the cited line".into(),
+                    ts: None,
+                    waiting: None,
+                }])),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            matches!(ui.modal, Some(Modal::TranscriptView { .. })),
+            "the transcript opens over the hits"
+        );
+        // The operator moved on (another hit, another host): the answer
+        // must not yank them back.
+        ui.modal = Some(Modal::SearchHits {
+            agent: "local".into(),
+            hits: vec![hit(1), hit(2)],
+            cursor: 1,
+        });
+        ui.job_tx
+            .send(JobDone::Cited {
+                agent: "local".into(),
+                session_id: "s1".into(),
+                seq: 1,
+                outcome: Ok(Some(vec![SessionMessage {
+                    role: "user".into(),
+                    text: "late".into(),
+                    ts: None,
+                    waiting: None,
+                }])),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            matches!(ui.modal, Some(Modal::SearchHits { .. })),
+            "a stale citation never yanks the cursor's row"
+        );
+        // No transcript in the answer: the hits stay, silently.
+        ui.job_tx
+            .send(JobDone::Cited {
+                agent: "local".into(),
+                session_id: "s2".into(),
+                seq: 2,
+                outcome: Ok(None),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(matches!(ui.modal, Some(Modal::SearchHits { .. })));
+        // A wire error speaks and restores the hits.
+        ui.job_tx
+            .send(JobDone::Cited {
+                agent: "local".into(),
+                session_id: "s2".into(),
+                seq: 2,
+                outcome: Err("peer silent".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("transcript: peer silent");
+        assert!(matches!(ui.modal, Some(Modal::SearchHits { .. })));
+    }
+
+    #[test]
+    fn host_tasks_open_lands_the_picker_and_drops_when_the_form_is_gone() {
+        // The REAL path: the arm form's `p` press spawns, the fake wire
+        // answers TaskList with two tasks, the drain opens the picker over
+        // the carried form.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel_name(0);
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(arm_form("local"));
+        handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
+        let Some(Modal::SrcPicker(p)) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(p.agent, "local");
+        assert_eq!(p.tasks.len(), 2, "the fake's TaskList landed");
+        // The form is gone (the operator submitted it away): the answer is
+        // dropped — a picker is never resurrected over nothing.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(arm_form("local"));
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+        ui.modal = None;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "a closed form gains no picker");
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("no tasks")),
+            "no words for an answer that had nowhere to land"
+        );
+    }
+}
+
+#[cfg(test)]
 mod workflow_filter_tests {
     //! P2 #6: `/` starts a live filter on the workflows board, printable +
     //! Backspace type it, Enter keeps it applied, Esc clears + exits. Pins the
@@ -8829,6 +9628,8 @@ mod src_picker_tests {
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(arm_form("local"));
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        // The wire read is detached (wave 747): the answer lands in the drain.
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
         let p = picker(&mut ui);
         assert_eq!(p.agent, "local", "picker lists the dst host");
         assert_eq!(p.tasks.len(), 2, "task_list answers with the host's tasks");
@@ -8875,14 +9676,17 @@ mod src_picker_tests {
         ui.modal = Some(arm_form("local"));
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
         {
             let p = picker(&mut ui);
             assert_eq!(p.agent, "local");
             assert_eq!(p.hosts, vec!["kkk", "local"], "send-only drover is out");
         }
-        // Pick one local task, then Tab → kkk: picks survive, tasks refresh.
+        // Pick one local task, then Tab → kkk: picks survive, tasks refresh
+        // (the Tab's wire read is detached — the drain lands it).
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        ui.drain_until(&|ui| matches!(&ui.modal, Some(Modal::SrcPicker(p)) if p.agent == "kkk"));
         let p = picker(&mut ui);
         assert_eq!(p.agent, "kkk", "Tab cycles to the next host");
         assert_eq!(p.host_idx, 0, "kkk is index 0 in the sorted list");
@@ -8898,6 +9702,7 @@ mod src_picker_tests {
         );
         // Tab again wraps back to local; g merges both into the form text.
         handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
+        ui.drain_until(&|ui| matches!(&ui.modal, Some(Modal::SrcPicker(p)) if p.agent == "local"));
         assert_eq!(picker(&mut ui).agent, "local", "wrap-around");
         handle_key(&mut ui, &board, key(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
         assert!(
@@ -8948,6 +9753,7 @@ mod src_picker_tests {
         ui.modal = Some(arm_form("local"));
         // Open the picker, toggle two tasks (⏎ / ⏎ with j between).
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
@@ -8984,6 +9790,7 @@ mod src_picker_tests {
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(arm_form("local"));
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
@@ -9019,6 +9826,7 @@ mod src_picker_tests {
             handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
         }
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
         assert!(
             matches!(ui.modal, Some(Modal::SrcPicker(_))),
             "picker must be open before Esc"

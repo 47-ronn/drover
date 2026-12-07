@@ -5,7 +5,7 @@
 
 use crate::text_editor::{viewport_slice, TextEditor};
 use crate::ui::{
-    cli_label, cursor_mark, form3, form_line, shorten, toast, ArmFormData, Modal, Ui,
+    cli_label, cursor_mark, form3, form_line, shorten, toast, ArmFormData, JobDone, Modal, Ui,
     CLI_TEMPLATES, PAL,
 };
 use anyhow::Result;
@@ -42,28 +42,23 @@ pub(crate) fn resume_form_key(
             ui.modal = None;
             // Resume in place: the host continues its own dialog with
             // full context (SessionResume → an autonomous task).
-            match ui.cmd(
-                &agent,
-                drover_core::remote_agents_shared::Command::SessionResume {
-                    provider: provider.clone(),
-                    id: id.clone(),
-                    prompt: p.trim().to_string(),
-                },
-            ) {
-                Ok(drover_core::remote_agents_shared::CommandResult::TaskQueued { id: task }) => {
-                    toast(
-                        ui,
-                        format!(
-                            "resumed \"{}\" on {agent} → task {}",
-                            shorten(&title, 30),
-                            task.chars().take(8).collect::<String>()
-                        ),
-                        false,
-                    );
-                }
-                Ok(_) => toast(ui, "resume queued".into(), false),
-                Err(e) => toast(ui, format!("resume: {e}"), true),
+            // Detached (wave 747): the ask spawns, the answer speaks from
+            // the drain with these very words.
+            if let Err(e) = ui.send_only_check(&agent) {
+                toast(ui, format!("resume: {e}"), true);
+                return Ok(());
             }
+            let cmd = drover_core::remote_agents_shared::Command::SessionResume {
+                provider: provider.clone(),
+                id: id.clone(),
+                prompt: p.trim().to_string(),
+            };
+            let host = agent.clone();
+            crate::ui::spawn_wire_job(ui, agent.as_str(), cmd, move |outcome| JobDone::Resumed {
+                agent: host,
+                title,
+                outcome,
+            });
         }
         _ => {
             p.handle_key(key);
@@ -91,36 +86,34 @@ pub(crate) fn search_form_key(
         KeyCode::Esc => ui.modal = None,
         KeyCode::Enter if !q.trim().is_empty() => {
             // The host's own BM25 index answers — ranked, snippeted.
-            let hits = match ui.cmd(
-                &agent,
-                drover_core::remote_agents_shared::Command::SessionSearch {
-                    query: q.trim().to_string(),
-                    providers: Vec::new(),
-                    limit: Some(30),
-                },
-            ) {
-                Ok(drover_core::remote_agents_shared::CommandResult::SessionSearch { hits }) => {
-                    hits
-                }
-                Ok(_) => Vec::new(),
-                Err(e) => {
-                    toast(ui, format!("search: {e}"), true);
-                    return Ok(());
-                }
-            };
-            if hits.is_empty() {
-                ui.modal = Some(Modal::Info {
-                    title: " history search ".into(),
-                    body: format!("no hits for {:?} on {agent}", q.trim()),
-                    scroll: 0,
-                });
-            } else {
-                ui.modal = Some(Modal::SearchHits {
-                    agent: agent.clone(),
-                    hits,
-                    cursor: 0,
-                });
+            // Detached (wave 747): the form STAYS with the query on
+            // screen; the hits replace it in the drain — same host, same
+            // query only (an edited query means a newer search is due).
+            if let Err(e) = ui.send_only_check(&agent) {
+                toast(ui, format!("search: {e}"), true);
+                return Ok(());
             }
+            let query = q.trim().to_string();
+            let cmd = drover_core::remote_agents_shared::Command::SessionSearch {
+                query: query.clone(),
+                providers: Vec::new(),
+                limit: Some(30),
+            };
+            let host = agent.clone();
+            crate::ui::spawn_wire_job(ui, agent.as_str(), cmd, move |outcome| {
+                JobDone::Searched {
+                    agent: host,
+                    query,
+                    outcome: outcome.map(|res| match res {
+                        drover_core::remote_agents_shared::CommandResult::SessionSearch {
+                            hits,
+                        } => hits,
+                        // A host that answers without a list searched nothing
+                        // (the old `Ok(_) => Vec::new()` — "no hits").
+                        _ => Vec::new(),
+                    }),
+                }
+            });
         }
         _ => {
             q.handle_key(key);
@@ -503,32 +496,28 @@ pub(crate) fn pane_form_key(
         } else {
             Some(command)
         };
-        match ui.cmd(
-            &agent_s,
-            drover_core::remote_agents_shared::Command::PaneStart {
-                name: name_s.clone(),
-                command: cmd_opt,
-                cwd: None,
-            },
-        ) {
-            Ok(_) => {
-                toast(
-                    ui,
-                    format!(
-                        "pane '{name_s}' ({}) on {agent_s}",
-                        crate::ui::cli_label(ci)
-                    ),
-                    false,
-                );
-                // Wave 703: aim the input at the pane you just asked for —
-                // the ask resolves in refresh_panes the moment the pane
-                // shows up (now, or on a later poll for a slow host).
-                ui.pending_pane = Some(name_s.clone());
-                ui.refresh_panes();
-                ui.refresh_screen();
-            }
-            Err(e) => toast(ui, format!("start pane: {e}"), true),
+        // Detached (wave 747): the ask spawns, the form is already closed,
+        // and the answer speaks from the drain with these very words. The
+        // started pane is aimed at when a pane list lands it — the strip
+        // learns off-thread (a detached PaneList for THAT host).
+        if let Err(e) = ui.send_only_check(&agent_s) {
+            toast(ui, format!("start pane: {e}"), true);
+            return Ok(());
         }
+        let cmd = drover_core::remote_agents_shared::Command::PaneStart {
+            name: name_s.clone(),
+            command: cmd_opt,
+            cwd: None,
+        };
+        let (host, pane_name) = (agent_s.clone(), name_s.clone());
+        crate::ui::spawn_wire_job(ui, agent_s.as_str(), cmd, move |outcome| {
+            JobDone::PaneStarted {
+                agent: host,
+                name: pane_name,
+                cli: ci,
+                outcome,
+            }
+        });
     } else if ui.modal.is_some() {
         ui.modal = Some(Modal::PaneForm {
             field: f,

@@ -7,9 +7,10 @@
 //! closed picker can never eat keys (same exception class as `TranscriptView`).
 
 use crate::text_editor::TextEditor;
-use crate::ui::{toast, ArmFormData, Modal, SrcPickerState, Ui, PAL};
+use crate::ui::{spawn_wire_job, toast, ArmFormData, JobDone, Modal, SrcPickerState, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
+use drover_core::remote_agents_shared::Command;
 use drover_core::remote_agents_shared::TaskStatus;
 use drover_core::SourceRef;
 use ratatui::style::{Style, Stylize};
@@ -183,20 +184,29 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
             back = Some(f);
         }
         // P3 #10-добор: cycle to the next command-capable host and
-        // list ITS live tasks. Same sync wire call as the open path.
+        // list ITS live tasks. Detached (wave 747): the picker stays with
+        // its current tasks; the answer refills it in the drain — same
+        // host only (a cycled-away picker is not resurrected).
         KeyCode::Tab => {
             if let Some(next) = crate::src_picker::next_host(&p.hosts, &p.agent) {
-                match ui.cmd(&next, drover_core::remote_agents_shared::Command::TaskList) {
-                    Ok(drover_core::remote_agents_shared::CommandResult::TaskList { tasks }) => {
-                        if let Some(i) = p.hosts.iter().position(|h| *h == next) {
-                            p.host_idx = i;
+                // The picker advances AT ONCE — the header names the host
+                // whose tasks are on the way; the answer refills it in the
+                // drain (same host only: a cycled-away picker is not fed).
+                if let Some(i) = p.hosts.iter().position(|h| *h == next) {
+                    p.host_idx = i;
+                }
+                p.agent = next.clone();
+                if let Err(e) = ui.send_only_check(&next) {
+                    toast(ui, format!("{next}: {e}"), true);
+                } else {
+                    let host = next.clone();
+                    spawn_wire_job(ui, next.as_str(), Command::TaskList, move |outcome| {
+                        JobDone::HostTasks {
+                            agent: host,
+                            form: None,
+                            outcome,
                         }
-                        p.agent = next;
-                        p.tasks = tasks;
-                        p.cursor = 0;
-                    }
-                    Ok(_) => toast(ui, format!("{next}: no task list (old host?)"), true),
-                    Err(e) => toast(ui, format!("{next}: {e}"), true),
+                    });
                 }
             }
         }
