@@ -332,7 +332,7 @@ pub(crate) fn modal_key(
                                     id: task.clone(),
                                 },
                             );
-                            let short = &task[..8.min(task.len())];
+                            let short: String = task.chars().take(8).collect();
                             toast(
                                 ui,
                                 format!("withdrawn — task {short} cancelled on {}", e.to_agent),
@@ -739,5 +739,44 @@ mod tests {
         // No reply yet: honest, not blank.
         let pending = inbox_detail(&env("delivered", None, 1000), 1500);
         assert!(pending.contains(&"(no reply yet)".to_string()));
+    }
+
+    /// The withdraw toast's short task id used to byte-slice
+    /// (`&task[..8.min(len)]`), which panics on a multi-byte id the moment
+    /// byte 8 lands mid-char — the renderer-must-not-panic class BACKLOG
+    /// #22 hunts. Guarded through the REAL handler (`modal_key` with `x`),
+    /// not a copy of the slice.
+    #[test]
+    fn withdrawing_a_delivered_envelope_with_a_multibyte_task_id_does_not_panic() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut e = env("delivered", None, 500);
+        // One ASCII byte shifts the following 2-byte chars onto odd
+        // offsets: byte 8 is mid-char, the old slice panicked in the toast.
+        e.task_id = Some("-идентификатор".into());
+        assert!(!e.task_id.as_deref().unwrap().is_char_boundary(8));
+        let mail = vec![e];
+        ui.modal = Some(Modal::Inbox {
+            mail,
+            cursor: 0,
+            query: String::new(),
+            typing: false,
+        });
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        if let Some(Modal::Inbox { mail, .. }) = ui.modal.take() {
+            modal_key(&mut ui, mail, 0, String::new(), false, &key).unwrap();
+        }
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("-идентиф") && t.text().contains("cancelled")),
+            "the toast carries the first 8 CHARS of the id: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        match ui.modal {
+            Some(Modal::Inbox { mail, .. }) => {
+                assert_eq!(mail[0].state, "failed", "the row flips to ✗ in place");
+            }
+            other => panic!("the inbox stays open, got {other:?}"),
+        }
     }
 }

@@ -209,6 +209,20 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
     Ok(())
 }
 
+/// One task row's label: the prompt clipped to 40 CHARS. The byte slice
+/// this replaces (`&prompt[..40]`) panicked mid-character on any
+/// multi-byte prompt — an operator writing Cyrillic in `--prompt` made the
+/// picker's RENDER panic (`byte index 40 is not a char boundary`), the
+/// same silent-death class BACKLOG #22 hunts. `chars().take` is the
+/// codebase's idiom (peer/board/engine/forms all clip ids this way).
+pub fn task_label(prompt: &str) -> String {
+    if prompt.chars().count() > 40 {
+        format!("{} {}", prompt.chars().take(40).collect::<String>(), "…")
+    } else {
+        prompt.to_string()
+    }
+}
+
 /// The picker's rows: the browsed host's live tasks — the header (which
 /// host of how many), the picked-so-far line, the windowed task rows
 /// (the status mark, the ✓ on picked ones, the 40-char prompt clip) and
@@ -244,11 +258,7 @@ pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static
             Style::new().fg(PAL.text)
         };
         let tick = if on { " ✓" } else { "" };
-        let label = if t.prompt.len() > 40 {
-            format!("{} {}", &t.prompt[..40], "…")
-        } else {
-            t.prompt.clone()
-        };
+        let label = task_label(&t.prompt);
         rows.push(Line::from(vec![
             Span::styled(
                 format!("{:>2} {mark} ", i + 1),
@@ -475,6 +485,109 @@ mod tests {
         assert_eq!(task_mark(TaskStatus::Queued), "◐");
         assert_eq!(task_mark(TaskStatus::Done), "✓");
         assert_eq!(task_mark(TaskStatus::Failed), "✗");
+    }
+
+    /// A multi-byte prompt must render, not panic. The label used to
+    /// byte-slice (`&prompt[..40]`): byte 40 lands MID-CHARACTER whenever
+    /// the byte count before it isn't a multiple of the char width — an
+    /// operator prompt riding Cyrillic after one ASCII byte made the
+    /// picker's RENDER panic (`byte index 40 is not a char boundary`),
+    /// the silent-death class BACKLOG #22 hunts. Guarded through the real
+    /// `picker_rows` (the render path the panic lived on).
+    #[test]
+    fn a_multibyte_prompt_over_40_bytes_renders_without_panic() {
+        // The panic repro: one ASCII byte shifts every following 2-byte
+        // char onto odd offsets — byte 40 is the middle of a char.
+        // 41 bytes > 40, so the old code took the slice; 21 chars ≤ 40,
+        // so the new code rides the prompt whole.
+        let prompt = format!("x{}", "и".repeat(20));
+        assert_eq!(prompt.len(), 41, "fixture: 41 bytes > 40");
+        assert_eq!(prompt.chars().count(), 21, "fixture: 21 chars");
+        assert!(
+            !prompt.is_char_boundary(40),
+            "fixture honesty: byte 40 is mid-char, the old slice panicked"
+        );
+        let p = picker_state(vec![task("t-кир", &prompt, TaskStatus::Done)]);
+        let (_title, rows) = picker_rows(&p); // pre-fix: panics right here
+        let row = rows[3].to_string();
+        assert!(
+            row.contains(&prompt),
+            "the whole 21-char prompt rides the row: {row}"
+        );
+        // The clip branch on pure Cyrillic: 45 chars = 90 bytes — clipped
+        // to 40 CHARS + the ellipsis (byte 40 happens to be a boundary
+        // here, so even the old code survived; the point is the clip
+        // stays honest and char-counted).
+        let long = "и".repeat(45);
+        assert_eq!(long.len(), 90, "fixture: 90 bytes");
+        let p = picker_state(vec![task("t-long", &long, TaskStatus::Running)]);
+        let (_title, rows) = picker_rows(&p);
+        let row = rows[3].to_string();
+        assert!(row.ends_with(" …"), "the clip marks itself: {row}");
+        assert!(
+            row.contains(&"и".repeat(40)),
+            "the first 40 chars survive the clip: {row}"
+        );
+    }
+
+    /// The ASCII behavior is pinned and unchanged: up to 40 chars rides
+    /// whole, over 40 clips to 40 + ` …` (the byte version's exact shape,
+    /// now char-counted).
+    #[test]
+    fn task_label_clips_ascii_exactly_as_before() {
+        let short = "build backend";
+        assert_eq!(task_label(short), short, "short rides whole");
+        let long = "a".repeat(41);
+        assert_eq!(task_label(&long), format!("{} …", "a".repeat(40)));
+        let edge = "a".repeat(40);
+        assert_eq!(task_label(&edge), edge, "exactly 40 rides whole");
+    }
+
+    // Shared fixtures for the label guards: a picker state with the
+    // harness's ArmFormData, and one autonomous task.
+    fn picker_state(
+        tasks: Vec<drover_core::remote_agents_shared::AutonomousTask>,
+    ) -> SrcPickerState {
+        SrcPickerState {
+            form: crate::ui::ArmFormData {
+                field: 8,
+                name: crate::text_editor::TextEditor::new("", true),
+                dst: crate::text_editor::TextEditor::new("local", true),
+                prompt: crate::text_editor::TextEditor::new("", true),
+                verify: crate::text_editor::TextEditor::new("", true),
+                verify_on: crate::text_editor::TextEditor::new("", true),
+                max_iter: crate::text_editor::TextEditor::new("", true),
+                wake_in: crate::text_editor::TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: crate::text_editor::TextEditor::new("", true),
+            },
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks,
+            picked: vec![],
+            cursor: 0,
+        }
+    }
+
+    fn task(
+        id: &str,
+        prompt: &str,
+        status: drover_core::remote_agents_shared::TaskStatus,
+    ) -> drover_core::remote_agents_shared::AutonomousTask {
+        drover_core::remote_agents_shared::AutonomousTask {
+            id: id.into(),
+            initiator: None,
+            prompt: prompt.into(),
+            status,
+            result: None,
+            error: None,
+            created_at: 1,
+            started_at: None,
+            finished_at: None,
+            exit_code: None,
+        }
     }
 
     /// P3 #10-добор: the picker cycles ALL command-capable hosts, not just
