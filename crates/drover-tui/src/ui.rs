@@ -2798,6 +2798,112 @@ fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'stat
     }
 }
 
+/// The header's words, tiered by width. Priority — what survives when the
+/// terminal narrows (BACKLOG #23: the flat header clipped from the RIGHT,
+/// so at 60 columns the static session identity survived while `[view]`
+/// and the `!! N needs you` alarm — the loudest words in the product —
+/// died first):
+///   1. identity (brand · room/session · link · counts) yields FIRST, in
+///      whole segments — title, then counts, then the link;
+///   2. `[view]` — the operator's place;
+///   3. `!! N needs you` — outlives the view marker itself at sliver
+///      widths (the alarm outranks the place name);
+///   4. hints — the elastic tail (the wave-648 tiers), never a fragment.
+///
+/// The alarm keeps the FIXED phrase (`!! {n} needs you`) — the same words
+/// the toasts, the OSC9 notification and the screen-view box use (a
+/// pluralization once broke every "needs you" match).
+pub(crate) fn header_spans(board: &Board, view: View, width: usize) -> Vec<Span<'static>> {
+    let needs = board
+        .workflows
+        .iter()
+        .filter(|w| w.is_needs_human())
+        .count();
+    let running = board
+        .workflows
+        .iter()
+        .filter(|w| w.is_active() && !w.is_needs_human())
+        .count();
+
+    // The critical tail: the place and the alarm.
+    let alarm = |needs: usize| -> Span<'static> {
+        Span::styled(
+            format!(" !! {needs} needs you "),
+            Style::new().bg(PAL.red).fg(PAL.on_accent).bold(),
+        )
+    };
+    let mut tail: Vec<Span<'static>> = vec![
+        Span::raw("   "),
+        Span::styled(
+            format!("[{}] ", view.title()),
+            Style::new().fg(PAL.accent).bold(),
+        ),
+    ];
+    if needs > 0 {
+        tail.push(alarm(needs));
+        tail.push(Span::raw(" "));
+    }
+    let tail_w: usize = tail.iter().map(Span::width).sum();
+
+    // The identity cluster yields whole segments, tail first.
+    let brand = || Span::styled("drover", Style::new().bold().fg(PAL.accent));
+    let link = || {
+        if board.connected {
+            Span::styled("●", Style::new().fg(PAL.green))
+        } else {
+            Span::styled("○ offline", Style::new().fg(PAL.red))
+        }
+    };
+    let counts = || {
+        Span::styled(
+            format!("  {} hosts · {} active", board.agents.len(), running),
+            Style::new().fg(PAL.subtext),
+        )
+    };
+    let tier_width = |tier: &[Span]| tier.iter().map(Span::width).sum::<usize>();
+    let tiers: [Vec<Span<'static>>; 4] = [
+        vec![
+            brand(),
+            Span::raw("  "),
+            Span::styled(board.title(), Style::new().fg(PAL.subtext)),
+            Span::raw("  "),
+            link(),
+            counts(),
+        ],
+        vec![brand(), Span::raw("  "), link(), counts()],
+        vec![brand(), Span::raw("  "), link()],
+        vec![brand()],
+    ];
+    for tier in &tiers {
+        let w = tier_width(tier);
+        if w + tail_w <= width {
+            let mut spans = tier.clone();
+            spans.extend(tail);
+            // The hints are the ELASTIC tail: tier by what still fits, and
+            // never paint a fragment (a half-cut hint lies twice — the key
+            // is named, the action is not there; wave 648).
+            let used = w + tail_w;
+            let hint = header_hints(view, used, width);
+            if !hint.is_empty() {
+                spans.push(Span::styled(hint, Style::new().fg(PAL.subtext)));
+            }
+            return spans;
+        }
+    }
+    // Sliver widths: the alarm outranks the view marker's name (with no
+    // alarm, the place name is the loudest state there is).
+    let mut spans = vec![brand(), Span::raw("  ")];
+    if needs > 0 {
+        spans.push(alarm(needs));
+    } else {
+        spans.push(Span::styled(
+            format!("[{}] ", view.title()),
+            Style::new().fg(PAL.accent).bold(),
+        ));
+    }
+    spans
+}
+
 /// The header's hint tail, tiered to what still fits after the state
 /// (wave 648: at ~92 cols the fixed 32–49-col hint clipped mid-word —
 /// `…F1 help ·` — a fragment that names a key whose action is not there).
@@ -2834,62 +2940,11 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     .areas(f.area());
 
     // Header: brand · room · link · counts · view · NEEDS YOU (the one loud
-    // thing on screen, compozy's rule).
+    // thing on screen, compozy's rule) — tiered by width so the loud words
+    // survive first (BACKLOG #23: at 60 columns the static session identity
+    // survived while the view marker and the alarm clipped).
     {
-        let link = if board.connected {
-            Span::styled("●", Style::new().fg(PAL.green))
-        } else {
-            Span::styled("○ offline", Style::new().fg(PAL.red))
-        };
-        let needs = board
-            .workflows
-            .iter()
-            .filter(|w| w.is_needs_human())
-            .count();
-        let running = board
-            .workflows
-            .iter()
-            .filter(|w| w.is_active() && !w.is_needs_human())
-            .count();
-        let mut spans = vec![
-            Span::styled("drover", Style::new().bold().fg(PAL.accent)),
-            Span::raw("  "),
-            Span::styled(board.title(), Style::new().fg(PAL.subtext)),
-            Span::raw("  "),
-            link,
-            Span::styled(
-                format!("  {} hosts · {} active", board.agents.len(), running),
-                Style::new().fg(PAL.subtext),
-            ),
-            Span::raw("   "),
-            Span::styled(
-                format!("[{}] ", ui.view.title()),
-                Style::new().fg(PAL.accent).bold(),
-            ),
-        ];
-        if needs > 0 {
-            // The FIXED alarm phrase — the same words the toasts, the OSC9
-            // notification and the screen-view box use. The pluralization
-            // ("4 need you") read like a different alarm and broke every
-            // "needs you" match (greps, docs, the README contract) the moment
-            // more than one run parked. NEEDS YOU says itself, the same way,
-            // at any count.
-            spans.push(Span::styled(
-                format!(" !! {needs} needs you "),
-                Style::new().bg(PAL.red).fg(PAL.on_accent).bold(),
-            ));
-            spans.push(Span::raw(" "));
-        }
-        // The hints are the ELASTIC tail: the header's state (brand, room,
-        // link, counts, view, NEEDS YOU) must never clip, and a half-cut
-        // hint lies twice (the key is named, the action is not there —
-        // wave 648, the footer tier lesson one row up). Tier by what still
-        // fits; never paint a hint's fragment.
-        let used: usize = spans.iter().map(Span::width).sum();
-        let hint = header_hints(ui.view, used, header.width as usize);
-        if !hint.is_empty() {
-            spans.push(Span::styled(hint, Style::new().fg(PAL.subtext)));
-        }
+        let spans = header_spans(board, ui.view, header.width as usize);
         f.render_widget(Line::from(spans), header);
     }
 
@@ -7005,6 +7060,114 @@ mod workflow_filter_tests {
             workflows,
             ..Default::default()
         }
+    }
+
+    // --- the header's width tiers (BACKLOG #23) ---------------------------
+
+    fn parked_board(name: &str) -> Board {
+        let mut b = board_with_wfs(&[name.to_string()]);
+        b.workflows[0].state = "needs_human".into();
+        b.room = "drover".into();
+        b.session = "abcd1234-ef90-4c2f-9b1a-555555555555".into();
+        b
+    }
+
+    fn spans_text(spans: &[Span]) -> String {
+        spans.iter().map(|s| s.content.to_string()).collect()
+    }
+
+    #[test]
+    fn header_at_full_width_keeps_brand_room_counts_view_and_hints() {
+        let b = parked_board("w740");
+        let spans = header_spans(&b, View::Screen, 200);
+        let text = spans_text(&spans);
+        assert!(text.contains("drover"), "brand: {text}");
+        assert!(
+            text.contains("room drover session abcd1234"),
+            "title: {text}"
+        );
+        assert!(
+            text.contains("0 hosts"),
+            "counts ride the wide header: {text}"
+        );
+        assert!(text.contains("[screen]"), "the place: {text}");
+        assert!(text.contains("!! 1 needs you"), "the alarm: {text}");
+        assert!(
+            text.contains("tab views"),
+            "the hints still ride at 200: {text}"
+        );
+    }
+
+    /// The find: at 60 columns the flat header clipped from the right — the
+    /// view marker and the NEEDS YOU alarm died FIRST while the static
+    /// session identity survived. The tiers invert that: the identity
+    /// yields whole segments, the loud words survive.
+    #[test]
+    fn at_60_columns_the_alarm_and_view_survive_the_session_id_dies() {
+        let b = parked_board("w740");
+        let spans = header_spans(&b, View::Hosts, 60);
+        let text = spans_text(&spans);
+        let total: usize = spans.iter().map(Span::width).sum();
+        assert!(total <= 60, "the header fits: {total} — {text}");
+        assert!(text.contains("[hosts]"), "the place survives: {text}");
+        assert!(
+            text.contains("!! 1 needs you"),
+            "the alarm survives: {text}"
+        );
+        assert!(
+            !text.contains("abcd1234"),
+            "the static session id yields first: {text}"
+        );
+    }
+
+    #[test]
+    fn identity_yields_whole_segments_before_the_loud_tail() {
+        // 70 columns: the full identity does not fit next to the alarm, so
+        // the room/session segment yields WHOLE — counts stay, nothing
+        // fragments. The link is offline (`○ offline`, 9 wide), so after
+        // brand+link+counts+tail (66) even the shortest hint does not fit
+        // (66+1+7 > 70) — the hint tiers honestly to NOTHING, no fragment.
+        let b = parked_board("w740");
+        let spans = header_spans(&b, View::Screen, 70);
+        let text = spans_text(&spans);
+        let total: usize = spans.iter().map(Span::width).sum();
+        assert!(total <= 70, "the header fits: {total} — {text}");
+        assert!(
+            !text.contains("room drover"),
+            "the title yields before the tail: {text}"
+        );
+        assert!(text.contains("0 hosts"), "counts outrank hints: {text}");
+        assert!(text.contains("!! 1 needs you"), "the alarm: {text}");
+        assert!(!text.contains("F1 h"), "no half-cut hint fragment: {text}");
+    }
+
+    #[test]
+    fn at_sliver_width_the_alarm_outlives_the_view_marker() {
+        let b = parked_board("w740");
+        let spans = header_spans(&b, View::Hosts, 24);
+        let text = spans_text(&spans);
+        assert!(text.contains("drover"), "the brand stays: {text}");
+        assert!(
+            text.contains("!! 1 needs you"),
+            "the alarm is the last word to die: {text}"
+        );
+        assert!(
+            !text.contains("[hosts]"),
+            "the place name yields at sliver width: {text}"
+        );
+    }
+
+    #[test]
+    fn without_parked_workflows_the_view_marker_is_the_loud_state() {
+        let mut b = board_with_wfs(&["w740".to_string()]);
+        b.room = "drover".into();
+        let spans = header_spans(&b, View::Screen, 24);
+        let text = spans_text(&spans);
+        assert!(
+            text.contains("[screen]"),
+            "no alarm: the place name is the loud state: {text}"
+        );
+        assert!(!text.contains("!!"), "no parked run, no alarm: {text}");
     }
 
     #[test]
