@@ -1,5 +1,7 @@
 // The bridge's pure layer, tested the way the front's own suite would —
 // node --test against the REAL bridge module (node ≥22 strips the types).
+// Run with the resolver side so THEIR OWN zod schemas load too:
+//   node --import ./tests/ts-ext-register.mjs --test tests/drover-bridge.test.mjs
 // The mapping contract: rows ← dialogs (the hosts' autoscan index),
 // counts ← the fleet's own words (workflow lanes, pane states). Nothing
 // clamps, nothing invents; the shapes are the wire's own (compozy
@@ -69,6 +71,8 @@ import {
   wmSnapshotFrame,
   wmHeartbeatFrame,
   DroverWindowManagerSocket,
+  resetWindowManagerDesk,
+  wmApplyCommand,
   paletteWorkflowLabel,
   parkedWorkflows,
   liveWorkflows,
@@ -105,6 +109,13 @@ const THEIR_WM_ERROR_CODES = [
   "window_manager_slow_consumer",
   "window_manager_unavailable",
 ];
+// THEIR OWN command-result schemas (systems/os/lib/window-manager-schemas.ts):
+// the executor's answers must PARSE under the zod contracts their chrome
+// applies on every response — strictObjects, so extra/missing keys fail.
+import {
+  windowManagerCommandResultSchema,
+  windowManagerSnapshotSchema,
+} from "../compozy/web/src/systems/os/lib/window-manager-schemas.ts";
 // THEIR OWN enabled rule (web/src/systems/providers): our rows must land
 // in the enabled partition their page derives, never the disabled group.
 import { isProviderEnabled } from "../compozy/web/src/systems/providers/lib/provider-enabled.ts";
@@ -1837,20 +1848,24 @@ test("the honest small tail: definitions, folders, palette — truth or empty, n
   assert.deepEqual(folders, { folders: [], placements: [] }, "one workspace needs no folder tree");
   const palette = await (await droverFetch("http://local/api/cmd-palette/commands")).json();
   // The palette carries their chrome's toggle (the opener) + the fleet's
-  // verbs as rows (0.8 «палитра»); with the engine unreachable the rows
-  // stay, the source says "unavailable" and the invoke door refuses —
-  // truth at every layer, never an empty lie.
-  assert.equal(palette.commands.length, 5);
+  // verbs as rows (0.8 «палитра»); since 758 the chrome's own 38 rows
+  // ride the same catalog (the menubar gates every item on the registry).
+  // With the engine unreachable the rows stay, the source says
+  // "unavailable" and the invoke door refuses — truth at every layer,
+  // never an empty lie.
+  assert.equal(palette.commands.length, 43);
+  const fleetIds = [
+    "palette.open",
+    "drover.workflow.approve",
+    "drover.workflow.cancel",
+    "drover.workflow.arm",
+    "drover.fleet.rescan",
+  ];
   assert.deepEqual(
-    palette.commands.map((c) => c.id),
-    [
-      "palette.open",
-      "drover.workflow.approve",
-      "drover.workflow.cancel",
-      "drover.workflow.arm",
-      "drover.fleet.rescan",
-    ],
+    palette.commands.filter((c) => fleetIds.includes(c.id)).map((c) => c.id),
+    fleetIds,
   );
+  assert.ok(palette.commands.some((c) => c.id === "app.open.terminal"), "their Go menu's rows ride too");
   assert.equal(palette.sources[0].source, "drover");
   assert.equal(palette.sources[0].status, "unavailable");
   assert.match(palette.sources[0].reason, /not reachable/);
@@ -3146,38 +3161,199 @@ test("the socket speaks open → snapshot → heartbeats, absorbs writes, closes
 // --- their chrome recognizes our refusal words (0.6 slice 22): the last
 // --- unmapped door of the real window speaks their own error enum --------
 
-test("the commands door refuses with their own word: window_manager_unavailable", async () => {
-  globalThis.__TAURI__ = {
-    core: {
-      invoke: (cmd) => (cmd === "front_report" ? Promise.resolve(null) : Promise.reject(new Error("no"))),
+// --- the desk executes their window commands (#27, the wave-759 layer):
+// --- the honest 503 here was the source of the "НИ ОДНА кнопка не
+// --- работает" freeze — their runtime stacked every refused open under
+// --- its 8 s command deadline while the menus queued more.
+
+// their commandBody shape (systems/os/adapters/window-manager-api.ts)
+const wmCommand = (commandId, payload, expectedRevision = windowManagerRevision()) =>
+  droverFetch("http://local/api/workspaces/global/window-manager/commands?profile=default", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      workspace_id: "global",
+      command_id: commandId,
+      expected_revision: expectedRevision,
+      client_id: "client:web",
+      actor: { kind: "web", id: "client:web" },
+      origin: "web",
+      payload,
+    }),
+  });
+
+test("the commands door opens a window: the desk answers their command-result schema", async () => {
+  shell();
+  resetWindowManagerDesk();
+  const before = windowManagerRevision();
+  const res = await wmCommand("window.open", {
+    window: {
+      id: "win-1",
+      app: "terminal",
+      route: { pathname: "/terminal", search: { new: "1" } },
+      desktop_id: "desk",
     },
-  };
-  // their commandBody shape (systems/os/adapters/window-manager-api.ts)
-  const res = await droverFetch(
-    "http://local/api/workspaces/global/window-manager/commands?profile=default",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        workspace_id: "global",
-        expected_revision: 0,
-        command_id: "window.open",
-        actor: { kind: "web", id: "client:web" },
-        client_id: "client:web",
-        origin: "web",
-        payload: null,
-      }),
-    },
-  );
-  assert.equal(res.status, 503, "the fleet's desk executes no window commands");
+  });
+  assert.equal(res.status, 200, "the honest-503 freeze is over: opens apply");
   const body = await res.json();
-  // their windowManagerErrorSchema — strictObject, exact keys
-  assert.deepEqual(Object.keys(body).sort(), ["code", "error", "workspace_id"]);
-  assert.equal(body.code, "window_manager_unavailable",
-    "their pill's own word: 'The saved window layout is unavailable.'");
-  assert.equal(body.workspace_id, "global", "the workspace word echoes");
-  assert.equal(typeof body.error, "string");
-  assert.ok(body.error.length > 0, "their schema wants a human sentence in `error`");
+  // THEIR OWN zod contract — strict objects; a drifted key fails here.
+  const parsed = windowManagerCommandResultSchema.parse(body);
+  assert.equal(parsed.applied, true);
+  assert.equal(parsed.snapshot.revision, before + 1);
+  const win = parsed.snapshot.windows["win-1"];
+  assert.equal(win.app, "terminal");
+  assert.equal(win.desktopId, "desk");
+  assert.equal(win.route.pathname, "/terminal");
+  assert.deepEqual(win.navStack.map((r) => r.pathname), ["/terminal"]);
+  assert.equal(parsed.snapshot.desktops[0].tabs.length, 1, "a window opens as a tab");
+  assert.equal(parsed.snapshot.desktops[0].activeTabId, win.tabId, "the new tab is active");
+  assert.deepEqual(parsed.changes.windowIds, ["win-1"]);
+  // the GET door serves the same desk — one truth, two doors
+  const reread = windowManagerSnapshotSchema.parse(
+    await (await droverFetch("http://local/api/workspaces/global/window-manager?profile=default")).json()
+  );
+  assert.equal(reread.revision, before + 1);
+  assert.ok(reread.windows["win-1"], "the window survives into the next read");
+  delete globalThis.__TAURI__;
+});
+
+test("a second open rides after the active tab; the desk keeps both", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  const second = await wmCommand("window.open", {
+    window: { id: "w2", app: "dashboard", route: { pathname: "/dashboard", search: {} }, desktop_id: "desk" },
+  });
+  const body = windowManagerCommandResultSchema.parse(await second.json());
+  const tabs = body.snapshot.desktops[0].tabs;
+  assert.equal(tabs.length, 2);
+  assert.deepEqual(tabs.map((t) => t.root.windowId), ["w1", "w2"], "new lands right of the active tab");
+  assert.equal(body.snapshot.desktops[0].activeTabId, tabs[1].id, "the new tab is the active one");
+  delete globalThis.__TAURI__;
+});
+
+test("navigate replaces, pushes and pops the window's own stack; the boundary refuses their word", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+  });
+  const push = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("window.navigate", { window_id: "w1", route: { pathname: "/files/x", search: {} }, mode: "push" })
+    ).json()
+  );
+  assert.deepEqual(push.snapshot.windows["w1"].navStack.map((r) => r.pathname), ["/files", "/files/x"]);
+  const pop = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("window.navigate", { window_id: "w1", mode: "pop" })).json()
+  );
+  assert.deepEqual(pop.snapshot.windows["w1"].navStack.map((r) => r.pathname), ["/files"]);
+  const atBottom = await wmCommand("window.navigate", { window_id: "w1", mode: "pop" });
+  assert.equal(atBottom.status, 400);
+  assert.equal((await atBottom.json()).code, "window_manager_history_boundary");
+  const unknown = await wmCommand("window.navigate", { window_id: "ghost", route: { pathname: "/", search: {} } });
+  assert.equal((await unknown.json()).code, "window_manager_window_not_found");
+  delete globalThis.__TAURI__;
+});
+
+test("close removes the window and its emptied tab; the count and the active tab stay honest", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  const closed = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("window.close", { window_id: "w1" })).json()
+  );
+  assert.equal(closed.applied, true);
+  assert.deepEqual(closed.snapshot.desktops[0].tabs, [], "the emptied tab leaves with its window");
+  assert.deepEqual(closed.snapshot.desktops[0].activeTabId, "");
+  assert.deepEqual(Object.keys(closed.snapshot.windows), []);
+  assert.equal(closed.snapshot.closedEntryCount, 1);
+  const ghost = await wmCommand("window.close", { window_id: "w1" });
+  assert.equal((await ghost.json()).code, "window_manager_window_not_found", "no double close");
+  delete globalThis.__TAURI__;
+});
+
+test("focus and tab.activate move the desk's active tab; desktop.switch to the one desk is a no-op apply", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  await wmCommand("window.open", {
+    window: { id: "w2", app: "tasks", route: { pathname: "/tasks", search: {} }, desktop_id: "desk" },
+  });
+  const focused = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("window.focus", { window_id: "w1", direction: "" })).json()
+  );
+  assert.equal(focused.snapshot.desktops[0].activeTabId, focused.snapshot.windows["w1"].tabId);
+  const revision = windowManagerRevision();
+  const switched = windowManagerCommandResultSchema.parse(
+    await (await wmCommand("desktop.switch", { desktop_id: "desk" })).json()
+  );
+  assert.equal(switched.applied, true);
+  assert.equal(switched.snapshot.revision, revision, "an unchanged desk is not news — no revision bump");
+  const missing = await wmCommand("desktop.switch", { desktop_id: "elsewhere" });
+  assert.equal(missing.status, 400);
+  assert.equal((await missing.json()).code, "window_manager_desktop_not_found");
+  delete globalThis.__TAURI__;
+});
+
+test("insert_tiled splits the active tab beside its window; an empty desk refuses their topology word", async () => {
+  shell();
+  resetWindowManagerDesk();
+  const empty = await wmCommand("window.open", {
+    window: { id: "w0", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk", insert_tiled: true },
+  });
+  assert.equal((await empty.json()).code, "window_manager_invalid_topology");
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  const split = windowManagerCommandResultSchema.parse(
+    await (
+      await wmCommand("window.open", {
+        window: { id: "w2", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk", insert_tiled: true, insert_edge: "right" },
+      })
+    ).json()
+  );
+  const tab = split.snapshot.desktops[0].tabs[0];
+  assert.equal(split.snapshot.desktops[0].tabs.length, 1, "a split shares the tab");
+  assert.equal(tab.root.kind, "split");
+  assert.equal(tab.root.axis, "horizontal");
+  assert.deepEqual(tab.root.children.map((n) => n.windowId), ["w1", "w2"], "right edge: new lands right");
+  assert.deepEqual(split.changes.tabSplit, ["w1", "w2"]);
+  assert.equal(split.snapshot.windows["w2"].tabId, tab.id);
+  delete globalThis.__TAURI__;
+});
+
+test("the fence and the malformed hold the border: stale revision conflicts, junk refuses, unserved verbs keep the 503", async () => {
+  shell();
+  resetWindowManagerDesk();
+  await wmCommand("window.open", {
+    window: { id: "w1", app: "terminal", route: { pathname: "/terminal", search: {} }, desktop_id: "desk" },
+  });
+  const stale = await wmCommand("window.open", {
+    window: { id: "w2", app: "files", route: { pathname: "/files", search: {} }, desktop_id: "desk" },
+  }, 0);
+  assert.equal(stale.status, 409);
+  const conflict = await stale.json();
+  assert.equal(conflict.code, "window_manager_revision_conflict");
+  assert.equal(conflict.current_revision, windowManagerRevision());
+  const junk = await wmCommand("window.open", null);
+  assert.equal(junk.status, 400);
+  assert.equal((await junk.json()).code, "window_manager_invalid_command");
+  const unserved = await wmCommand("layout.resize", { split_id: "s1", boundary_index: 0, delta: 12 });
+  assert.equal(unserved.status, 503);
+  assert.equal((await unserved.json()).code, "window_manager_unavailable");
+  // a 409 meets their conflict recovery: the re-read is authoritative and honest
+  const reread = windowManagerSnapshotSchema.parse(
+    await (await droverFetch("http://local/api/workspaces/global/window-manager?profile=default")).json()
+  );
+  assert.ok(reread.windows["w1"], "the refused open moved nothing");
   delete globalThis.__TAURI__;
 });
 
@@ -3250,16 +3426,20 @@ const THEIR_PALETTE_REQUIRED_KEYS = [
 
 test("the palette speaks the fleet's verbs in their required key-set", () => {
   const commands = paletteCommandsOf(STATE);
-  assert.deepEqual(
-    commands.map((c) => c.id),
-    [
-      "palette.open",
-      "drover.workflow.approve",
-      "drover.workflow.cancel",
-      "drover.workflow.arm",
-      "drover.fleet.rescan",
-    ],
-  );
+  // The fleet's rows ride the chrome's catalog since 758 (the menubar
+  // gates every item on the registry): the fleet verbs are the rows the
+  // fleet OWNS — the toggle + the drover.* tools; every other row is
+  // their chrome's own declaration.
+  const fleetIds = [
+    "palette.open",
+    "drover.workflow.approve",
+    "drover.workflow.cancel",
+    "drover.workflow.arm",
+    "drover.fleet.rescan",
+  ];
+  const fleet = commands.filter((c) => fleetIds.includes(c.id));
+  assert.deepEqual(fleet.map((c) => c.id), fleetIds);
+  assert.equal(commands.length, 43, "5 fleet rows + 38 chrome rows (their fixture's words)");
   for (const c of commands) {
     for (const key of THEIR_PALETTE_REQUIRED_KEYS) {
       assert.ok(key in c, `${c.id} carries their required key ${key}`);
@@ -3272,20 +3452,33 @@ test("the palette speaks the fleet's verbs in their required key-set", () => {
       // in THEIR grammar: modifiers spelled out (meta|control|alt|shift —
       // "ctrl" parses to null and the chord silently vanishes, 708)
       assert.deepEqual(c.bindings, ["control+KeyK", "control+shift+KeyP"]);
-    } else {
+    } else if (fleetIds.includes(c.id)) {
       assert.equal(c.action.kind, "tool");
       assert.equal(c.action.tool, c.id);
       assert.deepEqual(c.bindings, []);
     }
-    assert.equal(c.section, "drover");
+    if (fleetIds.includes(c.id)) {
+      assert.equal(c.section, "drover");
+    } else {
+      assert.ok(
+        ["Shell", "Apps", "Settings", "Window", "Tiling", "Layout"].includes(c.section),
+        `chrome rows speak their menu words, got '${c.section}'`,
+      );
+    }
     assert.equal(c.source, "drover");
     // honesty in the declaration: the fleet enforces no single-flight,
-    // so it declares none; the re-scan and the toggle are safe to retry
-    assert.equal(c.execution.single_flight, false);
-    assert.equal(
-      c.execution.retry_safe,
-      c.id === "drover.fleet.rescan" || c.id === "palette.open",
-    );
+    // so it declares none; the re-scan and the toggle are safe to retry.
+    // Their chrome's own window.close declares itself single-flight —
+    // true twice over now: the desk executor serializes commands.
+    if (fleetIds.includes(c.id)) {
+      assert.equal(c.execution.single_flight, false);
+      assert.equal(
+        c.execution.retry_safe,
+        c.id === "drover.fleet.rescan" || c.id === "palette.open",
+      );
+    } else if (c.id === "window.close") {
+      assert.deepEqual(c.execution, { retry_safe: false, single_flight: true });
+    }
   }
   // the destructive verb carries its own confirmation copy (their rule)
   const cancel = commands.find((c) => c.id === "drover.workflow.cancel");
@@ -3585,7 +3778,7 @@ test("rescan rides fleet_rescan; the route decodes the id and serves the catalog
   assert.equal(res.status, 200);
   assert.match((await res.json()).result.summary, /re-scanned 2 of 2/);
   const catalog = await (await droverFetch("http://local/api/cmd-palette/commands")).json();
-  assert.equal(catalog.commands.length, 5);
+  assert.equal(catalog.commands.length, 43, "5 fleet rows + 38 chrome rows (758's catalog)");
   assert.equal(catalog.sources[0].status, "ready");
   assert.equal(catalog.profile_lens.profile_lens_id, "drover");
   delete globalThis.__TAURI__;

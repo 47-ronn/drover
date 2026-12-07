@@ -787,17 +787,20 @@ export function sessionInputRowOf(entry: DialogTaskEntry, sessionId: string): Re
 
 
 // ---- the window-manager layer (0.6 chunk 3): the OS shell's desks. ----
-// Their shell asks four questions on boot and on every change: "what does
+// Their shell asks five questions on boot and on every change: "what does
 // the workspace look like" (GET snapshot), "save this layout" (PUT
 // layout), "who am I here" (POST clients), "is there an upgrade pending"
-// (POST migration). The fleet has no web windows — the honest layout is
-// ONE EMPTY DESK (their schema allows exactly that: tabs [], active_tab_id
-// "", windows {}), and a save advances the revision so their optimistic
-// cache and ours agree. A save against a stale revision is refused the way
-// their daemon refuses it (window_manager_revision_conflict), because the
-// bridge IS the daemon as far as the wire is concerned.
+// (POST migration) and, since #27, "do this" (POST commands). The fleet
+// has no web windows of its own — but their chrome applies the COMMAND
+// RESULT itself (reconcileWindowManagerSnapshot, runtime-core:401), so
+// the bridge can BE the daemon: it executes the window-opening verbs on
+// one in-memory desk and answers with the whole post-command snapshot at
+// a new revision. A save against a stale revision is refused the way
+// their daemon refuses it (window_manager_revision_conflict), because
+// the bridge IS the daemon as far as the wire is concerned.
 
-// The layout store: one integer. It advances only when a save is accepted.
+// The desk store: one revision integer + the desk itself. The revision
+// advances only when an applied command or save changes the desk.
 let wmRevision = 0;
 
 export function windowManagerRevision(): number {
@@ -806,10 +809,122 @@ export function windowManagerRevision(): number {
 
 const WM_DESKTOP_ID = "desk";
 
-// The empty desk's payload — ONE builder so the GET door and the stream's
-// snapshot frame can never drift apart (their strict snapshot schema has
-// no room for two truths).
+// ---- the in-memory desk (#27): windows live in tabs on the ONE desktop.
+// A tab's root is a leaf (one window) or a split tree of leaves (the
+// `insert_tiled` placement). Their chrome renders whatever this snapshot
+// says — the fleet's honesty lives in what the executor accepts.
+
+interface WmRoute {
+  pathname: string;
+  search: Record<string, unknown>;
+}
+
+interface WmWindow {
+  id: string;
+  app: string;
+  instance_key: string | null;
+  route: WmRoute;
+  nav_stack: WmRoute[];
+  tab_id: string;
+}
+
+type WmNode =
+  | { id: string; kind: "leaf"; window_id: string }
+  | {
+      id: string;
+      kind: "split";
+      axis: "horizontal" | "vertical";
+      children: WmNode[];
+      weights: number[];
+    };
+
+interface WmTab {
+  id: string;
+  pinned: boolean;
+  root: WmNode;
+}
+
+let wmClosedEntries = 0;
+let wmActiveTabId = "";
+let wmSeq = 0;
+const wmWindows = new Map<string, WmWindow>();
+const wmTabs = new Map<string, WmTab>(); // insertion order IS the tab bar order
+
+/** A fresh desk: the boot state (tests reset to it between contracts). */
+export function resetWindowManagerDesk(): void {
+  wmRevision = 0;
+  wmClosedEntries = 0;
+  wmActiveTabId = "";
+  wmSeq = 0;
+  wmWindows.clear();
+  wmTabs.clear();
+}
+
+function wmNextId(prefix: string): string {
+  wmSeq += 1;
+  return `${prefix}-${wmSeq}`;
+}
+
+/** Their strict route shape: a "/"-rooted pathname and a plain search object. */
+function wmRouteOf(raw: unknown): WmRoute | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const route = raw as Record<string, unknown>;
+  if (typeof route.pathname !== "string" || !route.pathname.startsWith("/")) return null;
+  if (route.search === undefined) return { pathname: route.pathname, search: {} };
+  // An array is not their z.record — storing one would poison the next
+  // read with a snapshot their chrome refuses to parse.
+  if (route.search === null || typeof route.search !== "object" || Array.isArray(route.search)) {
+    return null;
+  }
+  return { pathname: route.pathname, search: route.search as Record<string, unknown> };
+}
+
+function wmTabOfWindow(windowId: string): WmTab | null {
+  const win = wmWindows.get(windowId);
+  return win ? (wmTabs.get(win.tab_id) ?? null) : null;
+}
+
+function wmLeafIds(node: WmNode): string[] {
+  return node.kind === "leaf" ? [node.window_id] : node.children.flatMap(wmLeafIds);
+}
+
+/** Removes the window's leaf; a split down to one child collapses into it. */
+function wmRemoveLeaf(node: WmNode, windowId: string): WmNode | null {
+  if (node.kind === "leaf") return node.window_id === windowId ? null : node;
+  const children = node.children
+    .map((child) => wmRemoveLeaf(child, windowId))
+    .filter((child): child is WmNode => child !== null);
+  if (children.length === node.children.length) return node;
+  if (children.length === 1) return children[0]!;
+  return { ...node, children, weights: children.map(() => 1) };
+}
+
+/** The empty desk's payload — ONE builder so the GET door, the command
+ * results and the stream's snapshot frame can never drift apart (their
+ * strict snapshot schema has no room for two truths). */
 function windowManagerSnapshotPayload(workspaceId: string): Record<string, unknown> {
+  const wireNode = (node: WmNode): Record<string, unknown> =>
+    node.kind === "leaf"
+      ? { id: node.id, kind: "leaf", window_id: node.window_id }
+      : {
+          id: node.id,
+          kind: "split",
+          axis: node.axis,
+          children: node.children.map(wireNode),
+          weights: node.weights,
+        };
+  const windows: Record<string, unknown> = {};
+  for (const win of wmWindows.values()) {
+    windows[win.id] = {
+      id: win.id,
+      app: win.app,
+      ...(win.instance_key !== null ? { instance_key: win.instance_key } : {}),
+      route: win.route,
+      nav_stack: win.nav_stack,
+      desktop_id: WM_DESKTOP_ID,
+      tab_id: win.tab_id,
+    };
+  }
   return {
     version: 6,
     workspace_id: workspaceId,
@@ -819,12 +934,16 @@ function windowManagerSnapshotPayload(workspaceId: string): Record<string, unkno
         id: WM_DESKTOP_ID,
         name: "drover",
         order: 0,
-        tabs: [],
-        active_tab_id: "",
+        tabs: [...wmTabs.values()].map((tab) => ({
+          id: tab.id,
+          pinned: tab.pinned,
+          root: wireNode(tab.root),
+        })),
+        active_tab_id: wmActiveTabId,
       },
     ],
-    windows: {},
-    closed_entry_count: 0,
+    windows,
+    closed_entry_count: wmClosedEntries,
     overrides: {},
     migration: null,
     updated_at: nowIso(),
@@ -835,8 +954,17 @@ export function mapWindowManagerSnapshot(workspaceId: string): Response {
   return json(200, windowManagerSnapshotPayload(workspaceId));
 }
 
+function wmErrorBody(
+  status: number,
+  code: string,
+  workspaceId: string,
+  extra: Record<string, unknown>
+): Record<string, unknown> {
+  return { error: code.replace(/_/g, " "), code, workspace_id: workspaceId, ...extra };
+}
+
 function wmError(status: number, code: string, workspaceId: string, extra: Record<string, unknown>): Response {
-  return json(status, { error: code.replace(/_/g, " "), code, workspace_id: workspaceId, ...extra });
+  return json(status, wmErrorBody(status, code, workspaceId, extra));
 }
 
 function parseBody(raw: string | undefined): Record<string, unknown> | null {
@@ -897,6 +1025,273 @@ export function mapWindowManagerLayoutApply(
   return json(200, { snapshot: { revision: wmRevision }, applied: true, diagnostics: [] });
 }
 
+// ---- the desk executor (#27). Their chrome dispatches window commands
+// when its surfaces ask (Go menu, dock, session rows, tab bar); the
+// answer is their ContractWindowManagerCommandResult — the whole
+// post-command snapshot at a new revision, which their runtime applies
+// itself. Refusals speak their error enum (their pill's own words).
+
+interface WmAnswer {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+function wmApplied(workspaceId: string, changes: Record<string, unknown>): WmAnswer {
+  wmRevision += 1;
+  return {
+    status: 200,
+    body: {
+      snapshot: windowManagerSnapshotPayload(workspaceId),
+      applied: true,
+      changes,
+      diagnostics: [],
+    },
+  };
+}
+
+function wmRefused(
+  status: number,
+  code: string,
+  workspaceId: string,
+  extra: Record<string, unknown> = {}
+): WmAnswer {
+  return { status, body: wmErrorBody(status, code, workspaceId, extra) };
+}
+
+/** Focus-adjacent verbs: the window's tab becomes the desk's active tab. */
+function wmFocusWindow(workspaceId: string, windowId: string): WmAnswer {
+  const win = wmWindows.get(windowId);
+  if (win === undefined) {
+    return wmRefused(400, "window_manager_window_not_found", workspaceId);
+  }
+  wmActiveTabId = win.tab_id;
+  return wmApplied(workspaceId, { window_ids: [win.id], tab_ids: [win.tab_id] });
+}
+
+/** Opens `win` in its own tab: after the active tab, or after the tab of
+ * `stack_target_window_id` (their "as a tab right after afterWindowId's
+ * tab" policy). */
+function wmOpenInTab(workspaceId: string, win: WmWindow, stackTarget: string): WmAnswer {
+  const afterTabId = stackTarget !== "" ? (wmWindows.get(stackTarget)?.tab_id ?? wmActiveTabId) : wmActiveTabId;
+  const tab: WmTab = { id: wmNextId("t"), pinned: false, root: { id: wmNextId("n"), kind: "leaf", window_id: win.id } };
+  const ordered = new Map<string, WmTab>();
+  for (const [tabId, entry] of wmTabs) {
+    ordered.set(tabId, entry);
+    if (tabId === afterTabId) ordered.set(tab.id, tab);
+  }
+  if (!ordered.has(tab.id)) ordered.set(tab.id, tab);
+  wmTabs.clear();
+  for (const [tabId, entry] of ordered) wmTabs.set(tabId, entry);
+  win.tab_id = tab.id;
+  wmWindows.set(win.id, win);
+  wmActiveTabId = tab.id;
+  return wmApplied(workspaceId, { window_ids: [win.id], tab_ids: [tab.id] });
+}
+
+/** `insert_tiled`: the window splits into the ACTIVE tab beside its
+ * window — the edge words choose the axis and the side. No window to
+ * split beside is their topology refusal, not a silent tab. */
+function wmOpenTiled(workspaceId: string, win: WmWindow, edge: string): WmAnswer {
+  const tab = wmActiveTabId !== "" ? (wmTabs.get(wmActiveTabId) ?? null) : null;
+  if (tab === null || wmLeafIds(tab.root).length === 0) {
+    return wmRefused(400, "window_manager_invalid_topology", workspaceId);
+  }
+  win.tab_id = tab.id;
+  const horizontal = edge !== "top" && edge !== "bottom";
+  const leaf: WmNode = { id: wmNextId("n"), kind: "leaf", window_id: win.id };
+  const children = edge === "left" || edge === "top" ? [leaf, tab.root] : [tab.root, leaf];
+  tab.root = {
+    id: wmNextId("s"),
+    kind: "split",
+    axis: horizontal ? "horizontal" : "vertical",
+    children,
+    weights: children.map(() => 1),
+  };
+  wmWindows.set(win.id, win);
+  return wmApplied(workspaceId, {
+    window_ids: [win.id],
+    tab_split: wmLeafIds(tab.root),
+  });
+}
+
+function wmOpenWindow(workspaceId: string, payload: Record<string, unknown>): WmAnswer {
+  const raw = payload.window;
+  if (raw === null || typeof raw !== "object") {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  const win = raw as Record<string, unknown>;
+  const id = typeof win.id === "string" ? win.id.trim() : "";
+  const app = typeof win.app === "string" ? win.app.trim() : "";
+  if (id === "" || app === "") {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  if (
+    typeof win.desktop_id === "string" &&
+    win.desktop_id !== "" &&
+    win.desktop_id !== WM_DESKTOP_ID
+  ) {
+    return wmRefused(400, "window_manager_desktop_not_found", workspaceId);
+  }
+  const route = win.route === undefined ? { pathname: "/", search: {} } : wmRouteOf(win.route);
+  if (route === null) {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  if (wmWindows.has(id)) {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  const entry: WmWindow = {
+    id,
+    app,
+    instance_key: typeof win.instance_key === "string" ? win.instance_key : null,
+    route,
+    nav_stack: [route],
+    tab_id: "",
+  };
+  const tiled = win.insert_tiled === true;
+  const edge = typeof win.insert_edge === "string" ? win.insert_edge : "right";
+  return tiled
+    ? wmOpenTiled(workspaceId, entry, edge)
+    : wmOpenInTab(
+        workspaceId,
+        entry,
+        typeof win.stack_target_window_id === "string" ? win.stack_target_window_id : ""
+      );
+}
+
+function wmNavigateWindow(workspaceId: string, payload: Record<string, unknown>): WmAnswer {
+  const windowId = typeof payload.window_id === "string" ? payload.window_id : "";
+  const win = wmWindows.get(windowId);
+  if (win === undefined) {
+    return wmRefused(400, "window_manager_window_not_found", workspaceId);
+  }
+  const mode = payload.mode;
+  if (mode === "pop") {
+    // Their contract: pop travels WITHOUT a route ("strict decode rejects
+    // a non-empty route alongside it"), and the stack boundary refuses
+    // with their history word.
+    if (payload.route !== undefined) {
+      return wmRefused(400, "window_manager_invalid_command", workspaceId);
+    }
+    if (win.nav_stack.length <= 1) {
+      return wmRefused(400, "window_manager_history_boundary", workspaceId);
+    }
+    win.nav_stack = win.nav_stack.slice(0, -1);
+    win.route = win.nav_stack[win.nav_stack.length - 1]!;
+    return wmApplied(workspaceId, { window_ids: [win.id] });
+  }
+  if (mode !== undefined && mode !== "push" && mode !== "replace") {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  const route = wmRouteOf(payload.route);
+  if (route === null) {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  win.nav_stack = mode === "push" ? [...win.nav_stack, route] : [route];
+  win.route = route;
+  if (typeof payload.instance_key === "string") win.instance_key = payload.instance_key;
+  return wmApplied(workspaceId, { window_ids: [win.id] });
+}
+
+function wmCloseWindow(workspaceId: string, payload: Record<string, unknown>): WmAnswer {
+  const windowId = typeof payload.window_id === "string" ? payload.window_id : "";
+  const win = wmWindows.get(windowId);
+  if (win === undefined) {
+    return wmRefused(400, "window_manager_window_not_found", workspaceId);
+  }
+  const scope = payload.scope ?? "tab";
+  if (scope !== "tab") {
+    // The gestures the desk serves close one tab; group/right/left/all
+    // sweeps keep the fleet's honest 503 (their pill's own word).
+    return wmRefused(503, "window_manager_unavailable", workspaceId);
+  }
+  const tab = wmTabs.get(win.tab_id);
+  wmWindows.delete(windowId);
+  wmClosedEntries += 1;
+  let closedTab: string | null = null;
+  if (tab !== undefined) {
+    const root = wmRemoveLeaf(tab.root, windowId);
+    if (root === null) {
+      wmTabs.delete(tab.id);
+      closedTab = tab.id;
+    } else {
+      tab.root = root;
+    }
+  }
+  if (wmActiveTabId === closedTab) {
+    const keys = [...wmTabs.keys()];
+    const at = keys.indexOf(closedTab!);
+    wmActiveTabId = keys[Math.min(at, keys.length - 1)] ?? "";
+  }
+  return wmApplied(workspaceId, {
+    window_ids: [windowId],
+    ...(closedTab !== null ? { tab_ids: [closedTab] } : {}),
+  });
+}
+
+/**
+ * The commands door's half: parse has already handed us the body (or
+ * null). The revision fence matches their daemon's own rule (a caller
+ * behind the store meets the conflict word and its recovery re-reads).
+ */
+export function wmApplyCommand(
+  workspaceId: string,
+  raw: Record<string, unknown> | null
+): WmAnswer {
+  const expected = raw?.expected_revision;
+  if (typeof expected === "number" && expected !== wmRevision) {
+    // Behind OR ahead: the caller's cache and the store disagree — their
+    // conflict recovery re-reads (authoritatively when ahead) and retries.
+    return wmRefused(409, "window_manager_revision_conflict", workspaceId, {
+      current_revision: wmRevision,
+    });
+  }
+  const commandId = raw?.command_id;
+  const payload = raw?.payload;
+  if (
+    typeof commandId !== "string" ||
+    commandId === "" ||
+    payload === null ||
+    typeof payload !== "object"
+  ) {
+    return wmRefused(400, "window_manager_invalid_command", workspaceId);
+  }
+  const body = payload as Record<string, unknown>;
+  switch (commandId) {
+    case "window.open":
+      return wmOpenWindow(workspaceId, body);
+    case "window.navigate":
+      return wmNavigateWindow(workspaceId, body);
+    case "window.close":
+      return wmCloseWindow(workspaceId, body);
+    case "window.focus":
+    case "window.tab.activate": {
+      const windowId = typeof body.window_id === "string" ? body.window_id : "";
+      return wmFocusWindow(workspaceId, windowId);
+    }
+    case "desktop.switch": {
+      const target = typeof body.desktop_id === "string" ? body.desktop_id : "";
+      if (target !== WM_DESKTOP_ID) {
+        return wmRefused(400, "window_manager_desktop_not_found", workspaceId);
+      }
+      // The one desk is already active: applied, nothing moved, no
+      // revision bump (an unchanged desk is not news to their cache).
+      return {
+        status: 200,
+        body: {
+          snapshot: windowManagerSnapshotPayload(workspaceId),
+          applied: true,
+          changes: {},
+          diagnostics: [],
+        },
+      };
+    }
+    default:
+      // move/resize/swap/pin/layout surgery: the fleet's desk serves none
+      // of them yet — the honest 503 their pill already knows.
+      return wmRefused(503, "window_manager_unavailable", workspaceId);
+  }
+}
+
 export function mapWindowManagerRegister(
   workspaceId: string,
   clientId: string,
@@ -915,7 +1310,7 @@ export function mapWindowManagerRegister(
     palette_context: {
       window_focused: false,
       window_in_split: false,
-      desktop_window_count: 0,
+      desktop_window_count: wmWindows.size,
       scope_global: true,
       shell_desktop: shell,
       workspace_trusted: true,
@@ -4272,15 +4667,28 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
       return Promise.resolve(mapWindowManagerRegister(wsId, clientId.trim(), kind));
     }
     if (suffix === "/commands" && method === "POST") {
-      // The last unmapped door of the real window (their chrome dispatches
-      // window commands — window.open and friends — when its surfaces ask).
-      // The fleet's desk is ONE STATIC truth: no daemon-side window manager
-      // executes commands here, and their own word for that is exactly
-      // window_manager_unavailable (their 503 semantic, their pill's
-      // "The saved window layout is unavailable."). Saves ride the layout
-      // PUT; a refusal their chrome recognizes beats an anonymous 503.
+      // #27: the desk executes the window verbs their chrome dispatches
+      // (Go menu, dock, session surfaces, tab bar). Their runtime applies
+      // the RESULT itself (reconcileWindowManagerSnapshot, runtime-core),
+      // so the answer carries the whole post-command snapshot at a new
+      // revision; refusals speak their error enum. A 503 here was the
+      // source of the "НИ ОДНА кнопка не работает" freeze (their runtime
+      // stacked refused commands under its 8 s deadline while every
+      // menu queued another).
       report(key, "mapped");
-      return Promise.resolve(wmError(503, "window_manager_unavailable", wsId, {}));
+      const parsed = parseBody(rawBody);
+      const answer = wmApplyCommand(wsId, parsed);
+      // the applied word rides the app's own log — a wave's live proof
+      // reads which verb their chrome dispatched and what it cost
+      const t = tauri();
+      if (t) {
+        const word =
+          parsed && typeof parsed.command_id === "string" ? parsed.command_id : "unknown";
+        void t.core
+          .invoke("front_report", { view: "wm", detail: `${word} -> ${answer.status}` })
+          .catch(() => {});
+      }
+      return Promise.resolve(json(answer.status, answer.body));
     }
     if (suffix === "/migration" && method === "POST") {
       report(key, "mapped");
