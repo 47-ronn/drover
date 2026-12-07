@@ -245,6 +245,8 @@ mod behavior_tests {
                 entries: entries.clone(),
                 query: String::new(),
                 cursor: 0,
+                can_stop: false,
+                can_read: false,
                 hx: 0,
             });
         };
@@ -312,6 +314,8 @@ mod behavior_tests {
             entries: entries.clone(),
             query: String::new(),
             cursor: 0,
+            can_stop: false,
+            can_read: false,
             hx: 0,
         });
         crate::journal::journal_key(&mut ui, entries, String::new(), 0, 0, &key('X')).unwrap();

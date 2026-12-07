@@ -148,6 +148,27 @@ pub fn workflow_row_target<'a>(
     })
 }
 
+/// The SELECTED row's verb truth (wave 773): `X` stops a live resumed
+/// task, `T` reads any task row (a resume — live or ended — or a fired
+/// workflow's task). Local store reads, recomputed at open / on every
+/// key / on the per-frame live refresh — a hint that refuses is a small
+/// lie, so the footer carries exactly what acts here.
+pub(crate) fn row_verbs(
+    store: &drover_core::store::Store,
+    row: Option<&JournalLine>,
+) -> (bool, bool) {
+    let Some(row) = row else {
+        return (false, false);
+    };
+    let live = store.live_resume_tasks().unwrap_or_default();
+    let can_stop = resume_row_target(&live, row).is_some();
+    let all = store.all_resume_tasks().unwrap_or_default();
+    let wfs = store.fired_task_workflows().unwrap_or_default();
+    let can_read =
+        resume_row_target(&all, row).is_some() || workflow_row_target(&wfs, row).is_some();
+    (can_stop, can_read)
+}
+
 /// The journal modal's keys — the interactive layer over the pure
 /// filtering: j/k move, PgUp/PgDn page, g/G ends, ←/→ hscroll long
 /// lines, type-to-filter (letters feed, Enter keeps), esc closes.
@@ -175,10 +196,18 @@ pub(crate) fn journal_key(
                   query: String,
                   cursor: usize,
                   hx: usize| {
+        // Wave 773: every re-open recomputes the row's verb truth — the
+        // footer hints follow the cursor and the filter.
+        let sel = crate::journal::visible(&entries, &query)
+            .get(cursor)
+            .copied();
+        let (can_stop, can_read) = crate::journal::row_verbs(&ui.store, sel);
         ui.modal = Some(Modal::Journal {
             entries,
             query,
             cursor,
+            can_stop,
+            can_read,
             hx,
         });
     };
@@ -367,6 +396,7 @@ pub(crate) fn journal_key(
 /// rows with the selected one highlighted. Newest on top (the board reports
 /// newest first); age is relative — seconds matter, the journal is read right
 /// after the fact.
+#[allow(clippy::too_many_arguments)] // a renderer needs its inputs
 pub(crate) fn render_journal(
     f: &mut ratatui::Frame,
     area: Rect,
@@ -374,6 +404,10 @@ pub(crate) fn render_journal(
     query: &str,
     cursor: &mut usize,
     hx: &mut usize,
+    // The selected row's verb truth (wave 773): the footer advertises
+    // X/T only where the keys ACT — a hint that refuses is a small lie.
+    can_stop: bool,
+    can_read: bool,
 ) {
     let filtered = crate::journal::visible(entries, query);
     let n = filtered.len();
@@ -432,13 +466,29 @@ pub(crate) fn render_journal(
         )));
     }
     rows.push(Line::from(Span::styled(
-        if *hx > 0 {
-            format!(
-                "type to filter · j/k move · ←/→ hscroll · x{}+ · PgUp/PgDn page · g/G top/end · esc close",
-                *hx
-            )
-        } else {
-            "type to filter · j/k move · ←/→ hscroll · PgUp/PgDn page · g/G top/end · esc close".to_string()
+        {
+            // Wave 773: the footer speaks the row's verbs — X/T only where
+            // they act, whole segments yield when narrow (the 741 rule;
+            // the fixed 92-col modal gives an inner line of ~90).
+            let mut segs: Vec<String> = vec!["type to filter".into()];
+            if can_stop {
+                segs.push("X stop".into());
+            }
+            if can_read {
+                segs.push("T read".into());
+            }
+            segs.extend([
+                "j/k move".to_string(),
+                "PgUp/PgDn page".to_string(),
+                "g/G top/end".to_string(),
+                if *hx > 0 {
+                    format!("←/→ hscroll · x{}+", *hx)
+                } else {
+                    "←/→ hscroll".to_string()
+                },
+                "esc close".to_string(),
+            ]);
+            crate::ui::verbs_line(area.width.saturating_sub(2) as usize, &segs, 1)
         },
         Style::new().fg(PAL.subtext),
     )));
@@ -483,10 +533,59 @@ mod render_smoke_tests {
         let mut cursor = 0usize;
         let mut hx = 0usize;
         let s = frame_string(80, 12, |f, a| {
-            render_journal(f, a, &entries, "", &mut cursor, &mut hx);
+            render_journal(f, a, &entries, "", &mut cursor, &mut hx, false, false);
         });
         assert!(s.contains(" event journal · live "), "title: {s}");
         assert!(s.contains("workflow wf-1 fired"), "the entry renders: {s}");
+    }
+
+    #[test]
+    fn the_footer_speaks_the_rows_verbs_only_where_they_act() {
+        // Wave 773: X/T are advertised where they ACT — a hint that
+        // refuses is a small lie.
+        let entries = vec![JournalLine {
+            t: 0,
+            agent: Some("local".into()),
+            line: "task aaaa1111 running on local".into(),
+        }];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(92, 12, |f, a| {
+            render_journal(f, a, &entries, "", &mut cursor, &mut hx, true, true);
+        });
+        assert!(s.contains("X stop"), "can_stop speaks: {s}");
+        assert!(s.contains("T read"), "can_read speaks: {s}");
+        let s = frame_string(92, 12, |f, a| {
+            render_journal(f, a, &entries, "", &mut cursor, &mut hx, false, false);
+        });
+        assert!(!s.contains("X stop"), "no X where it cannot act: {s}");
+        assert!(!s.contains("T read"), "no T where it cannot act: {s}");
+    }
+
+    #[test]
+    fn the_footer_yields_whole_segments_when_narrow() {
+        // The 741 rule for hint lines: a CLIPPED hint is a lie about the
+        // keys; the wide-only segments give way WHOLE, `esc close` (kept)
+        // survives the narrowest frame.
+        let entries = vec![JournalLine {
+            t: 0,
+            agent: Some("local".into()),
+            line: "task aaaa1111 running on local".into(),
+        }];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(34, 12, |f, a| {
+            render_journal(f, a, &entries, "", &mut cursor, &mut hx, true, true);
+        });
+        assert!(s.contains("esc close"), "the kept segment stays: {s}");
+        assert!(
+            s.contains("type to filter · esc close"),
+            "the head segment + the kept tail: {s}"
+        );
+        assert!(
+            !s.contains("X stop"),
+            "middle segments yield whole, in tail order: {s}"
+        );
     }
 }
 
@@ -521,6 +620,8 @@ mod tests {
             entries: entries.clone(),
             query: String::new(),
             cursor: 0,
+            can_stop: false,
+            can_read: false,
             hx: 0,
         });
         journal_key(&mut ui, entries, String::new(), 0, 0, &key('T')).unwrap();
@@ -550,6 +651,8 @@ mod tests {
             entries: entries.clone(),
             query: String::new(),
             cursor: 0,
+            can_stop: false,
+            can_read: false,
             hx: 0,
         });
         journal_key(&mut ui, entries, String::new(), 0, 0, &key('T')).unwrap();
@@ -631,6 +734,8 @@ mod tests {
             entries: entries.clone(),
             query: String::new(),
             cursor: 0,
+            can_stop: false,
+            can_read: false,
             hx: 0,
         });
         journal_key(&mut ui, entries, String::new(), 0, 0, &key('T')).unwrap();

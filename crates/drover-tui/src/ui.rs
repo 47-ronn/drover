@@ -450,6 +450,12 @@ pub(crate) enum Modal {
         query: String,
         /// Index into the FILTERED (visible) list.
         cursor: usize,
+        /// The SELECTED row's verb truth (wave 773): `X` stops a live
+        /// resumed task, `T` reads any task row — the footer advertises
+        /// them only where they ACT (a hint that refuses is a small lie).
+        /// Recomputed at open, on every key, on the per-frame refresh.
+        can_stop: bool,
+        can_read: bool,
         /// Horizontal offset (P2 #9 dobór): long event lines scroll ←/→.
         hx: usize,
     },
@@ -2964,10 +2970,16 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         // the board collected but nothing showed until now. Works from any
         // view; read-only, type to filter, esc closes.
         KeyCode::F(3) => {
+            let (can_stop, can_read) = {
+                let rows = crate::journal::visible(&board.journal, "");
+                crate::journal::row_verbs(&ui.store, rows.first().copied())
+            };
             ui.modal = Some(Modal::Journal {
                 entries: board.journal.clone(),
                 query: String::new(),
                 cursor: 0,
+                can_stop,
+                can_read,
                 hx: 0,
             });
             return Ok(());
@@ -3826,6 +3838,8 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             entries,
             query,
             cursor,
+            can_stop: _,
+            can_read: _,
             hx,
         } => crate::journal::journal_key(ui, entries, query, cursor, hx, key),
 
@@ -4298,10 +4312,23 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         // it follows the engine/peer as events arrive instead of a frozen
         // open-time snapshot (a cursor pinned at the newest end auto-follows).
         if let Modal::Journal {
-            entries, cursor, ..
+            entries,
+            query,
+            cursor,
+            can_stop,
+            can_read,
+            ..
         } = &mut modal
         {
             crate::journal::refresh(entries, &board.journal, cursor);
+            // Wave 773: the row under the cursor may have changed (new
+            // events push rows) — the footer's X/T hints re-ask the store.
+            let sel = crate::journal::visible(entries, query)
+                .get(*cursor)
+                .copied();
+            let (s, r) = crate::journal::row_verbs(&ui.store, sel);
+            *can_stop = s;
+            *can_read = r;
         }
         // The inbox lives the same way (wave 639): an open inbox re-reads
         // the board each frame — replies land and marks flip while you
@@ -4591,9 +4618,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         query,
         cursor,
         hx,
+        can_stop,
+        can_read,
     } = modal
     {
-        crate::journal::render_journal(f, popup, entries, query, cursor, hx);
+        crate::journal::render_journal(f, popup, entries, query, cursor, hx, *can_stop, *can_read);
         return;
     }
     // P3 #11 settings: its own renderer (a key → value → origin table).
@@ -4778,6 +4807,37 @@ pub(crate) fn shorten(s: &str, n: usize) -> String {
     } else {
         s.chars().take(n.max(1) - 1).collect::<String>() + "…"
     }
+}
+
+/// A hint line of ` · `-joined verb segments that YIELDS WHOLE SEGMENTS
+/// when the width can't hold them (the 741 header rule, for hint lines —
+/// a clipped hint is a lie about the keys). Segments are ordered
+/// most-important first; the last `keep` segments never yield (`esc
+/// close` and friends stay on the narrowest frame). Pure (unit-tested).
+pub(crate) fn verbs_line<S: AsRef<str> + Clone>(
+    width: usize,
+    segments: &[S],
+    keep: usize,
+) -> String {
+    let joined = |segs: &[S]| {
+        segs.iter()
+            .map(|s| s.as_ref())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    if joined(segments).chars().count() <= width {
+        return joined(segments);
+    }
+    let yieldable = segments.len().saturating_sub(keep);
+    for d in 0..=yieldable {
+        let mut segs: Vec<S> = segments.to_vec();
+        segs.drain(yieldable - d..yieldable);
+        let line = joined(&segs);
+        if line.chars().count() <= width || d == yieldable {
+            return line;
+        }
+    }
+    unreachable!("the kept-only join always returns")
 }
 
 /// The dialogs picker's rows (pure — guarded by tests): `● live mark ·
@@ -7435,6 +7495,8 @@ mod key_close_tests {
             (
                 "Journal",
                 Modal::Journal {
+                    can_stop: false,
+                    can_read: false,
                     entries: vec![
                         drover_core::board::JournalLine {
                             t: 0,
@@ -10080,6 +10142,24 @@ mod workflow_filter_tests {
     }
 
     #[test]
+    fn verbs_line_yields_whole_segments_from_the_tail_and_keeps_the_last() {
+        // Wave 773: the hint-line rule (the 741 header rule's sibling) —
+        // whole segments give way, the kept tail survives the narrowest
+        // frame, nothing is ever clipped mid-segment.
+        let segs = ["a first", "b second", "c third", "d fourth", "e kept"];
+        let wide = crate::ui::verbs_line(200, &segs, 1);
+        assert_eq!(wide, "a first · b second · c third · d fourth · e kept");
+        let mid = crate::ui::verbs_line(40, &segs, 1);
+        assert!(
+            mid.chars().count() <= 40 && mid.ends_with("e kept"),
+            "yields from the tail, keeps the last: {mid}"
+        );
+        assert!(!mid.contains("d fourth"), "whole segments only: {mid}");
+        let narrow = crate::ui::verbs_line(12, &segs, 1);
+        assert_eq!(narrow, "e kept", "the kept tail survives: {narrow}");
+    }
+
+    #[test]
     fn header_at_full_width_keeps_brand_room_counts_view_and_hints() {
         let b = parked_board("w740");
         let spans = header_spans(&b, View::Screen, 200);
@@ -10336,6 +10416,7 @@ mod journal_tests {
                 query,
                 cursor,
                 hx,
+                ..
             }) => {
                 assert_eq!(entries.len(), 4, "the board tail is snapshotted");
                 assert_eq!(*query, "", "fresh filter");

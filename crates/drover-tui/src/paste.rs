@@ -231,13 +231,23 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             entries,
             mut query,
             cursor,
+            can_stop: _,
+            can_read: _,
             hx,
         }) => {
             query.push_str(&line);
+            // Wave 773: the paste changed the filter — the row under the
+            // cursor (and its verb truth) moves with it.
+            let sel = crate::journal::visible(&entries, &query)
+                .get(cursor)
+                .copied();
+            let (s, r) = crate::journal::row_verbs(&ui.store, sel);
             ui.modal = Some(Modal::Journal {
                 entries,
                 query,
                 cursor,
+                can_stop: s,
+                can_read: r,
                 hx,
             });
         }

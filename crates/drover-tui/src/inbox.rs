@@ -527,8 +527,29 @@ pub(crate) fn render_inbox(
             .borders(Borders::ALL)
             .border_style(Style::new().fg(PAL.border))
             .title(format!(
-                " inbox — {} envelope(s) · j/k move · esc close ",
-                mail.len()
+                " inbox — {} · {} ",
+                if mail.len() == 1 {
+                    "1 envelope".to_string()
+                } else {
+                    format!("{} envelope(s)", mail.len())
+                },
+                // Wave 773: the title speaks the inbox's verbs, yielding
+                // whole segments when narrow (the fixed 92-col modal gives
+                // a title line of ~90).
+                crate::ui::verbs_line(
+                    72,
+                    [
+                        "⏎ open",
+                        "s send",
+                        "x withdraw",
+                        "y yank",
+                        "/ filter",
+                        "j/k move",
+                        "esc close",
+                    ]
+                    .as_slice(),
+                    1,
+                )
             )),
     );
     f.render_widget(p, area);
@@ -697,7 +718,8 @@ mod render_smoke_tests {
         let s = frame_string(60, 14, |f, a| {
             render_inbox(f, a, &mail, 0, "", false);
         });
-        assert!(s.contains(" inbox — 1 envelope(s) "), "title: {s}");
+        assert!(s.contains(" inbox — 1 envelope "), "title: {s}");
+        assert!(s.contains("x withdraw"), "the title speaks the verbs: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
     }
