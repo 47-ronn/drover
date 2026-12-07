@@ -969,4 +969,38 @@ mod mouse_sel_tests {
             "a released drag must not keep ticking the scroll"
         );
     }
+
+    /// The live answer of wave 777 (the 776 record said "cancel" and was
+    /// wrong — grep -n's 1-based numbering was misread as 0-based): the
+    /// release ON the border row is INSIDE the recorded rect, and the walk
+    /// yanks (the border maps onto the text — the wave-775 contract). One
+    /// row above the box is outside: honest cancel, nothing copied.
+    #[test]
+    fn the_edge_release_yanks_the_walk_and_the_row_above_cancels() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        // The box (26,1,118,36): its border row 1 arms the autoscroll AND
+        // receives the release — the walked range copies.
+        handle_mouse(&mut ui, &b, press(40, 10));
+        handle_mouse(&mut ui, &b, drag(40, 1));
+        assert_eq!(ui.mouse_gest.drag_edge, Some(1));
+        handle_mouse(&mut ui, &b, release(40, 1));
+        let yanks = |ui: &Ui| {
+            ui.toasts
+                .iter()
+                .filter(|t| t.text().contains("copied"))
+                .count()
+        };
+        assert_eq!(yanks(&ui), 1, "the border row is text: the walk is copied");
+        // The row ABOVE the box (row 0 < y=1) is outside the pane — the
+        // gesture dies without a yank (the 775 rule, untouched).
+        handle_mouse(&mut ui, &b, press(40, 10));
+        handle_mouse(&mut ui, &b, drag(40, 1));
+        handle_mouse(&mut ui, &b, release(40, 0));
+        assert_eq!(
+            yanks(&ui),
+            1,
+            "the row above the box cancels: still exactly one yank toast"
+        );
+    }
 }
