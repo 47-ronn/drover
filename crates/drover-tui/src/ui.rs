@@ -1544,7 +1544,10 @@ impl Ui {
     // by construction).
 
     /// Resume: the form closed at submit; wherever the operator is now, the
-    /// toast is the true answer about THAT dispatch.
+    /// toast is the true answer about THAT dispatch. The queued task is
+    /// also TRACKED (BACKLOG #29): the row lands in the store, the engine
+    /// polls it to the end, and the F3 journal speaks the end the toast
+    /// used to swallow (a local SQLite write — microseconds, no wire).
     fn drain_resumed(
         &mut self,
         agent: String,
@@ -1553,6 +1556,7 @@ impl Ui {
     ) {
         match outcome {
             Ok(drover_core::remote_agents_shared::CommandResult::TaskQueued { id: task }) => {
+                drover_core::tasks::track_resume(&self.store, &agent, &title, &task);
                 toast(
                     self,
                     format!(
@@ -8984,6 +8988,32 @@ mod detached_verb_tests {
             })
             .unwrap();
         ui.drain_until_toast("resume: no reply within the bound");
+    }
+
+    #[test]
+    fn a_queued_resume_leaves_a_tracked_row_for_the_engine_poll() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.job_tx
+            .send(JobDone::Resumed {
+                agent: "local".into(),
+                title: "fix the build".into(),
+                outcome: Ok(
+                    drover_core::remote_agents_shared::CommandResult::TaskQueued {
+                        id: "task-9".into(),
+                    },
+                ),
+            })
+            .unwrap();
+        ui.drain_until_toast("resumed");
+        // BACKLOG #29: the console's resume door tracks the queued task —
+        // the engine's poll list carries it live and unannounced, so the
+        // F3 journal will speak the start and the end after the toast.
+        let live = ui.store.live_resume_tasks().expect("tracking read");
+        assert_eq!(live.len(), 1, "one queued resume = one tracked row");
+        assert_eq!(live[0].agent, "local");
+        assert_eq!(live[0].dialog, "fix the build", "the TUI speaks the title");
+        assert_eq!(live[0].task_id, "task-9");
+        assert!(!live[0].announced, "the engine announces, not the door");
     }
 
     #[test]

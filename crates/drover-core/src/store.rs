@@ -56,6 +56,37 @@ pub const WORKFLOW_HISTORY_CAP: usize = 100;
 /// transition inserts, nothing ever deleted).
 pub const EVENT_CAP: usize = 2000;
 
+/// How many ENDED resume-tasks (BACKLOG #29) the store keeps — the newest
+/// window. A live row is never pruned: its engine poll is the only thing
+/// that speaks its end; ended rows decay oldest-first (each resume adds
+/// one row, nothing else would ever delete).
+pub const RESUME_TASK_CAP: usize = 200;
+
+/// One tracked resume-task (BACKLOG #29): the console or the app continued
+/// one of a host's dialogs as an autonomous task (`SessionResume`), the
+/// host queued it, and the engine polls the row to its end — the F3
+/// journal speaks the start (once) and the end (status + output tail).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ResumeTask {
+    /// Store row id (the poll's key).
+    pub id: i64,
+    /// The host whose agent runs the task (roster NAME — the probe's word).
+    pub agent: String,
+    /// The dialog label the operator resumed (the TUI's title; the app's
+    /// provider-native session id — whatever the door had).
+    pub dialog: String,
+    /// The host's queued task id (`TaskGet`'s word).
+    pub task_id: String,
+    /// The engine already spoke the start line (no re-announce on boot).
+    pub announced: bool,
+    /// live | done | failed | vanished.
+    pub status: String,
+    /// Unix ms — when the resume was queued.
+    pub created_at: u64,
+    /// Unix ms — when the poll saw the end (None while live).
+    pub ended_at: Option<u64>,
+}
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -439,6 +470,79 @@ impl Store {
             out.push(e?);
         }
         Ok(out)
+    }
+
+    // === Resume-task tracking (BACKLOG #29) ===============================
+
+    /// Record a queued resume-task: the engine polls it to the end and the
+    /// F3 journal speaks the start and the end (the toast alone used to be
+    /// the whole story — the end of the work was invisible anywhere).
+    /// Called by both resume doors (the console's drain, the app's card)
+    /// at the moment the host answers `TaskQueued`.
+    pub fn track_resume_task(&self, agent: &str, dialog: &str, task_id: &str) -> Result<()> {
+        let conn = self.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO resume_tasks (agent, dialog, task_id, announced, status, created_at) \
+             VALUES (?1, ?2, ?3, 0, 'live', ?4)",
+            rusqlite::params![agent, dialog, task_id, now_ms() as i64],
+        )
+        .context("track resume task")?;
+        self.prune_resume_tasks_locked(&conn);
+        Ok(())
+    }
+
+    /// Every resume-task still awaiting its end (the engine's poll list).
+    pub fn live_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at \
+               FROM resume_tasks WHERE status = 'live' ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], row_to_resume)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    /// The engine spoke the start line — never again (a boot must not
+    /// re-announce history).
+    pub fn mark_resume_task_announced(&self, id: i64) -> Result<()> {
+        self.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE resume_tasks SET announced = 1 WHERE id = ?1", [id])
+            .context("mark resume task announced")?;
+        Ok(())
+    }
+
+    /// The poll saw the end: status word (done / failed / vanished) + when.
+    /// The row leaves the live list — the poll stops.
+    pub fn end_resume_task(&self, id: i64, status: &str) -> Result<()> {
+        self.db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE resume_tasks SET status = ?2, ended_at = ?3 WHERE id = ?1",
+                rusqlite::params![id, status, now_ms() as i64],
+            )
+            .context("end resume task")?;
+        Ok(())
+    }
+
+    /// Cap the ended resume-tasks (the newest [`RESUME_TASK_CAP`]); a LIVE
+    /// row is never pruned — its poll is the only thing that speaks its
+    /// end (the events-prune rule: a running thing's evidence cannot
+    /// vanish under it).
+    fn prune_resume_tasks_locked(&self, conn: &Connection) {
+        if let Err(e) = conn.execute(
+            "DELETE FROM resume_tasks WHERE status != 'live' AND id NOT IN \
+             (SELECT id FROM resume_tasks ORDER BY id DESC LIMIT ?1)",
+            rusqlite::params![RESUME_TASK_CAP as i64],
+        ) {
+            tracing::warn!("resume tasks prune: {e}");
+        }
     }
 
     // === Cached host dialogs ==============================================
@@ -895,7 +999,44 @@ fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .context("create events index")?;
+
+    // Resume-task tracking (BACKLOG #29): one row per `SessionResume` the
+    // console or the app queued — the engine polls it to the end so the
+    // F3 journal speaks the end of the work (the toast was the whole story).
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS resume_tasks (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent      TEXT NOT NULL,
+            dialog     TEXT NOT NULL,
+            task_id    TEXT NOT NULL,
+            announced  INTEGER NOT NULL DEFAULT 0,
+            status     TEXT NOT NULL DEFAULT 'live',
+            created_at INTEGER NOT NULL,
+            ended_at   INTEGER
+        )",
+        [],
+    )
+    .context("create resume_tasks schema")?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_resume_tasks_live ON resume_tasks(status, id)",
+        [],
+    )
+    .context("create resume_tasks index")?;
     Ok(())
+}
+
+/// Positional mapper for the resume-task SELECT — one place, one order.
+fn row_to_resume(r: &rusqlite::Row<'_>) -> rusqlite::Result<ResumeTask> {
+    Ok(ResumeTask {
+        id: r.get(0)?,
+        agent: r.get(1)?,
+        dialog: r.get(2)?,
+        task_id: r.get(3)?,
+        announced: r.get::<_, i64>(4)? != 0,
+        status: r.get(5)?,
+        created_at: r.get::<_, i64>(6)?.max(0) as u64,
+        ended_at: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u64),
+    })
 }
 
 /// Serialize a [`SourceRef`] list — exposed for the CLI's `--src a:t` parsing.
@@ -1656,5 +1797,77 @@ mod tests {
             }
         );
         assert!(parse_sources(&["no-colon".to_string()]).is_err());
+    }
+
+    // === resume-task tracking (BACKLOG #29) ================================
+
+    #[test]
+    fn resume_task_tracked_live_then_ended_leaves_the_poll_list() {
+        let s = tmp_store("resumetrack");
+        s.track_resume_task("local", "Echo w766", "task-abcd1234-…")
+            .unwrap();
+        let live = s.live_resume_tasks().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].agent, "local");
+        assert_eq!(live[0].dialog, "Echo w766");
+        assert_eq!(live[0].task_id, "task-abcd1234-…");
+        assert!(!live[0].announced, "the engine announces, not the door");
+        assert_eq!(live[0].status, "live");
+        assert!(live[0].ended_at.is_none());
+        // The engine announces once, then the poll sees the end — the row
+        // leaves the live list (a finished resume never burns a wire call).
+        s.mark_resume_task_announced(live[0].id).unwrap();
+        s.end_resume_task(live[0].id, "done").unwrap();
+        assert!(s.live_resume_tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn resume_task_prune_caps_ended_rows_and_never_drops_a_live_one() {
+        let s = tmp_store("resumeprune");
+        // A live row FIRST, then an ended one — the live row is the OLDEST
+        // id and still must survive the cap (its poll is the only thing
+        // that speaks its end).
+        s.track_resume_task("local", "the live one", "task-live")
+            .unwrap();
+        let live_id = s.live_resume_tasks().unwrap()[0].id;
+        // Months of ended history, seeded directly: cap + 100 rows.
+        {
+            let conn = s.db.lock().unwrap();
+            for i in 0..(super::RESUME_TASK_CAP as i64 + 100) {
+                conn.execute(
+                    "INSERT INTO resume_tasks (agent, dialog, task_id, announced, status, created_at, ended_at)
+                     VALUES ('local', 'old', ?1, 1, 'done', 1, 2)",
+                    [format!("task-old-{i}")],
+                )
+                .unwrap();
+            }
+        }
+        // One real insert fires the prune (track_resume_task is the single
+        // choke point of every resume-task insert).
+        s.track_resume_task("kkk", "the newest", "task-new")
+            .unwrap();
+        let count = |sql: &str| -> usize {
+            s.db.lock()
+                .unwrap()
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap() as usize
+        };
+        assert_eq!(
+            count("SELECT count(*) FROM resume_tasks"),
+            super::RESUME_TASK_CAP + 1, // the newest ended window + the live row
+            "ended rows are capped, the live row is spared"
+        );
+        assert!(
+            s.live_resume_tasks()
+                .unwrap()
+                .iter()
+                .any(|r| r.id == live_id),
+            "a live row is never pruned, however old"
+        );
+        assert!(
+            count("SELECT count(*) FROM resume_tasks WHERE status != 'live'")
+                <= super::RESUME_TASK_CAP,
+            "the ended window holds the cap"
+        );
     }
 }

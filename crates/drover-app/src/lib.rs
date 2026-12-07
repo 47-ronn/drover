@@ -659,6 +659,7 @@ async fn dialog_resume(
     prompt: String,
 ) -> Result<String, String> {
     let task = drover_core::tasks::dialog_resume(
+        &fleet.store,
         &fleet.board,
         &fleet.req,
         &agent,

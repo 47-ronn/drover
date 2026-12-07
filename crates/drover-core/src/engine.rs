@@ -307,6 +307,11 @@ pub(crate) async fn tick_at<F: Fleet>(
     // and its answer comes back as the task result.
     deliver_envelopes(store, fleet, initiator, cooldown).await;
     collect_replies(store, fleet).await;
+    // Resume-tasks (BACKLOG #29): the same end-to-end honesty a fired task
+    // gets — the journal speaks the start (once) and the end (status + tail).
+    if let Err(e) = step_resume_tasks(store, fleet, &mut events).await {
+        tracing::warn!("drover: resume tasks: {e}");
+    }
     events
 }
 
@@ -1104,6 +1109,101 @@ pub fn tick_error_line(name: &str, err: &str) -> String {
     )
 }
 
+/// Journal row for a resumed dialog's START — the toast's very words, so
+/// the toast (instant) and the journal (durable) say the same thing. The
+/// dialog label is cut CHAR-SAFE on one line (a long title must not wrap
+/// the journal row — `truncate`'s newline shape is for notes, not rows).
+/// Pure (unit-tested).
+#[must_use]
+pub fn resume_start_line(dialog: &str, agent: &str, task_id: &str) -> String {
+    let label = crate::workflow::strip_ansi(dialog.trim());
+    let mut cut: String = label.chars().take(40).collect();
+    if label.chars().count() > 40 {
+        cut.push('…');
+    }
+    format!("resumed \"{cut}\" on {agent} → task {}", short_id(task_id))
+}
+
+/// Journal row for a resumed dialog's END: the status plus an honest
+/// one-line gist of the output (`task_output` — a non-empty result wins,
+/// an error is not shadowed, ANSI never travels; newlines collapse — a
+/// journal row is ONE line). Empty gist, no dangling dash (the
+/// board-notes invariant). Pure (unit-tested).
+#[must_use]
+pub fn resume_end_line(task_id: &str, status: TaskStatus, output: &str) -> String {
+    let flat = crate::workflow::strip_ansi(output.trim())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let tail: String = flat.chars().take(200).collect();
+    if tail.is_empty() {
+        format!("task {} ended {}", short_id(task_id), status_word(status))
+    } else {
+        format!(
+            "task {} ended {} — {tail}",
+            short_id(task_id),
+            status_word(status)
+        )
+    }
+}
+
+/// Poll the store's live resume-tasks (BACKLOG #29): the console or the
+/// app continued one of a host's dialogs as an autonomous task, the host
+/// queued it — and the END of that work used to be invisible (a toast at
+/// start, nothing after; the engine tracked fired WORKFLOW tasks only).
+/// Each live row speaks its start line once (an `announced` guard — a
+/// boot never re-announces history), then polls like a fired task: done /
+/// failed speak the end with the output tail, a vanished task says so,
+/// an unreachable host is silence (retry next tick, bounded probe — the
+/// same rules a fired task lives by). The row leaves the live list on the
+/// end, so a finished resume never burns a wire call again.
+async fn step_resume_tasks<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    events: &mut Vec<WfNote>,
+) -> Result<()> {
+    for rt in store.live_resume_tasks()? {
+        if !rt.announced {
+            events.push(WfNote {
+                agent: Some(rt.agent.clone()),
+                line: resume_start_line(&rt.dialog, &rt.agent, &rt.task_id),
+            });
+            store.mark_resume_task_announced(rt.id)?;
+        }
+        match probe(fleet, &rt.agent, &rt.task_id).await {
+            Probe::Task(t) => match t.status {
+                TaskStatus::Done | TaskStatus::Failed => {
+                    let line = resume_end_line(&rt.task_id, t.status, &task_output(&t));
+                    store.end_resume_task(rt.id, status_word(t.status))?;
+                    events.push(WfNote {
+                        agent: Some(rt.agent.clone()),
+                        line,
+                    });
+                    tracing::info!(
+                        "drover: resume task {} on {} ended {}",
+                        rt.task_id,
+                        rt.agent,
+                        status_word(t.status)
+                    );
+                }
+                // queued / running: the end is the news, not the middle —
+                // the dialog's live dot on the host card already shows it.
+                TaskStatus::Queued | TaskStatus::Running => {}
+            },
+            Probe::Missing => {
+                let line = format!("task {} vanished on {}", short_id(&rt.task_id), rt.agent);
+                store.end_resume_task(rt.id, "vanished")?;
+                events.push(WfNote {
+                    agent: Some(rt.agent.clone()),
+                    line,
+                });
+            }
+            Probe::Unreachable(_) => {} // retry next tick — not news yet
+        }
+    }
+    Ok(())
+}
+
 /// Probe one task with a short deadline (one dead host must not stall a tick).
 async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
     match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fleet.task_get(agent, task_id)).await {
@@ -1627,6 +1727,153 @@ mod tests {
     }
 
     use std::collections::VecDeque;
+
+    // === resume-task tracking (BACKLOG #29) ================================
+
+    /// A fleet whose task_get ALWAYS errors — the unreachable host (link
+    /// down / frozen peer) the probe must bound and the step must forgive.
+    struct DeadProbeFleet;
+    impl Fleet for DeadProbeFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            Err(anyhow::anyhow!("not connected"))
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Err(anyhow::anyhow!("nothing dispatches here"))
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("nothing cancels here"))
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_task_speaks_start_then_end_in_the_journal() {
+        let s = tmp_store("resume-done");
+        s.track_resume_task("local", "Echo w767-alive", "task-aaaa1111-…")
+            .unwrap();
+        let fleet =
+            FakeFleet::with_task("local", "task-aaaa1111-…", TaskStatus::Done, "alive-again");
+        // First tick: the START line (the toast's words) and, same pass,
+        // the END — a fast task speaks both at once.
+        let ev = tick(&s, &fleet, "drover").await;
+        let lines: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+        assert!(
+            lines.contains(&"resumed \"Echo w767-alive\" on local → task task-aaa"),
+            "the start rides verbatim: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("task task-aaa") && l.contains("ended done")),
+            "the end speaks the status: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("alive-again")),
+            "the output tail rides: {lines:?}"
+        );
+        // The row left the poll list — a finished resume never burns a
+        // wire call, and the second tick is silent (no re-announce).
+        assert!(s.live_resume_tasks().unwrap().is_empty());
+        let ev2 = tick(&s, &fleet, "drover").await;
+        assert!(ev2.is_empty(), "history is not re-spoken: {ev2:?}");
+    }
+
+    #[tokio::test]
+    async fn resume_task_announces_once_and_waits_out_a_running_task() {
+        let s = tmp_store("resume-running");
+        s.track_resume_task("local", "Echo", "task-bbbb2222")
+            .unwrap();
+        let fleet = FakeFleet::with_task("local", "task-bbbb2222", TaskStatus::Running, "");
+        // First tick: only the start (the middle is not news — the live
+        // dot on the host card already shows it).
+        let ev = tick(&s, &fleet, "drover").await;
+        assert_eq!(ev.len(), 1, "the start only: {ev:?}");
+        assert!(ev[0].line.starts_with("resumed "), "{:?}", ev[0].line);
+        assert!(s.live_resume_tasks().unwrap()[0].announced);
+        // The host finishes between ticks: the end line lands, alone.
+        let mut fleet = fleet;
+        fleet.finish("local", "task-bbbb2222", TaskStatus::Done);
+        let ev2 = tick(&s, &fleet, "drover").await;
+        assert_eq!(ev2.len(), 1, "the end only: {ev2:?}");
+        assert!(ev2[0].line.contains("ended done"), "{:?}", ev2[0].line);
+        assert!(s.live_resume_tasks().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn resume_task_vanished_says_so() {
+        let s = tmp_store("resume-vanished");
+        s.track_resume_task("local", "Echo", "task-cccc3333")
+            .unwrap();
+        // The empty fleet answers `Ok(None)` — the host lost the task.
+        let fleet = FakeFleet::default();
+        let ev = tick(&s, &fleet, "drover").await;
+        assert!(
+            ev.iter()
+                .any(|n| n.line == "task task-ccc vanished on local"),
+            "the vanish rides honestly: {:?}",
+            ev.iter().map(|n| n.line.clone()).collect::<Vec<_>>()
+        );
+        assert!(
+            s.live_resume_tasks().unwrap().is_empty(),
+            "ended, not polled forever"
+        );
+    }
+
+    #[tokio::test]
+    async fn resume_task_unreachable_host_is_a_silent_retry() {
+        let s = tmp_store("resume-unreachable");
+        s.track_resume_task("local", "Echo", "task-dddd4444")
+            .unwrap();
+        let fleet = DeadProbeFleet;
+        let ev = tick(&s, &fleet, "drover").await;
+        // The start spoke (the row exists — that is news), the probe failed
+        // bounded: no invented end, the row stays live for the next tick.
+        assert_eq!(ev.len(), 1, "only the start: {ev:?}");
+        assert!(ev[0].line.starts_with("resumed "), "{:?}", ev[0].line);
+        assert_eq!(s.live_resume_tasks().unwrap().len(), 1, "still live");
+    }
+
+    #[test]
+    fn resume_lines_speak_the_toasts_words_and_never_wrap() {
+        // The start is the toast's very words (one durable place, one shape).
+        assert_eq!(
+            resume_start_line("Echo w767-alive", "local", "task-aaaa1111-…"),
+            "resumed \"Echo w767-alive\" on local → task task-aaa"
+        );
+        // A long title cuts char-safe on ONE line — a journal row never
+        // wraps (truncate's newline shape is for notes, not rows).
+        let long = resume_start_line(&"ж".repeat(60), "local", "task-x");
+        assert_eq!(long.lines().count(), 1, "{long}");
+        assert!(long.contains('…'), "a cut title says so: {long}");
+        // ANSI garbage never travels.
+        assert_eq!(
+            resume_start_line("\x1b[31mEcho\x1b[0m", "local", "task-x"),
+            "resumed \"Echo\" on local → task task-x"
+        );
+        // The end: status + gist; an empty gist, no dangling dash.
+        assert_eq!(
+            resume_end_line("task-aaaa1111-…", TaskStatus::Done, "alive-again"),
+            "task task-aaa ended done — alive-again"
+        );
+        assert_eq!(
+            resume_end_line(
+                "task-aaaa1111-…",
+                TaskStatus::Failed,
+                "\x1b[31mboom\x1b[0m\nstack"
+            ),
+            "task task-aaa ended failed — boom stack",
+            "ANSI stripped, newlines collapsed"
+        );
+        assert_eq!(
+            resume_end_line("task-aaaa1111-…", TaskStatus::Done, "   \n  "),
+            "task task-aaa ended done",
+            "no dash with nothing after it"
+        );
+        let long = resume_end_line("task-x", TaskStatus::Done, &"word ".repeat(80));
+        assert_eq!(long.lines().count(), 1, "{long}");
+    }
 
     /// A fleet whose dispatch always fails — the dead-dst scenario the
     /// wave-71 dogfood found live (the companion left the room; the armed

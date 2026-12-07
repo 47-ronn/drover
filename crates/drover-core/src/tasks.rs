@@ -57,10 +57,14 @@ pub async fn wf_transcript(
 /// wasted dispatch — the wave-68 contract, no silent no-ops), a
 /// send-only host is never asked (roster check, no wire), and the reply
 /// bound is the console's user-verb 30 s. The queued task's id is the
-/// answer — the toast names it, and the dialog runs LIVE on the host card
-/// (the scans' live dot) until the host's next index sees it settled; the
-/// board has no row for a resumed dialog (it is not a workflow).
+/// answer — the toast names it, the dialog runs LIVE on the host card
+/// (the scans' live dot) until the host's next index sees it settled, and
+/// the queued task is TRACKED (BACKLOG #29): the row lands in the store,
+/// the engine polls it to the end, and the F3 journal speaks the end the
+/// toast used to swallow. The board has no row for a resumed dialog (it
+/// is not a workflow).
 pub async fn dialog_resume(
+    store: &Store,
     board: &SharedBoard,
     req: &tokio::sync::mpsc::Sender<UiRequest>,
     agent: &str,
@@ -94,10 +98,22 @@ pub async fn dialog_resume(
     {
         Ok(crate::remote_agents_shared::CommandResult::TaskQueued { id: task }) => {
             tracing::info!(agent, provider, dialog = %id, task = %task, "dialog resume — the host continues its own dialog");
+            track_resume(store, agent, id, &task);
             Ok(task)
         }
         Ok(other) => Err(format!("unexpected answer: {other:?}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The resume's journal spine (BACKLOG #29): record the queued task so the
+/// engine polls it to the end — the F3 journal speaks `resumed … → task N`
+/// and `task N ended <status>`, where before only the start toast existed.
+/// A tracking failure is a warn, not a failed resume: the dispatch already
+/// happened, and the host card's live dot still shows the work.
+pub fn track_resume(store: &Store, agent: &str, dialog: &str, task_id: &str) {
+    if let Err(e) = store.track_resume_task(agent, dialog, task_id) {
+        tracing::warn!("drover: resume tracking ({agent} → {task_id}): {e}");
     }
 }
 
@@ -412,6 +428,7 @@ mod tests {
             let mut w = b.write().await;
             w.agents.push(agent("local-id", "local", true));
         }
+        let store = test_store("resume-queued");
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         tokio::spawn(async move {
             if let Some(UiRequest::Cmd { agent, cmd, reply }) = rx.recv().await {
@@ -433,18 +450,36 @@ mod tests {
                 }));
             }
         });
-        let task = dialog_resume(&b, &tx, "local", "opencode", "ses_a", "  carry on  ")
-            .await
-            .expect("a queued resume answers its task");
+        let task = dialog_resume(
+            &store,
+            &b,
+            &tx,
+            "local",
+            "opencode",
+            "ses_a",
+            "  carry on  ",
+        )
+        .await
+        .expect("a queued resume answers its task");
         assert_eq!(task, "task-9");
+        // BACKLOG #29: the queued task is tracked — the engine's poll list
+        // carries it live and unannounced (the journal start is its job).
+        let live = store.live_resume_tasks().expect("tracking read");
+        assert_eq!(live.len(), 1, "one queued resume = one tracked row");
+        assert_eq!(live[0].agent, "local");
+        assert_eq!(live[0].dialog, "ses_a");
+        assert_eq!(live[0].task_id, "task-9");
+        assert!(!live[0].announced, "the engine announces, not the door");
+        assert_eq!(live[0].status, "live");
     }
 
     #[tokio::test]
     async fn dialog_resume_refuses_an_empty_prompt_before_the_wire() {
         let b = crate::board::shared();
+        let store = test_store("resume-empty");
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         for prompt in ["", "   "] {
-            let err = dialog_resume(&b, &tx, "local", "opencode", "ses_a", prompt)
+            let err = dialog_resume(&store, &b, &tx, "local", "opencode", "ses_a", prompt)
                 .await
                 .unwrap_err();
             assert!(
@@ -456,6 +491,10 @@ mod tests {
             rx.try_recv().is_err(),
             "an empty prompt never asks the wire"
         );
+        assert!(
+            store.live_resume_tasks().unwrap().is_empty(),
+            "a refused resume leaves no tracking row"
+        );
     }
 
     #[tokio::test]
@@ -465,8 +504,9 @@ mod tests {
             let mut w = b.write().await;
             w.agents.push(agent("so-id", "so", false));
         }
+        let store = test_store("resume-sendonly");
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-        let err = dialog_resume(&b, &tx, "so", "opencode", "ses_a", "go")
+        let err = dialog_resume(&store, &b, &tx, "so", "opencode", "ses_a", "go")
             .await
             .unwrap_err();
         assert!(err.contains("send-only"), "{err}");
@@ -480,19 +520,36 @@ mod tests {
             let mut w = b.write().await;
             w.agents.push(agent("local-id", "local", true));
         }
+        let store = test_store("resume-mismatch");
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         tokio::spawn(async move {
             if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
                 let _ = reply.send(Ok(CommandResult::Ok));
             }
         });
-        let e = dialog_resume(&b, &tx, "local", "opencode", "ses_a", "go")
+        let e = dialog_resume(&store, &b, &tx, "local", "opencode", "ses_a", "go")
             .await
             .unwrap_err();
         assert!(
             e.contains("unexpected answer"),
             "a resume door answered with something else: {e}"
         );
+        assert!(
+            store.live_resume_tasks().unwrap().is_empty(),
+            "no queued task — nothing to track"
+        );
+    }
+
+    /// A unique store per test — a shared temp path leaks rows between tests.
+    fn test_store(tag: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-tasks-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        Store::load(dir.join("t.db"))
     }
 
     // --- the stop door (0.6 slice 18): cancel the task the app queued -------

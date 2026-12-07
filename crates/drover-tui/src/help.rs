@@ -75,8 +75,10 @@ ctrl+k        command palette (workflows & hosts — the management views):
 
 F3 event journal (from any view): what the engine/peer observed — the
               connection, hosts joining/leaving, task transitions, auto-scans,
-              and each workflow's lifecycle (fired → task on the host, ended
-              <ending>, stalled). Live: follows events while the modal is open.
+              each workflow's lifecycle (fired → task on the host, ended
+              <ending>, stalled), and each resumed dialog's autonomous task
+              (resumed → task on the host, ended <status> — its end lands
+              here). Live: follows events while the modal is open.
               Type to filter by host or text · j/k move · ←/→ hscroll ·
               PgUp/PgDn page · g/G top/end · esc close.
 
