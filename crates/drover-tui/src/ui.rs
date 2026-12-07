@@ -977,12 +977,17 @@ pub(crate) struct Ui {
     /// screen and the typing stay with the pane the operator aimed at
     /// (the wave-746 roster lesson, pane edition).
     pub(crate) pane_sel: Option<String>,
-    /// The pane NAME the operator just asked to start (PaneForm ⏎): the
-    /// moment it shows up in `pane_list`, it becomes the selected pane —
+    /// The pane start the operator just asked for (PaneForm ⏎): the moment
+    /// the name shows up in `pane_list`, it becomes the selected pane —
     /// the input targets what you started, not the pane that happened to
     /// be selected before (wave 703, live find: the input stayed aimed at
-    /// an old `ra:bash.0` after `ctrl+p ⏎` started `shell`).
-    pub(crate) pending_pane: Option<String>,
+    /// an old `ra:bash.0` after `ctrl+p ⏎` started `shell`). The before-
+    /// state rides along so a fresh list can VERDICT the start: a name
+    /// that was already listed is not a started pane, and a name that
+    /// never shows up speaks honestly (wave 782, BACKLOG #31: the peer
+    /// answers Ok to a duplicate name and starts nothing — the success
+    /// toast lied forever).
+    pub(crate) pending_pane: Option<PendingStart>,
     /// Last pane screen (from `pane_read`), rendered as-is.
     pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
@@ -1124,24 +1129,73 @@ pub(crate) fn filter_own_panes(
     }
 }
 
+/// The pane start the operator just asked for (PaneForm ⏎) and the strip's
+/// knowledge AT THE MOMENT of the ask: the verdict "did the host really
+/// start it" needs the before-state — a name that was already listed is
+/// not a started pane (wave 782 live find: the peer answers Ok to a
+/// duplicate window name and starts nothing).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PendingStart {
+    pub(crate) name: String,
+    /// Was a pane with this name already listed when the ask went out?
+    /// Known only while the strip holds THAT agent's list; from anywhere
+    /// else the ask falls back to "presence = appeared" (the best the
+    /// console can say without the before-state).
+    pub(crate) was_listed: bool,
+    /// Pane lists received since the ask without the pane — the patience
+    /// counter behind the honest "never appeared".
+    pub(crate) polls: u32,
+}
+
+/// How many pane lists a start may miss before the ask speaks. The first
+/// detached list lands right after the ask; the tick's poll ~10 s later —
+/// two silent checks ≈ 10–20 s, then the words instead of eternal silence.
+const PENDING_PANE_POLLS: u32 = 2;
+
+/// The verdict a fresh pane list returns on a pending start (wave 783,
+/// BACKLOG #31: the pane list is the judge of "did it appear").
+#[derive(Debug)]
+pub(crate) enum PendingVerdict {
+    /// The name is listed now and was NOT at the ask: the start took
+    /// effect — aim at it (wave 703), no extra words.
+    AimedNew(usize),
+    /// The name was already listed AT the ask: nothing new appeared —
+    /// aim at the existing pane and correct the success toast (the host
+    /// may have refused the duplicate).
+    AimedExisting(usize),
+    /// Still not listed; the ask rides along (patience left).
+    Still(PendingStart),
+    /// Not listed after [`PENDING_PANE_POLLS`] checks: the ask speaks its
+    /// honest word and is spent — nothing to aim at, the selection stands.
+    Never(String),
+}
+
 /// Wave 703 (live find): the pane the operator just asked for (PaneForm ⏎)
 /// becomes the selected pane the moment it shows up in `pane_list` — the
 /// input targets what you STARTED, not whatever was selected before. The
-/// pane is matched by NAME (`PaneInfo::window` — PaneStart names the
-/// window); until it appears the pending ask rides along, and a manual
-/// pane/agent change clears it (`select_agent`; pane arrows just lose to
-/// the next refresh, which is honest: the last word is the operator's).
-pub(crate) fn resolve_pending_pane(
+/// verdict needs the before-state (see [`PendingStart`]); a manual
+/// pane/agent change clears the ask (`select_agent`; pane arrows just lose
+/// to the next refresh, which is honest: the last word is the operator's).
+pub(crate) fn pending_verdict(
+    pending: PendingStart,
     panes: &[drover_core::remote_agents_shared::PaneInfo],
-    idx: usize,
-    want: Option<String>,
-) -> (usize, Option<String>) {
-    match want {
-        Some(name) => match panes.iter().position(|p| p.window == name) {
-            Some(i) => (i, None),
-            None => (idx, Some(name)),
-        },
-        None => (idx, None),
+) -> PendingVerdict {
+    match panes.iter().position(|p| p.window == pending.name) {
+        Some(i) => {
+            if pending.was_listed {
+                PendingVerdict::AimedExisting(i)
+            } else {
+                PendingVerdict::AimedNew(i)
+            }
+        }
+        None => {
+            let polls = pending.polls + 1;
+            if polls >= PENDING_PANE_POLLS {
+                PendingVerdict::Never(pending.name)
+            } else {
+                PendingVerdict::Still(PendingStart { polls, ..pending })
+            }
+        }
     }
 }
 
@@ -1811,7 +1865,17 @@ impl Ui {
                     format!("pane '{name}' ({}) on {agent}", crate::ui::cli_label(cli)),
                     false,
                 );
-                self.pending_pane = Some(name.clone());
+                // The before-state at the ask: while the strip holds THIS
+                // agent's list we can tell a new window from a name that
+                // was already there (the duplicate refusal of #31) — from
+                // anywhere else presence is the verdict's whole evidence.
+                let was_listed = self.strip_host.as_deref() == Some(agent.as_str())
+                    && self.panes.iter().any(|p| p.window == name);
+                self.pending_pane = Some(PendingStart {
+                    name: name.clone(),
+                    was_listed,
+                    polls: 0,
+                });
                 // The strip learns about the pane off-thread: a detached
                 // pane list for THAT host, applied only while the operator
                 // is still there. The console never waits for it (wave 748:
@@ -2431,8 +2495,10 @@ impl Ui {
     /// one starting above must not slide the cursor onto a neighbor: the
     /// screen and the typing stay with the aimed pane); a pane gone from
     /// the host unpins and the cursor clamps in range. Then a pending
-    /// start resolves, the console's own pty is filtered (the wave-31
-    /// mirror loop).
+    /// start gets its verdict (wave 783: the list is the judge — a fresh
+    /// name aims, a name that was already there corrects the success
+    /// toast, a name that never shows up speaks after two silent checks),
+    /// and the console's own pty is filtered (the wave-31 mirror loop).
     fn apply_pane_list(&mut self, panes: Vec<drover_core::remote_agents_shared::PaneInfo>) {
         self.panes = filter_own_panes(panes, self.own_session.as_deref());
         match self.pane_sel.clone() {
@@ -2445,17 +2511,44 @@ impl Ui {
             },
             None => self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1)),
         }
-        let had_pending = self.pending_pane.is_some();
-        let (idx, left) =
-            resolve_pending_pane(&self.panes, self.pane_idx, self.pending_pane.take());
-        self.pane_idx = idx;
-        if had_pending && left.is_none() {
-            // A pending start JUST resolved: the started pane takes the
-            // cursor — record it (ordinary merges keep the re-aim's
-            // verdict above, including the honest unpin).
-            self.pane_sel = self.panes.get(idx).map(|p| p.target.clone());
+        if let Some(pending) = self.pending_pane.take() {
+            match pending_verdict(pending, &self.panes) {
+                PendingVerdict::AimedNew(i) => self.aim_pending_pane(i),
+                PendingVerdict::AimedExisting(i) => {
+                    // The host answered Ok but listed nothing new: the
+                    // acceptance toast spoke too early — correct it.
+                    let window = self
+                        .panes
+                        .get(i)
+                        .map(|p| p.window.clone())
+                        .unwrap_or_default();
+                    toast(
+                        self,
+                        format!("pane '{window}' was already listed — no new window; aimed at it"),
+                        true,
+                    );
+                    self.aim_pending_pane(i);
+                }
+                PendingVerdict::Still(p) => self.pending_pane = Some(p),
+                PendingVerdict::Never(name) => {
+                    toast(
+                        self,
+                        format!(
+                            "pane '{name}' never appeared ({PENDING_PANE_POLLS} pane lists) — the host may have refused the name"
+                        ),
+                        true,
+                    );
+                }
+            }
         }
-        self.pending_pane = left;
+    }
+
+    /// The verdict's aim: the resolved pane takes the cursor and the pin
+    /// (ordinary merges keep the re-aim's verdict above, including the
+    /// honest unpin).
+    fn aim_pending_pane(&mut self, i: usize) {
+        self.pane_idx = i;
+        self.pane_sel = self.panes.get(i).map(|p| p.target.clone());
     }
 
     /// Forget activity for panes that vanished; dead panes say so (P1.2).
@@ -5198,24 +5291,60 @@ mod freeze_tests {
     /// Wave 703 (live find): the pane the operator just started becomes the
     /// selected pane the moment it shows up — the input must aim at what you
     /// started, not at the pane that happened to hold the selection before.
+    /// Wave 783: the verdict needs the before-state — a name that was
+    /// already listed AT the ask is not a started pane, and a name that
+    /// misses two pane lists speaks and is spent.
     #[test]
     fn a_started_pane_grabs_the_selection_when_it_shows_up() {
         let mut shell = pane_of("ra:shell.0");
         shell.window = "shell".into();
         let mut list = vec![pane_of("ra:bash.0"), pane_of("ra:bash.1")];
+        let ask = PendingStart {
+            name: "shell".into(),
+            was_listed: false,
+            polls: 0,
+        };
         // The pane is already there (fast host): first refresh selects it.
         list.push(shell);
-        let (idx, left) = resolve_pending_pane(&list, 0, Some("shell".into()));
-        assert_eq!(idx, 2, "the started pane is selected");
-        assert_eq!(left, None, "the ask is spent");
+        match pending_verdict(ask.clone(), &list) {
+            PendingVerdict::AimedNew(i) => assert_eq!(i, 2, "the started pane is selected"),
+            v => panic!("expected AimedNew, got {v:?}"),
+        }
         // The ask rides along until the pane appears (slow host).
         let panes = vec![pane_of("ra:bash.0"), pane_of("ra:bash.1")];
-        let (idx, left) = resolve_pending_pane(&panes, 1, Some("shell".into()));
-        assert_eq!(idx, 1, "no pane to grab: the selection stands");
-        assert_eq!(left, Some("shell".into()), "the ask is kept, not dropped");
-        // No pending ask: nothing moves.
-        let (idx, left) = resolve_pending_pane(&panes, 1, None);
-        assert_eq!((idx, left), (1, None));
+        match pending_verdict(ask.clone(), &panes) {
+            PendingVerdict::Still(p) => {
+                assert_eq!(p.name, "shell", "the ask is kept, not dropped");
+                assert_eq!(p.polls, 1, "one silent check counted");
+            }
+            v => panic!("expected Still, got {v:?}"),
+        }
+        // A duplicate name (was listed AT the ask) is NOT a started pane:
+        // the verdict aims at the existing pane and the words correct the
+        // acceptance toast (wave 782: the peer answers Ok and starts none).
+        let dup = PendingStart {
+            name: "shell".into(),
+            was_listed: true,
+            polls: 0,
+        };
+        match pending_verdict(dup, &list) {
+            PendingVerdict::AimedExisting(i) => {
+                assert_eq!(i, 2, "the existing pane is aimed at")
+            }
+            v => panic!("expected AimedExisting, got {v:?}"),
+        }
+        // No pending ask is not a state the verdict reaches; a missing
+        // pane that misses the patience budget speaks and is spent.
+        match pending_verdict(
+            PendingStart {
+                polls: PENDING_PANE_POLLS - 1,
+                ..ask
+            },
+            &panes,
+        ) {
+            PendingVerdict::Never(name) => assert_eq!(name, "shell", "the ask speaks"),
+            v => panic!("expected Never, got {v:?}"),
+        }
     }
 
     /// Ui wired to a fake engine. `stall = true`: it takes every request and
@@ -9300,7 +9429,7 @@ mod detached_verb_tests {
     //! and return at once; the answer lands in the drain with the verb's
     //! own words; a closed or re-aimed surface is never resurrected.
 
-    use super::direct_mode_tests::ui_with_engine;
+    use super::direct_mode_tests::{ui_with_engine, FakePaneAnswers};
     use super::*;
     use drover_core::remote_agents_shared::{PaneInfo, SessionMessage, SessionSearchHit};
 
@@ -9609,7 +9738,7 @@ mod detached_verb_tests {
         // The fake wire answers Ok → the toast (the verb's words) + the aim.
         ui.drain_until_toast("pane 'shell'");
         assert_eq!(
-            ui.pending_pane.as_deref(),
+            ui.pending_pane.as_ref().map(|p| p.name.as_str()),
             Some("shell"),
             "wave 703: the started pane is aimed at"
         );
@@ -9655,6 +9784,108 @@ mod detached_verb_tests {
             .unwrap();
         ui.drain_until_toast("start pane: the host is gone");
         assert_eq!(ui.pending_pane, None, "a failed start aims nowhere");
+    }
+
+    /// Wave 782 live find (BACKLOG #31): the peer answers Ok to a pane
+    /// start with a DUPLICATE window name and starts nothing — the
+    /// acceptance toast lied forever. Wave 783: the pane list is the
+    /// judge — a name that was already listed AT the ask aims at the
+    /// existing pane and corrects the toast (no new window appeared).
+    #[test]
+    fn a_duplicate_pane_name_gets_the_honest_correction_from_the_list() {
+        let (mut ui, _cap) = ui_with_engine();
+        // An empty fixture (default `Ok` answers) under the global lock:
+        // the detached list fired by the drain must not race a foreign
+        // fixture into the verdict.
+        let _guard = FakePaneAnswers::panes(vec![]);
+        // The operator sits on the host: the strip holds local's list with
+        // `shell` ALREADY there (the duplicate the peer will refuse).
+        ui.strip_host = Some("local".into());
+        ui.panes = vec![pane("ra:shell.0", "shell"), pane("ra:bash.0", "bash")];
+        ui.job_tx
+            .send(JobDone::PaneStarted {
+                agent: "local".into(),
+                name: "shell".into(),
+                cli: 0,
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+            })
+            .unwrap();
+        ui.drain_until_toast("pane 'shell'");
+        assert!(
+            ui.pending_pane.as_ref().is_some_and(|p| p.was_listed),
+            "the before-state says the name was already listed"
+        );
+        // The fresh list shows the SAME panes: nothing new appeared.
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::List,
+                agent: "local".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneList {
+                    panes: vec![pane("ra:shell.0", "shell"), pane("ra:bash.0", "bash")],
+                }),
+            })
+            .unwrap();
+        ui.drain_until_toast("was already listed");
+        assert_eq!(ui.pending_pane, None, "the ask is spent on the verdict");
+        assert_eq!(
+            ui.pane_sel.as_deref(),
+            Some("ra:shell.0"),
+            "the existing pane is aimed at (the closest truth to the ask)"
+        );
+    }
+
+    /// The patience branch of the verdict: a start the lists never confirm
+    /// speaks after two silent checks instead of riding forever (the
+    /// backlog-31 mitigator's "never appeared").
+    #[test]
+    fn a_start_that_never_appears_speaks_after_two_silent_lists() {
+        let (mut ui, _cap) = ui_with_engine();
+        let _guard = FakePaneAnswers::panes(vec![]);
+        ui.strip_host = Some("local".into());
+        ui.panes = vec![pane("ra:bash.0", "bash")];
+        ui.job_tx
+            .send(JobDone::PaneStarted {
+                agent: "local".into(),
+                name: "shell".into(),
+                cli: 0,
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+            })
+            .unwrap();
+        ui.drain_until_toast("pane 'shell'");
+        let ask = ui.pending_pane.clone().expect("the ask rides");
+        assert!(!ask.was_listed, "the name was not listed at the ask");
+        // First silent list: patience, no verdict words yet.
+        let list = Ok(drover_core::remote_agents_shared::CommandResult::PaneList {
+            panes: vec![pane("ra:bash.0", "bash")],
+        });
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::List,
+                agent: "local".into(),
+                outcome: list.clone(),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(
+            ui.pending_pane.as_ref().map(|p| p.polls),
+            Some(1),
+            "one silent check counted, the ask still rides"
+        );
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("never appeared")),
+            "no verdict words after the first silent check"
+        );
+        // Second silent list: the ask speaks its honest word and is spent.
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::List,
+                agent: "local".into(),
+                outcome: list,
+            })
+            .unwrap();
+        ui.drain_until_toast("never appeared");
+        assert_eq!(ui.pending_pane, None, "the ask is spent");
+        assert_eq!(ui.pane_sel, None, "nothing to aim at: the selection stands");
     }
 
     #[test]
@@ -13020,7 +13251,11 @@ mod pane_reaim_tests {
     #[test]
     fn a_pending_start_resolves_and_records_the_pin() {
         let mut ui = ui_with_panes();
-        ui.pending_pane = Some("3".into());
+        ui.pending_pane = Some(PendingStart {
+            name: "3".into(),
+            was_listed: false,
+            polls: 0,
+        });
         ui.apply_pane_list(vec![
             pane("ra:shell.0", "0"),
             pane("ra:shell.1", "1"),
