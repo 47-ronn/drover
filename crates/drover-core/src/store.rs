@@ -517,6 +517,40 @@ impl Store {
         Ok(())
     }
 
+    /// The tracked resume-task behind a host's task id — the CLI's `log`
+    /// header reads the human words (dialog, agent) from here.
+    pub fn resume_task_by_task_id(&self, task_id: &str) -> Result<Option<ResumeTask>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at \
+               FROM resume_tasks WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([task_id], row_to_resume)?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
+    /// The cached dialog title for (agent, provider, session id) — the
+    /// app's resume door labels the tracked row with the dialog's TITLE
+    /// (what the operator picked), not the provider's opaque session id.
+    /// The cache is the scans' (`host_sessions`); a miss (the dialog not
+    /// indexed yet) keeps the id — honest fallback.
+    pub fn cached_session_title(
+        &self,
+        agent: &str,
+        provider: &str,
+        session_id: &str,
+    ) -> Result<Option<String>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT title FROM host_sessions \
+                      WHERE agent = ?1 AND provider = ?2 AND session_id = ?3",
+        )?;
+        let mut rows = stmt.query_map(rusqlite::params![agent, provider, session_id], |r| {
+            r.get::<_, String>(0)
+        })?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
     /// The poll saw the end: status word (done / failed / vanished) + when.
     /// The row leaves the live list — the poll stops.
     pub fn end_resume_task(&self, id: i64, status: &str) -> Result<()> {
@@ -1814,11 +1848,51 @@ mod tests {
         assert!(!live[0].announced, "the engine announces, not the door");
         assert_eq!(live[0].status, "live");
         assert!(live[0].ended_at.is_none());
+        // The CLI's `log` header reads the human words by the task id.
+        let found = s.resume_task_by_task_id("task-abcd1234-…").unwrap();
+        assert_eq!(found.unwrap().dialog, "Echo w766");
+        assert!(
+            s.resume_task_by_task_id("task-none").unwrap().is_none(),
+            "an untracked id answers None, not an error"
+        );
         // The engine announces once, then the poll sees the end — the row
         // leaves the live list (a finished resume never burns a wire call).
         s.mark_resume_task_announced(live[0].id).unwrap();
         s.end_resume_task(live[0].id, "done").unwrap();
         assert!(s.live_resume_tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cached_session_title_answers_the_scans_cache_and_a_miss_stays_none() {
+        let s = tmp_store("sesstitle");
+        s.replace_sessions(
+            "local",
+            &[remote_agents_shared::SessionMeta {
+                provider: "opencode".into(),
+                id: "ses_a".into(),
+                title: "w767-alive check".into(),
+                updated: 1,
+                cwd: None,
+                resumable: true,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            s.cached_session_title("local", "opencode", "ses_a")
+                .unwrap(),
+            Some("w767-alive check".into())
+        );
+        assert_eq!(
+            s.cached_session_title("kkk", "opencode", "ses_a").unwrap(),
+            None,
+            "another host's cache does not answer"
+        );
+        assert_eq!(
+            s.cached_session_title("local", "opencode", "ses_none")
+                .unwrap(),
+            None,
+            "a miss is None — the door's honest fallback"
+        );
     }
 
     #[test]

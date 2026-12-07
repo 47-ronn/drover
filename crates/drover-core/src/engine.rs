@@ -1173,8 +1173,22 @@ async fn step_resume_tasks<F: Fleet>(
         match probe(fleet, &rt.agent, &rt.task_id).await {
             Probe::Task(t) => match t.status {
                 TaskStatus::Done | TaskStatus::Failed => {
-                    let line = resume_end_line(&rt.task_id, t.status, &task_output(&t));
+                    let output = task_output(&t);
+                    let line = resume_end_line(&rt.task_id, t.status, &output);
                     store.end_resume_task(rt.id, status_word(t.status))?;
+                    // The journal line is the gist; the FULL output is the
+                    // receipt — recorded as run evidence under the task's
+                    // own id, so `drover log <task-id>` reads what the work
+                    // actually said (the transcript door a resume has, in
+                    // the CLI's scripting surface).
+                    let detail = format!(
+                        "resumed \"{}\" on {} — {}\n{}",
+                        rt.dialog,
+                        rt.agent,
+                        status_word(t.status),
+                        crate::workflow::truncate(&output, 4000)
+                    );
+                    let _ = store.record("resume-ended", &rt.task_id, &detail);
                     events.push(WfNote {
                         agent: Some(rt.agent.clone()),
                         line,
@@ -1193,6 +1207,11 @@ async fn step_resume_tasks<F: Fleet>(
             Probe::Missing => {
                 let line = format!("task {} vanished on {}", short_id(&rt.task_id), rt.agent);
                 store.end_resume_task(rt.id, "vanished")?;
+                let _ = store.record(
+                    "resume-ended",
+                    &rt.task_id,
+                    &format!("resumed \"{}\" on {} — vanished", rt.dialog, rt.agent),
+                );
                 events.push(WfNote {
                     agent: Some(rt.agent.clone()),
                     line,
@@ -1776,8 +1795,30 @@ mod tests {
         // The row left the poll list — a finished resume never burns a
         // wire call, and the second tick is silent (no re-announce).
         assert!(s.live_resume_tasks().unwrap().is_empty());
+        // The FULL output is the receipt: run evidence under the task's own
+        // id — `drover log <task-id>` reads what the work actually said.
+        let ev = s.events("task-aaaa1111-…").expect("evidence read");
+        assert_eq!(ev.len(), 1, "one end = one evidence row");
+        assert_eq!(ev[0].kind, "resume-ended");
+        assert!(
+            ev[0]
+                .detail
+                .starts_with("resumed \"Echo w767-alive\" on local — done\n"),
+            "the receipt names the dialog, the host and the verdict: {:?}",
+            ev[0].detail
+        );
+        assert!(
+            ev[0].detail.contains("alive-again"),
+            "the output rides: {:?}",
+            ev[0].detail
+        );
         let ev2 = tick(&s, &fleet, "drover").await;
         assert!(ev2.is_empty(), "history is not re-spoken: {ev2:?}");
+        assert_eq!(
+            s.events("task-aaaa1111-…").unwrap().len(),
+            1,
+            "no double-record: the ended row is off the poll list"
+        );
     }
 
     #[tokio::test]

@@ -98,7 +98,15 @@ pub async fn dialog_resume(
     {
         Ok(crate::remote_agents_shared::CommandResult::TaskQueued { id: task }) => {
             tracing::info!(agent, provider, dialog = %id, task = %task, "dialog resume — the host continues its own dialog");
-            track_resume(store, agent, id, &task);
+            // The tracked row speaks the dialog's TITLE (what the operator
+            // picked), not the provider's opaque session id — the scans'
+            // cache knows it. A miss keeps the id (honest fallback).
+            let label = store
+                .cached_session_title(agent, provider, id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| id.to_string());
+            track_resume(store, agent, &label, &task);
             Ok(task)
         }
         Ok(other) => Err(format!("unexpected answer: {other:?}")),
@@ -471,6 +479,62 @@ mod tests {
         assert_eq!(live[0].task_id, "task-9");
         assert!(!live[0].announced, "the engine announces, not the door");
         assert_eq!(live[0].status, "live");
+    }
+
+    #[tokio::test]
+    async fn dialog_resume_tracks_the_cached_dialog_title_not_the_session_id() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let store = test_store("resume-title");
+        // The scans' cache knows the dialog's TITLE (what the operator
+        // picked in their chrome) — the tracked row speaks it, not `ses_…`.
+        store
+            .replace_sessions(
+                "local",
+                &[crate::remote_agents_shared::SessionMeta {
+                    provider: "opencode".into(),
+                    id: "ses_a".into(),
+                    title: "w767-alive check".into(),
+                    updated: 1,
+                    cwd: None,
+                    resumable: true,
+                }],
+            )
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Ok(CommandResult::TaskQueued {
+                    id: "task-5".into(),
+                }));
+            }
+        });
+        dialog_resume(&store, &b, &tx, "local", "opencode", "ses_a", "go")
+            .await
+            .expect("queued");
+        let live = store.live_resume_tasks().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            live[0].dialog, "w767-alive check",
+            "the label is the dialog's title"
+        );
+        // A cache miss keeps the id — honest fallback (the door still tracks).
+        let store2 = test_store("resume-title-miss");
+        let (tx2, mut rx2) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx2.recv().await {
+                let _ = reply.send(Ok(CommandResult::TaskQueued {
+                    id: "task-6".into(),
+                }));
+            }
+        });
+        dialog_resume(&store2, &b, &tx2, "local", "opencode", "ses_ghost", "go")
+            .await
+            .expect("queued");
+        assert_eq!(store2.live_resume_tasks().unwrap()[0].dialog, "ses_ghost");
     }
 
     #[tokio::test]

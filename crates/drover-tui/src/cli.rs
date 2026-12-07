@@ -297,6 +297,13 @@ pub(crate) async fn manage(
                 .map(|w| w.name)
                 .or_else(|| {
                     store
+                        .resume_task_by_task_id(&reference)
+                        .ok()
+                        .flatten()
+                        .map(|rt| format!("resumed \"{}\" on {}", rt.dialog, rt.agent))
+                })
+                .or_else(|| {
+                    store
                         .envelopes()
                         .ok()
                         .and_then(|e| e.into_iter().find(|e| e.id == reference))
