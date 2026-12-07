@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    name: test + clippy + fmt
+    name: test + clippy + fmt + doc
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +25,14 @@ jobs:
         run: cargo fmt --all --check
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Doc warnings are the same dirt class (wave 165, found again 2026-12-07:
+      # three broken [N] intra-doc links rode unseen past clippy and tests).
+      # Promoted here so the class cannot rot unseen - the audit gate now
+      # speaks in CI too.
+      - name: rustdoc (warnings fail the build)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps
       - name: tests
         run: cargo test --workspace
       # The front gate: the app's front is compozy's vendored web app

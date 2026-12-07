@@ -924,9 +924,9 @@ pub(crate) struct Ui {
     /// freshness never crowds typed keys out of the send queue.
     pub(crate) read_tx: std::sync::mpsc::SyncSender<ReadJob>,
     /// Which agent the pane strip (and the screen with it) currently
-    /// DESCRIBES. The wheel on [3] moves the selection without touching the
+    /// DESCRIBES. The wheel on \[3] moves the selection without touching the
     /// strip, so after a wheel move the strip belongs to the PREVIOUS
-    /// agent — the landing on [1] must clear it (the "alien screen under a
+    /// agent — the landing on \[1] must clear it (the "alien screen under a
     /// new header" class, wave 745/#24), while a plain Tab cycle (same
     /// agent) keeps the frame and lets fresh data replace it in place —
     /// no flash (wave 748).
@@ -2031,7 +2031,7 @@ impl Ui {
         );
     }
 
-    /// The VIEW landing's refresh ([1] re-entered from the lists, same
+    /// The VIEW landing's refresh (\[1] re-entered from the lists, same
     /// cursor): if the strip still describes the selected agent, nothing
     /// is stale enough to clear — the frame on display is this agent's
     /// own, real data — so no flash; a fresh list and a fresh screen ride
