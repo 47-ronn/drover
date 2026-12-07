@@ -5252,12 +5252,74 @@ export function installErrorEye(): void {
   };
 }
 
+// External links (#28): their chrome leaves the app with plain
+// `<a target="_blank">` anchors, and a webview is not a browser — the
+// click landed and died in honest silence (wave 761: 0 eye, no window).
+// The seam answers: the bridge intercepts the anchor's click (capture
+// phase, before their layer sees a default it does not have) and hands
+// the URL to the container's browser door (`open_external`), so the
+// link opens in the SYSTEM browser — their components untouched, this
+// file stays the whole footprint.
+/** The absolute http(s) URL behind an anchor href, or null when the
+ * click does not leave the app — routes, tauri://, junk: all theirs. */
+export function externalHref(raw: string | null): string | null {
+  if (raw === null) return null;
+  const candidate = raw.trim();
+  if (!/^https?:\/\//i.test(candidate)) return null;
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function installExternalLinks(): void {
+  if (typeof document === "undefined") return;
+  const leave = (target: EventTarget | null, ev: Event): void => {
+    // Duck-typed on purpose: the closest <a href> around whatever was
+    // hit (the ↗ svg inside their MenubarItem counts as the row).
+    const el = target as { closest?: (sel: string) => { getAttribute: (n: string) => string | null } | null } | null;
+    const anchor = el?.closest?.("a[href]") ?? null;
+    if (anchor === null) return;
+    const url = externalHref(anchor.getAttribute("href"));
+    if (url === null) return; // their routes and relative hops stay theirs
+    ev.preventDefault();
+    const t = tauri();
+    if (!t) return; // plain-browser dev: the browser owns target=_blank
+    void t.core
+      .invoke("open_external", { url })
+      .then(() =>
+        t.core
+          .invoke("front_report", { view: "link", detail: `open ${url}` })
+          .catch(() => {}),
+      )
+      .catch((err: unknown) =>
+        t.core
+          .invoke("front_report", { view: "link", detail: `refused ${url}: ${String(err)}` })
+          .catch(() => {}),
+      );
+  };
+  document.addEventListener("click", (ev) => leave(ev.target, ev), true);
+  // Middle-click on a source row is still "leaves the app".
+  document.addEventListener(
+    "auxclick",
+    (ev) => {
+      if (ev.button === 1) leave(ev.target, ev);
+    },
+    true,
+  );
+}
+
+
 export function installDroverBridge(): void {
   if (!tauri()) return; // plain-browser dev keeps the proxy target rule
   globalThis.fetch = droverFetch as typeof globalThis.fetch;
   installTerminalSocket();
   installEventSourceShim();
   installErrorEye();
+  installExternalLinks();
   void tauri()!.core
     .invoke("front_report", { view: "bridge", detail: "installed — the transport is drover's (s22)" })
     .catch(() => {});

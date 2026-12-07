@@ -86,6 +86,8 @@ import {
   ACTIVE_WORKSPACE_KEY,
   deskFocusEnvelope,
   seedDeskFocus,
+  externalHref,
+  installExternalLinks,
   mapAgentCatalog,
   workspaceDetailOf,
 } from "../compozy/web/src/integrations/drover-bridge.ts";
@@ -4256,4 +4258,136 @@ test("without the shell the focused-desk doors fail honestly", async () => {
   const catalog = await droverFetch("http://local/api/agents/catalog");
   assert.equal(catalog.status, 503);
   delete globalThis.__TAURI__;
+});
+
+// ---- external links (#28): their chrome leaves the app with plain ----
+// ---- <a target="_blank"> anchors; the webview's default is dead, so ----
+// ---- the bridge hands the click to the container's browser door. ----
+
+function fakeDocument() {
+  const listeners = new Map();
+  return {
+    addEventListener: (kind, cb) => {
+      const arr = listeners.get(kind) ?? [];
+      arr.push(cb);
+      listeners.set(kind, arr);
+    },
+    dispatch(kind, event) {
+      for (const cb of listeners.get(kind) ?? []) cb(event);
+    },
+  };
+}
+
+// Their MenubarItem renders an <a> wrapper around the row (the ↗ svg
+// rides inside it) — the closest-anchor walk must land on the row.
+function anchorTarget(href) {
+  const anchor = { getAttribute: n => (n === "href" ? href : null) };
+  return { closest: sel => (sel === "a[href]" ? anchor : null) };
+}
+
+test("externalHref resolves exactly the links that leave the app (#28)", () => {
+  // the Help menu's four real destinations (os/menubar/help-menu.tsx)
+  assert.equal(externalHref("https://compozy.com/docs/"), "https://compozy.com/docs/");
+  assert.equal(externalHref("https://compozy.com/marketplace/"), "https://compozy.com/marketplace/");
+  assert.equal(externalHref("https://compozy.com/changelog/"), "https://compozy.com/changelog/");
+  assert.equal(
+    externalHref("https://github.com/compozy/compozy/issues"),
+    "https://github.com/compozy/compozy/issues",
+  );
+  assert.equal(externalHref("  https://ok.example  "), "https://ok.example/");
+  // everything else is theirs — never claimed, never spawned
+  assert.equal(externalHref("/api/workspaces"), null);
+  assert.equal(externalHref(null), null);
+  assert.equal(externalHref(""), null);
+  assert.equal(externalHref("javascript:alert(1)"), null);
+  assert.equal(externalHref("file:///etc/passwd"), null);
+  assert.equal(externalHref("data:text/html,x"), null);
+  assert.equal(externalHref("http://"), null, "malformed is refused, not guessed");
+});
+
+test("the interceptor hands an external anchor to the browser door (#28)", async () => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  const seen = [];
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        seen.push([cmd, args]);
+        return Promise.resolve(null);
+      },
+    },
+  };
+  try {
+    installExternalLinks();
+    const prevented = [];
+    doc.dispatch("click", {
+      target: anchorTarget("https://compozy.com/docs/"),
+      preventDefault: () => prevented.push("click"),
+    });
+    assert.equal(seen[0]?.[0], "open_external");
+    assert.equal(seen[0]?.[1].url, "https://compozy.com/docs/");
+    assert.deepEqual(prevented, ["click"], "the webview's dead default is stopped");
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(seen[1], [
+      "front_report",
+      { view: "link", detail: "open https://compozy.com/docs/" },
+    ]);
+    // middle-click on a source row is still "leaves the app"
+    doc.dispatch("auxclick", {
+      button: 1,
+      target: anchorTarget("https://compozy.com/docs/"),
+      preventDefault: () => prevented.push("aux"),
+    });
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(prevented, ["click", "aux"], "middle-click rides the same door");
+    // their routes and relative hops are untouched: no invoke, no stolen default
+    doc.dispatch("click", {
+      target: anchorTarget("/api/workspaces"),
+      preventDefault: () => prevented.push("route"),
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(prevented.includes("route"), false, "a route click keeps its default");
+    assert.equal(
+      seen.filter(([cmd]) => cmd === "open_external").length,
+      2,
+      "only the external clicks ride",
+    );
+  } finally {
+    delete globalThis.document;
+    delete globalThis.__TAURI__;
+  }
+});
+
+test("a refused door speaks its word, not silence (#28)", async () => {
+  const doc = fakeDocument();
+  globalThis.document = doc;
+  const seen = [];
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "open_external") {
+          return Promise.reject(new Error("xdg-open failed: No such file or directory"));
+        }
+        seen.push([cmd, args]);
+        return Promise.resolve(null);
+      },
+    },
+  };
+  try {
+    installExternalLinks();
+    doc.dispatch("click", {
+      target: anchorTarget("https://compozy.com/changelog/"),
+      preventDefault: () => {},
+    });
+    await new Promise(r => setImmediate(r));
+    assert.equal(seen[0]?.[0], "front_report");
+    assert.equal(seen[0]?.[1].view, "link");
+    assert.ok(
+      seen[0]?.[1].detail.startsWith("refused https://compozy.com/changelog/"),
+      seen[0]?.[1].detail,
+    );
+  } finally {
+    delete globalThis.document;
+    delete globalThis.__TAURI__;
+  }
 });

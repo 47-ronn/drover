@@ -373,6 +373,138 @@ async fn front_report(view: String, detail: String) -> Result<(), String> {
     Ok(())
 }
 
+// ---- the browser door (#28): their chrome leaves the app with plain ----
+// ---- `<a target="_blank">` anchors (Help menu, sign-in, session source
+// ---- rows — the ↗ glyph is their design: "this leaves the app"). A
+// ---- webview is not a browser: the click landed and died in honest
+// ---- silence (wave 761: 0 eye, no window, no crash) — a dead click
+// ---- against 0.9's own criterion "every menu item gives a visible
+// ---- result". The bridge intercepts the anchor's click and asks here.
+
+/// The boundary truth for "this link leaves the app": an absolute http(s)
+/// URL with no whitespace or control bytes. The bridge's URL parse is the
+/// first gate; this one is the second — only this shape may ever reach
+/// the desktop opener, and it travels as ONE argv (no shell anywhere).
+fn external_url(raw: &str) -> Option<String> {
+    let candidate = raw.trim();
+    let absolute_http = candidate.starts_with("https://") || candidate.starts_with("http://");
+    if !absolute_http {
+        return None;
+    }
+    if candidate.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return None;
+    }
+    Some(candidate.to_string())
+}
+
+/// The platform's opener. The release matrix is linux (desktop) and
+/// android (mobile): linux speaks xdg-open, macOS speaks open; elsewhere
+/// the honest word is a refusal, never a fake browser.
+fn external_opener() -> Option<&'static str> {
+    if cfg!(target_os = "linux") {
+        Some("xdg-open")
+    } else if cfg!(target_os = "macos") {
+        Some("open")
+    } else {
+        None
+    }
+}
+
+/// `open_external` — hand an external link to the system browser (#28).
+/// Their anchor's default is dead inside a webview; the bridge hands the
+/// click here instead. Fails honestly when the opener is missing or
+/// nonzero — the front logs the word, nothing silently pretends. The
+/// child's stdio is dropped: the opened browser's own chatter is its
+/// business, not drover's log (found live: firefox's glean pings rode
+/// the inherited fds straight into the app log).
+#[tauri::command]
+async fn open_external(url: String) -> Result<(), String> {
+    open_external_impl(&url).await
+}
+
+async fn open_external_impl(url: &str) -> Result<(), String> {
+    let url = external_url(url)
+        .ok_or_else(|| format!("refused {url:?} — only absolute http(s) links leave the app"))?;
+    let opener = external_opener().ok_or_else(|| {
+        "no system opener on this platform — the link stays in the app".to_string()
+    })?;
+    let status = std::process::Command::new(opener)
+        .arg(&url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("{opener} failed: {e}"))?;
+    if status.success() {
+        tracing::info!(url = %url, opener, "external link → system browser");
+        Ok(())
+    } else {
+        Err(format!("{opener} exited with {status}"))
+    }
+}
+
+#[cfg(test)]
+mod external_link_tests {
+    use super::*;
+
+    #[test]
+    fn the_help_menus_four_links_are_absolute_https() {
+        // Their real destinations (os/components/menubar/help-menu.tsx).
+        for url in [
+            "https://compozy.com/docs/",
+            "https://compozy.com/marketplace/",
+            "https://compozy.com/changelog/",
+            "https://github.com/compozy/compozy/issues",
+        ] {
+            assert_eq!(
+                external_url(url).as_deref(),
+                Some(url),
+                "{url} leaves the app"
+            );
+        }
+    }
+
+    #[test]
+    fn the_boundary_refuses_everything_but_absolute_http_s() {
+        assert!(external_url("javascript:alert(1)").is_none(), "no script");
+        assert!(external_url("file:///etc/passwd").is_none(), "no files");
+        assert!(external_url("data:text/html,x").is_none(), "no data urls");
+        assert!(
+            external_url("/api/workspaces").is_none(),
+            "routes are theirs"
+        );
+        assert!(external_url("").is_none(), "empty is empty");
+        assert!(
+            external_url("  https://ok.example  ").is_some(),
+            "trim around the href is fair"
+        );
+    }
+
+    #[test]
+    fn no_whitespace_ever_reaches_the_opener_argv() {
+        // The URL rides ONE argv — but a space inside it is junk, not a
+        // link, and junk never spawns anything.
+        assert!(
+            external_url("https://x.example/a b").is_none(),
+            "a space inside is not one URL"
+        );
+        assert!(
+            external_url("https://x.example/a\nb").is_none(),
+            "no control bytes"
+        );
+    }
+
+    #[test]
+    fn the_desktop_has_an_opener_word() {
+        // This machine is the linux desktop: the door must name its
+        // opener, else every link would refuse — the live proof's
+        // precondition.
+        assert!(
+            external_opener().is_some(),
+            "the linux desktop speaks xdg-open"
+        );
+    }
+}
+
 // ---- the key probe (708): does the DOM see keys at all? -----------------
 //
 // The ⌘K drive-proof (707 BLOCKED) needs one answered question: when a
@@ -1364,7 +1496,8 @@ pub fn run() {
             dialog_resume,
             dialog_cancel,
             dialog_steer,
-            provider_catalog
+            provider_catalog,
+            open_external
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
