@@ -1032,6 +1032,10 @@ pub(crate) struct Ui {
     /// the footer `⌕ i/n`. Computed at jump time (copy mode pauses screen
     /// re-reads, so the lines cannot drift under a live indicator).
     pub(crate) copy_hit: Option<(usize, usize)>,
+    /// The live mouse-drag selection on \[1] (mouse_sel.rs): pane-scoped,
+    /// cleared by any key press or an agent/pane switch — the selection
+    /// must never paint under a foreign pane's header.
+    pub(crate) mouse_sel: Option<crate::mouse_sel::MouseSel>,
     pub(crate) modal: Option<Modal>,
     pub(crate) detail: Option<Detail>,
     pub(crate) toasts: Vec<Toast>,
@@ -1062,6 +1066,10 @@ pub(crate) struct Hit {
     pub(crate) needs: Rect,
     pub(crate) panes: Rect,
     pub(crate) screen: Rect,
+    /// The buffer row painted at `screen`'s top inner edge — recorded by
+    /// the same slice that paints the viewport, so mouse selection maps
+    /// screen cells onto the buffer through ONE source of truth.
+    pub(crate) screen_first_row: usize,
     pub(crate) wf_list: Rect,
 }
 
@@ -2067,6 +2075,7 @@ impl Ui {
         self.agent_idx = idx;
         self.record_sel_name(idx);
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
+        self.mouse_sel = None; // a drag belongs to the pane it was drawn on
         self.scroll = 0;
         self.history = 0;
         self.pane_idx = 0;
@@ -2207,6 +2216,7 @@ impl Ui {
         self.direct = false;
         self.pane_idx = idx;
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
+        self.mouse_sel = None; // a drag belongs to the pane it was drawn on
         self.scroll = 0;
         self.history = 0;
         // Another pane's text must not sit under this pane's header even
@@ -2478,6 +2488,9 @@ impl Ui {
         if self.pane().is_none() {
             return;
         }
+        // Copy mode owns selection from here: the mouse gesture hands over
+        // (its range is not this snapshot's currency).
+        self.mouse_sel = None;
         self.copy = Some(CopyState::default()); // refresh_screen sees copy.is_some()
         self.refresh_screen(); // loads self.scrollback
         let lines: Vec<&str> = self.screen.lines().collect();
@@ -2766,6 +2779,7 @@ fn app(
         copy_search: None,
         copy_last: None,
         copy_hit: None,
+        mouse_sel: None,
         modal: None,
         detail: None,
         // Boot notes (workflows.d skips, wave 146) surface as the FIRST
@@ -2919,6 +2933,12 @@ fn app(
 pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+    // The keyboard takes the screen back: a mouse drag is transient
+    // feedback, not a mode — typing must never find a stale highlight
+    // pretending otherwise (the palette's re-routes pass through here too:
+    // a deliberate action clears the gesture either way).
+    ui.mouse_sel = None;
 
     // Quit is reachable EVERYWHERE — a modal must never swallow the exit
     // (the "dead keyboard" bug: with a form open, ctrl+q did nothing and
@@ -5195,6 +5215,7 @@ mod freeze_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -5731,6 +5752,7 @@ mod job_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -6731,6 +6753,7 @@ mod key_close_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -8202,6 +8225,7 @@ mod key_close_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -8331,6 +8355,7 @@ mod key_close_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -8845,6 +8870,7 @@ pub(crate) mod direct_mode_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -10032,6 +10058,7 @@ mod workflow_filter_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -10383,6 +10410,7 @@ mod journal_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),
@@ -10526,6 +10554,7 @@ mod journal_tests {
             copy_search: None,
             copy_last: None,
             copy_hit: None,
+            mouse_sel: None,
             modal: None,
             detail: None,
             toasts: Vec::new(),

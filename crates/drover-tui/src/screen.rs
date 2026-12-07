@@ -191,24 +191,41 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         }
         let end = total.saturating_sub(ui.scroll as usize);
         let start = end.saturating_sub(inner_h);
+        // The mouse-selection mapping rides the viewport slice (mouse_sel):
+        // one source of truth for "which buffer row is at the box's top".
+        ui.hit.screen_first_row = start;
         // Copy mode: paint selection + cursor over the captured text; the
         // last search query highlights EVERY match on screen (wave 30),
         // not just the one under the cursor.
         let copy_sel = ui
             .copy
             .as_ref()
-            .and_then(|c| copy_mode::visual_range(c, &all));
+            .and_then(|c| copy_mode::visual_range(c, &all))
+            // The live mouse drag paints with the same solid style as a
+            // copy-mode selection (they never coexist: copy mode clears
+            // the gesture, the gesture never opens copy mode).
+            .or_else(|| {
+                ui.mouse_sel
+                    .as_ref()
+                    .and_then(|s| copy_mode::visual_range(&s.as_copy(), &all))
+            });
         let copy_cursor = ui.copy.as_ref().map(|c| c.cursor);
         let in_copy = ui.copy.is_some();
         let (needle_chars, hits) = match ui.copy_last.as_ref() {
             Some(q) if !q.is_empty() => (q.chars().count(), copy_mode::all_matches(&all, q)),
             _ => (0, Vec::new()),
         };
+        // The styled path runs when a selection EXISTS, not only in copy
+        // mode: the mouse gesture (mouse_sel) paints through the same
+        // copy_sel — wave 775 live find: the branch keyed on in_copy, so
+        // the drag selected (release copied the right 18 chars) but drew
+        // nothing until release.
+        let paint_sel = in_copy || ui.mouse_sel.is_some();
         let lines: Vec<Line> = all[start..end]
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                if in_copy {
+                if paint_sel {
                     let row = start + i;
                     let ranges = copy_mode::match_ranges_for_row(&hits, needle_chars, row);
                     styled_copy_line(l, row, copy_cursor, copy_sel, &ranges)

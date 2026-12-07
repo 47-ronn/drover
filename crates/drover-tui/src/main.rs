@@ -198,6 +198,7 @@ mod geometry;
 mod help;
 mod hosts;
 mod mouse;
+mod mouse_sel;
 mod screen;
 mod workflows;
 

@@ -3,7 +3,7 @@
 //! selections. Live-proven with raw SGR injections (the wave-84 pass).
 
 use crate::board::Board;
-use crate::ui::{board_rows, hosts_tree, tree_key, TreeKind, Ui, View};
+use crate::ui::{board_rows, hosts_tree, toast, tree_key, TreeKind, Ui, View};
 use crossterm::event::MouseEvent;
 
 /// Mouse: direct manipulation (herdr-style). Click a host to select it, click
@@ -165,7 +165,65 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     (rel / 14).min(ui.panes.len() - 1)
                 };
                 ui.select_pane(idx);
+                return;
             }
+            // The screen body: the button-down plants the selection anchor
+            // (mouse_sel). Nothing is visible yet — a selection exists from
+            // the first DRAG cell; the release decides (mouse_sel.rs). A
+            // press on the strip/sidebar/needs-you never reaches here.
+            if ui.view == View::Screen && ui.hit.has(ui.hit.screen, col, row) && ui.pane().is_some()
+            {
+                let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+                let pos = crate::copy_mode::clamp_to(
+                    &lines,
+                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                );
+                ui.mouse_sel = Some(crate::mouse_sel::MouseSel {
+                    anchor: pos,
+                    cursor: pos,
+                });
+            }
+        }
+        // The drag grows the selection in buffer coordinates (same currency
+        // as copy_mode), so wheel scrolling mid-drag stays honest.
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if ui.view != View::Screen {
+                return;
+            }
+            if let Some(sel) = ui.mouse_sel.as_mut() {
+                let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+                sel.cursor = crate::copy_mode::clamp_to(
+                    &lines,
+                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                );
+            }
+        }
+        // The release is the verdict: a just-click dies quietly, a release
+        // outside the pane cancels, a real drag copies AT ONCE
+        // (herdr's copy_on_select default — no second keystroke).
+        MouseEventKind::Up(MouseButton::Left) => {
+            let Some(sel) = ui.mouse_sel.take() else {
+                return;
+            };
+            let inside = ui.view == View::Screen && ui.hit.has(ui.hit.screen, col, row);
+            if !inside || !sel.is_drag() {
+                return;
+            }
+            let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+            // The release cell counts too: a fast flick can skip the drag
+            // motions and go straight from press to release.
+            let mut sel = sel;
+            sel.cursor = crate::copy_mode::clamp_to(
+                &lines,
+                crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+            );
+            let Some(text) = sel.yank_text(&lines) else {
+                toast(ui, "nothing to copy on this line".into(), true);
+                return;
+            };
+            let n = text.chars().count();
+            crate::ui::emit_osc52(&text, ui.term_caps.tmux);
+            toast(ui, format!("copied {n} chars · OSC52"), false);
         }
         _ => {}
     }
@@ -464,5 +522,189 @@ mod stale_sidebar_tests {
         handle_mouse(&mut ui, &b, click(5, 38));
         assert_eq!(ui.view, View::Workflows, "the painted box still jumps");
         assert_eq!(ui.wf_idx, 0, "lands on the first parked run");
+    }
+}
+
+#[cfg(test)]
+mod mouse_sel_tests {
+    //! The mouse drag-selects on the agent's screen (mouse_sel.rs): press
+    //! plants the anchor, drag grows it in buffer coordinates, release
+    //! copies at once (copy_on_select, herdr's default). A just-click and
+    //! a release outside the pane select nothing; any key press or an
+    //! agent/pane switch clears the gesture — a selection must never paint
+    //! under a foreign pane's header.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crate::ui::handle_key;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+
+    /// [1]'s recorded rects: the pane box at (26, 1) 118×36, viewport
+    /// starting at buffer row 0 (the fixture's "render").
+    fn sel_ui() -> Ui {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.view = View::Screen;
+        ui.screen = "alpha beta\ngamma delta\nepsilon zeta\nprompt$ \nline five\nline six".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.hit.screen = Rect::new(26, 1, 118, 36);
+        ui.hit.screen_first_row = 0;
+        ui
+    }
+
+    fn press(col: u16, row: u16) -> MouseEvent {
+        mouse(MouseEventKind::Down(MouseButton::Left), col, row)
+    }
+
+    fn drag(col: u16, row: u16) -> MouseEvent {
+        mouse(MouseEventKind::Drag(MouseButton::Left), col, row)
+    }
+
+    fn release(col: u16, row: u16) -> MouseEvent {
+        mouse(MouseEventKind::Up(MouseButton::Left), col, row)
+    }
+
+    fn mouse(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn board_of(ui: &Ui) -> Board {
+        ui.board.blocking_read().clone()
+    }
+
+    #[test]
+    fn press_drag_release_copies_the_dragged_text() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        // The box sits at (26, 1): inner origin is (27, 2). The press at
+        // (30, 5) is buffer (3, 3) — "prompt$ "'s 'm'; the drag to (32, 6)
+        // is buffer (4, 5) — "line f". The release yanks "mpt$ \nline f"
+        // — 12 chars.
+        handle_mouse(&mut ui, &b, press(30, 5));
+        assert!(ui.mouse_sel.is_some(), "the press plants the gesture");
+        handle_mouse(&mut ui, &b, drag(32, 6));
+        let sel = ui.mouse_sel.expect("the drag grows the gesture");
+        assert_eq!(
+            (sel.anchor, sel.cursor),
+            (
+                crate::copy_mode::Pos { row: 3, col: 3 },
+                crate::copy_mode::Pos { row: 4, col: 5 }
+            ),
+            "screen cells map through the recorded viewport slice"
+        );
+        handle_mouse(&mut ui, &b, release(32, 6));
+        let last = ui
+            .toasts
+            .last()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("copied 12 chars · OSC52")),
+            "release copies at once, got: {last}"
+        );
+        assert!(ui.mouse_sel.is_none(), "the gesture ends at the release");
+    }
+
+    #[test]
+    fn a_just_click_selects_nothing() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(30, 5));
+        handle_mouse(&mut ui, &b, release(30, 5));
+        assert!(
+            ui.toasts.is_empty(),
+            "a click is not a selection: no yank, no toast"
+        );
+        assert!(ui.mouse_sel.is_none(), "the gesture is gone either way");
+    }
+
+    #[test]
+    fn a_release_outside_the_pane_cancels_the_gesture() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(30, 5));
+        handle_mouse(&mut ui, &b, drag(32, 6));
+        // Released over the sidebar — outside the pane box.
+        handle_mouse(&mut ui, &b, release(5, 10));
+        assert!(
+            ui.toasts.is_empty(),
+            "the drag died where it left the pane: nothing copied"
+        );
+        assert!(ui.mouse_sel.is_none(), "the gesture does not linger");
+    }
+
+    #[test]
+    fn a_strip_click_does_not_plant_a_selection() {
+        let mut ui = sel_ui();
+        ui.panes = vec![
+            drover_core::remote_agents_shared::PaneInfo {
+                target: "ra:1.0".into(),
+                pane_id: "%1".into(),
+                session: "ra".into(),
+                window: "1".into(),
+                command: "bash".into(),
+                dead: false,
+            },
+            drover_core::remote_agents_shared::PaneInfo {
+                target: "ra:1.1".into(),
+                pane_id: "%2".into(),
+                session: "ra".into(),
+                window: "1".into(),
+                command: "shell".into(),
+                dead: false,
+            },
+        ];
+        // The strip is its own row ABOVE the box (row 0 here): its cells
+        // are outside hit.screen, so picking a pane must not start a drag.
+        ui.hit.panes = Rect::new(26, 0, 118, 1);
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(54, 0)); // segment 2 → the shell pane
+        assert!(ui.mouse_sel.is_none(), "the strip keeps its own verb");
+        assert_eq!(ui.pane_idx, 1, "the pane was still picked");
+    }
+
+    #[test]
+    fn any_key_press_clears_the_gesture() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(30, 5));
+        handle_mouse(&mut ui, &b, drag(32, 6));
+        handle_key(&mut ui, &b, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.mouse_sel.is_none(),
+            "the keyboard takes the screen back from the mouse"
+        );
+    }
+
+    #[test]
+    fn an_agent_switch_clears_the_gesture() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, press(30, 5));
+        handle_mouse(&mut ui, &b, drag(32, 6));
+        ui.select_agent(0);
+        assert!(
+            ui.mouse_sel.is_none(),
+            "a selection belongs to the pane it was drawn on — never under a foreign header"
+        );
     }
 }
