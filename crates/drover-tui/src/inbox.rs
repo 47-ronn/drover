@@ -250,6 +250,34 @@ pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
     out
 }
 
+/// The delivered withdraw's outcome words (wave 744 live find): the wire
+/// result decides what may be SAID. "Cancelled" is claimed only when the
+/// wire CONFIRMED the TaskCancel — a down/frozen host used to get the same
+/// success toast (`let _` discarded the result) while its task kept
+/// running, and the operator believed it dead. A refusal and a silence are
+/// not distinguished here (both arrive as `Err`): "did not land" is true
+/// for either, and the verbatim wire words ride along. Returns (toast
+/// text, toast is an error, journal line — the evidence).
+pub(crate) fn withdraw_outcome(
+    cancel: &Result<drover_core::remote_agents_shared::CommandResult>,
+    task: &str,
+    host: &str,
+) -> (String, bool, String) {
+    let short: String = task.chars().take(8).collect();
+    match cancel {
+        Ok(_) => (
+            format!("withdrawn — task {short} cancelled on {host}"),
+            false,
+            format!("task {task} cancelled on {host}"),
+        ),
+        Err(err) => (
+            format!("withdrawn — the cancel did not land ({err})"),
+            true,
+            format!("the cancel did not land on {host}: {err}"),
+        ),
+    }
+}
+
 /// The inbox modal's keys — the interactive layer over the pure
 /// filtering/marks: j/k move, PgUp/PgDn page, `/` filters (letters feed,
 /// Enter keeps), `y` yanks via OSC52, `x` withdraws a queued envelope
@@ -351,31 +379,28 @@ pub(crate) fn modal_key(
                         );
                         return Ok(());
                     };
-                    match ui
-                        .store
-                        .set_envelope_failed(&e.id, "withdrawn — the task cancelled on the host")
-                    {
+                    match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
                         Ok(()) => {
                             // Wake the engine (the queued branch does):
                             // the board catches up in one wake instead of
                             // a full TICK (the flip itself is held by
                             // locally_failed_mail below).
                             let _ = ui.wake.try_send(());
-                            // Fire-and-forget: the flip already stopped
-                            // reply collection; the host's kill rides
-                            // the bounded background path.
-                            let _ = ui.cmd_bg(
+                            // The cancel's REAL outcome decides the words:
+                            // on a down host the task keeps running and
+                            // the operator must hear that (wave 744 — the
+                            // old code discarded the wire result and
+                            // toasted "cancelled" regardless).
+                            let cancel = ui.cmd_bg(
                                 &e.to_agent,
                                 drover_core::remote_agents_shared::Command::TaskCancel {
                                     id: task.clone(),
                                 },
                             );
-                            let short: String = task.chars().take(8).collect();
-                            toast(
-                                ui,
-                                format!("withdrawn — task {short} cancelled on {}", e.to_agent),
-                                false,
-                            );
+                            let (words, is_err, journal) =
+                                crate::inbox::withdraw_outcome(&cancel, &task, &e.to_agent);
+                            toast(ui, words, is_err);
+                            let _ = ui.store.record("message", &e.id, &journal);
                             if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
                                 row.state = "failed".into();
                             }
@@ -693,6 +718,36 @@ mod render_smoke_tests {
 mod tests {
     use super::*;
     use drover_core::now_ms;
+
+    #[test]
+    fn withdraw_outcome_says_cancelled_only_when_the_host_answered() {
+        // Wave 744: the old code discarded the wire result — a down host
+        // got the success toast while its task kept running. The words are
+        // the result's now, and the journal carries the evidence.
+        let ok: Result<drover_core::remote_agents_shared::CommandResult> =
+            Ok(drover_core::remote_agents_shared::CommandResult::Ok);
+        let (toast, is_err, journal) = withdraw_outcome(&ok, "be8d405f-9999", "local");
+        assert!(!is_err, "an answered cancel is not an error");
+        assert!(
+            toast.contains("task be8d405f"),
+            "short id on the toast: {toast}"
+        );
+        assert!(toast.contains("cancelled on local"), "{toast}");
+        assert_eq!(
+            journal, "task be8d405f-9999 cancelled on local",
+            "full id as evidence"
+        );
+        let dead: Result<drover_core::remote_agents_shared::CommandResult> =
+            Err(anyhow::anyhow!("drover engine is gone (no reply)"));
+        let (toast, is_err, journal) = withdraw_outcome(&dead, "be8d405f-9999", "kkk");
+        assert!(is_err, "a silent host is an error toast");
+        assert!(!toast.contains("cancelled"), "no kill is claimed: {toast}");
+        assert!(toast.contains("did not land"), "{toast}");
+        assert!(
+            journal.contains("did not land on kkk"),
+            "the journal names the host: {journal}"
+        );
+    }
 
     #[test]
     fn the_preview_carries_no_ansi_and_no_truncate_newline() {
