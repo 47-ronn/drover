@@ -209,18 +209,51 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
     Ok(())
 }
 
-/// One task row's label: the prompt clipped to 40 CHARS. The byte slice
-/// this replaces (`&prompt[..40]`) panicked mid-character on any
-/// multi-byte prompt — an operator writing Cyrillic in `--prompt` made the
-/// picker's RENDER panic (`byte index 40 is not a char boundary`), the
-/// same silent-death class BACKLOG #22 hunts. `chars().take` is the
-/// codebase's idiom (peer/board/engine/forms all clip ids this way).
+/// One task row's label: the prompt clipped to 40 CHARS on one line. Two
+/// honesty rules live here:
+/// 1. Drover's own dispatch header — `[workflow <uuid> | <name> |
+///    iteration i/max]`, built by workflow.rs's `follow_up_prompt` — is
+///    machinery, not meaning: clipped raw it reads as a bare UUID prefix
+///    and the operator cannot tell tasks apart (wave 738's live capture:
+///    every row of the picker showed `[workflow 73c21f5f-1ee0-…`). The
+///    row speaks the workflow NAME and the real body (source results,
+///    the prompt) instead; prompts without the header (tasks started by
+///    someone else) ride whole.
+/// 2. One line: a raw `\n` inside one Line is not a row break (716's
+///    class) — whitespace runs collapse, like the inbox previews.
+///
+/// The clip is char-counted: the byte slice this replaces (`&prompt[..40]`)
+/// panicked mid-character on multi-byte prompts — the silent-death class
+/// BACKLOG #22 hunts. `chars().take` is the codebase's idiom.
 pub fn task_label(prompt: &str) -> String {
-    if prompt.chars().count() > 40 {
-        format!("{} {}", prompt.chars().take(40).collect::<String>(), "…")
+    let text = match dispatch_header_parts(prompt) {
+        Some((name, body)) => format!("{name} · {body}"),
+        None => prompt.to_string(),
+    };
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() > 40 {
+        format!("{} {}", one_line.chars().take(40).collect::<String>(), "…")
     } else {
-        prompt.to_string()
+        one_line
     }
+}
+
+/// `Some((name, body))` when the prompt starts with drover's own dispatch
+/// header (`[workflow <uuid> | <name> | iteration i/max]`, one line, then
+/// the prompt). Anything that does not match the shape exactly — a task
+/// started by someone else, a name containing `]` — is `None` and the
+/// label falls back to the whole prompt.
+fn dispatch_header_parts(prompt: &str) -> Option<(String, String)> {
+    let rest = prompt.strip_prefix("[workflow ")?;
+    let (mid, body) = rest.split_once(']')?;
+    let mut parts = mid.splitn(3, " | ");
+    let _uuid = parts.next()?;
+    let name = parts.next()?.trim();
+    let tail = parts.next()?.trim();
+    if name.is_empty() || !tail.starts_with("iteration ") || parts.next().is_some() {
+        return None;
+    }
+    Some((name.to_string(), body.trim_start().to_string()))
 }
 
 /// The picker's rows: the browsed host's live tasks — the header (which
@@ -541,6 +574,73 @@ mod tests {
         assert_eq!(task_label(&long), format!("{} …", "a".repeat(40)));
         let edge = "a".repeat(40);
         assert_eq!(task_label(&edge), edge, "exactly 40 rides whole");
+    }
+
+    /// Drover's dispatch header is machinery: a raw 40-char clip reads as
+    /// a bare UUID prefix and no two tasks can be told apart (wave 738's
+    /// live capture). The row speaks the workflow NAME and the real body.
+    #[test]
+    fn a_dispatch_headered_task_speaks_its_name_and_body_not_a_uuid() {
+        let prompt = "[workflow 73c21f5f-1ee0-4875-912b-fb90cd6ab4da | w738 | iteration 1/1]\n\nпокажи список файлов";
+        let label = task_label(prompt);
+        assert!(
+            label.starts_with("w738 · покажи список"),
+            "name and body ride the row: {label}"
+        );
+        assert!(
+            !label.contains("73c21f5f"),
+            "the uuid is machinery and stays off the row: {label}"
+        );
+        // The chained case: source results live in the body and stay
+        // visible behind the name (the WHY the operator picks this task).
+        let chained = "[workflow abcd-1234 | release-chain | iteration 1/2]\n\n--- [1] web-1#t1 finished: done --- all green\n\nbump the version";
+        let label = task_label(chained);
+        assert!(
+            label.starts_with("release-chain · --- [1] web-1#t1"),
+            "the source result rides behind the name: {label}"
+        );
+        assert!(
+            label.ends_with("…") && label.chars().count() <= 42,
+            "the clip stays honest: {label}"
+        );
+    }
+
+    /// A prompt that only LOOKS like the header (no pipes, short tail,
+    /// name with `]`) is not ours to strip — the whole prompt rides the
+    /// old clip. No wrong words, no panic.
+    #[test]
+    fn a_non_dispatch_prompt_rides_whole_through_the_old_clip() {
+        assert_eq!(
+            task_label("[workflow only-one-line]"),
+            "[workflow only-one-line]",
+            "no ` | iteration` tail: not our header"
+        );
+        assert_eq!(
+            task_label("[workflow id | just two parts]"),
+            "[workflow id | just two parts]",
+            "missing the iteration segment: not our header"
+        );
+        let name_with_bracket = "[workflow uuid | na]me | iteration 1/1]\n\nbody text here";
+        assert!(
+            task_label(name_with_bracket).starts_with("[workflow"),
+            "a `]` inside the name breaks the shape: fall back whole"
+        );
+    }
+
+    /// One line is one label: whitespace runs (newlines included) collapse
+    /// like the inbox previews (716's class — a raw \n in a Span is not a
+    /// row break).
+    #[test]
+    fn a_multiline_prompt_collapses_to_one_line() {
+        let multiline = "line one\nline two\n\nline three";
+        assert_eq!(
+            task_label(multiline),
+            "line one line two line three",
+            "flattened, no newlines"
+        );
+        // And the headered body collapses too (the header itself rides \n\n).
+        let label = task_label("[workflow id | w | iteration 1/1]\n\nfirst\nsecond");
+        assert_eq!(label, "w · first second");
     }
 
     // Shared fixtures for the label guards: a picker state with the
