@@ -162,6 +162,17 @@ pub const DEFAULT_SCROLLBACK: u32 = 400;
 /// `[ui] poll_ms` / `--poll-ms`, floor 250 ms.
 pub const DEFAULT_POLL_MS: u64 = 1000;
 
+/// README's promise, kept in code: `[ui]` values are CLAMPED to the sane
+/// range — never silently ignored, never taken raw past the bound. The file,
+/// the CLI flags and the live reload all clamp (the same numbers everywhere).
+pub const SCROLLBACK_MIN: u32 = 0;
+/// Upper bound for a scrolled screen read (`capture-pane -S -N`).
+pub const SCROLLBACK_MAX: u32 = 200_000;
+/// Below this a poll would hammer tmux on every tick.
+pub const POLL_MIN_MS: u64 = 250;
+/// Above this the screen stops feeling live.
+pub const POLL_MAX_MS: u64 = 60_000;
+
 /// UI settings resolved from `<config-dir>/config.toml` (P3 #11), with CLI
 /// flags overriding the file. The console reads these; everything else
 /// (relay/room/token/store) stays in `Config` — that split mirrors herdr:
@@ -219,14 +230,10 @@ impl UiConfig {
             }
         }
         if let Some(s) = ui.get("scrollback").and_then(toml::Value::as_integer) {
-            if (0..=200_000).contains(&s) {
-                cfg.scrollback = s as u32;
-            }
+            cfg.scrollback = s.clamp(i64::from(SCROLLBACK_MIN), i64::from(SCROLLBACK_MAX)) as u32;
         }
         if let Some(p) = ui.get("poll_ms").and_then(toml::Value::as_integer) {
-            if (250..=60_000).contains(&p) {
-                cfg.poll_ms = p as u64;
-            }
+            cfg.poll_ms = p.clamp(POLL_MIN_MS as i64, POLL_MAX_MS as i64) as u64;
         }
         cfg
     }
@@ -250,10 +257,10 @@ impl UiConfig {
             Err(_) => UiConfig::default(),
         };
         if let Some(s) = scrollback_override {
-            cfg.scrollback = s;
+            cfg.scrollback = s.clamp(SCROLLBACK_MIN, SCROLLBACK_MAX);
         }
         if let Some(p) = poll_ms_override {
-            cfg.poll_ms = p;
+            cfg.poll_ms = p.clamp(POLL_MIN_MS, POLL_MAX_MS);
         }
         cfg
     }
@@ -347,17 +354,39 @@ mod tests {
     }
 
     #[test]
-    fn ui_config_out_of_range_values_keep_defaults() {
-        // scrollback bounded (0..=200k), poll_ms bounded (250ms..=60s)
-        assert_eq!(
-            UiConfig::from_toml("[ui]\nscrollback = 999999").scrollback,
-            400
-        );
-        assert_eq!(UiConfig::from_toml("[ui]\nscrollback = -5").scrollback, 400);
-        assert_eq!(UiConfig::from_toml("[ui]\nscrollback = 0").scrollback, 0);
-        assert_eq!(UiConfig::from_toml("[ui]\npoll_ms = 10").poll_ms, 1000);
-        assert_eq!(UiConfig::from_toml("[ui]\npoll_ms = 999999").poll_ms, 1000);
-        assert_eq!(UiConfig::from_toml("[ui]\npoll_ms = 250").poll_ms, 250);
+    fn ui_config_out_of_range_values_clamp_to_the_bounds() {
+        // README's promise: clamped, not ignored (scrollback 0..=200k,
+        // poll_ms 250ms..=60s) — the value survives at the nearest bound,
+        // so the user's intent (faster / slower / deeper) is honored.
+        let cfg = UiConfig::from_toml("[ui]\nscrollback = 999999\npoll_ms = 99999");
+        assert_eq!(cfg.scrollback, 200_000, "deep intent clamps to the cap");
+        assert_eq!(cfg.poll_ms, 60_000, "slow intent clamps to the cap");
+        let cfg = UiConfig::from_toml("[ui]\nscrollback = -5\npoll_ms = 10");
+        assert_eq!(cfg.scrollback, 0, "negative clamps to the floor");
+        assert_eq!(cfg.poll_ms, 250, "too-fast clamps to the floor");
+        // The bounds themselves are legal and ride through.
+        let cfg = UiConfig::from_toml("[ui]\nscrollback = 200000\npoll_ms = 60000");
+        assert_eq!(cfg.scrollback, 200_000);
+        assert_eq!(cfg.poll_ms, 60_000);
+        let cfg = UiConfig::from_toml("[ui]\nscrollback = 0\npoll_ms = 250");
+        assert_eq!(cfg.scrollback, 0);
+        assert_eq!(cfg.poll_ms, 250);
+    }
+
+    #[test]
+    fn ui_config_load_clamps_flag_overrides_too() {
+        // The same promise for the flags: --scrollback-lines / --poll-ms
+        // clamp like the file — one semantics everywhere (file, flags,
+        // live reload — all ride load()).
+        let dir = std::env::temp_dir().join("drover-uicfg-clamp-flags");
+        let cfg = UiConfig::load(&dir, Some(999_999), Some(1));
+        assert_eq!(cfg.scrollback, 200_000);
+        assert_eq!(cfg.poll_ms, 250);
+        // In-range flags ride through untouched.
+        let cfg = UiConfig::load(&dir, Some(90), Some(700));
+        assert_eq!(cfg.scrollback, 90);
+        assert_eq!(cfg.poll_ms, 700);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
