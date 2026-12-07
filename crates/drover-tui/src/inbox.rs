@@ -390,21 +390,21 @@ pub(crate) fn modal_key(
                             // on a down host the task keeps running and
                             // the operator must hear that (wave 744 — the
                             // old code discarded the wire result and
-                            // toasted "cancelled" regardless).
-                            let cancel = ui.cmd_bg(
+                            // toasted "cancelled" regardless). Wave 745:
+                            // the cancel DETACHES like every pane verb —
+                            // the keypress returns at once, the outcome
+                            // speaks from the drain (finish_withdraw:
+                            // words, journal, row flip) with the same
+                            // honesty.
+                            ui.send_detached(
                                 &e.to_agent,
-                                drover_core::remote_agents_shared::Command::TaskCancel {
-                                    id: task.clone(),
+                                crate::ui::SendKind::Withdraw {
+                                    task: task.clone(),
+                                    host: e.to_agent.clone(),
+                                    envelope: e.id.clone(),
                                 },
+                                drover_core::remote_agents_shared::Command::TaskCancel { id: task },
                             );
-                            let (words, is_err, journal) =
-                                crate::inbox::withdraw_outcome(&cancel, &task, &e.to_agent);
-                            toast(ui, words, is_err);
-                            let _ = ui.store.record("message", &e.id, &journal);
-                            if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
-                                row.state = "failed".into();
-                            }
-                            ui.locally_failed_mail.push(e.id.clone());
                         }
                         Err(err) => toast(ui, format!("withdraw: {err}"), true),
                     }
@@ -937,6 +937,9 @@ mod tests {
         if let Some(Modal::Inbox { mail, .. }) = ui.modal.take() {
             modal_key(&mut ui, mail, 0, String::new(), false, &key).unwrap();
         }
+        // The cancel DETACHES (wave 745): the flip is immediate, the
+        // outcome words speak from the drain.
+        ui.drain_until_toast("cancelled");
         assert!(
             ui.toasts
                 .iter()

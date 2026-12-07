@@ -1,7 +1,7 @@
 //! The confirm modal: one question, `y`/⏎ executes the carried action,
 //! any other key cancels — the keys, the header and the action execution.
 
-use crate::ui::{toast, Action, Ui, PAL};
+use crate::ui::{toast, Action, SendKind, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::Style;
@@ -20,26 +20,24 @@ pub(crate) fn confirm_key(ui: &mut Ui, then_do: Action, key: &KeyEvent) -> Resul
 }
 
 /// Execute the action the user just confirmed. `KillPane` rides the wire
-/// NOW (the modal only asked) — fire-and-ack like its sibling PaneSend:
-/// a short bounded ask (a silent host must not park the console,
-/// BACKLOG #15), the honest toast either way. `CancelWorkflow` cancels in
-/// the store and wakes the tick loop so the board moves immediately.
+/// DETACHED (wave 745, its sibling PaneSend's way): the keypress returns at
+/// once, the single send worker parks on the reply bound, and the ack
+/// speaks from the drain — the honest toast either way, no console park.
+/// `CancelWorkflow` cancels in the store and wakes the tick loop so the
+/// board moves immediately.
 fn do_action(ui: &mut Ui, action: Action) {
     match action {
         Action::KillPane { agent, target } => {
-            match ui.cmd_bg(
+            ui.send_detached(
                 &agent,
+                SendKind::KillPane {
+                    agent: agent.clone(),
+                    target: target.clone(),
+                },
                 drover_core::remote_agents_shared::Command::PaneKill {
                     target: target.clone(),
                 },
-            ) {
-                Ok(_) => {
-                    toast(ui, format!("killed {target} on {agent}"), false);
-                    ui.refresh_panes();
-                    ui.refresh_screen();
-                }
-                Err(e) => toast(ui, format!("kill pane: {e}"), true),
-            }
+            );
         }
         Action::CancelWorkflow { id } => {
             if ui.store.cancel(&id).unwrap_or(false) {
@@ -179,6 +177,19 @@ mod behavior_tests {
         );
         confirm_key(&mut ui, action, &key('y')).unwrap();
         assert!(ui.modal.is_none(), "y closes too");
+        // Wave 745: the kill DETACHES — the keypress returns at once and a
+        // single worker carries it to the wire. Wait (bounded) for it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            let kills = crate::ui::direct_mode_tests::FAKE_WIRE_KILLS
+                .lock()
+                .unwrap();
+            if kills.contains(&"ra:shell.0".to_string()) {
+                break;
+            }
+            drop(kills);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let kills = crate::ui::direct_mode_tests::FAKE_WIRE_KILLS
             .lock()
             .unwrap();
@@ -186,9 +197,9 @@ mod behavior_tests {
             kills.contains(&"ra:shell.0".to_string()),
             "y sent the kill to the wire: {kills:?}"
         );
-        assert!(
-            !ui.toasts.is_empty(),
-            "the kill answers with a toast (feedback is never silent)"
-        );
+        drop(kills);
+        // The ack speaks from the drain now (wave 745): the wire proof is
+        // above, the operator's feedback is the toast — never silent.
+        ui.drain_until_toast("killed ra:shell.0");
     }
 }

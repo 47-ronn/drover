@@ -463,7 +463,10 @@ pub(crate) enum Modal {
 /// parks on the reply bound OFF the console thread and sends the result
 /// here; the app loop drains the channel each frame and fills the modal
 /// whose job id matches. A modal closed (esc) before the reply lands drops
-/// its result — a closed modal is never resurrected.
+/// its result — a closed modal is never resurrected. Size differences
+/// between variants are irrelevant: a short-lived channel message, moved,
+/// never copied nor stored.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum JobDone {
     /// The `m` model picker's payload: the current model + the live list.
     /// `err` = the `inspect` probe never answered (silent host) — toast and
@@ -481,7 +484,64 @@ pub(crate) enum JobDone {
         task:
             std::result::Result<Option<drover_core::remote_agents_shared::AutonomousTask>, String>,
     },
+    /// A detached pane send finished (wave 745): the keypress returned at
+    /// once, the ack speaks late — in the drain, with the verb's own words.
+    /// `screen` is the compose echo (the worker's post-ack PaneRead:
+    /// target, history, text) — `None` for every other verb and for a
+    /// failed send.
+    Sent {
+        kind: SendKind,
+        agent: String,
+        result: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+        screen: Option<(String, u32, String)>,
+    },
 }
+
+/// One detached pane verb (wave 745, the last of the wave-22/23/24 class in
+/// the key handler): the keypress enqueues and returns; a single FIFO
+/// worker (`drover-sends`) parks on the reply bound OFF the console thread
+/// and reports back as `JobDone::Sent`. FIFO because order IS semantics:
+/// the typed burst must land before the key that flushes it, and
+/// successive ⏎s must not swap.
+pub(crate) struct SendJob {
+    pub(crate) agent: String,
+    pub(crate) cmd: drover_core::remote_agents_shared::Command,
+    pub(crate) kind: SendKind,
+}
+
+/// Which verb a detached send was FOR — the drain speaks the verb's own
+/// words and side effects (the wave-23 rule: the keypress enqueues, the
+/// drain speaks).
+pub(crate) enum SendKind {
+    /// direct mode: the typed burst flush
+    Direct,
+    /// direct mode: one special key
+    DirectKey,
+    /// compose ⏎: the worker re-reads the screen right after the ack, so
+    /// the echo keeps its send→read order without parking the loop
+    Compose { target: String, history: u32 },
+    /// a pasted chunk, direct mode
+    DirectPaste,
+    /// the confirm's `y`: kill the pane on the host
+    KillPane { agent: String, target: String },
+    /// the inbox's `x` on a delivered letter: cancel its task on the host
+    Withdraw {
+        task: String,
+        host: String,
+        envelope: String,
+    },
+    /// The tick's background screen poll (wave 745): a fresh pane text for
+    /// the visible pane. Speaks only in pixels — a failed poll is no news
+    /// (the poll_panes rule), never a toast.
+    ScreenRead { target: String, history: u32 },
+}
+
+/// How many sends may sit in flight for one silent host before the console
+/// starts refusing with an honest toast. 32 is far past any real burst of
+/// typed keys, and small enough that a dead host's 2-s-each backlog stays
+/// bounded (the wave-24 send-side honesty, now for the console's own
+/// sends).
+pub(crate) const SEND_QUEUE_CAP: usize = 32;
 
 /// Job ids are globally unique: a stale drain result can never match a newer
 /// modal opened for the same verb (m → esc → m must not fill the new picker
@@ -489,6 +549,73 @@ pub(crate) enum JobDone {
 fn next_job_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// The single sender worker (wave 745): consumes `SendJob`s FIFO, parks on
+/// each 2-s reply bound off the console thread, and reports every outcome
+/// to the job channel. Compose also re-reads the screen right after the
+/// ack — the echo keeps its send→read order without the loop waiting for
+/// either. One worker (not one per send) so delivery order equals press
+/// order: the typed burst before the key, the letters before the ⏎.
+pub(crate) fn spawn_send_worker(
+    req: mpsc::Sender<UiRequest>,
+    rx: std::sync::mpsc::Receiver<SendJob>,
+    job_tx: std::sync::mpsc::Sender<JobDone>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("drover-sends".into())
+        .spawn(move || {
+            for job in rx {
+                // A ScreenRead IS the read itself: the text rides back as
+                // the screen payload, and a failed poll is no news (the
+                // poll_panes rule) — never an error toast.
+                if let SendKind::ScreenRead { .. } = job.kind {
+                    let screen =
+                        match models::run_bounded(&req, &job.agent, job.cmd, BG_CMD_TIMEOUT) {
+                            Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+                                text,
+                            }) => match &job.kind {
+                                SendKind::ScreenRead { target, history } => {
+                                    Some((target.clone(), *history, text))
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                    let _ = job_tx.send(JobDone::Sent {
+                        kind: job.kind,
+                        agent: job.agent,
+                        result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                        screen,
+                    });
+                    continue;
+                }
+                let outcome = models::run_bounded(&req, &job.agent, job.cmd, BG_CMD_TIMEOUT);
+                let mut screen = None;
+                if let (SendKind::Compose { target, history }, Ok(_)) = (&job.kind, &outcome) {
+                    if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) =
+                        models::run_bounded(
+                            &req,
+                            &job.agent,
+                            drover_core::remote_agents_shared::Command::PaneRead {
+                                target: target.clone(),
+                                history: *history,
+                            },
+                            BG_CMD_TIMEOUT,
+                        )
+                    {
+                        screen = Some((target.clone(), *history, text));
+                    }
+                }
+                let result = outcome.map_err(|e| e.to_string());
+                let _ = job_tx.send(JobDone::Sent {
+                    kind: job.kind,
+                    agent: job.agent,
+                    result,
+                    screen,
+                });
+            }
+        });
 }
 
 /// The arm form's editable state — a struct so the source picker (P3 #10)
@@ -635,6 +762,10 @@ pub(crate) struct Ui {
     pub(crate) job_tx: std::sync::mpsc::Sender<JobDone>,
     /// The receiving half of the job channel — owned by the console thread.
     pub(crate) jobs: std::sync::mpsc::Receiver<JobDone>,
+    /// Detached pane sends (wave 745): keypress verbs enqueue here and the
+    /// single `drover-sends` worker answers into `jobs`. Nothing in the key
+    /// handler parks on the wire.
+    pub(crate) send_tx: std::sync::mpsc::SyncSender<SendJob>,
 
     pub(crate) view: View,
     /// Sidebar agent selection (index into board.agents).
@@ -948,6 +1079,130 @@ impl Ui {
         models::run_bounded(&self.req, agent, cmd, BG_CMD_TIMEOUT)
     }
 
+    /// Enqueue one user-initiated pane verb OFF the console thread (wave
+    /// 745): the keypress returns at once; the ack speaks in the drain with
+    /// the verb's own words. Send-only hosts still fail at the door (roster
+    /// check, no thread — the same instant toast as before); a host that
+    /// stopped answering fills the bounded queue and further sends drop
+    /// with an honest toast instead of piling up — and a queue whose
+    /// worker died (shutdown, or a crashed sender) refuses just as loudly:
+    /// feedback never hides a fault.
+    pub(crate) fn send_detached(
+        &mut self,
+        agent: &str,
+        kind: SendKind,
+        cmd: drover_core::remote_agents_shared::Command,
+    ) {
+        if let Err(e) = self.send_only_check(agent) {
+            self.send_failed(&kind, &e.to_string(), agent);
+            return;
+        }
+        match self.send_tx.try_send(SendJob {
+            agent: agent.to_string(),
+            cmd,
+            kind,
+        }) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::TrySendError::Full(job)) => self.send_failed(
+                &job.kind,
+                "the host stopped answering — the send queue is full, this one was dropped",
+                agent,
+            ),
+            Err(std::sync::mpsc::TrySendError::Disconnected(job)) => {
+                self.send_failed(&job.kind, "the send worker is gone — dropped", agent)
+            }
+        }
+    }
+
+    /// The tick's screen poll, detached (wave 745): the loop asks the
+    /// worker for a fresh text of the visible pane and NEVER waits for it —
+    /// on a silenced host the old inline read cost one 2-s bound per tick
+    /// (4 Hz in direct mode: the console parking continuously, exactly the
+    /// live repro this wave fixes). Background honesty rules (the
+    /// poll_panes precedent): a poll that fails to enqueue, or fails on
+    /// the wire, is NO NEWS — the screen keeps its last honest frame,
+    /// nothing toasts.
+    pub(crate) fn poll_screen_detached(&mut self) {
+        let Some(p) = self.pane() else { return };
+        let name = self.agent_name();
+        if name.is_empty() || self.send_only_check(&name).is_err() {
+            return;
+        }
+        let history = if self.scroll > 0 || self.copy.is_some() {
+            self.scrollback
+        } else {
+            0
+        };
+        let target = p.target.clone();
+        let _ = self.send_tx.try_send(SendJob {
+            agent: name,
+            cmd: drover_core::remote_agents_shared::Command::PaneRead {
+                target: target.clone(),
+                history,
+            },
+            kind: SendKind::ScreenRead { target, history },
+        });
+    }
+
+    /// The Err side of every send verb, in one place — the handler's own
+    /// words and side effects, unchanged (only the thread moved). The
+    /// withdraw is its own dialect: the wave-744 outcome words, the journal
+    /// line, the row flip.
+    fn send_failed(&mut self, kind: &SendKind, e: &str, _agent: &str) {
+        match kind {
+            SendKind::Withdraw {
+                task,
+                host,
+                envelope,
+            } => self.finish_withdraw(
+                Err(anyhow!("{e}")),
+                task.clone(),
+                host.clone(),
+                envelope.clone(),
+            ),
+            other => {
+                let (prefix, leaves_direct) = match other {
+                    SendKind::Direct | SendKind::DirectKey => ("direct", true),
+                    SendKind::DirectPaste => ("paste", true),
+                    SendKind::Compose { .. } => ("send", false),
+                    SendKind::KillPane { .. } => ("kill pane", false),
+                    // A background screen poll never reaches the words:
+                    // the drain keeps it silent (no news), and
+                    // poll_screen_detached never routes failures here.
+                    SendKind::ScreenRead { .. } => ("screen", false),
+                    SendKind::Withdraw { .. } => unreachable!("handled above"),
+                };
+                if leaves_direct {
+                    self.direct = false;
+                }
+                toast(self, format!("{prefix}: {e}"), true);
+            }
+        }
+    }
+
+    /// The withdraw's second half (the wave-744 contract, drain-driven
+    /// now): the cancel's REAL outcome decides the words, the journal
+    /// carries the evidence, and the open inbox row flips. A closed inbox
+    /// keeps the store-side flip only — the modal is never resurrected
+    /// (the invisible-modal bug class).
+    fn finish_withdraw(
+        &mut self,
+        cancel: Result<drover_core::remote_agents_shared::CommandResult>,
+        task: String,
+        host: String,
+        envelope: String,
+    ) {
+        let (words, is_err, journal) = crate::inbox::withdraw_outcome(&cancel, &task, &host);
+        toast(self, words, is_err);
+        let _ = self.store.record("message", &envelope, &journal);
+        if let Some(Modal::Inbox { mail, .. }) = &mut self.modal {
+            if let Some(row) = mail.iter_mut().find(|m| m.id == envelope) {
+                row.state = "failed".into();
+            }
+        }
+        self.locally_failed_mail.push(envelope);
+    }
+
     /// Deliver finished async user-verb jobs (BACKLOG #15) to the modal that
     /// started them. Job ids must match: a result for a closed or replaced
     /// modal is dropped — a closed modal is never resurrected (the
@@ -962,8 +1217,107 @@ impl Ui {
                     err,
                 } => self.fill_models(job, current, list, err),
                 JobDone::Task { job, task } => self.fill_task(job, task),
+                JobDone::Sent {
+                    kind,
+                    agent,
+                    result,
+                    screen,
+                } => self.drain_sent(kind, agent, result, screen),
             }
         }
+    }
+
+    /// The detached send speaks (wave 745): the verb's own words and side
+    /// effects — what the key handler did inline before, minus the park.
+    /// The compose echo applies only while the operator is STILL on that
+    /// agent's pane: a switch during the reply bound must not hang another
+    /// agent's screen under their header (the stale-screen bug class).
+    fn drain_sent(
+        &mut self,
+        kind: SendKind,
+        agent: String,
+        result: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
+        screen: Option<(String, u32, String)>,
+    ) {
+        // The withdraw speaks through its own dialect (the wave-744 words)
+        // for BOTH outcomes — success ("cancelled on <host>") as much as
+        // failure ("the cancel did not land").
+        if let SendKind::Withdraw {
+            task,
+            host,
+            envelope,
+        } = kind
+        {
+            let cancel = result.map_err(anyhow::Error::msg);
+            self.finish_withdraw(cancel, task, host, envelope);
+            return;
+        }
+        // A background screen poll speaks only in pixels: a fresh text IS
+        // the update, a failed read is no news — never a toast.
+        if let SendKind::ScreenRead { .. } = kind {
+            self.apply_screen_echo(&agent, screen);
+            return;
+        }
+        match result {
+            Err(e) => self.send_failed(&kind, &e, &agent),
+            Ok(_) => match kind {
+                SendKind::KillPane {
+                    agent: kill_agent,
+                    target,
+                } => {
+                    toast(self, format!("killed {target} on {kill_agent}"), false);
+                    self.refresh_panes();
+                    self.refresh_screen();
+                }
+                SendKind::Compose { .. } => self.apply_screen_echo(&agent, screen),
+                _ => {} // direct keys and pastes: success IS the pane itself
+            },
+        }
+    }
+
+    /// Apply a fresh pane text that came back from the worker (the compose
+    /// echo, the tick's screen poll): the pane's activity note always
+    /// lands (per-agent data, honestly attributed); the SCREEN itself only
+    /// while the operator is still on that agent's pane — a switch during
+    /// the reply bound must not hang another agent's screen under their
+    /// header (the stale-screen bug class).
+    fn apply_screen_echo(&mut self, agent: &str, screen: Option<(String, u32, String)>) {
+        let Some((target, want, text)) = screen else {
+            return;
+        };
+        let pane = self
+            .panes
+            .iter()
+            .find(|p| p.target == target)
+            .map(|p| (p.command.clone(), p.dead));
+        if let Some((command, dead)) = pane {
+            self.note_pane_text(agent, &target, &command, &text, dead);
+        }
+        let on_it =
+            self.agent_name() == agent && self.pane().map(|p| p.target == target).unwrap_or(false);
+        if on_it {
+            self.screen = text;
+            self.history = want;
+        }
+    }
+
+    /// Test-only: drain jobs until a toast containing `needle` shows up —
+    /// the detached sends' acks arrive one frame after the keypress — with
+    /// a deadline so a broken worker fails fast instead of hanging.
+    #[cfg(test)]
+    pub(crate) fn drain_until_toast(&mut self, needle: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            self.drain_jobs();
+            if self.toasts.iter().any(|t| t.text.contains(needle)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!(
+            "no toast containing {needle:?} within the deadline; got {:?}",
+            self.toasts
+        );
     }
 
     /// Fill the open model picker from its job. The picker that started the
@@ -1352,7 +1706,10 @@ impl Ui {
         self.direct = true;
         self.direct_buf.clear();
         self.scroll = 0;
-        self.refresh_screen();
+        // The fresh screen comes from the worker (wave 745): a silenced
+        // host must not park the ctrl+t itself — the tick's detached poll
+        // lands the pane text a frame later.
+        self.poll_screen_detached();
     }
 
     /// Leave direct mode (flushing anything typed but not yet sent).
@@ -1374,44 +1731,36 @@ impl Ui {
             return;
         };
         let name = self.agent_name();
-        match self.cmd_bg(
+        let target = p.target.clone();
+        self.send_detached(
             &name,
+            SendKind::Direct,
             drover_core::remote_agents_shared::Command::PaneSend {
-                target: p.target.clone(),
+                target,
                 text,
                 enter: false,
                 keys: None,
             },
-        ) {
-            Ok(_) => {}
-            Err(e) => {
-                toast(self, format!("direct: {e}"), true);
-                self.direct = false;
-            }
-        }
+        );
     }
 
-    /// Send one tmux key name to the pane. Bounded like `flush_direct`
-    /// (BACKLOG #15): direct-mode keys must not serially eat 30 s each on a
-    /// silent host.
+    /// Send one tmux key name to the pane. Detached like its siblings
+    /// (wave 745): direct-mode keys enqueue and return — a silent host
+    /// delays the ACK's toast, never the keyboard.
     fn send_pane_keys(&mut self, keys: String) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
-        match self.cmd_bg(
+        let target = p.target.clone();
+        self.send_detached(
             &name,
+            SendKind::DirectKey,
             drover_core::remote_agents_shared::Command::PaneSend {
-                target: p.target.clone(),
+                target,
                 text: String::new(),
                 enter: false,
                 keys: Some(keys),
             },
-        ) {
-            Ok(_) => {}
-            Err(e) => {
-                toast(self, format!("direct: {e}"), true);
-                self.direct = false;
-            }
-        }
+        );
     }
 
     /// Route one key in direct mode. `ctrl+t` leaves, `ctrl+q` quits before
@@ -1434,8 +1783,11 @@ impl Ui {
         }
     }
 
-    /// Send the input line into the selected pane. Bounded send (BACKLOG
-    /// #15): compose ⏎ must not park the console on a silent host.
+    /// Send the input line into the selected pane. Detached (wave 745):
+    /// compose ⏎ enqueues and returns; the worker re-reads the screen right
+    /// after the ack, so the echo keeps its send→read order and the loop
+    /// never parks on either (a silent host delays the failure toast, not
+    /// the console).
     fn send_input(&mut self) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
@@ -1443,19 +1795,27 @@ impl Ui {
         if name.is_empty() || text.is_empty() {
             return;
         }
-        match self.cmd_bg(
+        // The echo's history window, decided now (the same formula
+        // `refresh_screen` applies): copy mode reads scrollback.
+        let history = if self.scroll > 0 || self.copy.is_some() {
+            self.scrollback
+        } else {
+            0
+        };
+        let target = p.target.clone();
+        self.send_detached(
             &name,
+            SendKind::Compose {
+                target: target.clone(),
+                history,
+            },
             drover_core::remote_agents_shared::Command::PaneSend {
-                target: p.target.clone(),
+                target,
                 text,
                 enter: true,
                 keys: None,
             },
-        ) {
-            Ok(_) => {}
-            Err(e) => toast(self, format!("send: {e}"), true),
-        }
-        self.refresh_screen();
+        );
     }
 
     /// One paste into the compose line (wave 728): the chunk is folded into
@@ -1485,21 +1845,17 @@ impl Ui {
             return;
         };
         let name = self.agent_name();
-        match self.cmd_bg(
+        let target = p.target.clone();
+        self.send_detached(
             &name,
+            SendKind::DirectPaste,
             drover_core::remote_agents_shared::Command::PaneSend {
-                target: p.target.clone(),
+                target,
                 text: text.to_string(),
                 enter: false,
                 keys: None,
             },
-        ) {
-            Ok(_) => {}
-            Err(e) => {
-                toast(self, format!("paste: {e}"), true);
-                self.direct = false;
-            }
-        }
+        );
     }
 }
 
@@ -1553,6 +1909,11 @@ fn app(
     let scrollback = cfg.scrollback;
     let poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
     let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+    // The single sender worker (wave 745): pane verbs enqueue and speak
+    // from the drain — no keypress parks on the wire (the wave-22 lineage,
+    // finished at the keyboard).
+    let (send_tx, send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+    spawn_send_worker(req.clone(), send_rx, job_tx.clone());
     let mut ui = Ui {
         own_session: detect_own_session(),
         board,
@@ -1562,6 +1923,7 @@ fn app(
         req,
         job_tx,
         jobs,
+        send_tx,
         view: View::Screen,
         agent_idx: 0,
         panes: Vec::new(),
@@ -1706,7 +2068,7 @@ fn app(
             }
             if ui.direct && ui.modal.is_none() && ui.detail.is_none() {
                 ui.flush_direct();
-                ui.refresh_screen();
+                ui.poll_screen_detached();
                 ui.peek_panes();
             } else if ui.ticks % ui.poll_ticks.max(1) == 0 {
                 match ui.view {
@@ -1714,7 +2076,7 @@ fn app(
                     View::Screen
                         if ui.modal.is_none() && ui.copy.is_none() && ui.detail.is_none() =>
                     {
-                        ui.refresh_screen();
+                        ui.poll_screen_detached();
                         ui.peek_panes(); // …and the rest of the strip (P1.2)
                     }
                     // …and peek every pane on the selected host in the tree.
@@ -3776,6 +4138,11 @@ mod freeze_tests {
         // runs before (the "typed src lost a source" lesson).
         let store = std::env::temp_dir().join(format!("drover-freeze-{}.db", uuid::Uuid::new_v4()));
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        // The real send worker here too: the no-park guards press keys on a
+        // STALLING engine — the send must leave the handler, park the
+        // WORKER (not the console), and still reach this wire.
+        spawn_send_worker(req.clone(), send_rx, job_tx.clone());
         let ui = Ui {
             own_session: None,
             board,
@@ -3785,6 +4152,7 @@ mod freeze_tests {
             req,
             job_tx,
             jobs,
+            send_tx,
             view: View::Screen,
             agent_idx: 0,
             panes,
@@ -4100,8 +4468,10 @@ mod freeze_tests {
         }
     }
 
-    /// BACKLOG #15: direct-mode typing is fire-and-ack — a silent host costs
-    /// the 2 s bg budget + a toast, not the 30 s user-path bound per burst.
+    /// BACKLOG #15 (wave 23) → wave 745: direct-mode typing does not even
+    /// take the 2 s bg budget in the HANDLER anymore — the keypress returns
+    /// at once, the send worker parks on the reply bound off the console
+    /// thread, and the ack (the toast + leaving direct) speaks in the drain.
     #[test]
     fn direct_typing_on_a_silent_host_costs_the_bg_budget() {
         let (mut ui, _, _) = ui_on_engine(vec![pane_of("ra:0.0")], true);
@@ -4111,9 +4481,23 @@ mod freeze_tests {
         ui.flush_direct();
         let took = t0.elapsed();
         assert!(
-            took < std::time::Duration::from_secs(5),
-            "direct send parked {took:?} on a silent host"
+            took < std::time::Duration::from_millis(300),
+            "the keypress parked {took:?} on a silent host"
         );
+        // The ack speaks late: the worker rides out the full 2 s bound on
+        // this STALLING engine — the console never did.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            ui.drain_jobs();
+            if ui
+                .toasts
+                .iter()
+                .any(|t| t.text.contains("direct:") && t.text.contains("no reply"))
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         assert!(
             ui.toasts
                 .iter()
@@ -4122,6 +4506,131 @@ mod freeze_tests {
             ui.toasts
         );
         assert!(!ui.direct, "a dead direct target leaves direct mode");
+    }
+
+    /// Wave 745, the keyboard-level guard: on a host that takes requests
+    /// and never answers, TYPING keeps working — the burst flush, the key
+    /// that flushed it, and a compose ⏎ all return in milliseconds (the
+    /// old code parked 2 s per keypress, so a burst of keys queued seconds
+    /// of freezes behind them), the sends still reach the wire, and the
+    /// escape hatch (ctrl+t out of direct) answers instantly.
+    #[test]
+    fn a_silenced_host_never_parks_the_keyboard() {
+        let (mut ui, seen, _) = ui_on_engine(vec![pane_of("ra:0.0")], true);
+        let k = |code: KeyCode, mods: KeyModifiers| {
+            let mut k = KeyEvent::new(code, mods);
+            k.kind = KeyEventKind::Press;
+            k
+        };
+        let board = ui.board.blocking_read().clone();
+        ui.direct = true;
+        // Two direct-mode keypresses: text, then the Enter that flushes it.
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, k(KeyCode::Char('l'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, k(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let typed = t0.elapsed();
+        assert!(
+            typed < std::time::Duration::from_millis(300),
+            "two keypresses on a silenced host took {typed:?} — the keyboard parked"
+        );
+        // The sends rode the wire anyway (the worker took them; the engine
+        // holds them forever — the seen counter is the proof of delivery).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && seen.load(std::sync::atomic::Ordering::SeqCst) < 1
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            seen.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "the send reached the wire despite the silence"
+        );
+        // The escape hatch answers instantly (it is checked BEFORE any
+        // send path — the operator can always leave direct mode).
+        let t1 = std::time::Instant::now();
+        handle_key(
+            &mut ui,
+            &board,
+            k(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert!(!ui.direct, "ctrl+t still leaves direct");
+        assert!(
+            t1.elapsed() < std::time::Duration::from_millis(300),
+            "the escape hatch parked: {:?}",
+            t1.elapsed()
+        );
+        // Compose ⏎ is just as detached.
+        ui.input = "echo hi".into();
+        let t2 = std::time::Instant::now();
+        handle_key(&mut ui, &board, k(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            t2.elapsed() < std::time::Duration::from_millis(300),
+            "compose ⏎ parked on a silent host: {:?}",
+            t2.elapsed()
+        );
+        assert!(ui.input.is_empty(), "the line left for the pane");
+        // Re-entering direct is just as instant — ctrl+t's screen read is
+        // a detached poll now (the old inline read parked 2 s per ctrl+t
+        // on a silenced host).
+        let t3 = std::time::Instant::now();
+        handle_key(
+            &mut ui,
+            &board,
+            k(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert!(ui.direct, "ctrl+t re-enters direct");
+        assert!(
+            t3.elapsed() < std::time::Duration::from_millis(300),
+            "ctrl+t parked on a silent host: {:?}",
+            t3.elapsed()
+        );
+    }
+
+    /// The tick's screen poll is detached (wave 745): on a HEALTHY host
+    /// the fresh text lands via the drain; on a SILENCED host the poll
+    /// neither parks the loop nor says a word — silence is no news, the
+    /// last honest frame stands (the poll_panes rule).
+    #[test]
+    fn the_screen_poll_rides_the_worker_and_silence_is_no_news() {
+        // Healthy: the poll reaches the wire and the text lands.
+        let (mut ui, _seen, targets) = ui_on_engine(vec![pane_of("ra:0.0")], false);
+        let t0 = std::time::Instant::now();
+        ui.poll_screen_detached();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the poll parked: {:?}",
+            t0.elapsed()
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline && ui.screen != "fresh" {
+            ui.drain_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(ui.screen, "fresh", "the polled text lands on the screen");
+        assert!(
+            targets.lock().unwrap().iter().any(|t| t == "ra:0.0"),
+            "the poll reached the wire: {:?}",
+            targets.lock().unwrap()
+        );
+        assert!(ui.toasts.is_empty(), "a poll never talks: {:?}", ui.toasts);
+
+        // Silenced: the same poll — instant return, no toast, the screen
+        // keeps its last honest frame.
+        let (mut ui, _, _) = ui_on_engine(vec![pane_of("ra:0.0")], true);
+        let t0 = std::time::Instant::now();
+        ui.poll_screen_detached();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the poll parked on a silent host: {:?}",
+            t0.elapsed()
+        );
+        assert!(ui.toasts.is_empty(), "silence is no news: {:?}", ui.toasts);
+        assert_eq!(
+            ui.screen, "the last screen we had",
+            "the last honest frame stands"
+        );
     }
 }
 
@@ -4137,10 +4646,14 @@ mod job_tests {
 
     use super::*;
 
-    fn bare() -> Ui {
+    /// A minimal Ui for drain/queue tests — no wire, no worker: jobs and
+    /// sends are pushed (or enqueued) by hand and drained by hand, so the
+    /// words are asserted deterministically.
+    pub(crate) fn bare() -> Ui {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
         Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -4152,6 +4665,7 @@ mod job_tests {
             req,
             job_tx,
             jobs,
+            send_tx,
             view: View::Hosts,
             agent_idx: 0,
             panes: Vec::new(),
@@ -4485,6 +4999,281 @@ mod job_tests {
             ui.toasts
         );
     }
+
+    // === wave 745: detached sends speak from the drain, with the verb's
+    // === own words — the words are pinned here so a refactor cannot
+    // === quietly rename what the operator reads.
+
+    fn sent_failure(kind: SendKind) -> JobDone {
+        JobDone::Sent {
+            kind,
+            agent: "local".into(),
+            result: Err("no reply within 2000ms — peer silent, call abandoned".into()),
+            screen: None,
+        }
+    }
+
+    /// Every verb's failure keeps its own prefix and its own side effects
+    /// (what the inline handler did, now one frame later): direct keys and
+    /// pastes leave direct mode, compose and kill do not.
+    #[test]
+    fn each_send_verb_speaks_its_own_failure_words() {
+        let mut ui = bare();
+        ui.direct = true;
+        ui.job_tx.send(sent_failure(SendKind::Direct)).unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("direct: no reply within 2000ms")),
+            "the direct prefix: {:?}",
+            ui.toasts
+        );
+        assert!(!ui.direct, "a failed flush leaves direct mode");
+
+        ui.direct = true;
+        ui.job_tx.send(sent_failure(SendKind::DirectPaste)).unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("paste: no reply within 2000ms")),
+            "the paste prefix: {:?}",
+            ui.toasts
+        );
+        assert!(!ui.direct, "a failed paste leaves direct mode");
+
+        ui.direct = true;
+        ui.job_tx
+            .send(sent_failure(SendKind::Compose {
+                target: "ra:test.0".into(),
+                history: 0,
+            }))
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("send: no reply within 2000ms")),
+            "the compose prefix: {:?}",
+            ui.toasts
+        );
+        assert!(ui.direct, "compose mode survives a failed ⏎");
+
+        ui.job_tx
+            .send(sent_failure(SendKind::KillPane {
+                agent: "local".into(),
+                target: "ra:shell.0".into(),
+            }))
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("kill pane: no reply within 2000ms")),
+            "the kill prefix: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// The kill's ACK: the success toast names the pane and the host, and
+    /// the strip/screen refresh follows (what `do_action` did inline).
+    #[test]
+    fn the_kill_ack_toasts_and_refreshes() {
+        let mut ui = bare();
+        ui.job_tx
+            .send(JobDone::Sent {
+                kind: SendKind::KillPane {
+                    agent: "local".into(),
+                    target: "ra:shell.0".into(),
+                },
+                agent: "local".into(),
+                result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                screen: None,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text == "killed ra:shell.0 on local"),
+            "the ack toast: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// The compose echo (the worker's post-ack read) lands on the screen
+    /// while the operator is still on that pane — and is NOT hung under
+    /// another agent's header after a switch during the reply bound (the
+    /// stale-screen bug class).
+    #[test]
+    fn the_compose_echo_lands_only_while_still_on_the_pane() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.job_tx
+            .send(JobDone::Sent {
+                kind: SendKind::Compose {
+                    target: "ra:test.0".into(),
+                    history: 0,
+                },
+                agent: "local".into(),
+                result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                screen: Some(("ra:test.0".into(), 7, "ECHO".into())),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(ui.screen, "ECHO", "the echo is the screen");
+        assert_eq!(ui.history, 7, "the echo's history window applies");
+
+        // The operator switched agents during the bound: the late echo of
+        // the OLD pane must not replace the NEW agent's screen.
+        {
+            let mut b = ui.board.blocking_write();
+            let mut second = crate::ui::direct_mode_tests::agent("other");
+            second.id = "id-other".into();
+            b.agents.push(second);
+        }
+        ui.agent_idx = 1;
+        ui.screen = "the other agent's screen".into();
+        ui.job_tx
+            .send(JobDone::Sent {
+                kind: SendKind::Compose {
+                    target: "ra:test.0".into(),
+                    history: 0,
+                },
+                agent: "local".into(),
+                result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                screen: Some(("ra:test.0".into(), 0, "STALE".into())),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(
+            ui.screen, "the other agent's screen",
+            "a late echo never hangs under another agent's header"
+        );
+    }
+
+    /// The withdraw's drain-driven half: the wave-744 honesty survives the
+    /// detach — the outcome words, the journal record, the row flip, the
+    /// local-hold (the board must not clobber the ✗ back). A closed inbox
+    /// keeps everything but the row flip — the modal is not resurrected.
+    #[test]
+    fn the_withdraw_speaks_late_and_still_honest() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let env = ui.store.queue_envelope("local", "w745", "p", "me").unwrap();
+        ui.store
+            .set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        let mut row = env.clone();
+        row.state = "delivered".into();
+        row.task_id = Some("task-745".into());
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![row],
+            cursor: 0,
+            query: String::new(),
+            typing: false,
+        });
+        ui.job_tx
+            .send(sent_failure(SendKind::Withdraw {
+                task: "task-745".into(),
+                host: "local".into(),
+                envelope: env.id.clone(),
+            }))
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("the cancel did not land")
+                    && t.text.contains("no reply within 2000ms")),
+            "the wave-744 words ride the drain: {:?}",
+            ui.toasts
+        );
+        assert!(
+            ui.locally_failed_mail.contains(&env.id),
+            "the flip is locally held against the stale board"
+        );
+        match &ui.modal {
+            Some(Modal::Inbox { mail, .. }) => {
+                assert_eq!(mail[0].state, "failed", "the open row shows ✗");
+            }
+            other => panic!("the inbox stays open, got {other:?}"),
+        }
+        // The journal carries the evidence, verbatim host and reason.
+        let lines = ui.store.envelopes().unwrap();
+        assert!(
+            lines.iter().any(|e| e.id == env.id),
+            "the row is in the store"
+        );
+        // A CLOSED inbox: the flip holds, no modal comes back.
+        let mut ui2 = bare();
+        ui2.job_tx
+            .send(sent_failure(SendKind::Withdraw {
+                task: "task-746".into(),
+                host: "local".into(),
+                envelope: "e-closed".into(),
+            }))
+            .unwrap();
+        ui2.drain_jobs();
+        assert!(
+            ui2.toasts.iter().any(|t| t.text.contains("did not land")),
+            "the words speak regardless: {:?}",
+            ui2.toasts
+        );
+        assert!(ui2.modal.is_none(), "no modal is resurrected");
+        assert!(ui2.locally_failed_mail.contains(&"e-closed".to_string()));
+    }
+
+    /// A host that stopped answering fills the bounded queue: the next
+    /// send refuses at the DOOR with an honest toast (the wave-24
+    /// send-side honesty), instead of piling up unbounded. A queue whose
+    /// worker is GONE refuses just as loudly — feedback never hides a
+    /// fault.
+    #[test]
+    fn a_full_send_queue_refuses_and_says_so() {
+        let cmd = || drover_core::remote_agents_shared::Command::PaneSend {
+            target: "ra:test.0".into(),
+            text: "x".into(),
+            enter: false,
+            keys: None,
+        };
+        // bare()'s queue has no live worker: the disconnected refusal.
+        let mut ui = bare();
+        ui.direct = true;
+        ui.send_detached("local", SendKind::Direct, cmd());
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("direct:") && t.text.contains("the send worker is gone")),
+            "a dead worker is heard: {:?}",
+            ui.toasts
+        );
+        assert!(!ui.direct, "a refused send leaves direct mode");
+
+        // A LIVE bounded queue with no consumer: SEND_QUEUE_CAP sends land
+        // quietly, the next one refuses at the door.
+        let mut ui = bare();
+        ui.direct = true;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        ui.send_tx = tx;
+        std::mem::forget(rx); // nobody consumes: the queue really fills
+        for _ in 0..SEND_QUEUE_CAP {
+            ui.send_detached("local", SendKind::Direct, cmd());
+        }
+        assert!(
+            ui.toasts.is_empty(),
+            "the queue took every send quietly: {:?}",
+            ui.toasts
+        );
+        ui.send_detached("local", SendKind::Direct, cmd());
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("direct:") && t.text.contains("send queue is full")),
+            "the refusal is honest: {:?}",
+            ui.toasts
+        );
+        assert!(!ui.direct, "a refused send leaves direct mode");
+    }
 }
 
 #[cfg(test)]
@@ -4776,6 +5565,7 @@ mod key_close_tests {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
         Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -4785,6 +5575,7 @@ mod key_close_tests {
             req,
             job_tx,
             jobs,
+            send_tx,
             view: View::Hosts,
             agent_idx: 0,
             panes: Vec::new(),
@@ -6235,6 +7026,7 @@ mod key_close_tests {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
         let mut ui = Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -6244,6 +7036,7 @@ mod key_close_tests {
             req,
             job_tx,
             jobs,
+            send_tx,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -6357,6 +7150,7 @@ mod key_close_tests {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, mut rx) = mpsc::channel::<UiRequest>(8);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
         let mut ui = Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -6366,6 +7160,7 @@ mod key_close_tests {
             req,
             job_tx,
             jobs,
+            send_tx,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -6594,7 +7389,7 @@ pub(crate) mod direct_mode_tests {
         k
     }
 
-    fn agent(name: &str) -> drover_core::AgentInfo {
+    pub(crate) fn agent(name: &str) -> drover_core::AgentInfo {
         drover_core::AgentInfo {
             id: format!("id-{name}"),
             name: name.into(),
@@ -6774,6 +7569,11 @@ pub(crate) mod direct_mode_tests {
         // was exactly that, not a parser bug.
         let store = std::env::temp_dir().join(format!("drover-direct-{}.db", uuid::Uuid::new_v4()));
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        // The REAL send worker: enqueued pane verbs reach this fake wire,
+        // so the capture-based guards (direct typing, kill confirm) drive
+        // the same FIFO path production does.
+        spawn_send_worker(req.clone(), send_rx, job_tx.clone());
         let ui = Ui {
             own_session: None,
             board,
@@ -6783,6 +7583,7 @@ pub(crate) mod direct_mode_tests {
             req,
             job_tx,
             jobs,
+            send_tx,
             view: View::Screen,
             agent_idx: 0,
             panes: vec![drover_core::remote_agents_shared::PaneInfo {
@@ -6953,6 +7754,7 @@ mod workflow_filter_tests {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
         let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
         Ui {
             own_session: None,
             board: drover_core::board::shared(),
@@ -6962,6 +7764,7 @@ mod workflow_filter_tests {
             req,
             job_tx,
             jobs,
+            send_tx,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -7291,6 +8094,7 @@ mod journal_tests {
             req: mpsc::channel::<UiRequest>(1).0,
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,
+            send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -7429,6 +8233,7 @@ mod journal_tests {
             req: mpsc::channel::<UiRequest>(1).0,
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,
+            send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
             view: View::Workflows,
             agent_idx: 0,
             panes: Vec::new(),
@@ -8673,6 +9478,9 @@ mod src_picker_tests {
         handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
         // The cursor sits at 0 — the delivered row (newest) is under it.
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        // The cancel DETACHES (wave 745): the store flip was immediate, the
+        // outcome words speak from the drain — wait for them.
+        ui.drain_until_toast("withdrawn — task task-run");
         assert!(
             ui.toasts
                 .iter()
@@ -9344,6 +10152,35 @@ mod paste_tests {
         paste_text(&mut ui, "pasted").unwrap();
         assert_eq!(cap.recv().unwrap().0, "typed ", "the burst flushes first");
         assert_eq!(cap.recv().unwrap().0, "pasted");
+    }
+
+    /// Wave 745: order IS semantics, off-thread too. The typed burst must
+    /// land before the key that flushed it — one FIFO worker guarantees
+    /// delivery order equals press order even though neither send waited
+    /// for the other.
+    #[test]
+    fn the_typed_burst_lands_before_the_key_that_flushes_it() {
+        let press = |code: KeyCode| {
+            let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+            k.kind = KeyEventKind::Press;
+            k
+        };
+        let (mut ui, cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.direct = true;
+        handle_key(&mut ui, &board, press(KeyCode::Char('l'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('s'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        let (text, enter, keys) = cap.recv().unwrap();
+        assert_eq!(text, "ls", "the burst lands whole");
+        assert!(!enter);
+        let (_, _, keys2) = cap.recv().unwrap();
+        assert_eq!(
+            keys2.as_deref(),
+            Some("Enter"),
+            "the flushing key rides AFTER the text it flushes"
+        );
+        assert!(keys.is_none());
     }
 
     #[test]
