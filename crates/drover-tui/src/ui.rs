@@ -390,6 +390,10 @@ pub(crate) enum Modal {
         /// The workflow's recorded verify passes (P1.4 dobór): the run
         /// journal's `verify` events — the WHY behind the verdict.
         verify: Vec<String>,
+        /// The store's resume-ended receipt (wave 771, resume rows only):
+        /// shown when the host no longer keeps the task — the evidence
+        /// survives where the work's record lives.
+        receipt: Option<String>,
         /// The loading job this modal waits on, if any.
         job: Option<u64>,
     },
@@ -1995,6 +1999,7 @@ impl Ui {
             scroll,
             hx,
             verify,
+            receipt,
             ..
         }) = self.modal.clone()
         else {
@@ -2012,16 +2017,34 @@ impl Ui {
                     scroll,
                     hx,
                     verify,
+                    receipt,
                     job: None,
                 });
             }
             Ok(None) => {
-                self.modal = None;
-                toast(
-                    self,
-                    format!("task not found on {agent} (host restarted?)"),
-                    true,
-                );
+                // A resume modal carries the store's receipt (wave 771):
+                // the host forgetting the task is not a dead end — the
+                // receipt IS the honest answer, the modal stays. A board
+                // transcript closes with the toast, as before.
+                if receipt.is_some() {
+                    self.modal = Some(Modal::TaskTranscript {
+                        wf_name,
+                        agent,
+                        task: None,
+                        scroll,
+                        hx,
+                        verify,
+                        receipt,
+                        job: None,
+                    });
+                } else {
+                    self.modal = None;
+                    toast(
+                        self,
+                        format!("task not found on {agent} (host restarted?)"),
+                        true,
+                    );
+                }
             }
             Err(e) => {
                 self.modal = None;
@@ -3206,6 +3229,69 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         scroll: 0,
         hx: 0,
         verify,
+        receipt: None,
+        job: Some(job),
+    });
+}
+
+/// The journal's `T` (wave 771): a resumed dialog's task in FULL — the
+/// receipt door 768 gave the CLI (`drover log <task-id>`) reachable from
+/// the row that speaks the task. The host's TaskGet is the truth (the
+/// detached job, the board-transcript way); if the host no longer keeps
+/// the task, the modal falls back to the store's receipt — the evidence
+/// survives where the work's record lives (the read is local, no wire).
+pub(crate) fn open_resume_transcript(ui: &mut Ui, rt: &drover_core::store::ResumeTask) {
+    use drover_core::remote_agents_shared::{Command, CommandResult};
+    let agent = rt.agent.clone();
+    // Send-only guard first (local roster check, no wire): never spawn a
+    // job for a peer that runs nothing.
+    if let Err(e) = ui.send_only_check(&agent) {
+        toast(ui, format!("transcript: {e}"), true);
+        return;
+    }
+    let receipt = ui.store.events(&rt.task_id).ok().and_then(|ev| {
+        ev.iter()
+            .rev()
+            .find(|e| e.kind == "resume-ended")
+            .map(|e| e.detail.clone())
+    });
+    let job = next_job_id();
+    let tx = ui.job_tx.clone();
+    let req = ui.req.clone();
+    let wire_agent = agent.clone();
+    let task_id = rt.task_id.clone();
+    std::thread::spawn(move || {
+        let res = models::run_bounded(
+            &req,
+            &wire_agent,
+            Command::TaskGet { id: task_id },
+            drover_core::models::CMD_REPLY_TIMEOUT,
+        )
+        .map_err(|e| e.to_string())
+        .and_then(|out| match out {
+            CommandResult::Task { task } => Ok(Some(task)),
+            CommandResult::Ok => Ok(None),
+            other => Err(format!("transcript: unexpected answer {other:?}")),
+        });
+        let _ = tx.send(JobDone::Task { job, task: res });
+    });
+    // The title carries the dialog the operator picked, cut to the
+    // modal's frame (92 cols) — the full label stays in the store.
+    let mut title: String = drover_core::workflow::strip_ansi(rt.dialog.trim())
+        .chars()
+        .take(48)
+        .collect();
+    if rt.dialog.chars().count() > 48 {
+        title.push('…');
+    }
+    ui.modal = Some(Modal::TaskTranscript {
+        wf_name: title,
+        agent,
+        task: None,
+        scroll: 0,
+        hx: 0,
+        verify: Vec::new(),
+        receipt,
         job: Some(job),
     });
 }
@@ -3877,9 +3963,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             scroll,
             hx,
             verify,
+            receipt,
             job,
         } => crate::transcript::transcript_key(
-            ui, wf_name, agent, task, scroll, hx, verify, job, key,
+            ui, wf_name, agent, task, scroll, hx, verify, receipt, job, key,
         ),
 
         Modal::Info {
@@ -4471,6 +4558,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         task,
         scroll,
         hx,
+        receipt,
         ..
     } = modal
     {
@@ -4483,6 +4571,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             scroll,
             hx,
             verify,
+            receipt.as_deref(),
         );
         return;
     }
@@ -5344,6 +5433,7 @@ mod freeze_tests {
         match &ui.modal {
             Some(Modal::TaskTranscript {
                 task: None,
+                receipt: None,
                 job: Some(_),
                 ..
             }) => {}
@@ -5618,6 +5708,7 @@ mod job_tests {
             task: None,
             scroll: 0,
             hx: 0,
+            receipt: None,
             job: Some(job),
         }
     }
@@ -5816,6 +5907,7 @@ mod job_tests {
             task: None,
             scroll: 5,
             hx: 1,
+            receipt: None,
             job: Some(3),
         });
         ui.job_tx
@@ -5844,6 +5936,66 @@ mod job_tests {
             }
             other => panic!("got {other:?}"),
         }
+    }
+
+    #[test]
+    fn fill_task_keeps_a_receipt_modal_open_when_the_host_forgot_the_task() {
+        // Wave 771: a resume transcript (receipt present) stays open and
+        // shows the store's receipt; a BOARD transcript (receipt: None)
+        // closes with the not-found toast, as before.
+        let mut ui = bare();
+        ui.modal = Some(Modal::TaskTranscript {
+            verify: Vec::new(),
+            wf_name: "Echo w771".into(),
+            agent: "a1".into(),
+            task: None,
+            scroll: 0,
+            hx: 0,
+            receipt: Some("resumed \"Echo w771\" on a1 — done\nalive-again".into()),
+            job: Some(3),
+        });
+        ui.job_tx
+            .send(JobDone::Task {
+                job: 3,
+                task: Ok(None),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                task, job, receipt, ..
+            }) => {
+                assert!(task.is_none() && job.is_none(), "filled, no longer loading");
+                assert!(
+                    receipt.is_some(),
+                    "the receipt rides for the render's fallback"
+                );
+            }
+            other => panic!("the receipt modal must stay open, got {other:?}"),
+        }
+        assert!(
+            !ui.toasts
+                .iter()
+                .any(|t| t.text().contains("task not found")),
+            "the receipt IS the answer — no dead-end toast"
+        );
+        // The board path: no receipt → close + toast (unchanged).
+        let mut ui = bare();
+        ui.modal = Some(loading_transcript(3));
+        ui.job_tx
+            .send(JobDone::Task {
+                job: 3,
+                task: Ok(None),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(ui.modal.is_none(), "the board transcript closes");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("task not found")),
+            "the honest not-found toast stays"
+        );
     }
 
     #[test]
@@ -7225,6 +7377,7 @@ mod key_close_tests {
                     task: Some(sample_task()),
                     scroll: 0,
                     hx: 0,
+                    receipt: None,
                     job: None,
                 },
             ),
@@ -7237,6 +7390,7 @@ mod key_close_tests {
                     task: None,
                     scroll: 0,
                     hx: 0,
+                    receipt: None,
                     job: Some(9),
                 },
             ),
@@ -7780,6 +7934,7 @@ mod key_close_tests {
             scroll: 0,
             hx: 0,
             verify: vec![],
+            receipt: None,
             job: None,
         });
         let frame = form_frame(&mut ui);
@@ -7810,6 +7965,7 @@ mod key_close_tests {
             scroll: 0,
             hx: 0,
             verify: vec![],
+            receipt: None,
             job: None,
         });
         let b = board.blocking_read().clone();
@@ -8018,6 +8174,7 @@ mod key_close_tests {
             &ui.modal,
             Some(Modal::TaskTranscript {
                 task: None,
+                receipt: None,
                 job: Some(_),
                 ..
             })

@@ -17,7 +17,7 @@ use drover_core::workflow::strip_ansi;
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 /// PgUp/PgDn step inside the transcript (render clamps against total).
 pub const TRANSCRIPT_PAGE: usize = 20;
@@ -121,6 +121,7 @@ pub(crate) fn transcript_key(
     scroll: usize,
     hx: usize,
     verify: Vec<String>,
+    receipt: Option<String>,
     job: Option<u64>,
     key: &KeyEvent,
 ) -> Result<()> {
@@ -153,6 +154,7 @@ pub(crate) fn transcript_key(
             scroll: sc,
             hx: hh,
             verify,
+            receipt,
             job,
         });
     }
@@ -270,8 +272,39 @@ pub(crate) fn render_task_transcript(
     scroll: &mut usize,
     hx: &mut usize,
     verify: &[String],
+    receipt: Option<&str>,
 ) {
     let Some(task) = task else {
+        // The resume receipt (wave 771): the host no longer keeps the
+        // task, the store's record IS the honest answer — not a loading
+        // lie, not a dead end.
+        if let Some(rc) = receipt {
+            let mut rows = vec![
+                Line::from(Span::styled(
+                    "the host no longer keeps this task — the store's receipt:",
+                    Style::new().fg(PAL.subtext),
+                )),
+                Line::from(""),
+            ];
+            rows.extend(
+                crate::transcript::clean_lines(rc)
+                    .into_iter()
+                    .map(Line::from),
+            );
+            rows.push(Line::from(""));
+            rows.push(Line::from(Span::styled(
+                "esc close",
+                Style::new().fg(PAL.subtext),
+            )));
+            let p = Paragraph::new(rows).wrap(Wrap { trim: false }).block(
+                Block::new()
+                    .borders(Borders::ALL)
+                    .border_style(Style::new().fg(PAL.accent))
+                    .title(format!(" task transcript — {wf_name} ")),
+            );
+            f.render_widget(p, area);
+            return;
+        }
         // BACKLOG #15: the wire read runs on a detached worker — this frame
         // is the honest "on its way", not a lie about the task.
         let rows = vec![
@@ -426,6 +459,7 @@ mod render_smoke_tests {
                 &mut scroll,
                 &mut hx,
                 &verify,
+                None,
             );
         });
         assert!(s.contains(" task transcript — wf-name "), "title: {s}");
@@ -451,12 +485,41 @@ mod render_smoke_tests {
                 &mut scroll,
                 &mut hx,
                 &verify,
+                None,
             );
         });
         assert!(
             s.contains("loading transcript from local…"),
             "BACKLOG #15's honest loading row: {s}"
         );
+    }
+
+    #[test]
+    fn render_task_transcript_falls_back_to_the_store_receipt() {
+        // Wave 771: the host forgot the task — the store's receipt IS the
+        // honest answer, not a loading lie and not a dead end.
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = Vec::new();
+        let s = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "Echo w771",
+                "local",
+                None,
+                &mut scroll,
+                &mut hx,
+                &verify,
+                Some("resumed \"Echo w771\" on local — failed\ncancelled by user"),
+            );
+        });
+        assert!(
+            s.contains("the store's receipt"),
+            "the receipt is named as such: {s}"
+        );
+        assert!(s.contains("cancelled by user"), "the receipt body: {s}");
+        assert!(!s.contains("loading"), "no loading lie: {s}");
     }
 }
 

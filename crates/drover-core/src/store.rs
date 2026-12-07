@@ -510,6 +510,24 @@ impl Store {
         Ok(out)
     }
 
+    /// Every resume-task row — live AND ended, newest first (a short-id
+    /// collision resolves to the newest). The journal's `T` door (wave 771)
+    /// matches a row's 8-char id against these: an ENDED task's transcript
+    /// stays reachable from the row that speaks it, not only from the CLI.
+    pub fn all_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
+               FROM resume_tasks ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_resume)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// The engine spoke the start line — never again (a boot must not
     /// re-announce history).
     pub fn mark_resume_task_announced(&self, id: i64) -> Result<()> {

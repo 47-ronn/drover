@@ -218,6 +218,7 @@ fn sample_modal(name: &str) -> Modal {
             verify: Vec::new(),
             wf_name: "w".into(),
             agent: "local".into(),
+            receipt: None,
             task: Some(drover_core::remote_agents_shared::AutonomousTask {
                 id: "t-1".into(),
                 initiator: None,
