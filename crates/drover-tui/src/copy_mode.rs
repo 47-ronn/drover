@@ -698,6 +698,24 @@ fn sync_copy_scroll(ui: &mut Ui, total: usize) {
     }
 }
 
+/// The wheel inside copy mode: move the CURSOR by 3 rows (plain motion —
+/// the anchor survives), then re-pin the viewport. A viewport-only nudge
+/// would strand the cursor off screen — copy mode owns the screen, the
+/// wheel must speak its language (wave 778). Outside copy mode the wheel
+/// keeps its own verb (`Ui::scroll_by`, routing in mouse.rs).
+pub(crate) fn wheel(ui: &mut Ui, up: bool) {
+    let Some(cp) = ui.copy else { return };
+    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+    let page = ui.screen_h.max(1) as usize;
+    let m = if up { Motion::Up } else { Motion::Down };
+    let mut state = cp;
+    for _ in 0..3 {
+        state = apply_motion(&state, &lines, m, page);
+    }
+    ui.copy = Some(state);
+    sync_copy_scroll(ui, lines.len());
+}
+
 /// `y`: OSC52 the selection (or current line), exit copy mode, say so.
 fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
     // Nothing selected and the cursor sits on a blank line: emitting an empty

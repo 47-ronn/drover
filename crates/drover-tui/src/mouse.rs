@@ -18,7 +18,11 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
     let (col, row) = (m.column, m.row);
     match m.kind {
         MouseEventKind::ScrollUp => {
-            if ui.view == View::Screen {
+            // In copy mode the wheel moves the CURSOR (the mode owns the
+            // screen; a viewport-only nudge strands the cursor off it).
+            if ui.copy.is_some() {
+                crate::copy_mode::wheel(ui, true);
+            } else if ui.view == View::Screen {
                 ui.scroll_by(3);
             } else if ui.view == View::Workflows {
                 ui.wf_idx = ui.wf_idx.saturating_sub(1);
@@ -28,7 +32,9 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             }
         }
         MouseEventKind::ScrollDown => {
-            if ui.view == View::Screen {
+            if ui.copy.is_some() {
+                crate::copy_mode::wheel(ui, false);
+            } else if ui.view == View::Screen {
                 ui.scroll_by(-3);
             } else if ui.view == View::Workflows {
                 let n = board_rows(board).len();
@@ -182,9 +188,33 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
                 );
                 if let Some(st) = ui.copy.as_mut() {
+                    // Copy mode owns selection: the mouse drives its
+                    // cursor/anchor (charwise, like `v`) instead of planting
+                    // a parallel gesture; its `y` stays the copy verb. A
+                    // double-click takes the WORD under the cell (the same
+                    // span the plain gesture plants — ready for `y`).
+                    let now = std::time::Instant::now();
+                    let double_click = ui
+                        .mouse_gest
+                        .last_press
+                        .is_some_and(|p| p.is_double_click_for(col, row, now));
+                    ui.mouse_gest.last_press =
+                        Some(crate::mouse_sel::PanePress { col, row, at: now });
+                    let (start, end) = if double_click {
+                        crate::copy_mode::word_span(&lines, pos.row, pos.col)
+                            .unwrap_or((pos.col, pos.col))
+                    } else {
+                        (pos.col, pos.col)
+                    };
                     *st = crate::copy_mode::CopyState {
-                        cursor: pos,
-                        anchor: Some(pos),
+                        cursor: crate::copy_mode::Pos {
+                            row: pos.row,
+                            col: end,
+                        },
+                        anchor: Some(crate::copy_mode::Pos {
+                            row: pos.row,
+                            col: start,
+                        }),
                         linewise: false,
                     };
                     return;
@@ -968,6 +998,106 @@ mod mouse_sel_tests {
             ui.mouse_gest.drag_edge, None,
             "a released drag must not keep ticking the scroll"
         );
+    }
+
+    // === copy mode speaks mouse (wave 778) =================================
+
+    fn tall_ui() -> Ui {
+        let mut ui = sel_ui();
+        ui.screen = (0..30)
+            .map(|i| format!("row {i} padding"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui.screen_h = 5;
+        ui
+    }
+
+    fn wheel_up() -> MouseEvent {
+        mouse(MouseEventKind::ScrollUp, 40, 10)
+    }
+
+    fn wheel_down() -> MouseEvent {
+        mouse(MouseEventKind::ScrollDown, 40, 10)
+    }
+
+    /// The old behavior scrolled the VIEWPORT under a stationary cursor —
+    /// the cursor stranded off screen (copy mode's whole point is seeing
+    /// it) and a pointless PaneRead fired behind the pin guard. The wheel
+    /// now speaks the mode's language: cursor moves, viewport re-pins.
+    #[test]
+    fn copy_mode_wheel_moves_the_cursor_and_keeps_it_visible() {
+        let mut ui = tall_ui();
+        let b = board_of(&ui);
+        handle_key(&mut ui, &b, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        let st = ui.copy.expect("copy mode is on");
+        assert_eq!(st.cursor.row, 29, "entry lands the cursor at the bottom");
+        handle_mouse(&mut ui, &b, wheel_down());
+        let st = ui.copy.expect("copy mode owns the screen");
+        assert_eq!(st.cursor.row, 29, "clamped at the last row");
+        assert_eq!(ui.scroll, 0);
+        handle_mouse(&mut ui, &b, wheel_up());
+        let st = ui.copy.expect("copy mode owns the screen");
+        assert_eq!(st.cursor.row, 26, "one wheel = 3 rows up, plain motion");
+        assert_eq!(ui.scroll, 0, "still visible in rows 25..30");
+        handle_mouse(&mut ui, &b, wheel_up());
+        let st = ui.copy.expect("copy mode owns the screen");
+        assert_eq!(st.cursor.row, 23);
+        assert_eq!(
+            ui.scroll, 2,
+            "the viewport re-pinned to keep the cursor on screen"
+        );
+        handle_mouse(&mut ui, &b, wheel_down());
+        let st = ui.copy.expect("copy mode owns the screen");
+        assert_eq!(st.cursor.row, 26);
+        assert_eq!(ui.scroll, 2, "26 is inside rows 23..28 — no nudge");
+    }
+
+    /// A double-click inside copy mode takes the word under the cell (the
+    /// same span the plain gesture plants); the release stays silent —
+    /// `y` remains the copy verb and yanks the word.
+    #[test]
+    fn copy_mode_double_click_takes_the_word_and_release_stays_silent() {
+        let mut ui = sel_ui();
+        let b = board_of(&ui);
+        handle_key(&mut ui, &b, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        // Two clicks on the 'b' of "beta" (buffer (0,6), word 6..9).
+        handle_mouse(&mut ui, &b, press(33, 2));
+        handle_mouse(&mut ui, &b, release(33, 2));
+        handle_mouse(&mut ui, &b, press(33, 2));
+        let st = ui.copy.expect("copy mode owns the selection");
+        assert_eq!(
+            (st.anchor, st.cursor),
+            (
+                Some(crate::copy_mode::Pos { row: 0, col: 6 }),
+                crate::copy_mode::Pos { row: 0, col: 9 }
+            ),
+            "the word's inclusive span, not the bare cell"
+        );
+        assert!(ui.mouse_sel.is_none(), "no parallel gesture");
+        handle_mouse(&mut ui, &b, release(33, 2));
+        assert!(ui.toasts.is_empty(), "the release stays silent");
+        // `y` (copy mode's verb) yanks the word and leaves the mode.
+        handle_key(&mut ui, &b, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("copied 4 chars · OSC52")),
+            "the word rode the selection into the yank"
+        );
+        assert!(ui.copy.is_none(), "y leaves copy mode");
+    }
+
+    /// The contrast pin: outside copy mode the wheel keeps its own verb.
+    #[test]
+    fn wheel_outside_copy_mode_still_scrolls_the_viewport() {
+        let mut ui = tall_ui();
+        ui.screen_h = 2; // 30 lines in a 2-line viewport: room to scroll
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, wheel_up());
+        assert_eq!(ui.scroll, 3, "the viewport scrolled, no cursor involved");
+        assert!(ui.copy.is_none());
+        handle_mouse(&mut ui, &b, wheel_down());
+        assert_eq!(ui.scroll, 0, "back to live");
     }
 
     /// The live answer of wave 777 (the 776 record said "cancel" and was
