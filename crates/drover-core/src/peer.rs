@@ -334,7 +334,18 @@ async fn handle_frame(
             r.push(*agent);
         }
         ServerMessage::AgentLeft { agent_id } => {
-            push_event(events, Some(agent_id.clone()), "left".into()).await;
+            // Journal rows read by humans: resolve the id to the host NAME
+            // the operator sees in the roster (same rule as the task-event
+            // arm below) — read it while the roster still knows the leaver,
+            // then drop them from the roster.
+            let name = roster
+                .read()
+                .await
+                .iter()
+                .find(|a| a.id == agent_id)
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| agent_id.clone());
+            push_event(events, Some(name), "left".into()).await;
             roster.write().await.retain(|a| a.id != agent_id);
         }
         ServerMessage::Event { agent_id, event } => {
@@ -462,10 +473,161 @@ enum DialErr {
 
 #[cfg(test)]
 mod tests {
-    use super::{push_event, JOURNAL_WINDOW};
-    use std::collections::VecDeque;
+    use super::{handle_frame, push_event, JOURNAL_WINDOW};
+    use crate::board::JournalLine;
+    use remote_agents_shared::{AgentEvent, TaskStatus};
+    use std::collections::{HashMap, VecDeque};
     use std::sync::Arc;
     use tokio::sync::RwLock;
+
+    fn agent(id: &str, name: &str) -> super::AgentInfo {
+        super::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.1.52".into(),
+            autonomous: true,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
+    type Roster = Arc<RwLock<Vec<super::AgentInfo>>>;
+    type Events = Arc<RwLock<VecDeque<JournalLine>>>;
+
+    fn frame_ctx() -> (Roster, Events) {
+        (
+            Arc::new(RwLock::new(Vec::new())),
+            Arc::new(RwLock::new(VecDeque::new())),
+        )
+    }
+
+    async fn rows(events: &Events) -> Vec<(Option<String>, String)> {
+        events
+            .read()
+            .await
+            .iter()
+            .map(|e| (e.agent.clone(), e.line.clone()))
+            .collect()
+    }
+
+    /// The journal speaks names (wave 811): the LEFT row resolves the
+    /// leaver's id to the roster NAME — the operator reads and filters F3
+    /// by host name, not by a raw uuid. Old code pushed the uuid verbatim.
+    #[tokio::test]
+    async fn left_row_names_the_host_not_the_uuid() {
+        let (roster, events) = frame_ctx();
+        *roster.write().await = vec![agent("uuid-kkk", "kkk")];
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        handle_frame(
+            super::ServerMessage::AgentLeft {
+                agent_id: "uuid-kkk".into(),
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        let got = rows(&events).await;
+        assert_eq!(got, vec![(Some("kkk".into()), "left".into())]);
+        // The leave itself still works: the peer is gone from the roster.
+        assert!(roster.read().await.is_empty());
+    }
+
+    /// The roster already forgot the peer (a list refresh raced the leave):
+    /// the row stays honest — the id, not a made-up name. Same fallback
+    /// rule as the task-event arm; the rest of the roster is untouched.
+    #[tokio::test]
+    async fn left_of_unknown_peer_is_honest_about_the_id() {
+        let (roster, events) = frame_ctx();
+        *roster.write().await = vec![agent("uuid-here", "here")];
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        handle_frame(
+            super::ServerMessage::AgentLeft {
+                agent_id: "uuid-gone".into(),
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        let got = rows(&events).await;
+        assert_eq!(got, vec![(Some("uuid-gone".into()), "left".into())]);
+        assert_eq!(roster.read().await.len(), 1);
+    }
+
+    /// Family guard, end to end through the REAL frame handler: join →
+    /// task event → left — every human row carries the roster NAME. If any
+    /// arm regresses to raw uuids, this catches the whole class.
+    #[tokio::test]
+    async fn roster_event_family_speaks_names_not_uuids() {
+        let (roster, events) = frame_ctx();
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        handle_frame(
+            super::ServerMessage::AgentJoined {
+                agent: Box::new(agent("uuid-kkk", "kkk")),
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        handle_frame(
+            super::ServerMessage::Event {
+                agent_id: "uuid-kkk".into(),
+                event: AgentEvent::TaskCompleted {
+                    task_id: "abcdef12-rest".into(),
+                    status: TaskStatus::Done,
+                },
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        handle_frame(
+            super::ServerMessage::AgentLeft {
+                agent_id: "uuid-kkk".into(),
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        let got = rows(&events).await;
+        // Newest first (push_front): left, task, join.
+        assert_eq!(
+            got,
+            vec![
+                (Some("kkk".into()), "left".into()),
+                (Some("kkk".into()), "task abcdef12 → Done".into()),
+                (Some("kkk".into()), "host joined".into()),
+            ]
+        );
+        // No row anywhere carries the raw uuid.
+        assert!(
+            got.iter()
+                .all(|(agent, _)| agent.as_deref() != Some("uuid-kkk")),
+            "a raw uuid leaked into the journal: {got:?}"
+        );
+        assert!(roster.read().await.is_empty());
+    }
 
     #[test]
     fn ws_request_puts_token_in_header_not_url() {
