@@ -281,6 +281,22 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
     let rows = hosts_tree(board, ui);
     let n = rows.len();
     if n == 0 {
+        // The row verbs answer even with no row to point at (the 853
+        // view-verb placement, row-verb edition; the 841 rule — a verb the
+        // footer advertises never swallows): `⏎ open · m model · K key ·
+        // d re-scan` each speak the roster's situation. Movement stays
+        // inert — there is nothing to move through, and an inert arrow is
+        // not a dead key (wave 794's empty-line contract).
+        if matches!(
+            key.code,
+            KeyCode::Enter | KeyCode::Char('m') | KeyCode::Char('K') | KeyCode::Char('d')
+        ) {
+            toast(
+                ui,
+                "no hosts yet — the tree fills when peers join".into(),
+                true,
+            );
+        }
         return Ok(());
     }
     let idx = ui.tree_idx.min(n - 1);

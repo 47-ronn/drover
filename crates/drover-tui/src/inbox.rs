@@ -101,6 +101,22 @@ pub fn inbox_filtered(envelopes: &[Envelope], query: &str) -> Vec<Envelope> {
         .collect()
 }
 
+/// The words an inbox row verb speaks when its row is missing (the 841
+/// rule — a verb the modal's hints advertise never swallows): `⏎` opens
+/// the detail, `y` yanks, `x` withdraws, and on an empty list (or a filter
+/// matching nothing) each used to return with no words at all. The
+/// situation decides the words: an empty inbox teaches `s` (which opens
+/// the send form even from an empty list — the 838 contract); envelopes
+/// the filter hides teach `/` (re-edit it — esc would close the whole
+/// inbox, not the filter).
+pub(crate) fn row_missing_words(mail: &[Envelope]) -> String {
+    if mail.is_empty() {
+        "no envelopes — s sends one".into()
+    } else {
+        "no envelopes match the filter".into()
+    }
+}
+
 /// The live inbox (the journal's wave-14 lesson): while the modal is open it
 /// re-reads the board each frame — a `s` sent elsewhere lands IN the open
 /// list, and the state marks flip (queued → delivered → replied) as the
@@ -338,6 +354,7 @@ pub(crate) fn modal_key(
                     });
                     return Ok(());
                 }
+                toast(ui, row_missing_words(&mail), true);
             }
         }
         KeyCode::Down | KeyCode::Char('j') if !typing => {
@@ -358,6 +375,8 @@ pub(crate) fn modal_key(
                     }
                     None => toast(ui, "nothing to copy on this line".into(), true),
                 }
+            } else {
+                toast(ui, row_missing_words(&mail), true);
             }
         }
         KeyCode::Char('x') if !typing => {
@@ -430,6 +449,8 @@ pub(crate) fn modal_key(
                         true,
                     );
                 }
+            } else {
+                toast(ui, row_missing_words(&mail), true);
             }
         }
         // `s`: write a new letter from where you read. The footer has
@@ -1110,6 +1131,62 @@ mod tests {
             }
             other => panic!("the inbox stays, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn row_verbs_speak_when_their_row_is_missing() {
+        // The 841 rule, modal edition: `⏎` opens the detail, `y` yanks, `x`
+        // withdraws — and on an empty inbox (or a filter matching nothing)
+        // each used to swallow. The inbox STAYS OPEN (the 793 contract: the
+        // dispatcher took the modal, so a silent early return would close
+        // it invisibly) and the words teach the situation's affordance: an
+        // empty inbox teaches `s` (which opens the form even from an empty
+        // list), a hiding filter names the filter.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::Inbox {
+            mail: Vec::new(),
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        for (verb, k) in [
+            ("⏎", plain(KeyCode::Enter)),
+            ("y", plain(KeyCode::Char('y'))),
+            ("x", plain(KeyCode::Char('x'))),
+        ] {
+            feed_key(&mut ui, &k);
+            assert!(
+                ui.toasts
+                    .iter()
+                    .any(|t| t.text().contains("no envelopes — s sends one")),
+                "{verb} on an empty inbox speaks the situation's words: {:?}",
+                ui.toasts
+            );
+            assert!(
+                matches!(ui.modal, Some(Modal::Inbox { .. })),
+                "{verb} keeps the inbox open (the 793 contract)"
+            );
+        }
+        // The filter hides every envelope: the words name the filter.
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![env("queued", None, 100)],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        for k in [plain(KeyCode::Char('/')), plain(KeyCode::Char('z'))] {
+            feed_key(&mut ui, &k);
+        }
+        feed_key(&mut ui, &plain(KeyCode::Enter)); // applied: `z` matches nothing
+        feed_key(&mut ui, &plain(KeyCode::Char('y')));
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no envelopes match the filter")),
+            "y on a filter-hidden list names the filter: {:?}",
+            ui.toasts
+        );
+        assert!(matches!(ui.modal, Some(Modal::Inbox { .. })));
     }
 
     #[test]

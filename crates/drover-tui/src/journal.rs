@@ -50,6 +50,19 @@ pub fn visible<'a>(entries: &'a [JournalLine], query: &str) -> Vec<&'a JournalLi
     entries.iter().filter(|e| matches(e, query)).collect()
 }
 
+/// The words a journal row verb speaks when its row is missing (the 841
+/// rule — the footer advertises `X stop · T read`, and on an empty list
+/// both used to just reopen with no words). The situation decides: an
+/// empty journal says events land as they happen; rows the filter hides
+/// say so (the render's own "no events match" line, echoed).
+pub(crate) fn row_missing_words(entries: &[JournalLine]) -> String {
+    if entries.is_empty() {
+        "the journal is empty — events land as they happen".into()
+    } else {
+        "no rows match the filter".into()
+    }
+}
+
 /// Clamp a cursor to a list length (guards render and selection after the
 /// visible set shrinks).
 pub fn clamp_cursor(cursor: usize, n: usize) -> usize {
@@ -308,7 +321,10 @@ pub(crate) fn journal_key(
                 // here would CLOSE the journal silently (the invisible-
                 // modal class, found by the wave-793 pins: press X with a
                 // typed filter matching nothing). Reopen unchanged instead:
-                // the modal stays, the key honestly refuses.
+                // the modal stays, the key honestly refuses — and SPEAKS
+                // (the 841 rule: the footer advertises `X stop`; a verb
+                // with no row under it says the situation's words).
+                toast(ui, row_missing_words(&entries), true);
                 reopen(ui, entries, query, cursor, hx);
                 return Ok(());
             };
@@ -370,7 +386,10 @@ pub(crate) fn journal_key(
                 .copied()
             else {
                 // Same as X: an early return would silently close the
-                // journal (the modal is already taken) — reopen unchanged.
+                // journal (the modal is already taken) — reopen unchanged,
+                // with the situation's words (the 841 rule: the footer
+                // advertises `T read`; a verb with no row speaks).
+                toast(ui, row_missing_words(&entries), true);
                 reopen(ui, entries, query, cursor, hx);
                 return Ok(());
             };
@@ -1358,6 +1377,62 @@ mod filter_editor_tests {
         let Some(Modal::Journal { .. }) = std::mem::take(&mut ui.modal) else {
             panic!("X on an empty filtered list must keep the journal open");
         };
+        // The 841 rule: the key honestly refuses AND speaks (the footer
+        // advertises `X stop`; a verb with no row under it says the
+        // situation's words).
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no rows match the filter")),
+            "X on an empty filtered list speaks: {:?}",
+            ui.toasts
+        );
+    }
+
+    #[test]
+    fn t_on_an_empty_filtered_list_speaks_and_keeps_the_journal_open() {
+        // T's twin (the 841 rule): the footer advertises `T read`; with no
+        // row under the cursor it used to reopen silently. Same contract
+        // as X — the journal stays, the words teach the situation.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let entries = vec![ev_line("local", "host joined")];
+        let (q, c, h) = press(
+            &mut ui,
+            &entries,
+            TextEditor::new("zzz-no-match", false),
+            0,
+            0,
+            &key('T'),
+        );
+        assert_eq!(q.as_str(), "zzz-no-match", "the filter survives untouched");
+        assert_eq!((c, h), (0, 0));
+        let Some(Modal::Journal { .. }) = std::mem::take(&mut ui.modal) else {
+            panic!("T on an empty filtered list must keep the journal open");
+        };
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no rows match the filter")),
+            "T on an empty filtered list speaks: {:?}",
+            ui.toasts
+        );
+    }
+
+    #[test]
+    fn the_empty_journal_says_events_land_as_they_happen() {
+        // The second situation of row_missing_words: a journal with NO
+        // events at all (fresh db before the first scan) speaks its own
+        // words — "no rows match the filter" would be a lie (there is no
+        // filter hiding anything).
+        assert_eq!(
+            crate::journal::row_missing_words(&[]),
+            "the journal is empty — events land as they happen"
+        );
+        let entries = vec![ev_line("local", "host joined")];
+        assert_eq!(
+            crate::journal::row_missing_words(&entries),
+            "no rows match the filter"
+        );
     }
 
     #[test]

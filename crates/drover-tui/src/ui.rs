@@ -14009,6 +14009,164 @@ mod src_picker_tests {
     }
 
     #[test]
+    fn row_verbs_speak_when_their_row_is_missing() {
+        // The 841 rule, row-verb edition: `y approve · x cancel · ⏎ details
+        // · t transcript · R re-arm` are advertised by the footer, and on
+        // an empty board (or a filter that hides every row) each used to
+        // swallow silently. The words teach the affordance that fits the
+        // situation: an empty board teaches `a` (the row-independent arm
+        // verb), a hiding filter teaches esc — which clears it (the
+        // board's own esc contract, BACKLOG #6).
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows.clear();
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        for verb in ['y', 'x', 't', 'R'] {
+            handle_key(
+                &mut ui,
+                &board,
+                key(KeyCode::Char(verb), KeyModifiers::NONE),
+            )
+            .unwrap();
+            assert!(
+                ui.toasts
+                    .iter()
+                    .any(|t| t.text.contains("no workflows — a arms one")),
+                "{verb} on an empty board speaks the situation's words: {:?}",
+                ui.toasts
+            );
+        }
+        // ⏎ too — and no detail opens for a row that does not exist.
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("no workflows — a arms one")),
+            "⏎ on an empty board speaks: {:?}",
+            ui.toasts
+        );
+        assert!(ui.detail.is_none(), "no row — no detail");
+        // The filter hides every row: the words name esc (which clears).
+        let wf = drover_core::workflow::Workflow {
+            id: "w-words".into(),
+            name: "nightly".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "run the nightly".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:failed".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf];
+        }
+        // handle_key consults the board PARAMETER: re-read it, or the
+        // filter phase presses keys against the empty snapshot (the words
+        // would say "no workflows" while the filter is the real situation).
+        let board = ui.board.blocking_read().clone();
+        ui.toasts.clear();
+        handle_key(&mut ui, &board, key(KeyCode::Char('/'), KeyModifiers::NONE)).unwrap();
+        for c in ['z', 'z', 'z'] {
+            handle_key(&mut ui, &board, key(KeyCode::Char(c), KeyModifiers::NONE)).unwrap();
+        }
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("the filter hides every row — esc clears it")),
+            "x under a hiding filter teaches esc: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !matches!(ui.modal, Some(Modal::Confirm { .. })),
+            "no row — no cancel question"
+        );
+    }
+
+    #[test]
+    fn the_board_body_says_which_list_is_empty_under_a_hiding_filter() {
+        // The render side of the row-missing words (live find, the 153/154
+        // honesty class): with one workflow in the store and `zzz` typed,
+        // the header said `filter · 0 of 1` while the body claimed
+        // "no workflows — a to arm one" — rows existed, the filter hid
+        // them. The body now says WHICH list is empty, in the same words
+        // the row verbs speak (FILTER_HIDES_EVERY_ROW).
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let wf = drover_core::workflow::Workflow {
+            id: "w-body".into(),
+            name: "nightly".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "run the nightly".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:failed".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        ui.wf_filter.edit = crate::text_editor::TextEditor::new("zzz", true);
+        ui.wf_filter.typing = false; // merely applied — no caret glyph
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        term.draw(|f| render(f, &board, &mut ui)).unwrap();
+        let buf = term.backend().buffer();
+        let body: String = (0..44)
+            .flat_map(|y| (0..150).map(move |x| buf[(x, y)].symbol()))
+            .collect();
+        assert!(
+            body.contains(crate::workflows::FILTER_HIDES_EVERY_ROW),
+            "the body names the hiding filter: {body}"
+        );
+        assert!(
+            !body.contains("no workflows — a to arm one"),
+            "a hiding filter is not an empty board"
+        );
+        // The truly empty board keeps its own words (a arms one).
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows.clear();
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.wf_filter = crate::wf_filter::WfFilter::default();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        term.draw(|f| render(f, &board, &mut ui)).unwrap();
+        let buf = term.backend().buffer();
+        let body: String = (0..44)
+            .flat_map(|y| (0..150).map(move |x| buf[(x, y)].symbol()))
+            .collect();
+        assert!(
+            body.contains("no workflows — a to arm one"),
+            "the empty board keeps its own words: {body}"
+        );
+    }
+
+    #[test]
     fn rearm_prefills_a_multiline_prompt_collapsed_the_form_arms_what_it_shows() {
         // The editor is single-line: a multi-line prompt enters COLLAPSED
         // (the 716 class — a raw \n in the buffer is not a row break). The
@@ -15823,6 +15981,44 @@ mod hosts_verb_tests {
             command: "bash".into(),
             dead: false,
         }
+    }
+
+    /// Wave 853 moved the VIEW verbs (S/?/esc) before the empty-tree guard;
+    /// the ROW verbs stayed behind it and swallowed: on a drained roster
+    /// (the relay went away, every peer left) `⏎ open · m model · K key ·
+    /// d re-scan` are all silent — verbs the footer advertises. The 841
+    /// rule, tree edition: the verbs speak the situation's words. Movement
+    /// stays inert — an inert arrow is not a dead key (the 794 contract).
+    #[test]
+    fn the_tree_row_verbs_speak_on_an_empty_tree() {
+        let mut ui = bare_ui();
+        let b = Board::default();
+        *ui.board.blocking_write() = b.clone();
+        ui.view = View::Hosts;
+        for (verb, code) in [
+            ("⏎", KeyCode::Enter),
+            ("m", KeyCode::Char('m')),
+            ("K", KeyCode::Char('K')),
+            ("d", KeyCode::Char('d')),
+        ] {
+            handle_key(&mut ui, &b, key(code, KeyModifiers::NONE)).unwrap();
+            assert!(
+                ui.toasts.iter().any(|t| t
+                    .text
+                    .contains("no hosts yet — the tree fills when peers join")),
+                "{verb} on an empty tree speaks the situation's words: {:?}",
+                ui.toasts
+            );
+            assert!(ui.modal.is_none(), "{verb} opens nothing on an empty tree");
+        }
+        // Movement stays inert: j speaks nothing (nothing to move through).
+        let before = ui.toasts.len();
+        handle_key(&mut ui, &b, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(
+            ui.toasts.len(),
+            before,
+            "movement on an empty tree stays silent"
+        );
     }
 
     /// Wave 785: the ⏎ door on a pane row dives into the screen view with

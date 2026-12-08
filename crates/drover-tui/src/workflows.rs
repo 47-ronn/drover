@@ -30,7 +30,12 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         (area, None)
     };
     let rows = wf_rows(board, ui);
-    let (items, item_of) = wf_items(&rows, ui.wf_idx, list_area.width as usize);
+    let (items, item_of) = wf_items(
+        &rows,
+        ui.wf_idx,
+        list_area.width as usize,
+        crate::ui::board_rows(board).is_empty(),
+    );
     let block = if ui.wf_filter.is_off() {
         simple_block(" workflows — the board ")
     } else {
@@ -129,10 +134,21 @@ fn wf_items(
     rows: &[(Workflow, &'static str)],
     sel: usize,
     width: usize,
+    board_empty: bool,
 ) -> (Vec<ListItem<'static>>, Vec<usize>) {
     if rows.is_empty() {
+        // The empty line says WHICH list is empty (the 153/154 honesty
+        // class, live: the header said `filter · 0 of 1` while the body
+        // claimed "no workflows" — rows existed, the filter hid them).
+        // A hiding filter is not an empty board: the words are the row
+        // verbs' own (row_missing_words), esc clears.
+        let words = if board_empty {
+            "no workflows — a to arm one"
+        } else {
+            FILTER_HIDES_EVERY_ROW
+        };
         let item = ListItem::new(Line::from(Span::styled(
-            "no workflows — a to arm one",
+            words,
             Style::new().fg(PAL.subtext),
         )));
         return (vec![item], Vec::new());
@@ -266,6 +282,8 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         KeyCode::Enter => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 ui.detail = Some(Detail::Workflow(wf.id.clone()));
+            } else {
+                toast(ui, row_missing_words(board), true);
             }
         }
         KeyCode::Char('y') => {
@@ -276,6 +294,8 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
                 } else {
                     toast(ui, "not parked at a gate".into(), true);
                 }
+            } else {
+                toast(ui, row_missing_words(board), true);
             }
         }
         KeyCode::Char('x') => {
@@ -287,12 +307,16 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
                     then_do: Box::new(Action::CancelWorkflow { id, name }),
                     restore: None,
                 });
+            } else {
+                toast(ui, row_missing_words(board), true);
             }
         }
         // P1.4 transcript: `t` on a fired workflow → full TaskGet output.
         KeyCode::Char('t') => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 open_task_transcript(ui, wf, None);
+            } else {
+                toast(ui, row_missing_words(board), true);
             }
         }
         KeyCode::Char('a') => {
@@ -317,6 +341,8 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         KeyCode::Char('R') => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 open_rearm_form(ui, wf);
+            } else {
+                toast(ui, row_missing_words(board), true);
             }
         }
         KeyCode::Char('s') => {
@@ -356,6 +382,27 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
 /// list the renderer paints (never the mismatch bug).
 pub(crate) fn wf_rows(board: &Board, ui: &Ui) -> Vec<(Workflow, &'static str)> {
     crate::wf_filter::filter_rows(&board_rows(board), ui.wf_filter.text())
+}
+
+/// The words the board speaks and RENDERS when the filter hides every row —
+/// one phrase for both channels (the fixed-phrase class: the needs-you alarm
+/// speaks one string everywhere, the 855 lesson — one verb, one scope).
+pub(crate) const FILTER_HIDES_EVERY_ROW: &str = "the filter hides every row — esc clears it";
+
+/// The words a row verb speaks when its row is missing (the 841 rule —
+/// an advertised verb never swallows silently): the footer names
+/// `y approve · x cancel · ⏎ details · t transcript · R re-arm`, and on an
+/// empty board (or a filter that matches nothing) each of them used to
+/// return with no words at all. The situation decides the words: the
+/// board itself empty teaches `a` (the row-independent arm verb); rows
+/// that the filter hides teach esc (which clears the filter — the board's
+/// own esc contract, BACKLOG #6).
+pub(crate) fn row_missing_words(board: &Board) -> String {
+    if board_rows(board).is_empty() {
+        "no workflows — a arms one".into()
+    } else {
+        FILTER_HIDES_EVERY_ROW.into()
+    }
 }
 
 /// Keys while a board filter is being typed (P2 #6). The query is a REAL
