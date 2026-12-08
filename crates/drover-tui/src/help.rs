@@ -69,6 +69,8 @@ drover — the console
               keeps, esc clears) · N of M keeps its place in the header
               a → arm form: ctrl+n jumps to the gate row
               (after R re-arm: one press lands on the gate)
+              a refused submit lands the caret on the row
+              that refused (empty name/dst/prompt, bad max-iter/wake-in)
               dst row (p) = pick the host the workflow runs on —
               command-capable peers only (send-only runs nothing)
               src row (p) = pick LIVE tasks — starts on dst,

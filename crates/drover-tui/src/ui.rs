@@ -13356,8 +13356,14 @@ mod src_picker_tests {
             gate: false,
             src: TextEditor::new("", true),
         };
-        // Empty everything: the name fires first.
-        ui.modal = Some(Modal::ArmForm(empty()));
+        // Empty everything: the name fires first — and the caret JUMPS to
+        // the name row (wave 808), even from the gate row (the ctrl+n
+        // story: ⏎ on the gate refused about the NAME, blind).
+        ui.modal = Some(Modal::ArmForm({
+            let mut f = empty();
+            f.field = 9; // standing on the gate row
+            f
+        }));
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
             ui.toasts.iter().any(|t| t.text.contains("name is empty")),
@@ -13368,11 +13374,17 @@ mod src_picker_tests {
             matches!(ui.modal, Some(Modal::ArmForm { .. })),
             "the form stays"
         );
-        // Name + dst but no prompt: the prompt fires.
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(f.field, 0, "the caret jumped to the name row that refused");
+        // Name + dst but no prompt: the prompt fires — and the caret lands
+        // on the prompt row.
         ui.toasts.clear();
         let mut f = empty();
         f.name = TextEditor::from("w");
         f.dst = TextEditor::from("local");
+        f.field = 9;
         ui.modal = Some(Modal::ArmForm(f));
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
@@ -13380,6 +13392,48 @@ mod src_picker_tests {
             "the empty prompt is called out: {:?}",
             ui.toasts
         );
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(f.field, 2, "the caret jumped to the prompt row");
+        // CLI parity refusals lead too: garbage max-iter lands on its row,
+        // garbage wake-in on its own.
+        ui.toasts.clear();
+        let mut f = empty();
+        f.name = TextEditor::from("w");
+        f.dst = TextEditor::from("local");
+        f.prompt = TextEditor::from("p");
+        f.max_iter = TextEditor::from("zero");
+        f.field = 9;
+        ui.modal = Some(Modal::ArmForm(f));
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("max iter:")),
+            "the garbage max-iter is called out: {:?}",
+            ui.toasts
+        );
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(f.field, 5, "the caret jumped to the max-iter row");
+        ui.toasts.clear();
+        let mut f = empty();
+        f.name = TextEditor::from("w");
+        f.dst = TextEditor::from("local");
+        f.prompt = TextEditor::from("p");
+        f.wake_in = TextEditor::from("soon");
+        f.field = 9;
+        ui.modal = Some(Modal::ArmForm(f));
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("wake in:")),
+            "the garbage wake-in is called out: {:?}",
+            ui.toasts
+        );
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(f.field, 6, "the caret jumped to the wake-in row");
         // The full spine submits: the form closes, the store takes the row.
         ui.toasts.clear();
         ui.modal = Some(Modal::ArmForm({
@@ -13423,6 +13477,12 @@ mod src_picker_tests {
             matches!(ui.modal, Some(Modal::SendForm { .. })),
             "the form stays"
         );
+        // Wave 808: the refusal LEADS BY THE HAND — the caret lands on
+        // the `to` row, not wherever the operator stood.
+        let Some(Modal::SendForm { field, .. }) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(*field, 0, "the caret jumped to the `to` row");
         assert!(ui.store.envelopes().unwrap().is_empty(), "nothing queued");
         // A `to` but an empty payload: the payload fires, still nothing.
         ui.modal = Some(Modal::SendForm {
@@ -13443,6 +13503,10 @@ mod src_picker_tests {
             matches!(ui.modal, Some(Modal::SendForm { .. })),
             "the form stays"
         );
+        let Some(Modal::SendForm { field, .. }) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(*field, 2, "the caret jumped to the payload row");
         assert!(ui.store.envelopes().unwrap().is_empty(), "nothing queued");
         // A real payload queues (the happy path is intact).
         ui.modal = Some(Modal::SendForm {

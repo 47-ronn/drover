@@ -161,13 +161,25 @@ pub(crate) fn send_form_key(
         Some(()) if key.code == KeyCode::Enter => {
             // An empty payload would hand the agent an empty prompt
             // (a wasted run); an empty `to` would queue an
-            // undeliverable envelope. Honest toasts, the form stays.
+            // undeliverable envelope. Honest toasts, the form stays —
+            // and the refusal LEADS BY THE HAND (wave 808): the caret
+            // lands on the row that refused.
+            let mut refused: Option<usize> = None;
             if t.trim().is_empty() {
                 toast(ui, "to is empty — who receives this?".into(), true);
-                return Ok(());
-            }
-            if pl.trim().is_empty() {
+                refused = Some(0);
+            } else if pl.trim().is_empty() {
                 toast(ui, "payload is empty — nothing to send".into(), true);
+                refused = Some(2);
+            }
+            if let Some(idx) = refused {
+                f = idx;
+                ui.modal = Some(Modal::SendForm {
+                    field: f,
+                    to: t,
+                    topic: tp,
+                    payload: pl,
+                });
                 return Ok(());
             }
             ui.modal = None;
@@ -298,11 +310,16 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
             // workflow is a zombie the operator can only cancel (wave 143's
             // live find — the store carried a nameless parked row born from
             // a blind submit on a tiny terminal). Per-field, SendForm's
-            // voice; the garbage stays in the form, honestly.
-            for (label, text) in [
-                ("name", nm.to_string()),
-                ("dst", ds.to_string()),
-                ("prompt", pr.to_string()),
+            // voice; the garbage stays in the form, honestly — and the
+            // refusal LEADS BY THE HAND (wave 808): the caret lands on the
+            // row that refused, not wherever the operator happened to stand
+            // (ctrl+n on the gate + ⏎ used to refuse about the NAME from
+            // the gate row, blind). The tail re-put carries the field.
+            let mut refused: Option<usize> = None;
+            for (label, text, idx) in [
+                ("name", nm.to_string(), 0usize),
+                ("dst", ds.to_string(), 1usize),
+                ("prompt", pr.to_string(), 2usize),
             ] {
                 if text.trim().is_empty() {
                     toast(
@@ -310,102 +327,114 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                         format!("{label} is empty — the contract needs it"),
                         true,
                     );
-                    return Ok(());
+                    refused = Some(idx);
+                    break;
                 }
             }
             // CLI parity (`--max-iter`): the verify-loop budget;
             // empty = 1 (single pass). Garbage stays in the form.
-            let mi_text = mi.to_string().trim().to_string();
-            let max_iter = if mi_text.is_empty() {
-                Some(1u32)
-            } else {
-                match mi_text.parse::<u32>() {
-                    Ok(n) if n >= 1 => Some(n),
-                    _ => {
-                        toast(
-                            ui,
-                            "max iter: a number ≥ 1 (empty = single pass)".into(),
-                            true,
-                        );
-                        return Ok(());
+            let mut max_iter: Option<u32> = Some(1);
+            if refused.is_none() {
+                let mi_text = mi.to_string().trim().to_string();
+                if mi_text.is_empty() {
+                    max_iter = Some(1);
+                } else {
+                    match mi_text.parse::<u32>() {
+                        Ok(n) if n >= 1 => max_iter = Some(n),
+                        _ => {
+                            toast(
+                                ui,
+                                "max iter: a number ≥ 1 (empty = single pass)".into(),
+                                true,
+                            );
+                            refused = Some(5);
+                        }
                     }
                 }
-            };
+            }
             // CLI parity (`--wake-in`): seconds until the deadline;
             // empty = no timer. Garbage stays in the form, honestly.
-            let wake_secs = wk.to_string().trim().to_string();
-            let wake_in = if wake_secs.is_empty() {
-                Some(0u64)
-            } else if let Ok(s) = wake_secs.parse::<u64>() {
-                Some(s)
-            } else {
-                toast(ui, "wake in: seconds (empty = no timer)".into(), true);
-                return Ok(());
-            };
-            // submit — the src buffer becomes Workflow.sources.
-            ui.modal = None;
-            let src_text = sr.to_string();
-            // P3 #10-dobor: don't drop malformed src tokens silently.
-            let skipped = crate::src_picker::skipped_tokens(&src_text);
-            let sources = crate::src_picker::parse_sources_text(&src_text);
-            let wf = Workflow {
-                id: uuid::Uuid::new_v4().to_string(),
-                name: nm.trim().to_string(),
-                sources,
-                join: if ja {
-                    drover_core::Join::Any
+            let mut wake_in: Option<u64> = Some(0);
+            if refused.is_none() {
+                let wake_secs = wk.to_string().trim().to_string();
+                if wake_secs.is_empty() {
+                    wake_in = Some(0);
+                } else if let Ok(s) = wake_secs.parse::<u64>() {
+                    wake_in = Some(s);
                 } else {
-                    drover_core::Join::All
-                },
-                dst_agent: ds.trim().to_string(),
-                prompt: pr.trim().to_string(),
-                verify: if vf.trim().is_empty() {
-                    None
-                } else {
-                    Some(drover_core::VerifyStep {
-                        // Empty verify-on = the dst host (the CLI's
-                        // default too).
-                        agent: if vo.trim().is_empty() {
-                            ds.trim().to_string()
-                        } else {
-                            vo.trim().to_string()
-                        },
-                        command: vf.trim().to_string(),
-                    })
-                },
-                max_iterations: max_iter.unwrap_or(1),
-                require_gate: g,
-                state: "armed".into(),
-                iterations: 0,
-                fired_task: None,
-                note: None,
-                created_at: drover_core::now_ms(),
-                state_changed_at: drover_core::now_ms(),
-                // The CLI's `--wake-in`: fire at now + seconds even
-                // with the join unmet (0 → the next tick).
-                wake_at: wake_in
-                    .map(|s| drover_core::workflow::wake_deadline(drover_core::now_ms(), s)),
-                fired_task_status: None,
-            };
-            match ui.store.insert(&wf) {
-                Ok(true) => {
-                    toast(ui, format!("armed '{}'", wf.name), false);
-                    if !skipped.is_empty() {
-                        toast(
-                            ui,
-                            format!(
-                                "skipped malformed sources: {} — use agent:task",
-                                skipped.join(" ")
-                            ),
-                            true,
-                        );
-                    }
-                    let _ = ui.wake.try_send(());
+                    toast(ui, "wake in: seconds (empty = no timer)".into(), true);
+                    refused = Some(6);
                 }
-                Ok(false) => toast(ui, "workflow id exists".into(), true),
-                Err(e) => toast(ui, format!("arm: {e}"), true),
             }
-            return Ok(());
+            if let Some(idx) = refused {
+                // The form stays; the caret lands on the row that refused.
+                fld = idx;
+            } else {
+                // submit — the src buffer becomes Workflow.sources.
+                ui.modal = None;
+                let src_text = sr.to_string();
+                // P3 #10-dobor: don't drop malformed src tokens silently.
+                let skipped = crate::src_picker::skipped_tokens(&src_text);
+                let sources = crate::src_picker::parse_sources_text(&src_text);
+                let wf = Workflow {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: nm.trim().to_string(),
+                    sources,
+                    join: if ja {
+                        drover_core::Join::Any
+                    } else {
+                        drover_core::Join::All
+                    },
+                    dst_agent: ds.trim().to_string(),
+                    prompt: pr.trim().to_string(),
+                    verify: if vf.trim().is_empty() {
+                        None
+                    } else {
+                        Some(drover_core::VerifyStep {
+                            // Empty verify-on = the dst host (the CLI's
+                            // default too).
+                            agent: if vo.trim().is_empty() {
+                                ds.trim().to_string()
+                            } else {
+                                vo.trim().to_string()
+                            },
+                            command: vf.trim().to_string(),
+                        })
+                    },
+                    max_iterations: max_iter.unwrap_or(1),
+                    require_gate: g,
+                    state: "armed".into(),
+                    iterations: 0,
+                    fired_task: None,
+                    note: None,
+                    created_at: drover_core::now_ms(),
+                    state_changed_at: drover_core::now_ms(),
+                    // The CLI's `--wake-in`: fire at now + seconds even
+                    // with the join unmet (0 → the next tick).
+                    wake_at: wake_in
+                        .map(|s| drover_core::workflow::wake_deadline(drover_core::now_ms(), s)),
+                    fired_task_status: None,
+                };
+                match ui.store.insert(&wf) {
+                    Ok(true) => {
+                        toast(ui, format!("armed '{}'", wf.name), false);
+                        if !skipped.is_empty() {
+                            toast(
+                                ui,
+                                format!(
+                                    "skipped malformed sources: {} — use agent:task",
+                                    skipped.join(" ")
+                                ),
+                                true,
+                            );
+                        }
+                        let _ = ui.wake.try_send(());
+                    }
+                    Ok(false) => toast(ui, "workflow id exists".into(), true),
+                    Err(e) => toast(ui, format!("arm: {e}"), true),
+                }
+                return Ok(());
+            }
         }
         KeyCode::Char(' ') => {
             // The join (7) and gate (9) rows have no editor: map
