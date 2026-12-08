@@ -4459,7 +4459,9 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
         return;
     }
     let src = crate::src_picker::append_sources_to_text("", &wf.sources);
-    ui.detail = None;
+    // The form rides ON TOP of an open detail (the 800 rule, wave 860: a
+    // reading surface never closes itself — the detail re-renders beneath,
+    // esc returns to the contract; the board row has nothing open).
     ui.modal = Some(Modal::ArmForm(ArmFormData {
         field: 0,
         name: TextEditor::new(wf.name.as_str(), true),
@@ -10038,6 +10040,62 @@ mod key_close_tests {
         assert!(ui.toasts.iter().any(|t| t.text.contains("no fired task")));
     }
 
+    /// Wave 860 (the 800 rule reaches the detail's own `x`): the confirm
+    /// rides ON TOP of the reading surface — `x` from an open detail never
+    /// closes it, and BOTH answers return to the contract (`y`'s cancelled
+    /// state re-renders from the board; a declined cancel keeps the
+    /// operator's place). Was: `ui.detail = None` before the confirm — a
+    /// declined `x` threw the reader onto the bare board (the exact class
+    /// wave 800 fixed for the journal: a reading surface never closes
+    /// itself).
+    #[test]
+    fn the_x_confirm_rides_on_top_of_the_detail_and_both_answers_return_to_it() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        ui.detail = Some(Detail::Workflow("w1".into()));
+        let b = Board::default();
+
+        // x opens the confirm WITHOUT dropping the reading surface.
+        handle_key(&mut ui, &b, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.detail.is_some(), "the detail survives the x press");
+        match ui.modal {
+            Some(Modal::Confirm { ref question, .. }) => {
+                assert!(
+                    question.contains("cancel workflow 'w1'?"),
+                    "the question names the workflow: {question}"
+                );
+            }
+            other => panic!("x from the detail opens the cancel confirm, got {other:?}"),
+        }
+
+        // A DECLINED cancel keeps the detail (was: the bare board).
+        handle_key(&mut ui, &b, key(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "n closes the confirm");
+        assert!(
+            ui.detail.is_some(),
+            "n returns to the contract, not the board"
+        );
+
+        // The yes runs and returns to the detail too — the store has no
+        // such row here, so the action speaks its honest no-op words while
+        // the surface stays.
+        handle_key(&mut ui, &b, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &b, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "y closes the confirm");
+        assert!(ui.detail.is_some(), "y returns to the contract");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("w1") || t.text.contains("cancelled")),
+            "the yes speaks in words (the 840 rule): {:?}",
+            ui.toasts
+        );
+
+        // Esc finally leaves the detail (the plain contract, unchanged).
+        handle_key(&mut ui, &b, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.detail.is_none(), "esc backs out of the detail");
+    }
+
     /// Wave 646 (live find): `t` on the FULL-SCREEN contract opened the task
     /// transcript with the detail overlay still up — and the detail painted
     /// the whole body OVER the modal. The transcript was invisible while its
@@ -14669,9 +14727,15 @@ mod src_picker_tests {
         assert_eq!(stored.state, "approved", "y approved from the detail");
         assert!(ui.toasts.iter().any(|t| t.text.contains("approved")));
         assert!(ui.detail.is_some(), "the detail stays open after y");
-        // `x` closes the detail and opens the cancel confirm.
+        // `x` opens the cancel confirm ON TOP of the detail (the 800 rule,
+        // wave 860: the reading surface never closes itself — the old code
+        // cleared `ui.detail` first and a declined `x` threw the reader on
+        // the bare board).
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
-        assert!(ui.detail.is_none(), "x hands over to the confirm");
+        assert!(
+            ui.detail.is_some(),
+            "x hands over to the confirm, detail up"
+        );
         assert!(
             matches!(&ui.modal, Some(Modal::Confirm { question, .. }) if question.contains("gated")),
             "the cancel confirm carries the workflow name: {:?}",
@@ -14706,7 +14770,10 @@ mod src_picker_tests {
             "R re-arms from the detail: {:?}",
             ui.modal
         );
-        assert!(ui.detail.is_none(), "the form replaces the detail");
+        assert!(
+            ui.detail.is_some(),
+            "the re-arm form rides on top; the contract survives (the 800 rule)"
+        );
         // Esc/⏎ still go back.
         ui.modal = None;
         ui.detail = Some(Detail::Workflow("w-detail".into()));

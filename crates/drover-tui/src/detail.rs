@@ -315,7 +315,11 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                     .iter()
                     .find(|w| w.id == *id)
                     .map_or_else(|| id.clone(), |w| w.name.clone());
-                ui.detail = None;
+                // The detail STAYS: the confirm rides ON TOP of the reading
+                // surface (the 800 rule — a reading surface never closes
+                // itself, and `t` already layers the transcript the same
+                // way). Either answer returns to the contract — `y`'s
+                // cancelled state re-renders from the board live.
                 ui.modal = Some(Modal::Confirm {
                     question: format!("cancel workflow '{name}'?"),
                     then_do: Box::new(Action::CancelWorkflow { id, name }),
