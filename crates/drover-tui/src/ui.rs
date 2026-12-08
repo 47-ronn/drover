@@ -2346,7 +2346,12 @@ impl Ui {
     }
 
     /// Fill the open task transcript from its job: the task, a "task not
-    /// found" toast, or the wire error — only for the modal that started it.
+    /// found" toast, or the wire error — only for the modal that started
+    /// it. Wave 798: the job may also be the live refresher's re-fetch on
+    /// a HELD snapshot — then "not found"/error must not close the
+    /// reading surface: the snapshot stays as the honest last-known state
+    /// and the polling stops (the 639/797 rule — a reading surface never
+    /// closes itself). Only the initial fill answers hard.
     fn fill_task(
         &mut self,
         job: u64,
@@ -2363,6 +2368,7 @@ impl Ui {
             hx,
             verify,
             receipt,
+            task: held,
             ..
         }) = self.modal.clone()
         else {
@@ -2388,12 +2394,13 @@ impl Ui {
                 // A resume modal carries the store's receipt (wave 771):
                 // the host forgetting the task is not a dead end — the
                 // receipt IS the honest answer, the modal stays. A board
-                // transcript closes with the toast, as before.
-                if receipt.is_some() {
+                // transcript closes with the toast, as before — but a
+                // REFRESH on a held snapshot keeps the snapshot (wave 798).
+                if receipt.is_some() || held.is_some() {
                     self.modal = Some(Modal::TaskTranscript {
                         wf_name,
                         agent,
-                        task: None,
+                        task: held,
                         scroll,
                         hx,
                         verify,
@@ -2410,9 +2417,71 @@ impl Ui {
                 }
             }
             Err(e) => {
-                self.modal = None;
-                toast(self, format!("transcript: {e}"), true);
+                // The initial fill failing is the honest dead end; a
+                // refresh failing (host blinked mid-read) just stops the
+                // polling — the held snapshot is what the reader has.
+                if held.is_none() {
+                    self.modal = None;
+                    toast(self, format!("transcript: {e}"), true);
+                } else {
+                    self.modal = Some(Modal::TaskTranscript {
+                        wf_name,
+                        agent,
+                        task: held,
+                        scroll,
+                        hx,
+                        verify,
+                        receipt,
+                        job: None,
+                    });
+                }
             }
+        }
+    }
+
+    /// Wave 798: the open transcript's quiet re-fetch. Called every idle
+    /// tick; [`crate::transcript::refresh_due`] gates it to ~2 s and to a
+    /// held queued/running snapshot with nothing in flight. Spawns the
+    /// same detached bounded `TaskGet` worker as the open (BACKLOG #15) —
+    /// the console never waits on the wire.
+    fn refresh_transcript(&mut self, ticks: u32) {
+        use drover_core::remote_agents_shared::{Command, CommandResult};
+        let (agent, task_id) = match &self.modal {
+            Some(Modal::TaskTranscript {
+                task: Some(t),
+                agent,
+                job,
+                receipt,
+                ..
+            }) => {
+                if !crate::transcript::refresh_due(ticks, Some(t), job.is_some(), receipt.is_some())
+                {
+                    return;
+                }
+                (agent.clone(), t.id.clone())
+            }
+            _ => return,
+        };
+        let job = next_job_id();
+        let tx = self.job_tx.clone();
+        let req = self.req.clone();
+        std::thread::spawn(move || {
+            let res = models::run_bounded(
+                &req,
+                &agent,
+                Command::TaskGet { id: task_id },
+                drover_core::models::CMD_REPLY_TIMEOUT,
+            )
+            .map_err(|e| e.to_string())
+            .and_then(|out| match out {
+                CommandResult::Task { task } => Ok(Some(task)),
+                CommandResult::Ok => Ok(None),
+                other => Err(format!("transcript: unexpected answer {other:?}")),
+            });
+            let _ = tx.send(JobDone::Task { job, task: res });
+        });
+        if let Some(Modal::TaskTranscript { job: j, .. }) = &mut self.modal {
+            *j = Some(job);
         }
     }
     /// Select an agent by index: rebinds panes/screen, always back to live.
@@ -3420,6 +3489,10 @@ fn app(
             {
                 ui.poll_panes();
             }
+            // Wave 798: the open transcript LIVES — a task finishing while
+            // you read re-fetches itself into the open modal (~every 2 s,
+            // idle ticks only; a terminal task and a receipt stop it).
+            ui.refresh_transcript(ui.ticks);
             if ui.direct && ui.modal.is_none() && ui.detail.is_none() {
                 ui.flush_direct();
                 ui.poll_screen_detached();
@@ -9478,6 +9551,272 @@ mod key_close_tests {
         assert!(ui.modal.is_none(), "Esc closes the transcript");
         drop(ui.req);
         let _ = engine.join();
+    }
+
+    /// Wave 798: the transcript LIVES — a task finishing while you read
+    /// lands IN the open modal. The board `t` used to fill ONCE: opened on
+    /// a running task, the modal froze at `running / (no output)` forever
+    /// (the 639/797 snapshot class on the last snapshot surface).
+    #[test]
+    fn transcript_lives_a_finishing_task_lands_in_the_open_modal() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (wake, _wr) = mpsc::channel::<()>(1);
+        let (req, mut rx) = mpsc::channel::<UiRequest>(8);
+        let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+        let (send_tx, _send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+        let (read_tx, _read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
+        let mut ui = Ui {
+            own_session: None,
+            board: drover_core::board::shared(),
+            store: Arc::new(Store::load(std::env::temp_dir().join("drover-tlive.db"))),
+            wake,
+            locally_failed_mail: Vec::new(),
+            req,
+            job_tx,
+            jobs,
+            send_tx,
+            read_tx,
+            strip_host: None,
+            view: View::Workflows,
+            agent_idx: 0,
+            sel_name: String::new(),
+            panes: Vec::new(),
+            pane_idx: 0,
+            pane_sel: None,
+            pending_pane: None,
+            fleet_search: None,
+            screen: String::new(),
+            scroll: 0,
+            screen_h: 0,
+            history: 0,
+            input: crate::text_editor::TextEditor::new("", false),
+            direct: false,
+            direct_buf: String::new(),
+            ticks: 0,
+            wf_idx: 0,
+            wf_sel_id: String::new(),
+            wf_filter: crate::wf_filter::WfFilter::default(),
+            seen_wf: std::collections::HashMap::new(),
+            seen_env: std::collections::HashMap::new(),
+            hit: Hit::default(),
+            wf_item_of: Vec::new(),
+            tree_idx: 0,
+            tree_sel: None,
+            tree_offset: 0,
+            expanded: std::collections::HashSet::new(),
+            pane_activity: std::collections::HashMap::new(),
+            copy: None,
+            copy_search: None,
+            copy_last: None,
+            copy_hit: None,
+            mouse_sel: None,
+            mouse_gest: Default::default(),
+            modal: None,
+            detail: None,
+            toasts: Vec::new(),
+            notify_mode: crate::notify::NotifyMode::Off,
+            term_caps: crate::notify::TermCaps::default(),
+            notif_prev: None,
+            cfg: drover_core::config::UiConfig::default(),
+            scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+            poll_ticks: 1,
+        };
+        // The engine: the FIRST TaskGet answers the running moment (no
+        // output yet), every later one answers the finished task — the
+        // completion arriving while the modal stays open.
+        let asks = AtomicUsize::new(0);
+        let engine = std::thread::spawn(move || {
+            while let Some(msg) = rx.blocking_recv() {
+                if let UiRequest::Cmd { reply, .. } = msg {
+                    let n = asks.fetch_add(1, Ordering::SeqCst);
+                    let mut t = sample_task();
+                    if n == 0 {
+                        t.status = drover_core::remote_agents_shared::TaskStatus::Running;
+                        t.result = None;
+                        t.exit_code = None;
+                    } else {
+                        t.status = drover_core::remote_agents_shared::TaskStatus::Done;
+                        t.result = Some("w798-live-proof".into());
+                    }
+                    let _ =
+                        reply.send(Ok(drover_core::remote_agents_shared::CommandResult::Task {
+                            task: t,
+                        }));
+                }
+            }
+        });
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(Some("t-1".into()))];
+        }
+        let b = board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::Char('t'), KeyModifiers::NONE)).unwrap();
+        // The initial fill lands the RUNNING moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            ui.drain_jobs();
+            if matches!(
+                &ui.modal,
+                Some(Modal::TaskTranscript {
+                    task: Some(t),
+                    ..
+                }) if t.status == drover_core::remote_agents_shared::TaskStatus::Running
+            ) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the initial fill must land the running task"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        ui.drain_jobs();
+        let job_after_fill = match &ui.modal {
+            Some(Modal::TaskTranscript { job, .. }) => *job,
+            other => panic!("the running fill: {other:?}"),
+        };
+        assert_eq!(job_after_fill, None, "fill consumes its job");
+        // An off-cadence idle tick spends NO wire (job stays None).
+        ui.refresh_transcript(1);
+        assert!(
+            matches!(&ui.modal, Some(Modal::TaskTranscript { job: None, .. })),
+            "off-cadence ticks don't re-arm"
+        );
+        // The cadence tick re-arms the wire behind the OPEN modal — the
+        // discriminator: the old code had no re-arm at all.
+        ui.refresh_transcript(crate::transcript::REFRESH_TICKS);
+        assert!(
+            matches!(&ui.modal, Some(Modal::TaskTranscript { job: Some(_), .. })),
+            "the cadence tick re-arms the refetch"
+        );
+        // The refreshed answer lands: DONE with the reply.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            ui.drain_jobs();
+            if matches!(
+                &ui.modal,
+                Some(Modal::TaskTranscript {
+                    task: Some(t),
+                    ..
+                }) if t.status == drover_core::remote_agents_shared::TaskStatus::Done
+            ) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the refreshed completion must land in the open modal"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // ONE frame of the still-open modal carries the answer — the old
+        // snapshot rendered `running / (no output)` until Esc.
+        let frame = form_frame_at(&mut ui, 92, 42);
+        assert!(
+            frame.contains("w798-live-proof"),
+            "the completion is IN the frame:\n{frame}"
+        );
+        assert!(
+            frame.contains("status   done"),
+            "the status flipped in place:\n{frame}"
+        );
+        // A terminal task stops the polling: no re-arm on cadence.
+        ui.refresh_transcript(crate::transcript::REFRESH_TICKS);
+        assert!(
+            matches!(&ui.modal, Some(Modal::TaskTranscript { job: None, .. })),
+            "a terminal task never re-arms"
+        );
+        // Esc closes for real; a refresh on a closed modal is a silent no-op.
+        let m = ui.modal.clone().unwrap();
+        modal_key(&mut ui, &b, m, &esc()).unwrap();
+        assert!(ui.modal.is_none());
+        ui.refresh_transcript(crate::transcript::REFRESH_TICKS);
+        assert!(ui.modal.is_none(), "no modal — nothing re-arms");
+        drop(ui.req);
+        let _ = engine.join();
+    }
+
+    /// Wave 798's never-closes rule: a REFRESH that finds nothing (host
+    /// forgot the task mid-read) keeps the held snapshot and stops the
+    /// polling — only the INITIAL fill answers hard with the toast.
+    #[test]
+    fn transcript_refresh_not_found_keeps_the_snapshot() {
+        let mut ui = bare_ui();
+        let mut held = sample_task();
+        held.status = drover_core::remote_agents_shared::TaskStatus::Running;
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: Some(held.clone()),
+            scroll: 3,
+            hx: 1,
+            verify: vec!["── verify journal ──".into()],
+            receipt: None,
+            job: Some(7),
+        });
+        ui.fill_task(7, Ok(None));
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                task,
+                job,
+                scroll,
+                hx,
+                receipt,
+                ..
+            }) => {
+                assert_eq!(task.as_ref().map(|t| t.status), Some(held.status));
+                assert_eq!(*job, None, "polling stops");
+                assert_eq!(*scroll, 3, "the reading position survives");
+                assert_eq!(*hx, 1);
+                assert_eq!(*receipt, None);
+            }
+            other => panic!("the reading surface never closes itself: {other:?}"),
+        }
+        assert!(ui.toasts.is_empty(), "a refresh failure is not a toast");
+    }
+
+    /// The refresh's wire error is equally non-fatal mid-read: the
+    /// snapshot stays (the initial fill still answers hard).
+    #[test]
+    fn transcript_refresh_error_keeps_snapshot_initial_fill_still_closes() {
+        let mut ui = bare_ui();
+        let mut held = sample_task();
+        held.status = drover_core::remote_agents_shared::TaskStatus::Running;
+        // Mid-read error: keep the snapshot, stop polling.
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: Some(held.clone()),
+            scroll: 0,
+            hx: 0,
+            verify: Vec::new(),
+            receipt: None,
+            job: Some(7),
+        });
+        ui.fill_task(7, Err("wire down".into()));
+        assert!(matches!(
+            &ui.modal,
+            Some(Modal::TaskTranscript {
+                task: Some(_),
+                job: None,
+                ..
+            })
+        ));
+        assert!(ui.toasts.is_empty());
+        // The initial fill (no snapshot yet) still closes with the toast.
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: None,
+            scroll: 0,
+            hx: 0,
+            verify: Vec::new(),
+            receipt: None,
+            job: Some(9),
+        });
+        ui.fill_task(9, Err("wire down".into()));
+        assert!(ui.modal.is_none(), "the initial fill answers hard");
+        assert!(!ui.toasts.is_empty(), "the error is spoken");
     }
 
     #[test]

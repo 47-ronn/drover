@@ -109,6 +109,47 @@ pub fn clamp_scroll(scroll: usize, total: usize, visible: usize) -> usize {
     scroll.min(total.saturating_sub(visible))
 }
 
+/// Wave 798: the transcript LIVES. The one-shot `TaskGet` (BACKLOG #15)
+/// froze the modal at the moment of its fill: opened on a task still in
+/// flight, it read `running / (no output)` forever — the completion you
+/// opened the transcript for never arrived, though the board row next to
+/// it flipped to `done` (the wave-639/797 class, last snapshot surface).
+/// While the open modal holds a non-terminal task and nothing is in
+/// flight, the console quietly re-fetches every [`REFRESH_TICKS`]; a
+/// terminal state and a receipt (the host forgot the task — wave 771)
+/// stop the polling.
+pub const REFRESH_TICKS: u32 = 8; // ~2 s at the loop's 250 ms tick
+
+/// Truth table for the quiet re-fetch: a job already in flight or a
+/// receipt (terminal by definition) never re-arms; a held snapshot must
+/// be queued or running to be worth a wire read. A `None` task (the
+/// initial fill) is the in-flight job's business, not the refresher's.
+pub fn needs_refresh(
+    task: Option<&AutonomousTask>,
+    job_in_flight: bool,
+    has_receipt: bool,
+) -> bool {
+    if job_in_flight || has_receipt {
+        return false;
+    }
+    matches!(
+        task.map(|t| t.status),
+        Some(TaskStatus::Queued) | Some(TaskStatus::Running)
+    )
+}
+
+/// The cadence gate on top of [`needs_refresh`]: the tick the loop calls
+/// this on must align with [`REFRESH_TICKS`] — the wire read is real, so
+/// it breathes at ~2 s, not at every idle tick.
+pub fn refresh_due(
+    ticks: u32,
+    task: Option<&AutonomousTask>,
+    job_in_flight: bool,
+    has_receipt: bool,
+) -> bool {
+    ticks % REFRESH_TICKS == 0 && needs_refresh(task, job_in_flight, has_receipt)
+}
+
 /// The transcript modal's keys: the vertical scroll (j/k, PgUp/PgDn,
 /// g/G with the render-side clamp), the horizontal scroll (←/→), and
 /// esc. Everything else is the pure `transcript` layer's data.
@@ -642,5 +683,55 @@ mod tests {
         // 6 header + blank + "── output ──" + 2 body lines
         assert_eq!(lines.len(), 6 + 1 + 1 + 2);
         assert!(lines.iter().any(|l| l == "status   done"));
+    }
+
+    /// Wave 798's truth table: the quiet re-fetch arms on a held
+    /// queued/running snapshot with nothing in flight and no receipt;
+    /// terminal states, an in-flight job, a receipt (wave 771) and the
+    /// initial-fill None all stay quiet.
+    #[test]
+    fn live_refresh_truth_table() {
+        let mut t = task();
+        t.status = TaskStatus::Running;
+        assert!(needs_refresh(Some(&t), false, false), "running arms");
+        t.status = TaskStatus::Queued;
+        assert!(needs_refresh(Some(&t), false, false), "queued arms");
+        for s in [TaskStatus::Done, TaskStatus::Failed] {
+            t.status = s;
+            assert!(
+                !needs_refresh(Some(&t), false, false),
+                "{s:?} is terminal — no re-fetch"
+            );
+        }
+        t.status = TaskStatus::Running;
+        assert!(
+            !needs_refresh(Some(&t), true, false),
+            "a job in flight never re-arms (one wire read at a time)"
+        );
+        assert!(
+            !needs_refresh(Some(&t), false, true),
+            "a receipt is terminal by definition (wave 771)"
+        );
+        assert!(
+            !needs_refresh(None, false, false),
+            "the initial fill is the job's business, not the refresher's"
+        );
+    }
+
+    /// The cadence gate: idle ticks off the REFRESH_TICKS grid spend no
+    /// wire; a terminal task never arms even on the grid.
+    #[test]
+    fn live_refresh_breathes_at_cadence() {
+        let mut t = task();
+        t.status = TaskStatus::Running;
+        assert!(!refresh_due(1, Some(&t), false, false));
+        assert!(!refresh_due(7, Some(&t), false, false));
+        assert!(refresh_due(REFRESH_TICKS, Some(&t), false, false));
+        assert!(
+            refresh_due(REFRESH_TICKS * 3, Some(&t), false, false),
+            "the wrapping tick keeps the grid"
+        );
+        t.status = TaskStatus::Done;
+        assert!(!refresh_due(REFRESH_TICKS, Some(&t), false, false));
     }
 }

@@ -60,7 +60,9 @@ drover — the console
               ctrl+j breaks a line, a paste keeps its newlines ·
               ⏎ details
               t transcript of the fired task (full output, scroll,
-                ←/→ hscroll long lines, esc)
+                ←/→ hscroll long lines, esc) — a running task's
+                transcript refetches itself every ~2 s: the
+                completion lands in the open modal
               / live filter — a real editor (type to narrow by name/agent/
               note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line, Enter
               keeps, esc clears) · N of M keeps its place in the header
