@@ -337,14 +337,17 @@ async fn handle_frame(
             // Journal rows read by humans: resolve the id to the host NAME
             // the operator sees in the roster (same rule as the task-event
             // arm below) — read it while the roster still knows the leaver,
-            // then drop them from the roster.
+            // then drop them from the roster. The honest fallback (the
+            // roster already forgot the peer) rides the SHORT handle, the
+            // same currency as `task <id8>` rows — a full uuid is not for
+            // eyes (wave 814, finishing the 811 class).
             let name = roster
                 .read()
                 .await
                 .iter()
                 .find(|a| a.id == agent_id)
                 .map(|a| a.name.clone())
-                .unwrap_or_else(|| agent_id.clone());
+                .unwrap_or_else(|| short(&agent_id));
             push_event(events, Some(name), "left".into()).await;
             roster.write().await.retain(|a| a.id != agent_id);
         }
@@ -545,8 +548,10 @@ mod tests {
     }
 
     /// The roster already forgot the peer (a list refresh raced the leave):
-    /// the row stays honest — the id, not a made-up name. Same fallback
-    /// rule as the task-event arm; the rest of the roster is untouched.
+    /// the row stays honest — the SHORT handle, not a made-up name (the id8
+    /// currency of `task <id8>` rows; a full uuid is not for eyes, wave
+    /// 814). Same fallback rule as the task-event arm; the rest of the
+    /// roster is untouched.
     #[tokio::test]
     async fn left_of_unknown_peer_is_honest_about_the_id() {
         let (roster, events) = frame_ctx();
@@ -555,7 +560,7 @@ mod tests {
         let pending = Arc::new(RwLock::new(HashMap::new()));
         handle_frame(
             super::ServerMessage::AgentLeft {
-                agent_id: "uuid-gone".into(),
+                agent_id: "49b85d74-abcd-ef01-2345-6789abcdef01".into(),
             },
             &cipher,
             &pending,
@@ -564,7 +569,7 @@ mod tests {
         )
         .await;
         let got = rows(&events).await;
-        assert_eq!(got, vec![(Some("uuid-gone".into()), "left".into())]);
+        assert_eq!(got, vec![(Some("49b85d74".into()), "left".into())]);
         assert_eq!(roster.read().await.len(), 1);
     }
 

@@ -41,7 +41,12 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     let mut lines = vec![
         Line::from(vec![
             Span::styled(w.name.clone(), Style::new().bold().fg(PAL.accent)),
-            Span::raw(format!("  —  {}", w.id)),
+            // The id rides as the SHORT handle (id8) — the same currency the
+            // journal rows and `drover log` speak. A full 36-char uuid in a
+            // card title is machinery the eye cannot read (the 811 rule:
+            // names and handles for humans; the full id stays in
+            // `drover list`, machine-facing).
+            Span::raw(format!("  —  {}", drover_core::engine::short_id(&w.id))),
         ]),
         Line::from(format!("state   {}", w.state)),
         Line::from(format!(
@@ -143,7 +148,11 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
     let mut lines = vec![
         Line::from(vec![
             Span::styled(a.name.clone(), Style::new().bold().fg(PAL.accent)),
-            Span::raw(format!("  ({})", a.id)),
+            // The peer id rides as the SHORT handle (id8) — the 811 rule on
+            // the card the live probe caught: a full 36-char uuid in the
+            // title is machinery, the handle is what the journal and relay
+            // words correlate with.
+            Span::raw(format!("  ({})", drover_core::engine::short_id(&a.id))),
         ]),
         Line::from(format!("mode    {:?}  v{}", a.mode, a.version)),
         Line::from(format!("host    {} · {} / {}", a.hostname, a.os, a.arch)),
@@ -362,6 +371,51 @@ mod detail_tests {
         assert!(s.contains("d-1"), "the id: {s}");
         assert!(s.contains("bump and commit"), "the prompt: {s}");
         assert!(s.contains("local"), "the dst: {s}");
+    }
+
+    /// The cards speak the SHORT handle (id8) — a full 36-char uuid in a
+    /// card title is machinery for eyes (the 811 rule, finished by the
+    /// live probe of 814: the host card painted
+    /// `kkk  (057b6cd4-0ca6-4dd2-81f8-04ad348b64f7)`). The handle keeps
+    /// correlation with the journal rows and the relay words; the full id
+    /// stays machine-facing (`drover list`).
+    #[test]
+    fn detail_cards_speak_the_short_handle_not_the_full_uuid() {
+        let board = drover_core::board::shared();
+        let mut w = wf();
+        w.id = "1a2b3c4d-5e6f-7890-abcd-ef0123456789".into();
+        let s = wf_detail(&w, &board.blocking_read()).to_string();
+        assert!(s.contains("—  1a2b3c4d"), "the id8 handle: {s}");
+        assert!(
+            !s.contains("1a2b3c4d-5e6f"),
+            "the full uuid leaked into the card: {s}"
+        );
+        let a = drover_core::AgentInfo {
+            id: "057b6cd4-0ca6-4dd2-81f8-04ad348b64f7".into(),
+            name: "kkk".into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.1.52".into(),
+            autonomous: true,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        };
+        let s = agent_detail_lines(&a, &board.blocking_read())
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<String>();
+        assert!(s.contains("(057b6cd4)"), "the id8 handle: {s}");
+        assert!(
+            !s.contains("057b6cd4-0ca6"),
+            "the full uuid leaked into the card: {s}"
+        );
     }
 
     #[test]
