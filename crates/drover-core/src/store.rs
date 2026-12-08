@@ -1002,7 +1002,15 @@ impl Store {
             rusqlite::params![id, task_id, now_ms() as i64],
         )
         .context("mark envelope delivered")?;
-        self.record_locked(&conn, "message", id, &format!("delivered → task {task_id}"))?;
+        // The journal speaks the task's id8 handle (the 811 currency —
+        // every human surface names rows the short way; a full uuid in a
+        // journal line was the envelope-delivery survivor, found live).
+        self.record_locked(
+            &conn,
+            "message",
+            id,
+            &format!("delivered → task {}", crate::engine::short_id(task_id)),
+        )?;
         Ok(())
     }
 
@@ -2228,6 +2236,35 @@ mod tests {
         assert!(s.by_handle_prefix("ae%").unwrap().is_empty());
         assert!(s.by_handle_prefix("aed_2b").unwrap().is_empty());
         assert_eq!(s.by_handle_prefix("aedd2bf8").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_delivered_line_speaks_the_task_s_id8() {
+        // The delivery journal line is a human surface (`drover log
+        // <message>` prints it verbatim): its task rides the id8 handle
+        // like every other journal word — a full uuid there was the 811
+        // class's envelope survivor (found live, wave 817).
+        let s = tmp_store("delivered-id8");
+        let env = s.queue_envelope("local", "review", "look", "me").unwrap();
+        let task = "10809ef7-ad81-413e-b011-03536a7191a6";
+        s.set_envelope_delivered(&env.id, task).unwrap();
+        let events = s.events_for(&env.id).unwrap();
+        let detail = events
+            .iter()
+            .map(|e| e.detail.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            detail.contains(&format!(
+                "delivered → task {}",
+                crate::engine::short_id(task)
+            )),
+            "the line speaks the handle: {detail}"
+        );
+        assert!(
+            !detail.contains(task),
+            "no full uuid in the journal line: {detail}"
+        );
     }
 
     #[test]

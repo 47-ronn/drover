@@ -150,12 +150,49 @@ pub(crate) fn resolve_wf(
         HandleResolution::One(h) => vec![h],
         HandleResolution::Many(hs) => hs,
     };
-    let wf_hits: Vec<HandleHit> = hits.into_iter().filter(|h| h.kind == "workflow").collect();
-    match wf_hits.len() {
-        0 => Ok((None, 0, None)),
-        1 => Ok((store.get(&wf_hits[0].id)?, 0, None)),
-        _ => Ok((None, 0, Some(wf_hits))),
+    let (id, ambiguous) = resolve_kind(hits, "workflow");
+    match (id, ambiguous) {
+        (Some(id), _) => Ok((store.get(&id)?, 0, None)),
+        (None, Some(hits)) => Ok((None, 0, Some(hits))),
+        (None, None) => Ok((None, 0, None)),
     }
+}
+
+/// The verb-domain filter over raw handle hits: exactly ONE hit of the
+/// verb's kind resolves (its full id is the key); several refuse with the
+/// whole candidate list (never a silent pick); foreign kinds never leak
+/// through — a workflow's or a task's handle must not approve (815), and
+/// neither may open or read a letter (817). Pure, so the pin crafts hits.
+fn resolve_kind(
+    hits: Vec<HandleHit>,
+    kind: &'static str,
+) -> (Option<String>, Option<Vec<HandleHit>>) {
+    let mut own: Vec<HandleHit> = hits.into_iter().filter(|h| h.kind == kind).collect();
+    match own.len() {
+        0 => (None, None),
+        1 => (Some(own.pop().expect("len 1").id), None),
+        _ => (None, Some(own)),
+    }
+}
+
+/// Resolve a MESSAGE by full id first, then by the SHORT HANDLE (the same
+/// currency every human surface speaks). Only message-kind hits count.
+/// The second element carries an ambiguous handle's candidates — the verb
+/// refuses naming them (never a silent pick). Found live (wave 817): the
+/// id8 the `drover log` verb accepted was a dead key one verb over.
+pub(crate) fn resolve_envelope(
+    store: &Store,
+    tok: &str,
+) -> Result<(Option<String>, Option<Vec<HandleHit>>)> {
+    if store.envelopes()?.iter().any(|e| e.id == tok) {
+        return Ok((Some(tok.to_string()), None));
+    }
+    let hits = match resolve_short_handle(store, tok)? {
+        HandleResolution::None => return Ok((None, None)),
+        HandleResolution::One(h) => vec![h],
+        HandleResolution::Many(hs) => hs,
+    };
+    Ok(resolve_kind(hits, "message"))
 }
 
 /// What the `drover inbox` row's tail says: the reply when it exists (the
@@ -168,6 +205,44 @@ fn inbox_tail(e: &drover_core::envelope::Envelope) -> String {
         .clone()
         .or_else(|| e.delivery_note.clone())
         .unwrap_or_else(|| e.state.clone())
+}
+
+/// One `drover inbox` list row. The id column speaks the id8 HANDLE (the
+/// 811/814/815 currency: journal, cards, verbs — a 36-char uuid here was
+/// the envelope family's survivor, found live), the topic, the
+/// destination, the age, and the tail's one-line truth. The tail is a
+/// quick-scan surface: the reply's ANSI styling is garbage here (the
+/// wave-720 live find: raw `[91m[1m` rode the print), newlines would tear
+/// the one-row table, and the truncation marker rides the line — `…`, not
+/// `truncate`'s newline-marked suffix. The verbatim reply is
+/// `drover inbox --full <id>`'s job.
+fn inbox_row(e: &drover_core::envelope::Envelope, now: u64) -> String {
+    let age = drover_core::engine::fmt_age(now.saturating_sub(e.created_at));
+    let raw = inbox_tail(e);
+    let tail = crate::ui::shorten(
+        &crate::workflows::note_oneline(&drover_core::workflow::strip_ansi(&raw)),
+        60,
+    );
+    format!(
+        "{:<9} {:<10} → {:<14} {:>6}  {}",
+        drover_core::engine::short_id(&e.id),
+        e.topic,
+        e.to_agent,
+        age,
+        tail
+    )
+}
+
+/// The human slot of `drover log`'s header for a message — the word the
+/// operator knows. The topic (the queue line says it); an EMPTY topic is
+/// legal since wave 723 (the routing tag) and falls to the destination.
+/// The full uuid already sits in the machine slot (`== {reference} ==`);
+/// repeating it as the "name" said nothing twice.
+fn message_owner_name(e: &drover_core::envelope::Envelope) -> String {
+    match e.topic.is_empty() {
+        true => format!("message → {}", e.to_agent),
+        false => format!("message '{}'", e.topic),
+    }
 }
 
 /// The ambiguity note, printed when a name matched more than one run.
@@ -293,16 +368,25 @@ pub(crate) async fn manage(
             let payload = resolve_send_payload(payload)?;
             let from = from.clone().unwrap_or_else(|| cfg.id.clone());
             let env = store.queue_envelope(to, topic, &payload, &from)?;
-            println!("queued message {} → {} (topic '{}')", env.id, to, topic);
-            println!(
-                "  a running drover delivers it on its next tick (drover inbox for the reply)"
-            );
+            // The hint speaks the handle and names the exact keys (the arm
+            // hints' chain): the full uuid printed here used to be the only
+            // word, and `inbox --full` took full ids only — the operator had
+            // to copy 36 chars to read their own letter back.
+            let handle = drover_core::engine::short_id(&env.id);
+            println!("queued message {handle} → {to} (topic '{topic}')");
+            println!("  a running drover delivers it on its next tick");
+            println!("  watch: drover inbox --full {handle}  ·  evidence: drover log {handle}");
             Ok(())
         }
         Cmd::Inbox { full } => {
             if let Some(id) = full {
+                let (reference, ambiguous) = resolve_envelope(store, id)?;
+                if let Some(hits) = ambiguous {
+                    print_handle_refusal(id, &hits);
+                    return Ok(());
+                }
                 let all = store.envelopes()?;
-                let Some(env) = all.iter().find(|e| &e.id == id) else {
+                let Some(env) = all.iter().find(|e| Some(&e.id) == reference.as_ref()) else {
                     anyhow::bail!("no envelope {id}");
                 };
                 println!(
@@ -329,24 +413,7 @@ pub(crate) async fn manage(
                 return Ok(());
             }
             for e in all {
-                let age = drover_core::engine::fmt_age(
-                    drover_core::now_ms().saturating_sub(e.created_at),
-                );
-                // The row is a quick-scan surface: the reply's ANSI styling is
-                // garbage here (the wave-720 live find: raw `[91m[1m` rode
-                // the print), newlines would tear the one-row table, and the
-                // truncation marker rides the line — `…`, not `truncate`'s
-                // newline-marked suffix. The verbatim reply is
-                // `drover inbox --full <id>`'s job.
-                let raw = inbox_tail(&e);
-                let tail = crate::ui::shorten(
-                    &crate::workflows::note_oneline(&drover_core::workflow::strip_ansi(&raw)),
-                    60,
-                );
-                println!(
-                    "{:<38} {:<10} → {:<14} {:>6}  {}",
-                    e.id, e.topic, e.to_agent, age, tail
-                );
+                println!("{}", inbox_row(&e, drover_core::now_ms()));
             }
             Ok(())
         }
@@ -399,7 +466,7 @@ pub(crate) async fn manage(
                         .envelopes()
                         .ok()
                         .and_then(|e| e.into_iter().find(|e| e.id == reference))
-                        .map(|e| format!("message {}", e.id))
+                        .map(|e| message_owner_name(&e))
                 })
                 .or_else(|| {
                     // A fired task reads its owner's name (the handle and
@@ -485,12 +552,16 @@ pub(crate) async fn manage(
 
 #[cfg(test)]
 mod cli_tests {
+    use super::inbox_row;
     use super::inbox_tail;
     use super::list_row;
     use super::manage;
+    use super::message_owner_name;
+    use super::resolve_envelope;
+    use super::resolve_kind;
     use super::resolve_wf;
     use crate::{Cmd, Config};
-    use drover_core::store::Store;
+    use drover_core::store::{HandleHit, Store};
     use drover_core::workflow::Workflow;
 
     #[test]
@@ -783,6 +854,192 @@ mod cli_tests {
         assert_eq!(hits[0].label, "w-b");
         assert_eq!(hits[1].label, "w-a");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The verb-domain filter over raw handle hits (wave 817): exactly one
+    /// hit of the verb's kind resolves; several refuse with the whole
+    /// candidate list; foreign kinds never leak through — a workflow's or
+    /// a task's handle must not approve (815) and neither may open a
+    /// letter.
+    #[test]
+    fn handle_kind_filter_resolves_its_own_and_refuses_ambiguity() {
+        let mk = |kind: &'static str, id: &str, label: &str| HandleHit {
+            kind,
+            id: id.into(),
+            label: label.into(),
+        };
+        // One message among foreign kinds: it resolves, no fake ambiguity.
+        let hits = vec![
+            mk("workflow", "aaaaaaaa-0000-0000-0000-000000000001", "w-a"),
+            mk("task", "aaaaaaaa-1111-0000-0000-000000000002", "dialog"),
+            mk("message", "aaaaaaaa-2222-0000-0000-000000000003", "review"),
+        ];
+        let (id, ambiguous) = resolve_kind(hits, "message");
+        assert_eq!(
+            id.as_deref(),
+            Some("aaaaaaaa-2222-0000-0000-000000000003"),
+            "the letter's handle opens the letter"
+        );
+        assert!(ambiguous.is_none(), "one own-kind hit is not ambiguity");
+        // Two letters sharing the prefix: refuse, naming both.
+        let hits = vec![
+            mk("message", "aaaaaaaa-2222-0000-0000-000000000003", "review"),
+            mk("message", "aaaaaaaa-3333-0000-0000-000000000004", "notes"),
+        ];
+        let (id, ambiguous) = resolve_kind(hits, "message");
+        assert!(id.is_none(), "no silent pick between two letters");
+        assert_eq!(
+            ambiguous.expect("the candidates ride back").len(),
+            2,
+            "both letters named, never one guessed"
+        );
+        // A workflow's handle alone: no letter opens, no fake ambiguity.
+        let hits = vec![mk(
+            "workflow",
+            "aaaaaaaa-0000-0000-0000-000000000001",
+            "w-a",
+        )];
+        let (id, ambiguous) = resolve_kind(hits, "message");
+        assert!(
+            id.is_none() && ambiguous.is_none(),
+            "a workflow's handle never opens a letter"
+        );
+    }
+
+    /// `inbox --full` takes the id8 the list speaks (the wave-817 live
+    /// find: the same id8 `drover log` accepted was a dead key one verb
+    /// over). A workflow's or a task's handle never opens a letter; the
+    /// full-id path is unchanged; a too-short token falls to the
+    /// exact-word honesty.
+    #[test]
+    fn inbox_full_resolves_the_row_s_handle_and_never_a_workflow_s() {
+        let dir = std::env::temp_dir().join(format!("drover-env817-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("env817.db"));
+        let w = drover_core::workflow::Workflow {
+            id: "aedd2bf8-027c-4f1c-8604-cb2363cea5e5".into(),
+            name: "w817".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        assert!(store.insert(&w).unwrap());
+        store
+            .track_resume_task(
+                "local",
+                "Fleet-chat",
+                "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7",
+            )
+            .unwrap();
+        let env = store
+            .queue_envelope("local", "review", "look", "me")
+            .unwrap();
+        // The row's id8 opens the letter.
+        let (found, ambiguous) =
+            resolve_envelope(&store, &drover_core::engine::short_id(&env.id)).unwrap();
+        assert_eq!(
+            found.as_deref(),
+            Some(env.id.as_str()),
+            "the handle the list prints opens the verb"
+        );
+        assert!(ambiguous.is_none());
+        // The full id path is unchanged.
+        let (full, _) = resolve_envelope(&store, &env.id).unwrap();
+        assert_eq!(full.as_deref(), Some(env.id.as_str()));
+        // A workflow's handle and a task's handle never open a letter.
+        assert!(
+            resolve_envelope(&store, &drover_core::engine::short_id(&w.id))
+                .unwrap()
+                .0
+                .is_none(),
+            "a workflow's handle is not a letter key"
+        );
+        assert!(
+            resolve_envelope(
+                &store,
+                &drover_core::engine::short_id("6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7")
+            )
+            .unwrap()
+            .0
+            .is_none(),
+            "a task's handle is not a letter key"
+        );
+        // Too short to be a key: the exact-word honesty answers.
+        assert!(resolve_envelope(&store, "fd5").unwrap().0.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The `drover inbox` row speaks the id8 handle — the 811/814/815
+    /// currency the whole product reads — and no full uuid rides the
+    /// quick-scan surface. The grid holds: the handle keeps its 9 columns.
+    #[test]
+    fn inbox_row_speaks_the_id8_handle() {
+        use drover_core::envelope::Envelope;
+        let e = Envelope {
+            id: "fd56291c-e794-4161-aa3d-c6490dfc86ba".into(),
+            to_agent: "local".into(),
+            topic: "w817probe".into(),
+            payload: "p".into(),
+            from: "drover-kkk".into(),
+            state: "delivered".into(),
+            task_id: Some("10809ef7-ad81-413e-b011-03536a7191a6".into()),
+            reply: None,
+            created_at: 0,
+            delivered_at: Some(1),
+            delivery_note: None,
+        };
+        let row = inbox_row(&e, 90_000);
+        assert!(row.contains("fd56291c"), "the row speaks the handle: {row}");
+        assert!(
+            !row.contains("fd56291c-e794"),
+            "no full uuid on the human surface: {row}"
+        );
+        let id_cell = row.split(' ').next().expect("id cell first").len();
+        assert!(id_cell <= 9, "the handle keeps its cell: {row}");
+    }
+
+    /// The `drover log` header's human slot for a message speaks the
+    /// TOPIC (the word the queue line says) — the full uuid already sits
+    /// in the machine slot and repeating it as the "name" said nothing
+    /// twice. An empty topic (legal since 723) falls to the destination.
+    #[test]
+    fn message_owner_name_speaks_the_topic() {
+        use drover_core::envelope::Envelope;
+        let mk = |topic: &str, to: &str| Envelope {
+            id: "fd56291c-e794-4161-aa3d-c6490dfc86ba".into(),
+            to_agent: to.into(),
+            topic: topic.into(),
+            payload: "p".into(),
+            from: "drover-kkk".into(),
+            state: "queued".into(),
+            task_id: None,
+            reply: None,
+            created_at: 1,
+            delivered_at: None,
+            delivery_note: None,
+        };
+        assert_eq!(
+            message_owner_name(&mk("w817probe", "local")),
+            "message 'w817probe'",
+            "the topic is the human slot"
+        );
+        assert_eq!(
+            message_owner_name(&mk("", "kkk")),
+            "message → kkk",
+            "an empty topic falls to the destination"
+        );
     }
 
     /// The inbox row's tail (wave 742): a queued letter speaks its newest
