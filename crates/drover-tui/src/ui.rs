@@ -16002,6 +16002,113 @@ mod hosts_verb_tests {
         }
     }
 
+    /// Wave 859: the shell subtree refuses HONESTLY, on every row of it.
+    /// The 851 design note said "m/K would refuse there" — but only the
+    /// shell CLI row did (851 live): `m` on a shell PANE row and `K` on
+    /// any shell row silently fell back to the first editable CLI,
+    /// opening another CLI's editor while pointing at bash (the
+    /// aim-off-the-row lie, the 649/855 class). The row leads, or it
+    /// refuses — a bash row has no model and no key slot. Host rows keep
+    /// the first-editable fallback (THE HOST is the aim there, wave 848).
+    #[test]
+    fn m_and_k_refuse_on_every_shell_row_instead_of_aiming_off_the_row() {
+        let (mut ui, b) = setup();
+        *ui.board.blocking_write() = b.clone();
+        ui.panes = vec![bash_pane()];
+        ui.expanded.insert("host:a1".into());
+        ui.expanded.insert("cli:a1:shell".into());
+        let rows = hosts_tree(&b, &ui);
+        let shell_cli = rows
+            .iter()
+            .position(|r| r.kind == TreeKind::Cli && r.label == "shell")
+            .expect("the shell CLI row is in the tree");
+        let shell_pane = rows
+            .iter()
+            .position(|r| r.kind == TreeKind::Pane && r.cli.is_none())
+            .expect("the bash pane row is in the tree");
+
+        // m on the shell CLI row: the 851 live contract, now pinned.
+        ui.tree_idx = shell_cli;
+        ui.tree_sel = Some(tree_key(&rows[shell_cli], &b));
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "m must not open a picker from a shell row: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("no model")),
+            "m refuses in words on the shell CLI row: {:?}",
+            ui.toasts
+        );
+
+        // m on a shell PANE row: the same words, the same refusal (was:
+        // opencode's picker opened from bash).
+        ui.toasts.clear();
+        ui.tree_idx = shell_pane;
+        ui.tree_sel = Some(tree_key(&rows[shell_pane], &b));
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "m must not open a picker from a bash pane row: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("no model")),
+            "m refuses in words on the bash pane row: {:?}",
+            ui.toasts
+        );
+
+        // K on the shell CLI row: no key slot there either (was: the
+        // first editable CLI's key form opened from bash).
+        ui.toasts.clear();
+        ui.tree_idx = shell_cli;
+        ui.tree_sel = Some(tree_key(&rows[shell_cli], &b));
+        handle_key(&mut ui, &b, press('K')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "K must not open a key form from a shell row: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("no key")),
+            "K refuses in words on the shell CLI row: {:?}",
+            ui.toasts
+        );
+
+        // K on the shell pane row: the same words (was: the key form).
+        ui.toasts.clear();
+        ui.tree_idx = shell_pane;
+        ui.tree_sel = Some(tree_key(&rows[shell_pane], &b));
+        handle_key(&mut ui, &b, press('K')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "K must not open a key form from a bash pane row: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("no key")),
+            "K refuses in words on the bash pane row: {:?}",
+            ui.toasts
+        );
+
+        // The host row still falls back to the first editable — THE HOST
+        // is the aim there (the 848 live contract, unchanged).
+        ui.tree_idx = 0;
+        ui.tree_sel = Some(tree_key(&rows[0], &b));
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        match ui.modal.take() {
+            Some(Modal::ModelPicker(st)) => {
+                assert_eq!(
+                    st.kind,
+                    AgentKind::Opencode,
+                    "the host row keeps the first-editable fallback"
+                );
+            }
+            other => panic!("m on the host row still falls back, got {other:?}"),
+        }
+    }
+
     /// The root: a focus move RESHAPES the tree (pane children attach to the
     /// focused host only), so after stepping onto a send-only host the row
     /// under tree_idx is a different host. The cursor re-seats on the host

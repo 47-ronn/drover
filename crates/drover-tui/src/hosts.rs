@@ -387,6 +387,16 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 );
                 return Ok(());
             };
+            // Shell rows have nothing to edit: a pane (or "… more" row)
+            // under the shell pseudo-CLI is bash — the model verb refuses,
+            // exactly like it does on the shell CLI row itself (wave 851).
+            // Falling back to another CLI's picker from a shell row is the
+            // aim-off-the-row lie (the 649 class). Host rows keep the
+            // first-editable fallback — THE HOST is the aim there.
+            if row.cli.is_none() && row.kind != TreeKind::Host {
+                toast(ui, "shell panes have no model".into(), true);
+                return Ok(());
+            }
             // THE ROW LEADS, like its `K` twin one arm below: a pane/More
             // row carries the CLI it runs under — `m` edits THAT CLI's
             // model, never the host's first editable one (the 855 board
@@ -425,6 +435,15 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 );
                 return Ok(());
             };
+            // Shell rows have no key slot either (the 851 design note:
+            // "m/K would refuse there"): a bash pane edits no provider's
+            // auth.json — refuse on the row instead of silently opening
+            // the first editable CLI's key form. Host rows keep the
+            // first-editable fallback — THE HOST is the aim there.
+            if row.cli.is_none() && row.kind != TreeKind::Host {
+                toast(ui, "shell panes have no key".into(), true);
+                return Ok(());
+            }
             let kind = row
                 .cli
                 .or_else(|| dets.iter().find(|d| d.kind.editable()).map(|d| d.kind));

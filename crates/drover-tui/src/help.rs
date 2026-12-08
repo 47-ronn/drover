@@ -98,9 +98,12 @@ drover — the console
               j/k move · PgUp/PgDn page (the page is the tree's height)
               ←/→ (or space) fold/unfold · click opens a branch
               ⏎ on a host = dialogs (pick → resume · / filters the
-              list by title/provider) · on a CLI = its model
+              list by title/provider/cwd) · on a CLI = its model
               (the picker filters on / too — letters still jump)
               ⏎ on a pane = jump to it · m model · K key · d re-scan
+              (m/K act on the ROW's own CLI — a pane row edits the CLI
+              that runs it, a host row falls back to the first editable;
+              shell rows refuse — bash has no model and no key slot)
               / search history · S search the whole fleet (every
               drivable host's index — the merged hits name the host)
               a CLI with many panes caps them (8) + … N more · ⏎ show all row
