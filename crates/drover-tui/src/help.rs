@@ -86,7 +86,8 @@ drover — the console
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
-              j/k move · ←/→ (or space) fold/unfold · click opens a branch
+              j/k move · PgUp/PgDn page (the page is the tree's height)
+              ←/→ (or space) fold/unfold · click opens a branch
               ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
               ⏎ on a pane = jump to it · m model · K key · d re-scan
               / search history · S search the whole fleet (every

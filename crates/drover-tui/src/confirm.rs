@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 /// no — and BOTH hand back the modal the question replaced (wave 800):
 /// the journal's X stop swaps the journal for the question, so answering
 /// it must return the journal, not close to nothing (a reading surface
-/// never closes itself). `restore: None` (nothing under — the [1]
+/// never closes itself). `restore: None` (nothing under — the \[1]
 /// kill-pane confirm) resolves to no modal, as always. The restore rides
 /// through the dispatcher — the modal is already taken off `ui` when the
 /// keys run.

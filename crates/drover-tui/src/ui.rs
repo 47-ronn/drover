@@ -403,7 +403,7 @@ pub(crate) enum Modal {
         /// The modal the question REPLACED (wave 800): the journal's X
         /// stop swaps the journal for this question — resolving it (yes
         /// OR no) hands the reading surface back instead of closing to
-        /// nothing. `None` = there was nothing under (a [1] kill-pane
+        /// nothing. `None` = there was nothing under (a \[1] kill-pane
         /// confirm) — resolve closes, as always. Boxed: Modal is recursive
         /// through this field.
         restore: Option<Box<Modal>>,
@@ -1085,6 +1085,10 @@ pub(crate) struct Ui {
     /// Screen viewport height in lines, set by the renderer — `PageUp` and the
     /// scrollbar need it, and the renderer is the only one that knows it.
     pub(crate) screen_h: u16,
+    /// Tree viewport height in ROWS, set by the renderer — the fleet tree's
+    /// `PageUp`/`PageDown` page by it (the screen_h pattern: the renderer is
+    /// the only one that knows how tall the tree panel is right now).
+    pub(crate) tree_h: u16,
     /// Scrollback lines the last `pane_read` asked for (0 = visible only).
     pub(crate) history: u32,
     /// Composing input line (sent into the pane on ⏎). A real editor
@@ -3365,6 +3369,7 @@ fn app(
         screen: String::new(),
         scroll: 0,
         screen_h: 0,
+        tree_h: 0,
         history: 0,
         input: crate::text_editor::TextEditor::new("", false),
         direct: false,
@@ -6162,6 +6167,7 @@ mod freeze_tests {
             screen: "the last screen we had".into(),
             scroll: 0,
             screen_h: 10,
+            tree_h: 10,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -6703,6 +6709,7 @@ mod job_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -7714,6 +7721,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -9550,6 +9558,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -9686,6 +9695,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -10049,6 +10059,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -10601,6 +10612,7 @@ pub(crate) mod direct_mode_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 10,
+            tree_h: 10,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -11904,6 +11916,7 @@ mod workflow_filter_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -12319,6 +12332,7 @@ mod journal_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -12467,6 +12481,7 @@ mod journal_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             direct: false,
@@ -15145,6 +15160,70 @@ mod hosts_tree_reaim_tests {
             Some(tree_key(&rows2[ui.tree_idx], &joined).as_str()),
             "the aim stays truthful after the reseat"
         );
+    }
+
+    // --- wave 803: the tree is a list like every other — PgUp/PgDn page
+    // --- it (the wave-10 board pattern's last missing surface; the page
+    // --- is the CURRENT panel height, and the cursor re-seats exactly
+    // --- like a j/k step) ----------------------------------------------
+
+    fn page_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn pagedown_moves_a_whole_page_and_re_seats_like_a_step() {
+        let (mut ui, board, aim) = aimed_ui();
+        let rows = hosts_tree(&board, &ui);
+        ui.tree_h = 2;
+        crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::PageDown)).unwrap();
+        // The cursor jumped a page (aim + tree_h), not one row.
+        let expect = crate::wf_filter::page_cursor(aim, rows.len(), 2, true);
+        assert_eq!(ui.tree_idx, expect, "a page down, not a step");
+        assert!(ui.tree_idx > aim, "it moved at all");
+        // The re-seat is the j/k one: the selection names the row, the
+        // card's focus follows it.
+        assert_eq!(
+            ui.tree_sel.as_deref(),
+            Some(tree_key(&rows[ui.tree_idx], &board).as_str()),
+            "the aim rides the new row's key"
+        );
+    }
+
+    #[test]
+    fn paging_clamps_at_the_ends_and_pages_back() {
+        let (mut ui, board, _aim) = aimed_ui();
+        let n = hosts_tree(&board, &ui).len();
+        ui.tree_h = 2;
+        for _ in 0..10 {
+            crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::PageDown)).unwrap();
+        }
+        assert_eq!(ui.tree_idx, n - 1, "clamped at the last row");
+        crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::PageUp)).unwrap();
+        let rows = hosts_tree(&board, &ui);
+        assert_eq!(
+            ui.tree_idx,
+            crate::wf_filter::page_cursor(n - 1, n, 2, false),
+            "one page up from the end"
+        );
+        assert_eq!(
+            ui.tree_sel.as_deref(),
+            Some(tree_key(&rows[ui.tree_idx], &board).as_str()),
+            "the aim stays truthful through the clamp and the return"
+        );
+    }
+
+    #[test]
+    fn a_page_is_one_honest_step_before_the_renderer_has_drawn() {
+        // tree_h = 0 (no frame yet — a key can land before the first draw):
+        // the page degrades to one step, never a divide-by-zero or a jump
+        // past the end.
+        let (mut ui, board, aim) = aimed_ui();
+        ui.tree_h = 0;
+        crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::PageDown)).unwrap();
+        assert_eq!(ui.tree_idx, aim + 1, "page 0 = one step");
+        crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::PageUp)).unwrap();
+        assert_eq!(ui.tree_idx, aim, "back again");
     }
 }
 

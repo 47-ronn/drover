@@ -29,6 +29,10 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         ui.tree_idx = rows.len().saturating_sub(1);
     }
     let inner_h = side.height.saturating_sub(2) as usize;
+    // The tree's PageUp/PageDown page by the CURRENT panel height — the
+    // screen_h pattern: the renderer is the only one that knows it (a
+    // resize mid-session must move the page size too).
+    ui.tree_h = inner_h as u16;
     let max_offset = rows.len().saturating_sub(inner_h);
     let mut offset = ui.tree_offset.min(max_offset);
     if ui.tree_idx < offset {
@@ -221,6 +225,29 @@ pub(crate) fn step_tree_cursor(ui: &mut Ui, board: &Board, down: bool) {
     }
 }
 
+/// Page the tree cursor (wave 803): the fleet tree was the LAST list
+/// without the wave-10 paging pattern — board, journal, inbox, dialogs,
+/// models and src all page, and the tree is the longest list of all
+/// (a host with 30 panes was 30+ `j` presses). The page is the tree's
+/// CURRENT viewport height (`tree_h`, set by the renderer — the screen_h
+/// pattern), and the cursor re-seats exactly like a j/k step: the
+/// selection rides the row's key, the focus (and the card) follow it.
+pub(crate) fn page_tree_cursor(ui: &mut Ui, board: &Board, down: bool) {
+    let rows = hosts_tree(board, ui);
+    let n = rows.len();
+    if n == 0 {
+        return;
+    }
+    let page = usize::from(ui.tree_h.max(1));
+    ui.tree_idx = crate::wf_filter::page_cursor(ui.tree_idx.min(n - 1), n, page, down);
+    if let Some(r) = rows.get(ui.tree_idx) {
+        ui.tree_sel = Some(tree_key(r, board));
+        if focus_host(ui, r.agent_idx) {
+            reseat(ui, board);
+        }
+    }
+}
+
 pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let rows = hosts_tree(board, ui);
     let n = rows.len();
@@ -238,6 +265,11 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
     match key.code {
         KeyCode::Down | KeyCode::Char('j') => step_tree_cursor(ui, board, true),
         KeyCode::Up | KeyCode::Char('k') => step_tree_cursor(ui, board, false),
+        // The tree is a list like every other: page it (wave 803 — the
+        // wave-10 board pattern's last missing surface).
+        KeyCode::PageDown | KeyCode::PageUp => {
+            page_tree_cursor(ui, board, key.code == KeyCode::PageDown);
+        }
         KeyCode::Right | KeyCode::Char('l' | ' ') => {
             // Open (or, if already open, step into the first child).
             if row.caret.trim() == "▸" {
