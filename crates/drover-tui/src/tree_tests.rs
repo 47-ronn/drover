@@ -50,6 +50,8 @@ fn board_fixture() -> Board {
         vec![drover_core::models::Detected {
             kind: drover_core::AgentKind::Opencode,
             home: "/home/kkk".into(),
+            config_root: String::new(),
+            data_root: String::new(),
         }],
     );
     b.detected.insert("a2".into(), Vec::new());

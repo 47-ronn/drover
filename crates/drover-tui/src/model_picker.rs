@@ -139,6 +139,8 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
                         .unwrap_or(models::Detected {
                             kind,
                             home: String::new(),
+                            config_root: String::new(),
+                            data_root: String::new(),
                         });
                     let outcome =
                         models::set_model(&cmd, &aid, &det, &model).map_err(|e| e.to_string());

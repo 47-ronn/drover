@@ -643,6 +643,8 @@ pub(crate) fn model_form_key(
                     .unwrap_or(models::Detected {
                         kind,
                         home: String::new(),
+                        config_root: String::new(),
+                        data_root: String::new(),
                     });
                 let outcome =
                     models::set_model(&cmd, &aid, &det, &model).map_err(|e| e.to_string());
@@ -706,6 +708,8 @@ pub(crate) fn key_form_key(
                     .unwrap_or(models::Detected {
                         kind,
                         home: String::new(),
+                        config_root: String::new(),
+                        data_root: String::new(),
                     });
                 let masked = models::mask_key(&secret);
                 let outcome = models::set_key(&cmd, &aid, &det, &secret, &provider)

@@ -321,10 +321,17 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 toast(ui, "shell panes have no model".into(), true);
                 return Ok(());
             };
-            let home = board_detected(board, &a.id)
-                .and_then(|d| d.iter().find(|x| x.kind == kind).map(|x| x.home.clone()))
-                .unwrap_or_default();
-            model_picker_for(ui, &a, kind, &home);
+            // The row's whole Detected — the roots ride to the picker (the
+            // companion's config is isolated; kind+home alone would lie).
+            let det = board_detected(board, &a.id)
+                .and_then(|d| d.iter().find(|x| x.kind == kind).cloned())
+                .unwrap_or(models::Detected {
+                    kind,
+                    home: String::new(),
+                    config_root: String::new(),
+                    data_root: String::new(),
+                });
+            model_picker_for(ui, &a, det);
         }
         KeyCode::Char('m') => {
             let Some(a) = ui.agents().get(row.agent_idx).cloned() else {
@@ -355,7 +362,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 toast(ui, format!("no editable CLI on {}", a.name), true);
                 return Ok(());
             };
-            model_picker_for(ui, &a, d.kind, &d.home);
+            model_picker_for(ui, &a, d.clone());
         }
         KeyCode::Char('K') => {
             let Some(a) = ui.agents().get(row.agent_idx).cloned() else {

@@ -14,7 +14,7 @@
 //! | kind     | model                                   | api key                                   |
 //! |----------|-----------------------------------------|-------------------------------------------|
 //! | claude   | `~/.claude/settings.json` `.model`      | `.env.ANTHROPIC_API_KEY`                  |
-//! | opencode | `~/.config/opencode/opencode.json` `.model` | `~/.local/share/opencode/auth.json` `[provider].key` |
+//! | opencode | `${XDG_CONFIG_HOME:-~/.config}/opencode/opencode.json` `.model` | `${XDG_DATA_HOME:-~/.local/share}/opencode/auth.json` `[provider].key` |
 //! | codex    | `~/.codex/config.toml` `model`          | `~/.codex/auth.json` `OPENAI_API_KEY`     |
 //! | gemini/qwen | detected, listed, not editable (their CLIs take model/key per run) |
 //!
@@ -211,10 +211,18 @@ impl AgentKind {
 }
 
 /// One detection result: an installed CLI + the host user's home dir.
+///
+/// The roots carry the XDG resolution of the PEER's environment (the probe
+/// echoes them): opencode reads/writes its config under the root its
+/// process env names, which for a drover-launched companion is an isolated
+/// dir — never the owner's `~/.config`. Empty roots (a detection fabricated
+/// without a probe answer) mean "unknown — fall back to the home layout".
 #[derive(Debug, Clone, PartialEq)]
 pub struct Detected {
     pub kind: AgentKind,
     pub home: String,
+    pub config_root: String,
+    pub data_root: String,
 }
 
 /// A key value as shown to a human: never the full secret.
@@ -266,7 +274,13 @@ pub const DEFAULT_KEY_PROVIDER: &str = "openrouter";
 /// load-bearing: the for-loop would otherwise end with the exit status of
 /// the LAST `command -v` (qwen on a host without it → exit 1 → a perfectly
 /// good answer thrown away).
-const DETECT_CMD: &str = r#"printf 'home=%s\n' "$HOME"; for a in claude opencode codex gemini qwen; do command -v "$a" >/dev/null 2>&1 && printf 'has=%s\n' "$a"; done; true"#;
+///
+/// The XDG roots ride the SAME probe: opencode resolves its config the way
+/// the peer's environment says (`${XDG_CONFIG_HOME:-$HOME/.config}`), and a
+/// drover-launched companion deliberately pins XDG_CONFIG_HOME to an
+/// isolated root — home alone would point the model read/write at the
+/// OWNER's config, a file the companion never reads (found in wave 847).
+const DETECT_CMD: &str = r#"printf 'home=%s\n' "$HOME"; printf 'config_root=%s\n' "${XDG_CONFIG_HOME:-$HOME/.config}"; printf 'data_root=%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}"; for a in claude opencode codex gemini qwen; do command -v "$a" >/dev/null 2>&1 && printf 'has=%s\n' "$a"; done; true"#;
 
 /// The detection probe itself — shared verbatim by the console's sync path
 /// and the engine's async auto-scan, so they can never drift apart.
@@ -280,10 +294,16 @@ pub fn detect_command() -> &'static str {
 #[must_use]
 pub fn parse_detect(stdout: &str) -> Vec<Detected> {
     let mut home = String::new();
+    let mut config_root = String::new();
+    let mut data_root = String::new();
     let mut kinds: Vec<AgentKind> = Vec::new();
     for line in stdout.lines() {
         if let Some(h) = line.strip_prefix("home=") {
             home = h.trim().to_string();
+        } else if let Some(c) = line.strip_prefix("config_root=") {
+            config_root = c.trim().to_string();
+        } else if let Some(d) = line.strip_prefix("data_root=") {
+            data_root = d.trim().to_string();
         } else if let Some(a) = line.strip_prefix("has=") {
             if let Some(kind) = AgentKind::parse(a.trim()) {
                 kinds.push(kind);
@@ -303,6 +323,8 @@ pub fn parse_detect(stdout: &str) -> Vec<Detected> {
         .map(|k| Detected {
             kind: *k,
             home: home.clone(),
+            config_root: config_root.clone(),
+            data_root: data_root.clone(),
         })
         .collect()
 }
@@ -343,6 +365,21 @@ impl Detected {
     #[must_use]
     pub fn paths(&self) -> Paths {
         let home = self.home.trim_end_matches('/');
+        // opencode resolves its dirs the XDG way, so the roots the peer's
+        // env names WIN; the home layout is the fallback (roots unknown —
+        // a fabricated detection). Claude/codex honor no XDG root.
+        let config_root = strip_slash(&self.config_root);
+        let data_root = strip_slash(&self.data_root);
+        let config = if config_root.is_empty() {
+            format!("{home}/.config")
+        } else {
+            config_root
+        };
+        let data = if data_root.is_empty() {
+            format!("{home}/.local/share")
+        } else {
+            data_root
+        };
         match self.kind {
             AgentKind::Claude => Paths {
                 model_path: format!("{home}/.claude/settings.json"),
@@ -350,8 +387,8 @@ impl Detected {
                 key_path: None,
             },
             AgentKind::Opencode => Paths {
-                model_path: format!("{home}/.config/opencode/opencode.json"),
-                key_path: Some(format!("{home}/.local/share/opencode/auth.json")),
+                model_path: format!("{config}/opencode/opencode.json"),
+                key_path: Some(format!("{data}/opencode/auth.json")),
             },
             AgentKind::Codex => Paths {
                 model_path: format!("{home}/.codex/config.toml"),
@@ -363,6 +400,11 @@ impl Detected {
             },
         }
     }
+}
+
+/// A path root without a trailing slash (the XDG vars may carry one).
+fn strip_slash(p: &str) -> String {
+    p.trim().trim_end_matches('/').to_string()
 }
 
 /// What a host's config says about one detected agent: current model and the
@@ -888,6 +930,8 @@ mod tests {
         let d = super::Detected {
             kind: super::AgentKind::Opencode,
             home: "/h".into(),
+            config_root: String::new(),
+            data_root: String::new(),
         };
         let e = super::inspect(&TransportErr, "a1", &d).unwrap_err();
         assert!(
@@ -1012,6 +1056,8 @@ mod tests {
         Detected {
             kind,
             home: "/home/op".into(),
+            config_root: String::new(),
+            data_root: String::new(),
         }
     }
 
@@ -1050,6 +1096,113 @@ mod tests {
         // hosts bug). Pin the trailing `true`.
         let end = detect_command().trim_end();
         assert!(end.ends_with("true"), "probe must end with `true`: {end}");
+    }
+
+    #[test]
+    fn the_probe_echoes_the_roots_the_peer_env_names() {
+        // The parse→paths chain is only as good as the probe: if the root
+        // echo lines ever leave DETECT_CMD, every detection silently
+        // degrades to the home layout and the companion's model config
+        // resolution reverts to the owner's ~/.config — the wave-847 bug,
+        // back without a sound. Driven through a REAL sh, the way the wire
+        // runs it, with the env a drover companion carries.
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(detect_command())
+            .env("XDG_CONFIG_HOME", "/iso/config")
+            .env("XDG_DATA_HOME", "/iso/share")
+            .output()
+            .expect("sh runs the probe");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("config_root=/iso/config\n"),
+            "the probe echoes the config root the env names: {stdout:?}"
+        );
+        assert!(
+            stdout.contains("data_root=/iso/share\n"),
+            "the probe echoes the data root the env names: {stdout:?}"
+        );
+        // The full chain: whatever CLIs this machine has, each detection
+        // carries the roots (an empty list here is legal — the machine may
+        // have no CLI — but a detection with empty roots is not).
+        for d in parse_detect(&stdout) {
+            assert_eq!(
+                d.config_root,
+                "/iso/config",
+                "{} rides the root",
+                d.kind.as_str()
+            );
+            assert_eq!(d.data_root, "/iso/share");
+        }
+    }
+
+    #[test]
+    fn parse_detect_carries_the_xdg_roots_the_probe_resolved() {
+        // Wave 847: the probe echoes the XDG roots of the PEER's env — the
+        // companion's isolated config root must reach paths() untouched.
+        let d = parse_detect(
+            "home=/home/op\nconfig_root=/iso/config\ndata_root=/iso/share\nhas=opencode\n",
+        );
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].config_root, "/iso/config");
+        assert_eq!(d[0].data_root, "/iso/share");
+        // A probe answer without root lines (only older logs could look so)
+        // leaves them empty — paths() falls back to the home layout.
+        let d = parse_detect("home=/home/op\nhas=opencode\n");
+        assert_eq!(d[0].config_root, "");
+        assert_eq!(d[0].data_root, "");
+    }
+
+    #[test]
+    fn opencode_paths_resolve_under_the_roots_the_agent_runs_under() {
+        // The whole point of the roots: a drover-launched companion pins
+        // XDG_CONFIG_HOME to an isolated root — its model config lives
+        // THERE, not in the owner's ~/.config (a write there would touch a
+        // file the companion never reads).
+        let d = Detected {
+            kind: AgentKind::Opencode,
+            home: "/home/op".into(),
+            config_root: "/iso/config/".into(),
+            data_root: "/iso/share".into(),
+        };
+        let p = d.paths();
+        assert_eq!(p.model_path, "/iso/config/opencode/opencode.json");
+        assert_eq!(p.key_path.as_deref(), Some("/iso/share/opencode/auth.json"));
+    }
+
+    #[test]
+    fn opencode_paths_fall_back_to_the_home_layout_without_roots() {
+        // Roots unknown (fabricated detection) = the classic home layout,
+        // the pre-847 contract pinned.
+        let d = detected(AgentKind::Opencode);
+        let p = d.paths();
+        assert_eq!(p.model_path, "/home/op/.config/opencode/opencode.json");
+        assert_eq!(
+            p.key_path.as_deref(),
+            Some("/home/op/.local/share/opencode/auth.json")
+        );
+    }
+
+    #[test]
+    fn claude_and_codex_stay_home_based_even_with_roots_known() {
+        // Only opencode resolves the XDG way; the roots must not leak into
+        // kinds that never read them.
+        let d = Detected {
+            kind: AgentKind::Claude,
+            home: "/home/op".into(),
+            config_root: "/iso/config".into(),
+            data_root: "/iso/share".into(),
+        };
+        assert_eq!(d.paths().model_path, "/home/op/.claude/settings.json");
+        let d = Detected {
+            kind: AgentKind::Codex,
+            home: "/home/op".into(),
+            config_root: "/iso/config".into(),
+            data_root: "/iso/share".into(),
+        };
+        let p = d.paths();
+        assert_eq!(p.model_path, "/home/op/.codex/config.toml");
+        assert_eq!(p.key_path.as_deref(), Some("/home/op/.codex/auth.json"));
     }
 
     #[test]
@@ -1267,6 +1420,8 @@ mod spine_tests {
         Detected {
             kind,
             home: "/tmp/fake-home".into(),
+            config_root: String::new(),
+            data_root: String::new(),
         }
     }
 

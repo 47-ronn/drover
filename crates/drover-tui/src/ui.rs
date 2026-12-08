@@ -4891,22 +4891,18 @@ pub(crate) fn board_detected<'b>(
 /// host) park a detached worker, not the console thread. `drain_jobs` fills
 /// the list, swaps to the free-text form when the host has none, or toasts
 /// and closes when the host never answered.
-pub(crate) fn model_picker_for(
-    ui: &mut Ui,
-    agent: &drover_core::AgentInfo,
-    kind: AgentKind,
-    home: &str,
-) {
+///
+/// The whole `Detected` rides along (not just kind+home): its XDG roots are
+/// the difference between reading the companion's config and the owner's
+/// (wave 847).
+pub(crate) fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, det: models::Detected) {
     // Send-only guard first (local roster check, no wire): never spawn a job
     // for a peer that runs nothing.
     if let Err(e) = ui.send_only_check(&agent.id) {
         toast(ui, format!("models: {e}"), true);
         return;
     }
-    let det = models::Detected {
-        kind,
-        home: home.to_string(),
-    };
+    let kind = det.kind;
     let job = next_job_id();
     let tx = ui.job_tx.clone();
     let req = ui.req.clone();
@@ -6889,7 +6885,16 @@ mod freeze_tests {
         let (full_tx, _full_rx, _held) = full_engine_queue();
         ui.req = full_tx;
         let t0 = std::time::Instant::now();
-        model_picker_for(&mut ui, &agent, AgentKind::Opencode, "");
+        model_picker_for(
+            &mut ui,
+            &agent,
+            drover_core::models::Detected {
+                kind: AgentKind::Opencode,
+                home: String::new(),
+                config_root: String::new(),
+                data_root: String::new(),
+            },
+        );
         assert!(
             t0.elapsed() < std::time::Duration::from_secs(1),
             "the picker must open before any wire reply, took {:?}",
@@ -6924,7 +6929,16 @@ mod freeze_tests {
         let (mut ui, _, _) = ui_on_engine(Vec::new(), true);
         let agent = ui.agents()[0].clone();
         let t0 = std::time::Instant::now();
-        model_picker_for(&mut ui, &agent, AgentKind::Opencode, "");
+        model_picker_for(
+            &mut ui,
+            &agent,
+            drover_core::models::Detected {
+                kind: AgentKind::Opencode,
+                home: String::new(),
+                config_root: String::new(),
+                data_root: String::new(),
+            },
+        );
         assert!(
             t0.elapsed() < std::time::Duration::from_secs(1),
             "the picker must open before any wire reply, took {:?}",
@@ -10903,6 +10917,8 @@ mod key_close_tests {
             vec![Detected {
                 kind: AgentKind::Opencode,
                 home: "/home/kkk".into(),
+                config_root: String::new(),
+                data_root: String::new(),
             }],
         );
         let panes: Vec<PaneInfo> = (0..12)
@@ -15580,6 +15596,8 @@ mod hosts_verb_tests {
             vec![Detected {
                 kind: AgentKind::Opencode,
                 home: "/home/kkk".into(),
+                config_root: String::new(),
+                data_root: String::new(),
             }],
         );
         let mut ui = bare_ui();
@@ -15618,6 +15636,8 @@ mod hosts_verb_tests {
             vec![Detected {
                 kind: AgentKind::Opencode,
                 home: "/home/kkk".into(),
+                config_root: String::new(),
+                data_root: String::new(),
             }],
         );
         *ui.board.blocking_write() = b.clone();
