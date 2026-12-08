@@ -83,35 +83,61 @@ pub fn normalize_inline(text: &str) -> String {
 /// viewport` rides this for the whole field; the send form's payload rows
 /// ride it line-locally (the letter's cursor line windows, the rest ride
 /// whole and let the wrap math carry them).
+///
+/// The window is measured in COLUMNS (chars — cyrillic doubles the byte
+/// count, not the width). The old byte math painted ~half the budget on
+/// cyrillic text and cut the visible tail ~2x early; the fast path sent
+/// fitting queries down the scrolled path the same way. The returned
+/// cursor offset stays a BYTE offset into the returned string — every
+/// consumer (`filter_line_spans`, the `\[1]` input line) slices `vis[..off]`,
+/// and the editor keeps the cursor on a char boundary, so the painted
+/// caret lands between the right glyphs.
 #[must_use]
 pub fn viewport_slice(text: &str, cursor: usize, width: u16) -> (String, u16) {
-    if text.len() <= width as usize {
-        return (text.to_owned(), cursor.min(text.len()) as u16);
-    }
     let w = width.max(3) as usize;
-    let tail = w.saturating_sub(1);
-    // The window cuts at CHAR boundaries — a byte cut inside a multibyte
-    // char would panic the render (the 738 class: the render never panics).
-    let mut start = cursor.saturating_sub(tail);
-    while start > 0 && !text.is_char_boundary(start) {
-        start -= 1;
+    // Defensive: the editor keeps the cursor on a boundary, but a raw
+    // caller (set_cursor from a fixture, a future feed) must not panic the
+    // render — snap back to one (the 738 rule: the render never panics).
+    let mut caret = cursor.min(text.len());
+    while caret > 0 && !text.is_char_boundary(caret) {
+        caret -= 1;
     }
-    let mut end = (start + w).min(text.len());
-    while end < text.len() && !text.is_char_boundary(end) {
-        end += 1;
+    let cols = text.chars().count();
+    if cols <= w {
+        return (text.to_owned(), caret as u16);
     }
-    let head = if start > 0 { '…'.len_utf8() } else { 0 };
+    // Char-column window: the WHOLE painted window — leading `…` included —
+    // holds the budget columns (the old byte math rode the ellipsis on top
+    // of the budget and overflowed every tight surface by one column).
+    // `w - 1` visible columns before the caret when the head is cut, `w`
+    // when nothing is hidden.
+    let caret_col = text[..caret].chars().count();
+    let start_col = caret_col.saturating_sub(w - 1);
+    let visible = if start_col > 0 { w - 1 } else { w };
+    let mut start_byte = text.len();
+    let mut end_byte = text.len();
+    for (cnt, (i, _)) in text.char_indices().enumerate() {
+        if cnt == start_col {
+            start_byte = i;
+        }
+        if cnt == start_col + visible {
+            end_byte = i;
+            break;
+        }
+    }
+    let end_byte = end_byte.max(start_byte);
     let mut s = String::new();
-    if start > 0 {
+    if start_byte > 0 {
         s.push('…');
     }
-    s.push_str(&text[start..end]);
+    s.push_str(&text[start_byte..end_byte]);
+    let head = if start_byte > 0 { '…'.len_utf8() } else { 0 };
     // The cursor's byte offset WITHIN the window. The ellipsis rides its
     // REAL byte width: the old +1 put the caret block 2 bytes left of the
     // true cursor in every ellipsised window (found by the compose-line
     // render pin, wave 792 — a display bug shared by every viewported
     // field, not a new one).
-    let off = (cursor - start + head).min(s.len()) as u16;
+    let off = (text[start_byte..caret].len() + head).min(s.len()) as u16;
     (s, off)
 }
 
@@ -412,7 +438,10 @@ mod tests {
         let long = "x".repeat(60);
         let (vis, cur) = viewport_slice(&long, 59, 34);
         assert!(vis.starts_with('…'), "the head is cut: {vis}");
-        assert_eq!(vis.chars().count(), 35, "… + the 34-char window");
+        // Wave 813: the WHOLE window — leading `…` included — holds the
+        // budget (34 columns): the ellipsis rides INSIDE it, not on top
+        // (the old +1 overflowed every tight surface by one column).
+        assert_eq!(vis.chars().count(), 34, "… + the 33-char window");
         // Wave 792: the offset is the cursor's BYTE offset inside the
         // window — the ellipsis rides its real 3 bytes (the old +1 put the
         // caret block 2 bytes left of the true cursor in every ellipsised
@@ -448,6 +477,59 @@ mod tests {
         // A cursor dropped mid-char (the editor never does, but the pure
         // function must not panic either): the window still cuts clean.
         let (_, _) = viewport_slice(&line, cursor - 1, 30);
+    }
+
+    /// The window is measured in COLUMNS, not bytes (cyrillic doubles the
+    /// byte count, not the width): the old byte math painted ~half the
+    /// budget on cyrillic and cut the visible tail ~2x early — every typed
+    /// surface (filters, forms, the [1] input line) shared the defect.
+    #[test]
+    fn cyrillic_window_holds_columns_not_bytes() {
+        let line = "ж".repeat(40); // 40 columns, 80 bytes
+        let (vis, off) = viewport_slice(&line, line.len(), 20);
+        // `…` + 19 visible chars = the FULL 20-column budget (old: 1+10).
+        assert_eq!(vis.chars().count(), 20, "window: {vis}");
+        assert!(vis.starts_with('…'), "the head is hidden: {vis}");
+        assert!(vis.chars().skip(1).all(|c| c == 'ж'), "window: {vis}");
+        // The caret rides its true edge — the very end of the window.
+        assert_eq!(off as usize, vis.len(), "caret at the edge: {vis}");
+    }
+
+    /// A cyrillic query that FITS its budget rides whole: the old
+    /// byte-vs-column fast path sent it down the scrolled path, painting a
+    /// phantom leading `…` and dropping the tail of the operator's own
+    /// query.
+    #[test]
+    fn fitting_cyrillic_rides_whole_without_phantom_ellipsis() {
+        let q = "проверка-сборки-продакшена"; // 26 chars, 49 bytes — fits 34 cols
+        let (vis, off) = viewport_slice(q, q.len(), 34);
+        assert_eq!(vis, q, "the whole query rides: {vis}");
+        assert_eq!(off as usize, q.len(), "caret at the end");
+    }
+
+    /// The painted caret splits the cyrillic window at the TRUE glyph:
+    /// the window follows the caret, so an ellipsis'd caret sits at the
+    /// right edge (nothing right of it), and a mid-window caret splits the
+    /// no-ellipsis window into the exact left/right char runs (what
+    /// `filter_line_spans` paints as `left ▕ right`).
+    #[test]
+    fn cyrillic_caret_splits_the_window_at_the_true_glyph() {
+        let line = "ж".repeat(40);
+        // Caret at the end: the window follows, the caret rides the edge.
+        let (vis, off) = viewport_slice(&line, line.len(), 20);
+        assert_eq!(
+            off as usize,
+            vis.len(),
+            "ellipsis'd caret at the edge: {vis}"
+        );
+        // Mid-window caret (char 15, byte 30): no ellipsis, exact split.
+        let (vis, off) = viewport_slice(&line, 30, 20);
+        assert!(!vis.starts_with('…'), "mid window shows the head: {vis}");
+        let left = &vis[..off as usize];
+        let right = &vis[off as usize..];
+        assert_eq!(left.chars().count(), 15, "left run: {vis}");
+        assert_eq!(right.chars().count(), 5, "right run: {vis}");
+        assert_eq!(format!("{left}{right}"), vis, "reconstructs the window");
     }
 
     fn key(code: KeyCode) -> KeyEvent {

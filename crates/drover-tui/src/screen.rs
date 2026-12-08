@@ -394,6 +394,9 @@ pub(crate) fn compose_input_spans(
     let vis_width = width
         .saturating_sub(prefix.chars().count() as u16)
         .saturating_sub(suffixes.min(usize::from(width)) as u16)
+        // The ▍ glyph is a column of the painted line — budget it (the
+        // caret-glyph rule, wave 813).
+        .saturating_sub(1)
         .max(3);
     let (vis, off) = input.viewport(vis_width);
     let off = off as usize;

@@ -25,6 +25,10 @@ pub(crate) fn filter_line_spans(
     let budget = (width as usize)
         .saturating_sub(prefix.chars().count())
         .saturating_sub(suffix.chars().count())
+        // The ▕ glyph is a column of the painted line — budget it, or any
+        // long query overflowed the surface by one column (the old byte
+        // shrink hid this on cyrillic; the full-width window exposes it).
+        .saturating_sub(usize::from(caret))
         .max(3);
     let (vis, off) = query.viewport(budget as u16);
     let off = off as usize;
