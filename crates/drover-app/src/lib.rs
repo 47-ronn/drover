@@ -1036,13 +1036,32 @@ async fn terminal_loop(handle: tauri::AppHandle, panes: PaneCache, stop: StopFla
 /// there, so the teardown must happen in the `RunEvent::Exit` handler
 /// (the wave-656 contract: nothing outlives drover, the companion least
 /// of all — an orphan re-enters the room with nobody owning it).
-struct CompanionSlot(Mutex<Option<LocalAgent>>);
+///
+/// The agent rides an `Arc` because the respawn-watch (wave 824's
+/// contract, app-side since wave 825) holds a clone: that is exactly why
+/// `tear_down` KILLS instead of dropping — a drop through one clone would
+/// leave the child alive under the watch's clone, and the orphan would
+/// re-enter the room with nobody owning it. The `stop` word is raised
+/// before the kill: the watch stands down, and a respawn that already
+/// spawned hands its fresh child to the killer instead of arming it into
+/// a dying app.
+struct CompanionSlot {
+    agent: Mutex<Option<std::sync::Arc<LocalAgent>>>,
+    stop: tokio::sync::watch::Sender<bool>,
+}
 
 impl CompanionSlot {
     fn tear_down(&self) {
-        if let Ok(mut slot) = self.0.lock() {
-            // Drop kills the companion's whole process group.
-            *slot = None;
+        // The watch's hand is raised FIRST: after the child dies there
+        // must be no respawn in flight (and one already spawned is killed
+        // by the watch itself — the core checks the word before arming).
+        let _ = self.stop.send(true);
+        if let Ok(mut slot) = self.agent.lock() {
+            if let Some(agent) = slot.take() {
+                // Kill (not drop): the watch holds another Arc clone, so
+                // only an explicit kill empties the child for every holder.
+                agent.kill();
+            }
         }
     }
 }
@@ -1450,7 +1469,8 @@ pub fn run() {
     .unwrap_or_else(|e| {
         eprintln!("local companion failed to start: {e:#}");
         std::process::exit(1);
-    });
+    })
+    .map(std::sync::Arc::new);
     // The join-watch: the spawn line names the binary, this watch names
     // the truth of the join (a zombie passes the probe, joins nobody).
     // The future rides tauri's runtime from the setup below — run() is
@@ -1463,7 +1483,25 @@ pub fn run() {
             a.pid,
         )
     });
-    let companion_slot = Arc::new(CompanionSlot(Mutex::new(companion)));
+    // The respawn-watch's wiring (wave 825 — the console's 824 contract):
+    // the Arc'd agent so the watch and the slot share ONE child slot, the
+    // stop receiver so the app's Exit teardown can stand the watch down.
+    // The identity contract is core's (the id-file): a respawned companion
+    // comes back as the SAME peer.
+    let (companion_stop, companion_stopped) = tokio::sync::watch::channel(false);
+    let respawner = companion.as_ref().map(|a| {
+        (
+            cfg.clone(),
+            cli.local_runner.clone(),
+            a.clone(),
+            board.clone(),
+            companion_stopped,
+        )
+    });
+    let companion_slot = Arc::new(CompanionSlot {
+        agent: Mutex::new(companion),
+        stop: companion_stop,
+    });
 
     // The console's channels: wake (console actions) and req (UiRequest
     // wire calls). The front never opens a private socket.
@@ -1508,6 +1546,17 @@ pub fn run() {
             if let Some((board, agent_id, label, pid)) = watch {
                 tauri::async_runtime::spawn(drover_core::localagent::join_watch(
                     board, agent_id, label, pid,
+                ));
+            }
+            // The respawn-watch (wave 825): the companion that DIES
+            // mid-session comes back — the console's 824 contract, now
+            // app-side. Its journal words ride the board, so the GUI's
+            // journal sees the death and the return like the TUI's F3.
+            // The core re-arms the join-watch itself on respawn (its
+            // tokio::spawn rides this runtime from inside the task).
+            if let Some((cfg, runner, agent, board, stopped)) = respawner {
+                tauri::async_runtime::spawn(drover_core::localagent::respawn_watch(
+                    cfg, runner, agent, board, stopped,
                 ));
             }
             // The key probe (708): armed by env, installed when the page is
@@ -1723,6 +1772,38 @@ mod key_probe_tests {
         // The url itself is computed once and reused for the report — the
         // page transport (http/relative) stays visible verbatim.
         assert!(s.contains("var url="), "the url is read once");
+    }
+}
+
+// --- the companion slot (wave 825): the pure half — teardown words and
+// --- slot shape (the kill itself needs a real child, pinned in core's
+// --- localagent tests) ---------------------------------------------------
+
+#[cfg(test)]
+mod companion_slot_tests {
+    use super::*;
+
+    /// The Exit teardown must do BOTH things, in this order: raise the
+    /// stop word (the respawn-watch stands down — a dying app never
+    /// respawns the companion) and empty the slot (the kill rides the
+    /// taken Arc — drop alone would orphan the child under the watch's
+    /// clone). A tear_down that skips either half fails this pin.
+    #[test]
+    fn teardown_fires_the_stop_word_and_empties_the_slot() {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let slot = CompanionSlot {
+            agent: Mutex::new(None), // no child here — kill is a no-op
+            stop,
+        };
+        slot.tear_down();
+        assert!(
+            *stopped.borrow(),
+            "the watch is told before anything dies — no respawn may follow"
+        );
+        assert!(
+            slot.agent.lock().unwrap().is_none(),
+            "the slot is empty: no Arc left for a drop to half-kill"
+        );
     }
 }
 

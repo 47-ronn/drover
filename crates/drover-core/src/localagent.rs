@@ -509,17 +509,35 @@ async fn journal_line(board: &crate::board::SharedBoard, line: String) {
 /// blocking, no await inside) — a concurrent teardown `kill()` either
 /// wins the child (None → this tick skips) or lands after the respawn
 /// and kills the CURRENT child.
+///
+/// The `stop` word is the teardown's hand raised BEFORE it kills: the
+/// console fires it in its teardown, the app's `RunEvent::Exit` fires it
+/// (the 656 contract — a dying drover must not bring the companion back,
+/// and a respawn that already spawned must hand its fresh child to the
+/// killer, not arm it into a corpse).
 pub async fn respawn_watch(
     cfg: crate::config::Config,
     runner: Option<String>,
     agent: std::sync::Arc<LocalAgent>,
     board: crate::board::SharedBoard,
+    stop: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut fuse = RespawnFuse {
         crashes: std::collections::VecDeque::new(),
     };
+    let mut stopped = stop;
     loop {
-        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        if *stopped.borrow() {
+            return; // teardown already raised its hand — never respawn now
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(2000)) => {}
+            _ = stopped.changed() => {
+                // The teardown fired mid-tick: stand down — the child is
+                // the killer's business from here on.
+                return;
+            }
+        }
         let dead = {
             let mut g = agent.child.lock().unwrap();
             match g.as_mut() {
@@ -546,6 +564,14 @@ pub async fn respawn_watch(
         }
         match spawn_quiet(&cfg, runner.as_deref()) {
             Ok(Some(fresh)) => {
+                // The mid-teardown race: the stop may have fired while the
+                // fresh companion was spawning — a dying app must not gain
+                // a child. Kill the fresh one; the teardown's own kill is
+                // a no-op on the already-taken slot.
+                if *stopped.borrow() {
+                    fresh.kill();
+                    return;
+                }
                 let pid = fresh.pid;
                 let child = fresh.child.lock().unwrap().take();
                 if let Some(child) = child {
@@ -948,5 +974,85 @@ mod join_watch_tests {
         );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&other).ok();
+    }
+
+    /// A real child (any child — the watch only `try_wait`s it) so the
+    /// stop-word contract is proven against the actual sleep/select code,
+    /// not a mock: the watch stands down PROMPTLY (inside one tick) and
+    /// never touches the child — the teardown's kill stays the sole
+    /// authority (the app's Exit and the console's teardown both lean on
+    /// this, wave 825).
+    #[tokio::test]
+    async fn the_stop_word_stands_the_respawn_watch_down_without_touching_the_companion() {
+        let child = StdCommand::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn a sleeper child");
+        let pid = child.id();
+        let agent = std::sync::Arc::new(LocalAgent {
+            child: Mutex::new(Some(child)),
+            agent_id: "watch-stop-test".into(),
+            bin_label: "sleeper (test)".into(),
+            pid,
+        });
+        let cfg = Config {
+            relay_url: "ws://127.0.0.1:1".into(),
+            room: "test".into(),
+            token: "test-token".into(),
+            id: "drover-test".into(),
+            name: "drover".into(),
+            tags: vec!["orchestrator".into()],
+            encryption_key: None,
+            db_path: std::env::temp_dir().join("drover-watch-stop-test.db"),
+        };
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let watch = tokio::spawn(respawn_watch(
+            cfg,
+            None,
+            agent.clone(),
+            crate::board::shared(),
+            stopped,
+        ));
+        stop.send(true).expect("the teardown raises the stop word");
+        tokio::time::timeout(std::time::Duration::from_secs(1), watch)
+            .await
+            .expect("the watch stands down inside one tick (2s), not after it")
+            .expect("the watch ends cleanly, no panic");
+        {
+            let mut g = agent.child.lock().unwrap();
+            let c = g.as_mut().expect("the child stays armed for the teardown");
+            assert!(
+                matches!(c.try_wait(), Ok(None)),
+                "the watch neither killed nor reaped the companion"
+            );
+        }
+        agent.kill(); // the test is the teardown now — no orphan left behind
+    }
+
+    /// The kill-not-drop contract under the Arc: the respawn-watch holds a
+    /// CLONE of the agent handle, so a teardown that merely dropped the
+    /// slot's clone would orphan the child (it would keep running under the
+    /// watch's clone). One kill through ANY holder empties the child for
+    /// EVERY holder — the app's tear_down kills explicitly for exactly this.
+    #[test]
+    fn killing_through_one_arc_empties_the_child_for_every_holder() {
+        let child = StdCommand::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn a sleeper child");
+        let pid = child.id();
+        let agent = std::sync::Arc::new(LocalAgent {
+            child: Mutex::new(Some(child)),
+            agent_id: "kill-shared-test".into(),
+            bin_label: "sleeper (test)".into(),
+            pid,
+        });
+        let watcher = agent.clone(); // the respawn-watch's clone
+        agent.kill();
+        let g = watcher.child.lock().unwrap();
+        assert!(
+            g.is_none(),
+            "the watch's clone sees the child gone — no respawn can follow a teardown kill"
+        );
     }
 }

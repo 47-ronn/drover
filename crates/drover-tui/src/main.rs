@@ -428,6 +428,10 @@ async fn run_console(
     // comes back — same identity (the id-file contract), the journal
     // speaks the death and the return, the crash-fuse keeps a companion
     // that cannot live here from respawning forever.
+    // The stop word: the teardown raises it BEFORE killing the child, so
+    // the watch never races a respawn against a dying drover (the same
+    // contract the app's Exit handler carries).
+    let mut respawn_stop: Option<tokio::sync::watch::Sender<bool>> = None;
     if let Some(a) = &companion {
         let watch = drover_core::localagent::join_watch(
             shared_board.clone(),
@@ -436,13 +440,16 @@ async fn run_console(
             a.pid,
         );
         tokio::spawn(watch);
+        let (stop_tx, respawn_stopped) = tokio::sync::watch::channel(false);
         let respawns = drover_core::localagent::respawn_watch(
             cfg.clone(),
             local_runner.map(str::to_string),
             a.clone(),
             shared_board.clone(),
+            respawn_stopped,
         );
         tokio::spawn(respawns);
+        respawn_stop = Some(stop_tx);
     }
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (req_tx, req_rx) = tokio::sync::mpsc::channel::<drover_core::UiRequest>(64);
@@ -502,8 +509,12 @@ async fn run_console(
         res
     };
 
-    // Teardown: the companion dies with us, its whole process group.
+    // Teardown: the companion dies with us, its whole process group. The
+    // stop word goes first — the watch stands down before the child dies.
     if let Some(a) = &companion {
+        if let Some(stop) = &respawn_stop {
+            let _ = stop.send(true);
+        }
         a.kill();
     }
     outcome
