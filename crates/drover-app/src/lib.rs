@@ -1975,10 +1975,25 @@ mod boot_tests {
     // --- the board's y/x (0.4): the store decisions, through the real
     // --- command doors ------------------------------------------------------
 
-    fn fleet_with_store(tag: &str) -> (Fleet, Arc<Store>) {
-        let dir = std::env::temp_dir().join(format!("drover-app-test-{tag}"));
-        let _ = std::fs::remove_dir_all(&dir);
+    /// A UNIQUE scratch dir per call: boot tests run in parallel threads
+    /// and must never share — much less REMOVE each other's — store
+    /// directories. The fixed `drover-app-test-{tag}` names turned the
+    /// `remove_dir_all` at every test start into a race (the wave-828-era
+    /// gate flake: `Err: insert workflow` on three wf_* tests at once,
+    /// load-dependent, never isolated). A process-id + call-counter suffix
+    /// makes the path unique for the life of the test process; the dirs
+    /// are left behind for the OS temp cleaner.
+    fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fleet_with_store(tag: &str) -> (Fleet, Arc<Store>) {
+        let dir = unique_test_dir(&format!("drover-app-test-{tag}"));
         let store = Arc::new(Store::load(dir.join("wf.db")));
         let (wake, _wake_rx) = tokio::sync::mpsc::channel(4);
         let (req, _req_rx) = tokio::sync::mpsc::channel(4);
@@ -1991,6 +2006,18 @@ mod boot_tests {
             catalog: Arc::new(CatalogCache::new()),
         };
         (fleet, store)
+    }
+
+    /// The isolation contract the wave-828 flake paid for: two calls —
+    /// two DIFFERENT existing dirs, never a shared (removable) path.
+    #[test]
+    fn unique_test_dir_is_unique_and_exists() {
+        let a = unique_test_dir("drover-app-test-pin");
+        let b = unique_test_dir("drover-app-test-pin");
+        assert_ne!(a, b, "two calls must never share a scratch dir");
+        assert!(a.is_dir() && b.is_dir(), "the helper creates the dirs");
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     fn gated_row(id: &str, name: &str) -> drover_core::workflow::Workflow {
@@ -2084,9 +2111,7 @@ mod boot_tests {
         use drover_core::remote_agents_shared::{Command, CommandResult};
         use drover_core::UiRequest;
 
-        let dir = std::env::temp_dir().join("drover-app-test-transcript");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = unique_test_dir("drover-app-test-transcript");
         let store = Arc::new(Store::load(dir.join("wf.db")));
         let (wake, _wake_rx) = tokio::sync::mpsc::channel(4);
         let (req, mut req_rx) = tokio::sync::mpsc::channel(4);
