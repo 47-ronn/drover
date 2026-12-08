@@ -15,7 +15,7 @@ use drover_core::workflow::{WfState, Workflow};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
 pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect) {
@@ -77,10 +77,38 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
             || ratatui::text::Text::raw("select a workflow"),
             |(w, _)| wf_detail(w, board),
         );
+        // The peek joins the reading family (waves 862/865/866/867): the
+        // LOGICAL rows crop — no re-wrap. A prompt or a failure note is
+        // wider than the pane's share on a narrow board; the wrapping
+        // paragraph ballooned display rows and pushed the note (the WHY
+        // behind the verdict) below the fold of a pane that has no scroll
+        // of its own. The door to the whole contract is ⏎ (862 made the
+        // full screen read whole); when the peek must truncate, its last
+        // row says so — the 865 inbox-preview words.
+        let inner_h = detail_area.height.saturating_sub(2) as usize;
+        let inner_w = detail_area.width.saturating_sub(2) as usize;
+        let total = text.lines.len();
+        let take = inner_h.min(total);
+        let truncated = total > take;
+        let body = if truncated {
+            take.saturating_sub(1)
+        } else {
+            take
+        };
+        let mut shown: Vec<Line<'static>> = text
+            .lines
+            .iter()
+            .take(body)
+            .map(|l| crate::detail::hslice_line(l, 0, inner_w))
+            .collect();
+        if truncated {
+            shown.push(Line::from(Span::styled(
+                "… ⏎ reads the whole contract",
+                Style::new().fg(PAL.subtext),
+            )));
+        }
         f.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .block(simple_block(" the contract · ⏎ full screen ")),
+            Paragraph::new(shown).block(simple_block(" the contract · ⏎ full screen ")),
             detail_area,
         );
     }

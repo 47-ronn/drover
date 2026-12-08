@@ -1347,6 +1347,15 @@ pub(crate) struct Ui {
     pub(crate) detail_scroll: usize,
     pub(crate) detail_hx: usize,
     pub(crate) detail_h: u16,
+    /// The hosts view' card reading window (the reading family, card
+    /// edition): vertical scroll, the renderer's inner height (the
+    /// screen_h/tree_h pattern) and the host id the window belongs to —
+    /// a cursor move to another host starts the fresh card at the head
+    /// (the 862 fresh-open contract). `usize::MAX` = "as far as it goes"
+    /// (G); the render clamps it every frame.
+    pub(crate) card_scroll: usize,
+    pub(crate) card_h: u16,
+    pub(crate) card_agent: Option<String>,
     pub(crate) toasts: Vec<Toast>,
 
     /// P1.3 terminal notifications on NEEDS YOU transitions.
@@ -1380,6 +1389,10 @@ pub(crate) struct Hit {
     /// screen cells onto the buffer through ONE source of truth.
     pub(crate) screen_first_row: usize,
     pub(crate) wf_list: Rect,
+    /// The hosts view' card pane ([3]'s right half): the wheel over it
+    /// scrolls the CARD's own window, not the tree cursor (wave 867 —
+    /// the mouse drives the visible thing under the pointer).
+    pub(crate) card: Rect,
 }
 
 impl Hit {
@@ -3736,6 +3749,9 @@ fn app(
         detail_scroll: 0,
         detail_hx: 0,
         detail_h: 0,
+        card_scroll: 0,
+        card_h: 0,
+        card_agent: None,
         // Boot notes (workflows.d skips, wave 146) surface as the FIRST
         // toasts — the operator sees why a declared file did not arm.
         toasts: boot
@@ -5463,7 +5479,7 @@ fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'stat
             "esc screen",
         ),
         (View::Hosts, _) => (
-            "j/k move · PgUp/PgDn page · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key",
+            "j/k move · PgUp/PgDn page · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key · g/G card",
             "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan",
             "j/k · ⏎ open",
             "esc screen",
@@ -6769,6 +6785,9 @@ mod freeze_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -7332,6 +7351,9 @@ mod job_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -8253,6 +8275,105 @@ mod wf_detail_tests {
 }
 
 #[cfg(test)]
+mod board_peek_tests {
+    //! Wave 867: the board's inline contract peek joined the reading
+    //! family — the LOGICAL rows crop (no re-wrap), and a truncation
+    //! names the ⏎ door instead of ballooning the note past the fold of
+    //! a pane that has no scroll of its own.
+
+    use super::*;
+
+    fn wf(name: &str, prompt: &str) -> drover_core::workflow::Workflow {
+        let now = drover_core::now_ms();
+        drover_core::workflow::Workflow {
+            id: format!("w-{name}"),
+            name: name.into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: prompt.into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+            fired_task_status: None,
+        }
+    }
+
+    fn draw(b: &Board, ui: &mut Ui, w: u16, h: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| {
+            crate::workflows::render_workflows(f, b, ui, ratatui::layout::Rect::new(0, 0, w, h))
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// THE pin: a contract taller than the pane truncates HONESTLY — the
+    /// last row names the ⏎ door (the 865 inbox-preview words) — and the
+    /// wide prompt crops instead of wrapping: the head rows stay in
+    /// frame beside the tail row.
+    #[test]
+    fn a_long_contract_crops_and_the_tail_names_the_door() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let mut b = Board::default();
+        let mut lines = vec![format!("line-{}", "x".repeat(96))];
+        for i in 1..30 {
+            lines.push(format!("cont-{i} is a plain continuation row"));
+        }
+        b.workflows.push(wf("peek", &lines.join("\n")));
+        b.updated_at = drover_core::now_ms();
+        ui.view = View::Workflows;
+        // 100 wide → the detail pane is 42 cols (inner 40), 20 tall
+        // (inner 18): 35 logical rows overflow by more than a page.
+        let s = draw(&b, &mut ui, 100, 20);
+        assert!(
+            s.contains("… ⏎ reads the whole contract"),
+            "the truncation names the door: {s}"
+        );
+        assert!(
+            s.contains("state   armed"),
+            "the head is still in frame: {s}"
+        );
+        assert!(
+            s.contains("line-xxx"),
+            "the wide prompt crops, its head shows: {s}"
+        );
+    }
+
+    /// A fitting contract keeps the quiet peek: a door-name on a contract
+    /// that fits would be noise (the 773 rule).
+    #[test]
+    fn a_fitting_contract_keeps_the_peek_quiet() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let mut b = Board::default();
+        b.workflows.push(wf("tiny", "p"));
+        b.updated_at = drover_core::now_ms();
+        ui.view = View::Workflows;
+        let s = draw(&b, &mut ui, 100, 20);
+        assert!(
+            !s.contains("… ⏎ reads the whole contract"),
+            "no door-name on a fitting contract: {s}"
+        );
+        assert!(
+            s.contains("state   armed"),
+            "the whole contract is in frame: {s}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod key_close_tests {
 
     //! Escape must CLOSE every modal, on the real handler — not just in the
@@ -8469,6 +8590,9 @@ mod key_close_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -10627,6 +10751,9 @@ mod key_close_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -10767,6 +10894,9 @@ mod key_close_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -11139,6 +11269,9 @@ mod key_close_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -11697,6 +11830,9 @@ pub(crate) mod direct_mode_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13422,6 +13558,9 @@ mod workflow_filter_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13841,6 +13980,9 @@ mod journal_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13993,6 +14135,9 @@ mod journal_tests {
             detail_scroll: 0,
             detail_hx: 0,
             detail_h: 0,
+            card_scroll: 0,
+            card_h: 0,
+            card_agent: None,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -16308,6 +16453,232 @@ mod hosts_card_tests {
             s.contains("⏎ opens this pane"),
             "the card says what the door opens: {s}"
         );
+    }
+
+    // --- the reading family, card edition (wave 867) ---------------------
+
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use drover_core::models::{AgentKind, Detected};
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    /// A busy host: a fistful of CLIs and a dozen dialogs — the card is
+    /// 18 logical rows, taller than a low terminal's pane. The exact
+    /// fixture math: 5 info + CLIs header + 2 CLIs + dialogs header +
+    /// 8 shown dialogs + the more-line.
+    fn busy_board() -> Board {
+        let mut b = Board::default();
+        b.agents.push(agent("a1", "kkk", true));
+        b.detected.insert(
+            "a1".into(),
+            vec![
+                Detected {
+                    kind: AgentKind::Opencode,
+                    home: "/home/kkk".into(),
+                    config_root: String::new(),
+                    data_root: String::new(),
+                },
+                Detected {
+                    kind: AgentKind::Claude,
+                    home: "/home/kkk".into(),
+                    config_root: String::new(),
+                    data_root: String::new(),
+                },
+            ],
+        );
+        let list: Vec<drover_core::remote_agents_shared::SessionMeta> = (0..12)
+            .map(|i| drover_core::remote_agents_shared::SessionMeta {
+                // The provider cell rides the row's FIRST 9 chars — unique
+                // per dialog, so a row is recognisable even CROPPED at a
+                // narrow card (the 24-col share at 60 wide).
+                provider: format!("oc{i}"),
+                id: format!("ses_{i}"),
+                title: format!("dialog number {i}"),
+                updated: 1_000,
+                cwd: None,
+                resumable: true,
+            })
+            .collect();
+        b.sessions.insert(
+            "a1".into(),
+            drover_core::board::HostSessions {
+                list,
+                active: Vec::new(),
+            },
+        );
+        b.updated_at = 2_000;
+        b
+    }
+
+    fn draw(ui: &mut Ui, b: &Board, w: u16, h: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| crate::hosts::render_hosts(f, b, ui, ratatui::layout::Rect::new(0, 0, w, h)))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// THE pin: on a low terminal the card's tail — the dialogs, the very
+    /// thing the card exists to show — sat below the fold with NO window
+    /// and NO scroll: a wrapping paragraph ballooned display rows and the
+    /// tail was unreachable. G is the card's own tail verb (the render
+    /// clamps `usize::MAX` to the honest tail); the place rides the title
+    /// only where it acts.
+    #[test]
+    fn the_card_tail_is_in_frame_at_g_on_a_low_terminal() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let b = busy_board();
+        ui.view = View::Hosts;
+        // At the head the tail is NOT in frame (110×16 → inner 14 < 18).
+        let s = draw(&mut ui, &b, 110, 16);
+        assert!(
+            !s.contains("… +4 more"),
+            "the tail starts below the fold: {s}"
+        );
+        handle_key(&mut ui, &b, press(KeyCode::Char('G'))).unwrap();
+        let s = draw(&mut ui, &b, 110, 16);
+        assert!(
+            s.contains("… +4 more — ⏎ to pick one"),
+            "G brings the dialogs tail IN FRAME: {s}"
+        );
+        assert!(
+            s.contains("↑↓ scroll 5/18"),
+            "the overflow names its place: {s}"
+        );
+        assert!(
+            !s.contains("Bypass"),
+            "the head rows scrolled out at the tail: {s}"
+        );
+        // `g` walks back to the head — the fresh card.
+        handle_key(&mut ui, &b, press(KeyCode::Char('g'))).unwrap();
+        let s = draw(&mut ui, &b, 110, 16);
+        assert!(s.contains("Bypass"), "g is back at the head: {s}");
+    }
+
+    /// A fitting card keeps the quiet title: a scroll counter on a card
+    /// that fits is a lie about needing to scroll (the 773 rule).
+    #[test]
+    fn a_fitting_card_keeps_the_title_quiet() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let mut b = Board::default();
+        b.agents.push(agent("a1", "kkk", true));
+        b.updated_at = 2_000;
+        ui.view = View::Hosts;
+        let s = draw(&mut ui, &b, 110, 16);
+        assert!(s.contains("host card —"), "the card is there: {s}");
+        assert!(
+            !s.contains("↑↓ scroll"),
+            "no scroll place on a fitting card: {s}"
+        );
+        assert!(!s.contains('+'), "no crop fact on a fitting card: {s}");
+    }
+
+    /// The horizontal cut names the FACT `x24+` (the 866 screen word —
+    /// the card has no ←/→ of its own, the tree's fold owns them): the
+    /// word says "this row is cropped, more to the right", not "press
+    /// something".
+    #[test]
+    fn a_cropped_row_names_the_fact_in_the_title() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let mut b = Board::default();
+        b.agents.push(agent("a1", "kkk", true));
+        b.updated_at = 2_000;
+        ui.view = View::Hosts;
+        // 60 wide: the tree takes 34, the card's inner is 24 — the caps
+        // row (36 chars) crops.
+        let s = draw(&mut ui, &b, 60, 16);
+        assert!(
+            s.contains("x24+"),
+            "the crop is named by the card's inner width: {s}"
+        );
+        assert!(
+            !s.contains("↑↓ scroll"),
+            "a fitting height keeps the vertical quiet: {s}"
+        );
+    }
+
+    /// THE no-wrap pin: over a wide row the LOGICAL rows keep their own
+    /// display rows — a wrapping paragraph ballooned them and pushed the
+    /// dialogs out of a narrow pane entirely.
+    #[test]
+    fn wide_rows_crop_and_logical_rows_keep_their_own_display_rows() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let b = busy_board();
+        ui.view = View::Hosts;
+        // 60×16, inner 24: every row wider than 24 crops instead of
+        // wrapping — the whole 14-row window reaches the 5TH dialog row
+        // (the old Wrap stopped mid-first-dialog: 13 display rows were
+        // spent by the dialogs header alone).
+        let s = draw(&mut ui, &b, 60, 16);
+        assert!(s.contains("caps"), "the head is in frame: {s}");
+        assert!(
+            s.contains("oc4"),
+            "the 5th dialog keeps its own display row over the wide ones: {s}"
+        );
+        assert!(
+            !s.contains("oc5"),
+            "the window is exact — the 6th stays below the fold: {s}"
+        );
+    }
+
+    /// The 862 fresh-open contract, card edition: the window belongs to
+    /// the HOST — a cursor move to another host starts its card at the
+    /// head, not at the previous host's tail.
+    #[test]
+    fn moving_to_another_host_starts_its_card_at_the_head() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let mut b = busy_board();
+        b.agents.push(agent("a2", "loc", true));
+        ui.view = View::Hosts;
+        handle_key(&mut ui, &b, press(KeyCode::Char('G'))).unwrap();
+        draw(&mut ui, &b, 110, 16); // the tail of a1's card is on screen
+        handle_key(&mut ui, &b, press(KeyCode::Char('j'))).unwrap(); // the cursor → loc
+        let s = draw(&mut ui, &b, 110, 16); // the render re-keys the window
+        assert_eq!(ui.card_agent.as_deref(), Some("a2"), "the window re-keys");
+        assert!(
+            !s.contains("↑↓ scroll"),
+            "loc's card fits — no place words from kkk's tail: {s}"
+        );
+        assert_eq!(ui.card_scroll, 0, "the fresh card starts at the head");
+    }
+
+    /// The wheel splits by what is under the pointer: over the card it
+    /// scrolls the CARD's window, over the tree it steps the cursor (the
+    /// mouse drives the visible).
+    #[test]
+    fn the_wheel_scrolls_the_card_over_the_card_and_steps_the_tree_elsewhere() {
+        let mut ui = super::key_close_tests::bare_ui();
+        let mut b = busy_board();
+        b.agents.push(agent("a2", "loc", true));
+        ui.view = View::Hosts;
+        draw(&mut ui, &b, 110, 16); // the renderer records hit.card
+        let ev = |col: u16, row: u16, down: bool| crossterm::event::MouseEvent {
+            kind: if down {
+                crossterm::event::MouseEventKind::ScrollDown
+            } else {
+                crossterm::event::MouseEventKind::ScrollUp
+            },
+            column: col,
+            row,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        // Over the card (col 40 ≥ card.x 34): the card scrolls, the tree
+        // stands still.
+        crate::mouse::handle_mouse(&mut ui, &b, ev(40, 8, true));
+        assert_eq!(ui.card_scroll, 3, "wheel down scrolls the card");
+        crate::mouse::handle_mouse(&mut ui, &b, ev(40, 8, false));
+        assert_eq!(ui.card_scroll, 0, "wheel up scrolls it back");
+        assert_eq!(ui.tree_idx, 0, "the tree cursor did not move");
+        // Over the tree (col 5): the cursor steps, the card stands still.
+        crate::mouse::handle_mouse(&mut ui, &b, ev(5, 8, true));
+        assert_eq!(ui.tree_idx, 1, "the tree cursor stepped");
+        assert_eq!(ui.card_scroll, 0, "the card did not scroll");
     }
 }
 

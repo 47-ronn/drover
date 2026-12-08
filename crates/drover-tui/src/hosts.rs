@@ -15,7 +15,7 @@ use drover_core::models;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect) {
@@ -106,6 +106,14 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
 
     // Right: the card of the host under the cursor (or of a pane's host).
     let host_ai = rows.get(ui.tree_idx).map_or(ui.agent_idx, |r| r.agent_idx);
+    // The card's window belongs to the HOST (wave 867, the 862 fresh-open
+    // contract): a cursor move to another host starts its card at the
+    // head; landing back on the same host keeps the reading place.
+    let card_id = board.agents.get(host_ai).map(|a| a.id.clone());
+    if ui.card_agent.as_ref() != card_id.as_ref() {
+        ui.card_scroll = 0;
+        ui.card_agent = card_id;
+    }
     let mut card = board
         .agents
         .get(host_ai)
@@ -151,18 +159,89 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
     // The title must not advertise verbs the card's host refuses: on a
     // send-only peer every one of them fails fast with a toast (same wave-7
     // honesty as the card body — the frame tells the truth before the key).
-    let card_title = match board.agents.get(host_ai) {
-        Some(a) if !a.accepts_commands => " host card — send-only: it runs nothing ".to_string(),
-        _ => {
-            " host card — ⏎ dialogs · / search · S fleet · m model · K key · d re-scan ".to_string()
-        }
-    };
+    let send_only = matches!(board.agents.get(host_ai), Some(a) if !a.accepts_commands);
+    // The reading family's card edition (waves 862/865/866/867): the exact
+    // window by LOGICAL rows, long lines CROP — no re-wrap. The card is a
+    // pane's share wide on narrow terminals and taller than the pane on
+    // low ones (a host with a fistful of CLIs and dialogs); the wrapping
+    // paragraph ballooned display rows and pushed the tail — the dialogs,
+    // the very thing the card exists to show — below the fold with NO way
+    // to reach it: the card had no window and no scroll at all.
+    let total = card.len();
+    let inner_h = detail.height.saturating_sub(2) as usize;
+    let inner_w = detail.width.saturating_sub(2) as usize;
+    ui.card_h = detail.height.saturating_sub(2);
+    // G's `usize::MAX` lands here: "as far as it goes" = the honest tail.
+    ui.card_scroll = crate::transcript::clamp_scroll(ui.card_scroll, total, inner_h);
+    let widest = card
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.chars().count())
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    let overflow_v = total > inner_h;
+    let overflow_h = widest > inner_w;
+    let card_title = card_title(
+        send_only,
+        overflow_v,
+        overflow_h,
+        ui.card_scroll,
+        total,
+        inner_w,
+    );
+    let shown: Vec<Line<'static>> = card
+        .iter()
+        .skip(ui.card_scroll)
+        .take(inner_h)
+        .map(|l| crate::detail::hslice_line(l, 0, inner_w))
+        .collect();
+    // The wheel reads this rect: over the card it scrolls the card, not
+    // the tree cursor (the mouse drives the visible, wave 867).
+    ui.hit.card = detail;
     f.render_widget(
-        Paragraph::new(card)
-            .block(simple_block(&card_title))
-            .wrap(Wrap { trim: false }),
+        Paragraph::new(shown).block(simple_block(&card_title)),
         detail,
     );
+}
+
+/// The card's title words (the 773 rule — a hint only where it acts, the
+/// detail_title family): the verbs always; the reading place only where it
+/// acts — a vertical overflow names the position (`↑↓ scroll 5/29`), a
+/// horizontal cut names the FACT `x24+` (the 866 screen word: the card has
+/// no ←/→ of its own — the tree's fold owns them — so the word says "this
+/// row is cropped, more to the right", not "press something"). A fitting
+/// card keeps the quiet verb line. The position sits FIRST after the
+/// identity — the verbs trail, so a narrow terminal clips the verbs and
+/// keeps the place (the 741 priority).
+fn card_title(
+    send_only: bool,
+    overflow_v: bool,
+    overflow_h: bool,
+    scroll: usize,
+    total: usize,
+    inner_w: usize,
+) -> String {
+    let verbs = if send_only {
+        "send-only: it runs nothing".to_string()
+    } else {
+        "⏎ dialogs · / search · S fleet · m model · K key · d re-scan".to_string()
+    };
+    let mut pos = Vec::new();
+    if overflow_v {
+        pos.push(format!("↑↓ scroll {}/{}", scroll + 1, total.max(1)));
+    }
+    if overflow_h {
+        pos.push(format!("x{inner_w}+"));
+    }
+    if pos.is_empty() {
+        format!(" host card — {verbs} ")
+    } else {
+        format!(" host card — {} · {verbs} ", pos.join(" · "))
+    }
 }
 
 /// Keep the card and the wire data on the host under the cursor. Returns
@@ -315,6 +394,13 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         KeyCode::PageDown | KeyCode::PageUp => {
             page_tree_cursor(ui, board, key.code == KeyCode::PageDown);
         }
+        // The card joins the reading family (wave 867): g/G are its head/
+        // tail pair — on a low terminal the dialogs tail sat below the
+        // fold with no way to reach it. G means "as far as it goes": the
+        // render clamps `usize::MAX` to the honest tail (the card's own
+        // height is the renderer's knowledge — the screen_h pattern).
+        KeyCode::Char('g') => ui.card_scroll = 0,
+        KeyCode::Char('G') => ui.card_scroll = usize::MAX,
         KeyCode::Right | KeyCode::Char('l' | ' ') => {
             // Open (or, if already open, step into the first child).
             if row.caret.trim() == "▸" {

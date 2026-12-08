@@ -27,9 +27,18 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             } else if ui.view == View::Workflows {
                 ui.record_wf_sel(board, ui.wf_idx.saturating_sub(1));
             } else if ui.view == View::Hosts {
-                // The wheel drives the SAME cursor the j/k keys drive: one
-                // tree row per step, the focus (and the card) follow it.
-                crate::hosts::step_tree_cursor(ui, board, false);
+                // The wheel drives the SAME cursor the j/k keys drive —
+                // over the TREE. Over the CARD it scrolls the card's own
+                // window (wave 867, the reading family): the mouse drives
+                // the visible thing under the pointer, and the card is a
+                // reading surface of its own on low terminals. The render
+                // clamps the window every frame.
+                if ui.hit.has(ui.hit.card, col, row) {
+                    ui.card_scroll = ui.card_scroll.saturating_sub(3);
+                } else {
+                    // One tree row per step, the focus (and the card) follow it.
+                    crate::hosts::step_tree_cursor(ui, board, false);
+                }
             }
         }
         MouseEventKind::ScrollDown => {
@@ -47,7 +56,13 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     ui.record_wf_sel(board, (ui.wf_idx + 1).min(n - 1));
                 }
             } else if ui.view == View::Hosts {
-                crate::hosts::step_tree_cursor(ui, board, true);
+                // Over the card: the card's own window (wave 867); over
+                // the tree: the cursor, as the j/k keys step it.
+                if ui.hit.has(ui.hit.card, col, row) {
+                    ui.card_scroll = ui.card_scroll.saturating_add(3);
+                } else {
+                    crate::hosts::step_tree_cursor(ui, board, true);
+                }
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
