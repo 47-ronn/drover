@@ -143,8 +143,10 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              move the caret, ctrl+a/e/u/k/w/d/y kill/delete mid-line;
              Enter keeps (the caret leaves an applied filter), esc
              closes.
-  ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
-             returns to YOUR row (the filter and the place ride along).
+  ⏎ in the inbox: the envelope full-screen — the detail LIVES like the
+             list: a reply landing while you read shows up, y yanks what
+             exists now; esc returns to YOUR row (the filter and the
+             place ride along).
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
              a prefilled field (ctrl+p, s, R re-arm) is typed OVER — the

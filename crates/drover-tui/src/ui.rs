@@ -5103,6 +5103,13 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 &mut ui.locally_failed_mail,
             );
         }
+        // The envelope DETAIL lives too (wave 797 — the list's sibling):
+        // the reply you opened it for shows up when it lands, and `y`
+        // yanks what exists now. Gone from the board → the last known
+        // snapshot stays (a reading surface never closes itself).
+        if let Modal::EnvelopeDetail { env, .. } = &mut modal {
+            crate::inbox::refresh_detail(env, &board.envelopes);
+        }
         render_modal(f, body, &mut modal);
         ui.modal = Some(modal);
     }
@@ -12913,6 +12920,72 @@ mod src_picker_tests {
         handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(ui.modal.is_none(), "esc closes the inbox");
+    }
+
+    /// Wave 797 (the list's wave-639 rule reaches the detail): a reply that
+    /// lands while the detail is open shows up on the next frame — and `y`
+    /// in the detail yanks what exists NOW, not the open-time snapshot.
+    #[test]
+    fn the_open_envelope_detail_follows_the_board_and_y_yanks_fresh() {
+        use drover_core::envelope::Envelope;
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let mk = |state: &str, reply: Option<&str>, at: u64| Envelope {
+            id: format!("e-{at}"),
+            to_agent: "local".into(),
+            topic: "wave797".into(),
+            payload: "the payload".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(str::to_string),
+            created_at: at,
+            delivered_at: None,
+            delivery_note: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.envelopes = vec![mk("delivered", None, 100)];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Hosts;
+        handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::EnvelopeDetail { env, .. }) => {
+                assert_eq!(env.reply, None, "opened before the reply");
+            }
+            other => panic!("the detail is open, got {other:?}"),
+        }
+        // The reply lands while you read.
+        {
+            let mut b = ui.board.blocking_write();
+            b.envelopes = vec![mk("replied", Some("THE WAVE797 REPLY"), 100)];
+        }
+        // One frame: the render pre-step refreshes the open detail from the
+        // board (the snapshot is gone). The board clone must be FRESH —
+        // render reads the envelopes from the board it is handed.
+        let board = ui.board.blocking_read().clone();
+        let backend = ratatui::backend::TestBackend::new(150, 44);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| render(f, &board, &mut ui)).unwrap();
+        let buf = term.backend().buffer();
+        let frame: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            frame.contains("THE WAVE797 REPLY"),
+            "the reply is in the open detail without esc+reopen:\n{frame}"
+        );
+        // `y` in the detail yanks the FRESH reply: 17 chars, not the
+        // snapshot payload's 11 (the old code yanked what was there at
+        // open — "the payload").
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("copied 17 chars")),
+            "the yank took the FRESH reply, not the snapshot: {:?}",
+            ui.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+        );
     }
 
     /// The detail serves the reader: `y` yanks the reply from WHERE you

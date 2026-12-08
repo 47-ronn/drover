@@ -144,6 +144,19 @@ pub fn refresh(
         .min(visible.len().saturating_sub(1));
 }
 
+/// The open envelope DETAIL follows the board the same way the list does
+/// (wave 639's rule, its sibling hole — wave 797): a reply that lands while
+/// you read shows up without esc+reopen, and `y` in the detail yanks what
+/// exists NOW (the old detail held the open-time snapshot forever — the
+/// reply you opened it for stayed invisible). An envelope gone from the
+/// board (withdrawn elsewhere) keeps the last known snapshot — a reading
+/// surface never closes itself (the invisible-close class).
+pub fn refresh_detail(env: &mut Envelope, live: &[Envelope]) {
+    if let Some(fresh) = live.iter().find(|e| e.id == env.id) {
+        *env = fresh.clone();
+    }
+}
+
 /// What `y` yanks from an envelope: the REPLY when it exists (the agent's
 /// answer — the thing you'd paste into your editor), else the payload.
 /// `None` when both are empty (an empty OSC52 would CLEAR the clipboard).
@@ -1053,6 +1066,40 @@ mod tests {
                 .all(|t| !t.contains("copied") && !t.contains("withdrawn")),
             "no verb fired while typing: {spoken:?}"
         );
+    }
+
+    // --- the open DETAIL follows the board (wave 797, the list's 639
+    // --- rule reaches the reading surface) ---------------------------------
+
+    #[test]
+    fn the_open_detail_follows_the_board_while_it_lives() {
+        // The reply lands while you read: the detail must show it without
+        // esc+reopen (the old open-time snapshot kept "no reply yet"
+        // forever — the reply you opened the detail FOR stayed invisible).
+        let mut open = env("delivered", None, 100);
+        let replied = env("replied", Some("THE FRESH REPLY"), 100);
+        crate::inbox::refresh_detail(&mut open, &[replied]);
+        assert_eq!(
+            open.reply.as_deref(),
+            Some("THE FRESH REPLY"),
+            "the reply landed in the open detail"
+        );
+        assert_eq!(open.state, "replied", "the mark flips too");
+    }
+
+    #[test]
+    fn a_gone_envelope_keeps_the_last_known_snapshot() {
+        // Withdrawn elsewhere while you read: the detail stays (a reading
+        // surface never closes itself — the invisible-close class), and a
+        // DIFFERENT envelope on the board never leaks into this one
+        // (identity by id, not by place).
+        let mut open = env("delivered", None, 100);
+        crate::inbox::refresh_detail(&mut open, &[]);
+        assert_eq!(open.state, "delivered", "the snapshot stays when gone");
+        let other = env("failed", None, 500);
+        crate::inbox::refresh_detail(&mut open, &[other]);
+        assert_eq!(open.state, "delivered", "identity by id");
+        assert_eq!(open.id, "e-100");
     }
 
     #[test]
