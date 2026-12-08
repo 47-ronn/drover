@@ -393,8 +393,19 @@ pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static
     )));
     rows.push(Line::from(""));
     if n == 0 {
+        // The words name the CAUSE (the 153 class, caught live on a fresh
+        // host: `(no tasks match "")` blamed a filter that wasn't there —
+        // the host simply lists nothing). An empty query matches
+        // EVERYTHING, so an empty shown set means the host has no tasks:
+        // the drain toast's own words, one vocabulary. A typed query that
+        // matches nothing keeps the match words.
+        let cause = if p.query.as_str().trim().is_empty() {
+            format!("(no tasks on {} yet — arm via --src a:t)", p.agent)
+        } else {
+            format!("(no tasks match {:?})", p.query.as_str())
+        };
         rows.push(Line::from(Span::styled(
-            format!("(no tasks match {:?})", p.query.as_str()),
+            cause,
             Style::new().fg(PAL.subtext),
         )));
     } else {
@@ -1114,6 +1125,39 @@ mod tests {
         );
     }
 
+    /// The empty set names its CAUSE (the 864 live find): an empty query
+    /// matches EVERYTHING, so an empty shown set on an idle filter means
+    /// the HOST lists no tasks — the drain toast's own words. `(no tasks
+    /// match "")` blamed a filter that wasn't there.
+    #[test]
+    fn an_empty_set_on_an_idle_filter_blames_the_host_not_a_filter() {
+        // A fresh host: no tasks at all, no filter typed.
+        let p = picker_state(vec![]);
+        let (_t, rows) = picker_rows(&p);
+        let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
+        assert!(
+            joined
+                .iter()
+                .any(|l| l.contains("(no tasks on local yet — arm via --src a:t)")),
+            "the host's own emptiness speaks: {joined:?}"
+        );
+        assert!(
+            !joined.iter().any(|l| l.contains("no tasks match")),
+            "no filter — no match words: {joined:?}"
+        );
+        // A typed query that matches nothing keeps the match words.
+        let mut p = picker_state(vec![task("t1", "build backend", TaskStatus::Done)]);
+        p.query = TextEditor::new("zzz", true);
+        let (_t, rows) = picker_rows(&p);
+        let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
+        assert!(
+            joined
+                .iter()
+                .any(|l| l.contains("(no tasks match \"zzz\")")),
+            "a real filter miss speaks the match words: {joined:?}"
+        );
+    }
+
     /// A refill (the Tab drain, same host) KEEPS the query and reseats the
     /// cursor onto the shown set — the landing names a visible row even
     /// when the fresh list's row 0 is filtered out.
@@ -1143,6 +1187,106 @@ mod tests {
         assert_eq!(
             p.cursor, 2,
             "the cursor landed on the shown row, not on hidden row 0"
+        );
+    }
+
+    // --- wave 864: the drain refusals keep the form (the clone guard) ----
+
+    /// The form the job CARRIES (the truth of what was typed at press) —
+    /// distinct from the husk the modal shows while the wire flies.
+    fn carried_form(name: &str) -> crate::ui::ArmFormData {
+        crate::ui::ArmFormData {
+            field: 8,
+            name: crate::text_editor::TextEditor::new(name, true),
+            dst: crate::text_editor::TextEditor::new("local", true),
+            prompt: crate::text_editor::TextEditor::new("say ok", true),
+            verify: crate::text_editor::TextEditor::new("", true),
+            verify_on: crate::text_editor::TextEditor::new("", true),
+            max_iter: crate::text_editor::TextEditor::new("", true),
+            wake_in: crate::text_editor::TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: crate::text_editor::TextEditor::new("", true),
+        }
+    }
+
+    /// The open path's answer is an EMPTY task list: the drain speaks its
+    /// words AND puts the CARRIED form back whole. The press handed the
+    /// editors to the job's clone (the modal shows the husk while the
+    /// wire flies) — the carried form is the truth of what was typed, and
+    /// the refusal must not eat it.
+    #[test]
+    fn a_no_tasks_answer_puts_the_carried_form_back_whole() {
+        use drover_core::remote_agents_shared::CommandResult;
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        // The modal the operator SEES while the wire flies: the husk.
+        ui.modal = Some(Modal::ArmForm(carried_form("")));
+        ui.job_tx
+            .send(JobDone::HostTasks {
+                agent: "local".into(),
+                form: Some(carried_form("w864carry")),
+                outcome: Ok(CommandResult::TaskList { tasks: vec![] }),
+            })
+            .unwrap();
+        ui.drain_until_toast("no tasks on local");
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            panic!("the form comes back, got {:?}", ui.modal)
+        };
+        assert_eq!(
+            f.name.trim(),
+            "w864carry",
+            "the carried form's data rides the refusal"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no tasks on local yet")),
+            "the refusal speaks: {:?}",
+            ui.toasts.last().map(|t| t.text())
+        );
+    }
+
+    /// A FAILED task list (the host erred) keeps the form too — but only
+    /// while the arm form is still what the operator sees: a surface the
+    /// operator closed or replaced is never resurrected (the drain's
+    /// landing rule).
+    #[test]
+    fn a_failed_task_list_keeps_the_form_up_and_resurrects_nothing() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::ArmForm(carried_form("")));
+        ui.job_tx
+            .send(JobDone::HostTasks {
+                agent: "local".into(),
+                form: Some(carried_form("w864carry")),
+                outcome: Err("host gone".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("local: host gone");
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            panic!("the form comes back, got {:?}", ui.modal)
+        };
+        assert_eq!(f.name.trim(), "w864carry", "the carried form rides");
+        // The replaced surface: the same answer lands, nothing resurrects.
+        ui.modal = Some(Modal::Journal {
+            entries: Vec::new(),
+            query: TextEditor::new("", true),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        });
+        ui.job_tx
+            .send(JobDone::HostTasks {
+                agent: "local".into(),
+                form: Some(carried_form("w864late")),
+                outcome: Err("host gone again".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("local: host gone again");
+        assert!(
+            matches!(ui.modal, Some(Modal::Journal { .. })),
+            "a closed/replaced surface is never resurrected, got {:?}",
+            ui.modal
         );
     }
 }

@@ -2268,6 +2268,15 @@ impl Ui {
             Ok(_) => None, // the host answered without a list: "old host?" below
             Err(e) => {
                 toast(self, format!("{agent}: {e}"), true);
+                // The open attempt died on the wire: the carried form
+                // comes back while the arm form is still what the
+                // operator sees — a closed/replaced surface is never
+                // resurrected (the 864 guard).
+                if matches!(&self.modal, Some(Modal::ArmForm(_))) {
+                    if let Some(f) = form {
+                        self.modal = Some(Modal::ArmForm(f));
+                    }
+                }
                 return;
             }
         };
@@ -2310,6 +2319,11 @@ impl Ui {
                     format!("{agent}: no task list (old host?) — arm via --src a:t"),
                     true,
                 );
+                // The same landing rule (the 864 guard): the carried form
+                // comes back — this branch only runs while the arm form
+                // is what the operator sees, and `form` is already
+                // unwrapped above.
+                self.modal = Some(Modal::ArmForm(form));
                 return;
             };
             open_src_picker_with_tasks(self, form, &agent, tasks);
@@ -4512,23 +4526,29 @@ pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
     if hosts.is_empty() {
         // Nothing cycles — an open picker with (0/0) in the header is a
         // dead modal. Say it and keep the form (the src row still accepts
-        // typed agent:task pairs).
+        // typed agent:task pairs) — the refusal puts the carried form
+        // back itself (the 864 guard: the contract holds under either
+        // dispatch).
         toast(
             ui,
             "no command-capable hosts — type agent:task in the src row".into(),
             true,
         );
+        ui.modal = Some(Modal::ArmForm(form));
         return;
     }
+    // hosts is non-empty here (the empty roster refused above) and
+    // host_idx is in bounds (found, or 0) — the old `unwrap_or_else`
+    // with a dst fallback was unreachable dead code (it read as if a
+    // typed unknown dst could become the start host; it never could —
+    // the 864 live drive chased it and came back empty-handed).
     let host_idx = hosts.iter().position(|h| h == dst).unwrap_or(0);
-    let start = hosts
-        .get(host_idx)
-        .cloned()
-        .unwrap_or_else(|| dst.to_string());
+    let start = hosts[host_idx].clone();
     // Send-only guard at press (wave 747): a peer that runs nothing
     // refuses before any thread exists — no loading limbo (§5 invariant).
     if let Err(e) = ui.send_only_check(&start) {
         toast(ui, format!("sources: {e}"), true);
+        ui.modal = Some(Modal::ArmForm(form));
         return;
     }
     // The wire read detached (the tail of the wave-22/23 class): the form
@@ -4560,19 +4580,30 @@ fn open_src_picker_with_tasks(
             "no command-capable hosts — type agent:task in the src row".into(),
             true,
         );
+        // The drain refusal keeps the form (the 864 guard): the carried
+        // form comes back while the arm form is still what the operator
+        // sees (this fn is only called from that landing).
+        ui.modal = Some(Modal::ArmForm(form));
         return;
     }
     let host_idx = hosts.iter().position(|h| h == dst).unwrap_or(0);
-    let start = hosts
-        .get(host_idx)
-        .cloned()
-        .unwrap_or_else(|| dst.to_string());
+    // hosts is non-empty here (the empty roster refused above) and
+    // host_idx is in bounds (found, or 0) — the old `unwrap_or_else`
+    // with a dst fallback was unreachable dead code (it read as if a
+    // typed unknown dst could become the start host; it never could —
+    // the 864 live drive chased it and came back empty-handed).
+    let start = hosts[host_idx].clone();
     if tasks.is_empty() {
         toast(
             ui,
             format!("no tasks on {start} yet — arm via --src a:t"),
             true,
         );
+        // The same guard: the words ride with the form they belong to —
+        // the operator's typing never dies in a refusal (the 864 live
+        // drive proved the old path kept it by dispatch accident; now it
+        // holds by contract).
+        ui.modal = Some(Modal::ArmForm(form));
         return;
     }
     ui.modal = Some(Modal::SrcPicker(SrcPickerState {
@@ -6323,8 +6354,18 @@ pub(crate) fn dialog_picker_rows(
         typing,
     )));
     if shown.is_empty() {
+        // The words name the CAUSE (the 153 class — the src picker's
+        // `(no tasks match "")` sibling): an empty query matches
+        // everything, so empty shown means the host's scan found no
+        // dialogs; a typed query that matches nothing keeps the match
+        // words.
+        let cause = if query.as_str().trim().is_empty() {
+            "(no dialogs on this host yet)".to_string()
+        } else {
+            format!("(no dialogs match {:?})", query.as_str())
+        };
         rows.push(Line::from(Span::styled(
-            format!("(no dialogs match {:?})", query.as_str()),
+            cause,
             Style::new().fg(PAL.subtext),
         )));
         return rows;
@@ -15523,6 +15564,67 @@ mod src_picker_tests {
                 .any(|s| s.content.contains("… 20 of 20")),
             "the tail clamps at the end: {:?}",
             rows.last().unwrap()
+        );
+    }
+
+    /// The empty set names its CAUSE (the 864 class — the src picker's
+    /// `(no tasks match "")` sibling): an idle filter over a host whose
+    /// scan found no dialogs says the HOST has none; a typed query that
+    /// matches nothing keeps the match words.
+    #[test]
+    fn an_empty_dialog_set_on_an_idle_filter_blames_the_host_not_a_filter() {
+        use drover_core::remote_agents_shared::SessionMeta;
+        let now = drover_core::now_ms();
+        let mk = |id: &str| SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: format!("session {id}"),
+            updated: now,
+            cwd: None,
+            resumable: true,
+        };
+        let flat = |rows: &[ratatui::text::Line<'static>]| -> String {
+            rows.iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // No sessions, no filter: the HOST is the cause.
+        let rows = dialog_picker_rows(
+            &[],
+            &[],
+            0,
+            &crate::text_editor::TextEditor::new("", false),
+            false,
+            now,
+        );
+        let s = flat(&rows);
+        assert!(
+            s.contains("(no dialogs on this host yet)"),
+            "the host's own emptiness speaks: {s}"
+        );
+        assert!(
+            !s.contains("no dialogs match"),
+            "no filter — no match words: {s}"
+        );
+        // A typed miss keeps the match words.
+        let rows = dialog_picker_rows(
+            &[mk("s1")],
+            &[],
+            0,
+            &crate::text_editor::TextEditor::new("zzz", false),
+            false,
+            now,
+        );
+        let s = flat(&rows);
+        assert!(
+            s.contains("(no dialogs match \"zzz\")"),
+            "a real filter miss speaks the match words: {s}"
         );
     }
 

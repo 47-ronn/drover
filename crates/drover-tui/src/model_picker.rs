@@ -263,8 +263,18 @@ pub(crate) fn picker_rows(
     rows.push(Line::from(""));
     rows.push(Line::from(filter_line));
     if shown.is_empty() {
+        // The words name the CAUSE (the 153 class — the src picker's
+        // `(no tasks match "")` sibling): an empty query matches
+        // everything, so empty shown means the host itself lists no
+        // models; a typed query that matches nothing keeps the match
+        // words.
+        let cause = if query.as_str().trim().is_empty() {
+            "(no models listed on this host)".to_string()
+        } else {
+            format!("(no models match {:?})", query.as_str())
+        };
         rows.push(Line::from(Span::styled(
-            format!("(no models match {:?})", query.as_str()),
+            cause,
             Style::new().fg(PAL.subtext),
         )));
     }
@@ -565,5 +575,43 @@ mod jump_tests {
         assert!(joined.contains("opencode/big-pickle"), "the match shows");
         assert!(!joined.contains("beam-free"), "the hidden model does not");
         assert!(joined.contains("1 "), "the row numbers the shown rank");
+    }
+
+    /// The empty set names its CAUSE (the 864 class — the src picker's
+    /// `(no tasks match "")` sibling): an idle filter over a host that
+    /// lists no models says the HOST lists none; a typed query that
+    /// matches nothing keeps the match words.
+    #[test]
+    fn an_empty_model_set_on_an_idle_filter_blames_the_host_not_a_filter() {
+        let empty: Vec<String> = vec![];
+        let flat = |rows: &[ratatui::text::Line<'static>]| -> String {
+            rows.iter()
+                .map(|l| {
+                    l.spans
+                        .iter()
+                        .map(|s| s.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let q = crate::text_editor::TextEditor::new("", false);
+        let (_, rows) = picker_rows(&AgentKind::Opencode, &empty, None, 0, None, &q, false);
+        let s = flat(&rows);
+        assert!(
+            s.contains("(no models listed on this host)"),
+            "the host's own emptiness speaks: {s}"
+        );
+        assert!(
+            !s.contains("no models match"),
+            "no filter — no match words: {s}"
+        );
+        let q = crate::text_editor::TextEditor::new("zzz", false);
+        let (_, rows) = picker_rows(&AgentKind::Opencode, &empty, None, 0, None, &q, false);
+        let s = flat(&rows);
+        assert!(
+            s.contains("(no models match \"zzz\")"),
+            "a real filter miss speaks the match words: {s}"
+        );
     }
 }

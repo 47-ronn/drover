@@ -44,6 +44,12 @@ pub(crate) fn open_host_picker(ui: &mut Ui, form: ArmFormData) {
             "no command-capable hosts — type the host in the dst row".into(),
             true,
         );
+        // The refusal keeps the FORM, not just the words: the caller's `p`
+        // arm handed the editors over, so the refusal puts the form back
+        // itself (today the clone dispatch leaves the original intact —
+        // this makes the contract hold under either dispatch, the 864
+        // guard).
+        ui.modal = Some(Modal::ArmForm(form));
         return;
     }
     ui.modal = Some(Modal::HostPicker(HostPickerState {
@@ -701,5 +707,74 @@ mod tests {
         assert_eq!(p.hosts, vec!["kkk", "local"], "the list untouched");
         assert_eq!(p.cursor, 1, "the cursor untouched");
         assert!(p.typing && p.query.as_str() == "loc", "typing untouched");
+    }
+
+    // --- wave 864: the refusal mouth keeps the form (the clone guard) ----
+
+    /// `p` on the dst row over a fleet with NO command-capable peer speaks
+    /// words AND every typed row survives. `handle_key` routes a CLONE of
+    /// the modal, so the `mem::take`n editors live in the discarded clone
+    /// and the real form is untouched — a refactor to a `&mut` dispatch
+    /// would wipe the form, and this pin is what catches it.
+    #[test]
+    fn p_on_dst_over_a_send_only_fleet_speaks_and_keeps_the_form() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("d1", "drover", false)]; // send-only only
+        }
+        let board = ui.board.blocking_read().clone();
+        let mut form = arm_form();
+        form.field = 1;
+        form.name = crate::text_editor::TextEditor::new("w864keep", true);
+        form.prompt = crate::text_editor::TextEditor::new("say ok", true);
+        ui.modal = Some(Modal::ArmForm(form));
+        crate::ui::handle_key(&mut ui, &board, key(KeyCode::Char('p'))).unwrap();
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            panic!("the form stays, got {:?}", ui.modal)
+        };
+        assert_eq!(
+            f.name.trim(),
+            "w864keep",
+            "the typed name survives the refusal"
+        );
+        assert_eq!(f.prompt.trim(), "say ok", "the typed prompt survives");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no command-capable hosts")),
+            "the refusal speaks: {:?}",
+            ui.toasts.last().map(|t| t.text())
+        );
+    }
+
+    /// The src mouth under the same dead fleet: the same words (the src
+    /// row's own suffix — "type agent:task"), the same kept form.
+    #[test]
+    fn p_on_src_over_a_send_only_fleet_speaks_and_keeps_the_form() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("d1", "drover", false)]; // send-only only
+        }
+        let board = ui.board.blocking_read().clone();
+        let mut form = arm_form();
+        form.field = 8;
+        form.name = crate::text_editor::TextEditor::new("w864keep", true);
+        form.src = crate::text_editor::TextEditor::new("kkk:t1", true);
+        ui.modal = Some(Modal::ArmForm(form));
+        crate::ui::handle_key(&mut ui, &board, key(KeyCode::Char('p'))).unwrap();
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            panic!("the form stays, got {:?}", ui.modal)
+        };
+        assert_eq!(f.name.trim(), "w864keep", "the typed name survives");
+        assert_eq!(f.src.trim(), "kkk:t1", "the typed src survives the refusal");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no command-capable hosts")),
+            "the refusal speaks: {:?}",
+            ui.toasts.last().map(|t| t.text())
+        );
     }
 }
