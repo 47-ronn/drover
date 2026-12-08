@@ -395,6 +395,13 @@ pub(crate) enum Modal {
     Confirm {
         question: String,
         then_do: Box<Action>,
+        /// The modal the question REPLACED (wave 800): the journal's X
+        /// stop swaps the journal for this question — resolving it (yes
+        /// OR no) hands the reading surface back instead of closing to
+        /// nothing. `None` = there was nothing under (a [1] kill-pane
+        /// confirm) — resolve closes, as always. Boxed: Modal is recursive
+        /// through this field.
+        restore: Option<Box<Modal>>,
     },
     /// Info text (help, errors) — any key closes.
     Info {
@@ -3898,6 +3905,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 ui.modal = Some(Modal::Confirm {
                     question: format!("kill pane {target} on {agent}?"),
                     then_do: Box::new(Action::KillPane { agent, target }),
+                    restore: None, // nothing under the question on [1]
                 });
             }
         }
@@ -4590,7 +4598,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             hx,
         } => crate::journal::journal_key(ui, entries, query, cursor, hx, key),
 
-        Modal::Confirm { then_do, .. } => crate::confirm::confirm_key(ui, *then_do, key),
+        Modal::Confirm {
+            then_do, restore, ..
+        } => crate::confirm::confirm_key(ui, *then_do, restore, key),
         Modal::DialogPicker {
             agent,
             sessions,
@@ -8398,6 +8408,7 @@ mod key_close_tests {
         ui.modal = Some(Modal::Confirm {
             question: "cancel workflow 'w642'?".into(),
             then_do: Box::new(Action::CancelWorkflow { id: "w642".into() }),
+            restore: None,
         });
         let frame = form_frame(&mut ui);
         assert!(
@@ -8719,6 +8730,7 @@ mod key_close_tests {
                 Modal::Confirm {
                     question: "sure?".into(),
                     then_do: Box::new(Action::CancelWorkflow { id: "x".into() }),
+                    restore: None,
                 },
             ),
             (
@@ -14703,6 +14715,7 @@ mod paste_tests {
         ui.modal = Some(Modal::Confirm {
             question: "kill pane?".into(),
             then_do: Box::new(Action::CancelWorkflow { id: "x".into() }),
+            restore: None,
         });
         paste_text(&mut ui, "y").unwrap();
         assert!(

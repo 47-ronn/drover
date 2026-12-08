@@ -1,20 +1,31 @@
 //! The confirm modal: one question, `y`/⏎ executes the carried action,
 //! any other key cancels — the keys, the header and the action execution.
 
-use crate::ui::{toast, Action, SendKind, Ui, PAL};
+use crate::ui::{toast, Action, Modal, SendKind, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-/// The confirm's keys: `y`/⏎ runs the carried action (the modal is already
-/// closed — the action's own effects show as toasts), ANY other key is no.
-pub(crate) fn confirm_key(ui: &mut Ui, then_do: Action, key: &KeyEvent) -> Result<()> {
+/// The confirm's keys: `y`/⏎ runs the carried action, ANY other key is
+/// no — and BOTH hand back the modal the question replaced (wave 800):
+/// the journal's X stop swaps the journal for the question, so answering
+/// it must return the journal, not close to nothing (a reading surface
+/// never closes itself). `restore: None` (nothing under — the [1]
+/// kill-pane confirm) resolves to no modal, as always. The restore rides
+/// through the dispatcher — the modal is already taken off `ui` when the
+/// keys run.
+pub(crate) fn confirm_key(
+    ui: &mut Ui,
+    then_do: Action,
+    restore: Option<Box<Modal>>,
+    key: &KeyEvent,
+) -> Result<()> {
     if matches!(key.code, KeyCode::Char('y') | KeyCode::Enter) {
-        ui.modal = None;
+        ui.modal = restore.map(|m| *m);
         do_action(ui, then_do);
     } else {
-        ui.modal = None;
+        ui.modal = restore.map(|m| *m);
     }
     Ok(())
 }
@@ -121,6 +132,7 @@ mod behavior_tests {
             Action::CancelWorkflow {
                 id: "confirm-wf".into(),
             },
+            None,
             &key('n'),
         )
         .unwrap();
@@ -136,6 +148,7 @@ mod behavior_tests {
             Action::CancelWorkflow {
                 id: "confirm-wf".into(),
             },
+            None,
             &key('y'),
         )
         .unwrap();
@@ -156,6 +169,7 @@ mod behavior_tests {
             Action::CancelWorkflow {
                 id: "confirm-wf".into(),
             },
+            None,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .unwrap();
@@ -181,7 +195,7 @@ mod behavior_tests {
             target: "ra:shell.0".into(),
         };
         let (mut ui, _cap) = ui_with_engine();
-        confirm_key(&mut ui, action.clone(), &key('n')).unwrap();
+        confirm_key(&mut ui, action.clone(), None, &key('n')).unwrap();
         assert!(ui.modal.is_none(), "n closes the modal");
         assert!(
             crate::ui::direct_mode_tests::FAKE_WIRE_KILLS
@@ -190,7 +204,7 @@ mod behavior_tests {
                 .is_empty(),
             "n must not kill"
         );
-        confirm_key(&mut ui, action, &key('y')).unwrap();
+        confirm_key(&mut ui, action, None, &key('y')).unwrap();
         assert!(ui.modal.is_none(), "y closes too");
         // Wave 745: the kill DETACHES — the keypress returns at once and a
         // single worker carries it to the wire. Wait (bounded) for it.
@@ -260,22 +274,32 @@ mod behavior_tests {
             &key('X'),
         )
         .unwrap();
-        let Some(Modal::Confirm { question, then_do }) = std::mem::take(&mut ui.modal) else {
+        let Some(Modal::Confirm {
+            question,
+            then_do,
+            restore,
+        }) = std::mem::take(&mut ui.modal)
+        else {
             panic!("X on a live resume row must open the stop confirm");
         };
         assert!(
             question.contains("local") && question.contains(&short) && question.contains("w770"),
             "the confirm names the dialog, the host and the task: {question}"
         );
-        // Esc is always a no (the key_close invariant) — and the confirm
-        // never resurrects itself.
+        // Esc is always a no (the key_close invariant) — and wave 800: the
+        // question REPLACED the journal, so a no hands the JOURNAL back
+        // (the reading surface never closes itself).
         confirm_key(
             &mut ui,
             *then_do,
+            restore,
             &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         )
         .unwrap();
-        assert!(ui.modal.is_none(), "esc closes and stays closed");
+        assert!(
+            matches!(ui.modal, Some(Modal::Journal { .. })),
+            "a no hands the journal back, not a dead console"
+        );
         // X again → y: the stop rides the wire detached (wave 745).
         open_journal(&mut ui);
         crate::journal::journal_key(
@@ -287,11 +311,17 @@ mod behavior_tests {
             &key('X'),
         )
         .unwrap();
-        let Some(Modal::Confirm { then_do, .. }) = std::mem::take(&mut ui.modal) else {
+        let Some(Modal::Confirm {
+            then_do, restore, ..
+        }) = std::mem::take(&mut ui.modal)
+        else {
             panic!("the second X must open the stop confirm again");
         };
-        confirm_key(&mut ui, *then_do, &key('y')).unwrap();
-        assert!(ui.modal.is_none(), "y closes too");
+        confirm_key(&mut ui, *then_do, restore, &key('y')).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Journal { .. })),
+            "y answers and the journal comes back (wave 800)"
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
             let cancels = crate::ui::direct_mode_tests::FAKE_WIRE_CANCELS

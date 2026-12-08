@@ -313,6 +313,19 @@ pub(crate) fn journal_key(
                             task: rt.task_id.clone(),
                             host: rt.agent.clone(),
                         }),
+                        // The question replaces the journal — resolving it
+                        // (yes or no) hands the journal BACK (wave 800, the
+                        // live find: answering the stop question closed the
+                        // journal to nothing). The held journal wakes fresh:
+                        // the render pre-step re-reads the board each frame.
+                        restore: Some(Box::new(Modal::Journal {
+                            entries,
+                            query,
+                            cursor,
+                            can_stop: true,
+                            can_read: true,
+                            hx,
+                        })),
                     });
                 }
                 None => {
