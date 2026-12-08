@@ -47,15 +47,54 @@ pub(crate) fn fleet_merge(
 /// (`transcript::hits_rows` windows by the same number, one PgUp/PgDn step).
 pub(crate) const FLEET_HITS_VISIBLE: usize = crate::transcript::HITS_VISIBLE;
 
+/// The painted fleet hit-row's width (host 9 + provider 9 + title 18 +
+/// role 8 + snippet 30) — keep in sync with `fleet_hits_rows`.
+pub(crate) const FLEET_ROW_W: usize = 74;
+
+/// The fleet hits budget (the 868/869 contract): the shared core with the
+/// fleet's own row width and the failed hosts' notes as honest extra
+/// chrome (each note wraps at the popup's inner width like any row).
+pub(crate) fn fleet_hits_budget(
+    area_h: u16,
+    area_w: u16,
+    total: usize,
+    notes: &[String],
+    ceil: usize,
+) -> usize {
+    // The popup's inner width, the same math the shared core uses — the
+    // notes wrap at it too.
+    let aw = usize::from(area_w);
+    let elastic = (aw * 60 / 100).max(6);
+    let content = (FLEET_ROW_W.max(crate::transcript::HITS_HEADER_W) + 2).min(aw);
+    let iw = elastic.max(content).saturating_sub(2).max(1);
+    let extra: usize = notes
+        .iter()
+        .map(|n| (n.chars().count() + 3).div_ceil(iw))
+        .sum();
+    crate::transcript::hits_core_budget(
+        area_h,
+        area_w,
+        total,
+        crate::transcript::HITS_HEADER_W,
+        FLEET_ROW_W,
+        extra,
+        ceil,
+    )
+}
+
 /// The fleet hits' rows: the hint header, the windowed host-tagged rows
 /// (the host in the label column, then provider/title/\[role\]/snippet like
 /// the per-host list), the `… N of M` tail, and the failed hosts' notes.
+/// `window` is the painted fact (`transcript::window_fact` with the
+/// notes' own count as the extra chrome — the 868/869 contract); the
+/// const stays the ceiling on roomy terminals.
 pub(crate) fn fleet_hits_rows(
     rows: &[FleetRow],
     cursor: usize,
     notes: &[String],
+    window: usize,
 ) -> (&'static str, Vec<Line<'static>>) {
-    let height = FLEET_HITS_VISIBLE.min(rows.len());
+    let height = window.min(rows.len());
     let start = cursor.saturating_sub(height / 2);
     let mut lines: Vec<Line> = vec![Line::from(Span::styled(
         " fleet hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · esc close ",
@@ -213,7 +252,7 @@ mod tests {
             ("z".to_string(), Err("the host is slow".to_string())),
         ];
         let (rows, notes) = fleet_merge(&pieces);
-        let (title, lines) = fleet_hits_rows(&rows, 0, &notes);
+        let (title, lines) = fleet_hits_rows(&rows, 0, &notes, FLEET_HITS_VISIBLE);
         assert_eq!(title, " fleet history search ");
         let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         assert!(

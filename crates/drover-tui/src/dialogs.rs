@@ -12,10 +12,31 @@ use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::remote_agents_shared::SessionMeta;
 use ratatui::text::Line;
 
-/// How many dialog rows the window shows (the render side, `ui::
-/// dialog_picker_rows`, windows around the cursor by the same number) —
-/// one PgUp/PgDn step moves the cursor by exactly this page.
+/// How many dialog rows the window shows (`ui::dialog_picker_rows`
+/// windows around the cursor by the same number, clamped by
+/// [`rows_budget`]) — one PgUp/PgDn step moves the cursor by exactly
+/// this page when nothing has been painted yet.
 pub(crate) const DIALOGS_VISIBLE: usize = 14;
+
+/// How many dialog rows fit the popup on THIS terminal (wave 870, the
+/// 868/869 contract): the popup is content-sized, but a short terminal
+/// CLAMPS it — and the chrome wraps at a narrow width (the header alone
+/// is ~92 chars). The budget subtracts that overhead WRAPPED at the
+/// narrowest plausible popup (the elastic floor), never as a row
+/// constant; the `borders` term is honest about the CLAMP (a popup that
+/// hits the terminal's edge keeps its own 2 border rows inside the same
+/// area). The const stays the ceiling on roomy terminals.
+pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
+    let iw = usize::from(area_w * 60 / 100).max(20);
+    let header = 92usize.div_ceil(iw); // `indexed dialogs — / filter · …`
+    let filter = 2; // the query line (grows while typing — pads wide)
+    let counter = 1; // `… N of M`, when it appears
+    let borders = 2; // the clamped popup's own border rows
+    let overhead = header + filter + counter + borders;
+    (usize::from(area_h).saturating_sub(2))
+        .saturating_sub(overhead)
+        .clamp(1, DIALOGS_VISIBLE)
+}
 
 /// Does a dialog match the query? Substring, case-insensitive, across
 /// title / provider / cwd (the board's `row_matches` contract — the query
@@ -67,6 +88,7 @@ pub(crate) fn picker_key(
     mut cursor: usize,
     mut query: TextEditor,
     mut typing: bool,
+    win: u16,
     key: &KeyEvent,
 ) -> Result<()> {
     // The shown set under the query AS IT STANDS — the nav verbs ride it;
@@ -97,10 +119,19 @@ pub(crate) fn picker_key(
             cursor = crate::wf_filter::shown_step(&shown_idx, cursor, false);
         }
         KeyCode::PageDown | KeyCode::PageUp if !typing => {
+            // The page rides what the renderer LAST painted (wave 870,
+            // the 868/869 contract): the popup shrinks on a short
+            // terminal and the const page would walk the cursor through
+            // rows nobody sees. Unpainted (0) → the const applies.
+            let page = if win > 0 {
+                usize::from(win)
+            } else {
+                DIALOGS_VISIBLE
+            };
             cursor = crate::wf_filter::shown_page(
                 &shown_idx,
                 cursor,
-                DIALOGS_VISIBLE,
+                page,
                 key.code == KeyCode::PageDown,
             );
         }
@@ -158,6 +189,7 @@ pub(crate) fn picker_key(
             cursor,
             query,
             typing,
+            win,
         });
     }
     Ok(())
@@ -195,12 +227,15 @@ pub(crate) fn refresh(
 
 /// The dialogs picker's header: the title and the windowed rows as the
 /// render modal's payload (delegates the rows to the shared builder).
+/// `budget` is how many dialog rows the popup on THIS terminal really
+/// shows (`rows_budget`, the 868/869 contract).
 pub(crate) fn picker_rows(
     sessions: &[SessionMeta],
     active: &[String],
     cursor: usize,
     query: &TextEditor,
     typing: bool,
+    budget: usize,
 ) -> (&'static str, Vec<Line<'static>>) {
     (
         " dialogs on this host ",
@@ -211,6 +246,7 @@ pub(crate) fn picker_rows(
             query,
             typing,
             drover_core::now_ms(),
+            budget,
         ),
     )
 }
@@ -251,6 +287,7 @@ mod behavior_tests {
             3,
             TextEditor::new("", false),
             false,
+            0,
             &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         )
         .unwrap();
@@ -269,6 +306,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .unwrap();
@@ -297,6 +335,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .unwrap();
@@ -322,6 +361,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &key('j'),
         )
         .unwrap();
@@ -334,6 +374,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &key('k'),
         )
         .unwrap();
@@ -367,6 +408,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &page(KeyCode::PageDown),
         )
         .unwrap();
@@ -391,6 +433,7 @@ mod behavior_tests {
                 cur,
                 TextEditor::new("", false),
                 false,
+                0,
                 &page(KeyCode::PageDown),
             )
             .unwrap();
@@ -410,6 +453,7 @@ mod behavior_tests {
             124,
             TextEditor::new("", false),
             false,
+            0,
             &page(KeyCode::PageUp),
         )
         .unwrap();
@@ -434,6 +478,7 @@ mod behavior_tests {
             5,
             TextEditor::new("", false),
             false,
+            0,
             &key('G'),
         )
         .unwrap();
@@ -450,6 +495,7 @@ mod behavior_tests {
             29,
             TextEditor::new("", false),
             false,
+            0,
             &key('g'),
         )
         .unwrap();
@@ -473,6 +519,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &page(KeyCode::PageDown),
         )
         .unwrap();
@@ -485,6 +532,7 @@ mod behavior_tests {
             14,
             TextEditor::new("", false),
             false,
+            0,
             &page(KeyCode::Enter),
         )
         .unwrap();
@@ -500,6 +548,7 @@ mod behavior_tests {
             cursor: 0,
             query: TextEditor::new("", false),
             typing: false,
+            win: 0,
         });
         picker_key(
             &mut ui,
@@ -510,6 +559,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &page(KeyCode::Esc),
         )
         .unwrap();
@@ -553,6 +603,7 @@ mod behavior_tests {
             cursor,
             TextEditor::new("", false),
             false,
+            0,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .unwrap();
@@ -606,6 +657,7 @@ mod behavior_tests {
                 0,
                 TextEditor::new("", false),
                 false,
+                0,
                 &k,
             )
             .unwrap();
@@ -648,6 +700,7 @@ mod behavior_tests {
             0,
             TextEditor::new("", false),
             false,
+            0,
             &key('/'),
         )
         .unwrap();
@@ -665,6 +718,7 @@ mod behavior_tests {
             0,
             TextEditor::new("fleet", false),
             true,
+            0,
             &key('f'),
         )
         .unwrap();
@@ -684,6 +738,7 @@ mod behavior_tests {
             1,
             TextEditor::new("", false),
             false,
+            0,
             &key('g'),
         )
         .unwrap();
@@ -715,6 +770,7 @@ mod behavior_tests {
             1,
             TextEditor::new("fleet", false),
             true,
+            0,
             &key(' '),
         )
         .unwrap();
@@ -739,6 +795,7 @@ mod behavior_tests {
             0,
             TextEditor::new("fleet", false),
             true,
+            0,
             &page(KeyCode::Enter),
         )
         .unwrap();
@@ -765,6 +822,7 @@ mod behavior_tests {
             0,
             TextEditor::new("fleet", false),
             true,
+            0,
             &page(KeyCode::Esc),
         )
         .unwrap();
@@ -791,6 +849,7 @@ mod behavior_tests {
             1,
             TextEditor::new("heartbeat", false),
             false,
+            0,
             &page(KeyCode::Enter),
         )
         .unwrap();
@@ -811,5 +870,118 @@ mod behavior_tests {
         s.cwd = Some("/home/kkk/dev/drover".into());
         assert!(dialog_matches(&s, "dev/drover"));
         assert!(dialog_matches(&s, "  heartbeat\n "), "the query trims");
+    }
+}
+
+/// Wave 870 (the 868/869 contract's last picker): the dialog window
+/// follows the POPUP's fact, not the DIALOGS_VISIBLE const — on a short
+/// terminal the popup clamps, and a const window painted rows nobody saw
+/// while the cursor walked them.
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::KeyModifiers;
+
+    fn ses(id: &str, resumable: bool) -> SessionMeta {
+        SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: format!("session {id}"),
+            updated: 0,
+            cwd: None,
+            resumable,
+        }
+    }
+
+    fn many(n: usize) -> Vec<SessionMeta> {
+        (0..n).map(|i| ses(&format!("s{i}"), true)).collect()
+    }
+
+    #[test]
+    fn budget_keeps_the_const_at_the_standard_geometry_and_shrinks_low() {
+        // 150×44: the popup fits whole — the const page everyone knows.
+        assert_eq!(rows_budget(44, 150), DIALOGS_VISIBLE);
+        // 60×16: the popup clamps AND the ~92-char header wraps — the
+        // honest budget is a fraction of the const, never 0.
+        let short = rows_budget(16, 60);
+        assert!(short < DIALOGS_VISIBLE, "60×16 shrinks: {short}");
+        assert!(short >= 1);
+        assert_eq!(rows_budget(6, 40), 1, "one row is the floor");
+    }
+
+    #[test]
+    fn the_page_rides_the_painted_window_not_the_const() {
+        let (mut ui, _cap) = ui_with_engine();
+        // The renderer painted a 3-row window (a short terminal's fact):
+        // one PgDn moves the cursor by 3, not by the const 14.
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            many(40),
+            vec![],
+            0,
+            TextEditor::new("", false),
+            false,
+            3,
+            &KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { cursor, win, .. }) => {
+                assert_eq!(*cursor, 3, "one page = what the popup paints");
+                assert_eq!(*win, 3, "the painted window survives the key");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // Unpainted (win = 0, a fresh open before the first frame): the
+        // const applies.
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            many(40),
+            vec![],
+            0,
+            TextEditor::new("", false),
+            false,
+            0,
+            &KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { cursor, win, .. }) => {
+                assert_eq!(*cursor, DIALOGS_VISIBLE, "unpainted → the const page");
+                assert_eq!(*win, 0, "no paint, no fact");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn picker_rows_paint_exactly_the_budget_and_the_tail_is_honest() {
+        let sessions = many(40);
+        let q = TextEditor::new("", false);
+        // A short terminal's budget: 4 dialog rows painted, the tail
+        // names what the window covers.
+        let rows = crate::ui::dialog_picker_rows(&sessions, &[], 0, &q, false, 1, 4);
+        let painted = rows
+            .iter()
+            .filter(|l| l.to_string().contains("session s"))
+            .count();
+        assert_eq!(painted, 4, "the window IS the budget: {rows:?}");
+        let tail = rows.iter().map(|l| l.to_string()).find(|l| l.contains("…"));
+        assert!(
+            tail.as_ref().is_some_and(|t| t.contains("4 of 40")),
+            "the tail counts the window: {tail:?}"
+        );
+        // The const budget: 14 rows, the familiar standard paint.
+        let rows = crate::ui::dialog_picker_rows(&sessions, &[], 0, &q, false, 1, DIALOGS_VISIBLE);
+        let painted = rows
+            .iter()
+            .filter(|l| l.to_string().contains("session s"))
+            .count();
+        assert_eq!(painted, DIALOGS_VISIBLE, "the const keeps the standard");
     }
 }

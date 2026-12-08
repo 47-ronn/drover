@@ -194,6 +194,7 @@ fn sample_modal(name: &str) -> Modal {
             cursor: 0,
             query: TextEditor::new("", false),
             typing: false,
+            win: 0,
         },
         "ResumeForm" => Modal::ResumeForm {
             agent: "local".into(),
@@ -221,11 +222,13 @@ fn sample_modal(name: &str) -> Modal {
                 cwd: None,
             }],
             cursor: 0,
+            win: 0,
         },
         "FleetSearchForm" => Modal::FleetSearchForm {
             query: TextEditor::new("", true),
         },
         "FleetHits" => Modal::FleetHits {
+            win: 0,
             rows: vec![crate::fleet_search::FleetRow {
                 agent: "local".into(),
                 hit: drover_core::remote_agents_shared::SessionSearchHit {

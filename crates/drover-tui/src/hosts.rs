@@ -655,6 +655,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                             cursor: 0,
                             query: crate::text_editor::TextEditor::new("", false),
                             typing: false,
+                            win: 0, // fresh open: the const applies until the first paint
                         });
                     }
                     Some(_) => toast(ui, "no dialogs indexed on this host".into(), true),

@@ -297,6 +297,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             mut cursor,
             mut query,
             typing,
+            win,
         }) => {
             if typing {
                 query.insert(&line);
@@ -313,6 +314,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 cursor,
                 query,
                 typing,
+                win,
             });
         }
         Some(Modal::ModelPicker(mut p)) => {

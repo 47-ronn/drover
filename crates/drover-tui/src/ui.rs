@@ -448,6 +448,10 @@ pub(crate) enum Modal {
         /// typing, the verbs gate on `!typing`, esc closes ALWAYS.
         query: crate::text_editor::TextEditor,
         typing: bool,
+        /// The dialog-window the renderer LAST painted (wave 870, the
+        /// 868/869 contract — the screen_h pattern): the page rides what
+        /// was drawn, 0 = not painted yet → the DIALOGS_VISIBLE const.
+        win: u16,
     },
     /// Continue one existing dialog on its own host (`SessionResume` — the
     /// agent runs it as an autonomous task with the session's context).
@@ -471,6 +475,10 @@ pub(crate) enum Modal {
         agent: String,
         hits: Vec<drover_core::remote_agents_shared::SessionSearchHit>,
         cursor: usize,
+        /// The hit-window the renderer LAST painted (wave 870, the
+        /// 868/869 contract): the page rides what was drawn, 0 = the
+        /// HITS_VISIBLE const.
+        win: u16,
     },
     /// The fleet search's merged hits: rows tagged with the host that owns
     /// the dialog (grouped by host in roster order — scores are never
@@ -479,6 +487,9 @@ pub(crate) enum Modal {
         rows: Vec<crate::fleet_search::FleetRow>,
         cursor: usize,
         notes: Vec<String>,
+        /// The painted window (wave 870, the 868/869 contract): 0 = the
+        /// FLEET_HITS_VISIBLE const.
+        win: u16,
     },
     /// A windowed transcript around one hit; Esc goes back to the hits.
     TranscriptView {
@@ -2156,6 +2167,7 @@ impl Ui {
                     agent,
                     hits,
                     cursor: 0,
+                    win: 0, // fresh open: the const applies until the first paint
                 });
             }
             Err(e) => toast(self, format!("search: {e}"), true),
@@ -2224,6 +2236,7 @@ impl Ui {
                 rows,
                 cursor: 0,
                 notes,
+                win: 0, // fresh open: the const applies until the first paint
             });
         }
     }
@@ -2255,6 +2268,7 @@ impl Ui {
             rows,
             cursor,
             notes,
+            win,
         }) = self.modal.take()
         else {
             unreachable!("matched above");
@@ -2274,6 +2288,7 @@ impl Ui {
                     rows,
                     cursor,
                     notes,
+                    win,
                 });
             }
             Err(e) => {
@@ -2282,6 +2297,7 @@ impl Ui {
                     rows,
                     cursor,
                     notes,
+                    win,
                 });
             }
         }
@@ -2381,7 +2397,7 @@ impl Ui {
     ) {
         let still = matches!(
             &self.modal,
-            Some(Modal::SearchHits { agent: a, hits, cursor })
+            Some(Modal::SearchHits { agent: a, hits, cursor, .. })
                 if *a == agent
                     && hits
                         .get(*cursor)
@@ -2394,6 +2410,7 @@ impl Ui {
             agent,
             hits,
             cursor,
+            win,
         }) = self.modal.take()
         else {
             unreachable!("matched above");
@@ -2413,6 +2430,7 @@ impl Ui {
                     agent,
                     hits,
                     cursor,
+                    win,
                 });
             }
             Err(e) => {
@@ -2421,6 +2439,7 @@ impl Ui {
                     agent,
                     hits,
                     cursor,
+                    win,
                 });
             }
         }
@@ -5107,8 +5126,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             cursor,
             query,
             typing,
+            win,
         } => crate::dialogs::picker_key(
-            ui, agent, agent_id, sessions, active, cursor, query, typing, key,
+            ui, agent, agent_id, sessions, active, cursor, query, typing, win, key,
         ),
         Modal::ResumeForm {
             agent,
@@ -5123,6 +5143,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             rows,
             cursor,
             notes,
+            win,
         } => {
             let n = rows.len();
             let mut c = cursor;
@@ -5140,12 +5161,14 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 // pattern; the window in `fleet_hits_rows` is
                 // FLEET_HITS_VISIBLE rows).
                 KeyCode::PageDown | KeyCode::PageUp => {
-                    c = crate::wf_filter::page_cursor(
-                        c,
-                        n,
-                        crate::fleet_search::FLEET_HITS_VISIBLE,
-                        key.code == KeyCode::PageDown,
-                    );
+                    // The page rides what the renderer LAST painted (wave
+                    // 870, the 868/869 contract): unpainted (0) → const.
+                    let page = if win > 0 {
+                        usize::from(win)
+                    } else {
+                        crate::fleet_search::FLEET_HITS_VISIBLE
+                    };
+                    c = crate::wf_filter::page_cursor(c, n, page, key.code == KeyCode::PageDown);
                 }
                 KeyCode::Char('g') => c = 0,
                 KeyCode::Char('G') => c = n.saturating_sub(1),
@@ -5201,6 +5224,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     rows: rows.clone(),
                     cursor: c,
                     notes: notes.clone(),
+                    win,
                 });
             }
             Ok(())
@@ -5217,6 +5241,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     rows,
                     cursor,
                     notes,
+                    win: 0, // re-open: the paint republishes within a frame
                 });
             }
             Ok(())
@@ -5225,6 +5250,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             agent,
             hits,
             cursor,
+            win,
         } => {
             let n = hits.len();
             let mut c = cursor;
@@ -5242,12 +5268,14 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 // pattern; the window in `hits_rows` is HITS_VISIBLE rows).
                 // Letters stay free: no letter-jump here.
                 KeyCode::PageDown | KeyCode::PageUp => {
-                    c = crate::wf_filter::page_cursor(
-                        c,
-                        n,
-                        crate::transcript::HITS_VISIBLE,
-                        key.code == KeyCode::PageDown,
-                    );
+                    // The page rides what the renderer LAST painted (wave
+                    // 870, the 868/869 contract): unpainted (0) → const.
+                    let page = if win > 0 {
+                        usize::from(win)
+                    } else {
+                        crate::transcript::HITS_VISIBLE
+                    };
+                    c = crate::wf_filter::page_cursor(c, n, page, key.code == KeyCode::PageDown);
                 }
                 KeyCode::Char('g') => c = 0,
                 KeyCode::Char('G') => c = n.saturating_sub(1),
@@ -5306,6 +5334,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     agent: a,
                     hits: hs,
                     cursor: c,
+                    win,
                 });
             }
             Ok(())
@@ -5323,6 +5352,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                     agent: a,
                     hits: hs,
                     cursor,
+                    win: 0, // re-open: the paint republishes within a frame
                 });
             }
             Ok(())
@@ -6040,9 +6070,17 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             cursor,
             query,
             typing,
+            win,
             ..
         } => {
-            let (_, rows) = crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing);
+            // The renderer publishes the painted window (the screen_h
+            // pattern, the 868/869 contract): the page rides what was
+            // drawn.
+            let budget = crate::dialogs::rows_budget(area.height, area.width);
+            let n = crate::dialogs::shown(sessions, query.as_str()).len();
+            *win = (budget.min(n)) as u16;
+            let (_, rows) =
+                crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing, budget);
             picker_popup(area, &rows)
         }
         Modal::SrcPicker(p) => {
@@ -6065,6 +6103,43 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
                 crate::model_picker::rows_budget(area.height, area.width),
             );
             picker_popup(area, &rows)
+        }
+        // The hits: content-sized popups (the wave-86 lesson reaching the
+        // hits — wave 870): the height fits the painted window and clamps
+        // on a short terminal; the budget is the 868/869 contract and the
+        // renderer publishes the painted window (the screen_h pattern).
+        Modal::SearchHits {
+            hits, cursor, win, ..
+        } => {
+            let budget = crate::transcript::hits_rows_budget(
+                area.height,
+                area.width,
+                hits.len(),
+                crate::transcript::HITS_VISIBLE,
+            );
+            *win = (budget.min(hits.len())) as u16;
+            let (_, rows) = crate::transcript::hits_rows(hits, *cursor, budget);
+            picker_popup(area, &rows)
+        }
+        Modal::FleetHits {
+            rows,
+            cursor,
+            notes,
+            win,
+        } => {
+            // Same publication; the failed hosts' notes ride as extra
+            // chrome below the list — the budget reserves their wrapped
+            // rows.
+            let budget = crate::fleet_search::fleet_hits_budget(
+                area.height,
+                area.width,
+                rows.len(),
+                notes,
+                crate::fleet_search::FLEET_HITS_VISIBLE,
+            );
+            *win = (budget.min(rows.len())) as u16;
+            let (_, l) = crate::fleet_search::fleet_hits_rows(rows, *cursor, notes, budget);
+            picker_popup(area, &l)
         }
         _ => centered(area, 60, 50),
     };
@@ -6246,7 +6321,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             typing,
             ..
         } => {
-            let (t, l) = crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing);
+            // The geometry arm already published `win` — the budget is
+            // the same fact (same area, same frame).
+            let budget = crate::dialogs::rows_budget(area.height, area.width);
+            let (t, l) =
+                crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing, budget);
             (t, l, None)
         }
         Modal::ResumeForm { title, prompt, .. } => {
@@ -6261,16 +6340,37 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             let (t, l, f) = crate::forms::fleet_search_form_rows(query);
             (t, l, Some(f))
         }
+        // The hits: content-sized popups now (the wave-86 lesson reaching
+        // the hits — wave 870): the height fits the painted window and
+        // clamps on a short terminal; the budget is the 868/869 contract
+        // (the geometry arm already published `win` — same area, same
+        // frame).
         Modal::SearchHits { hits, cursor, .. } => {
-            let (t, l) = crate::transcript::hits_rows(hits, *cursor);
+            let budget = crate::transcript::hits_rows_budget(
+                area.height,
+                area.width,
+                hits.len(),
+                crate::transcript::HITS_VISIBLE,
+            );
+            let (t, l) = crate::transcript::hits_rows(hits, *cursor, budget);
             (t, l, None)
         }
         Modal::FleetHits {
             rows,
             cursor,
             notes,
+            ..
         } => {
-            let (t, l) = crate::fleet_search::fleet_hits_rows(rows, *cursor, notes);
+            // Same budget; the failed hosts' notes ride as extra chrome
+            // below the list — the budget reserves their wrapped rows.
+            let budget = crate::fleet_search::fleet_hits_budget(
+                area.height,
+                area.width,
+                rows.len(),
+                notes,
+                crate::fleet_search::FLEET_HITS_VISIBLE,
+            );
+            let (t, l) = crate::fleet_search::fleet_hits_rows(rows, *cursor, notes, budget);
             (t, l, None)
         }
         Modal::FleetTranscript {
@@ -6407,6 +6507,7 @@ pub(crate) fn dialog_picker_rows(
     query: &crate::text_editor::TextEditor,
     typing: bool,
     now: u64,
+    budget: usize,
 ) -> Vec<Line<'static>> {
     let shown = crate::dialogs::shown(sessions, query.as_str());
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
@@ -6446,7 +6547,7 @@ pub(crate) fn dialog_picker_rows(
         return rows;
     }
     let rank = crate::wf_filter::shown_rank(&shown, cursor).unwrap_or(0);
-    let height = crate::dialogs::DIALOGS_VISIBLE.min(shown.len());
+    let height = budget.min(shown.len());
     let start = rank.saturating_sub(height / 2);
     for &i in shown.iter().skip(start).take(height) {
         let s = &sessions[i];
@@ -8853,6 +8954,263 @@ mod modal_window_fact_tests {
             other => panic!("the picker stays, got {other:?}"),
         }
     }
+
+    /// THE dialogs-picker pin (wave 870): the same const class on the
+    /// biggest list in the product — a 200-dialog host at 60×16 must keep
+    /// the far end and the `esc cancel` words IN FRAME, and the page must
+    /// ride the painted budget.
+    #[test]
+    fn the_dialogs_tail_and_its_words_stay_in_frame_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let sessions: Vec<drover_core::remote_agents_shared::SessionMeta> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::SessionMeta {
+                provider: "opencode".into(),
+                id: format!("s{i}"),
+                title: format!("dialog {i:02}"),
+                updated: 0,
+                cwd: None,
+                resumable: true,
+            })
+            .collect();
+        let p = Modal::DialogPicker {
+            agent: "local".into(),
+            agent_id: "aid".into(),
+            sessions,
+            active: Vec::new(),
+            cursor: 39, // the far end
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
+            win: 0,
+        };
+        ui.modal = Some(p);
+        draw(&mut ui, 60, 16); // the renderer publishes the painted budget
+        match &ui.modal {
+            Some(Modal::DialogPicker { win, .. }) => {
+                let want = crate::dialogs::rows_budget(16, 60) as u16;
+                assert_eq!(*win, want, "the paint publishes the SHORT budget");
+                assert!(*win < 14, "60×16 shrinks below the const: {win}");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let b = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::Char('G'), KeyModifiers::NONE)).unwrap();
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("dialog 39"),
+            "G lands the LAST dialog IN FRAME at 60×16: {s}"
+        );
+        assert!(
+            s.contains("esc cancel"),
+            "the header's words stay above the fold: {s}"
+        );
+        // Mid-list, the window's coverage is honest and IN FRAME: the
+        // budget paints 6 rows and the tail names exactly where it stops.
+        if let Some(Modal::DialogPicker { cursor, .. }) = ui.modal.as_mut() {
+            *cursor = 0;
+        }
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("6 of 40"),
+            "the partial window names its coverage: {s}"
+        );
+        assert!(
+            !s.contains("dialog 06"),
+            "nothing beyond the painted budget: {s}"
+        );
+    }
+
+    /// THE hits pin (wave 870): the percent-bucket popup at 60×16 is 6
+    /// inner rows and the wrapped header eats 3 — the const-12 window
+    /// painted past the fold forever. The fact window keeps the last hit
+    /// and the honest tail in frame.
+    #[test]
+    fn the_hits_tail_stays_in_frame_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let hits: Vec<drover_core::remote_agents_shared::SessionSearchHit> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::SessionSearchHit {
+                provider: "opencode".into(),
+                session_id: format!("s{i}"),
+                title: format!("a very long dialog title about testing {i:02}"),
+                role: "user".into(),
+                snippet: format!("the snippet text rides near the shorten cap {i:02}"),
+                ts: None,
+                seq: 0,
+                score: 1.0,
+                match_count: 1,
+                cwd: None,
+            })
+            .collect();
+        ui.modal = Some(Modal::SearchHits {
+            agent: "local".into(),
+            hits: hits.clone(),
+            cursor: 39, // the far end
+            win: 0,
+        });
+        draw(&mut ui, 60, 16);
+        match &ui.modal {
+            Some(Modal::SearchHits { win, .. }) => {
+                assert_eq!(
+                    *win, 4,
+                    "the fact budget at 60×16 (each hit row wraps ×2 at inner 58)"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("cap 39"),
+            "the LAST hit is IN FRAME at 60×16: {s}"
+        );
+        assert!(s.contains("40 of 40"), "the honest tail is IN FRAME: {s}");
+        assert!(
+            s.contains("esc close"),
+            "the header's words stay above the fold: {s}"
+        );
+    }
+
+    /// THE fleet-hits pin (wave 870): the failed hosts' notes ride below
+    /// the list — the window reserves their rows so the note AND the tail
+    /// stay in frame on a short terminal.
+    #[test]
+    fn the_fleet_hits_tail_and_notes_stay_in_frame_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let mk = |i: usize| crate::fleet_search::FleetRow {
+            agent: "ra0".into(),
+            hit: drover_core::remote_agents_shared::SessionSearchHit {
+                provider: "opencode".into(),
+                session_id: format!("s{i}"),
+                title: format!("a very long dialog title about testing {i:02}"),
+                role: "user".into(),
+                snippet: format!("s{i:02} the quick fleet text"),
+                ts: None,
+                seq: 0,
+                score: 1.0,
+                match_count: 1,
+                cwd: None,
+            },
+        };
+        let rows: Vec<crate::fleet_search::FleetRow> = (0..40).map(mk).collect();
+        ui.modal = Some(Modal::FleetHits {
+            rows: rows.clone(),
+            cursor: 39, // the far end
+            notes: vec!["ra1: the host is slow".into()],
+            win: 0,
+        });
+        draw(&mut ui, 60, 16);
+        match &ui.modal {
+            Some(Modal::FleetHits { win, .. }) => {
+                assert_eq!(
+                    *win, 4,
+                    "the fact budget reserves the note's wrapped row at 60×16"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("s39"),
+            "the LAST fleet hit is IN FRAME at 60×16: {s}"
+        );
+        assert!(s.contains("40 of 40"), "the honest tail is IN FRAME: {s}");
+        assert!(
+            s.contains("⚠ ra1"),
+            "the failed host's note survives the fold: {s}"
+        );
+    }
+
+    /// The standard geometry keeps the const windows for the whole
+    /// family: the budget only shrinks when the terminal genuinely
+    /// cannot fit.
+    #[test]
+    fn standard_terminals_keep_the_dialogs_and_hits_consts() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let sessions: Vec<drover_core::remote_agents_shared::SessionMeta> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::SessionMeta {
+                provider: "opencode".into(),
+                id: format!("s{i}"),
+                title: format!("dialog {i:02}"),
+                updated: 0,
+                cwd: None,
+                resumable: true,
+            })
+            .collect();
+        ui.modal = Some(Modal::DialogPicker {
+            agent: "local".into(),
+            agent_id: "aid".into(),
+            sessions,
+            active: Vec::new(),
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
+            win: 0,
+        });
+        draw(&mut ui, 150, 44);
+        match &ui.modal {
+            Some(Modal::DialogPicker { win, .. }) => {
+                assert_eq!(
+                    *win,
+                    crate::dialogs::DIALOGS_VISIBLE as u16,
+                    "the standard terminal paints the const window"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let hits: Vec<drover_core::remote_agents_shared::SessionSearchHit> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::SessionSearchHit {
+                provider: "opencode".into(),
+                session_id: format!("s{i}"),
+                title: format!("a very long dialog title about testing {i:02}"),
+                role: "user".into(),
+                snippet: format!("the snippet text rides near the shorten cap {i:02}"),
+                ts: None,
+                seq: 0,
+                score: 1.0,
+                match_count: 1,
+                cwd: None,
+            })
+            .collect();
+        ui.modal = Some(Modal::SearchHits {
+            agent: "local".into(),
+            hits: hits.clone(),
+            cursor: 0,
+            win: 0,
+        });
+        draw(&mut ui, 150, 44);
+        match &ui.modal {
+            Some(Modal::SearchHits { win, .. }) => {
+                assert_eq!(
+                    *win,
+                    crate::transcript::HITS_VISIBLE as u16,
+                    "the standard terminal paints the const window"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let rows: Vec<crate::fleet_search::FleetRow> = hits
+            .into_iter()
+            .map(|hit| crate::fleet_search::FleetRow {
+                agent: "ra0".into(),
+                hit,
+            })
+            .collect();
+        ui.modal = Some(Modal::FleetHits {
+            rows,
+            cursor: 0,
+            notes: Vec::new(),
+            win: 0,
+        });
+        draw(&mut ui, 150, 44);
+        match &ui.modal {
+            Some(Modal::FleetHits { win, .. }) => {
+                assert_eq!(
+                    *win,
+                    crate::fleet_search::FLEET_HITS_VISIBLE as u16,
+                    "the standard terminal paints the const window"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -9782,6 +10140,7 @@ mod key_close_tests {
         ui.modal = Some(Modal::DialogPicker {
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
+            win: 0,
             agent: "local".into(),
             agent_id: "aid".into(),
             sessions,
@@ -9898,6 +10257,7 @@ mod key_close_tests {
         ui.modal = Some(Modal::DialogPicker {
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
+            win: 0,
             agent: "local".into(),
             agent_id: "aid".into(),
             sessions: (0..40).map(|i| mk(&format!("s{i}"))).collect(),
@@ -9956,6 +10316,7 @@ mod key_close_tests {
                 agent: "local".into(),
                 hits: hits.clone(),
                 cursor,
+                win: 0,
             });
         };
         let cursor_of = |ui: &Ui| match &ui.modal {
@@ -10102,6 +10463,7 @@ mod key_close_tests {
                     cursor: 0,
                     query: crate::text_editor::TextEditor::new("", false),
                     typing: false,
+                    win: 0,
                 },
             ),
             (
@@ -10127,6 +10489,7 @@ mod key_close_tests {
                     agent: "local".into(),
                     hits: vec![],
                     cursor: 0,
+                    win: 0,
                 },
             ),
             (
@@ -10144,6 +10507,7 @@ mod key_close_tests {
                     }],
                     cursor: 0,
                     notes: Vec::new(),
+                    win: 0,
                 },
             ),
             // FleetTranscript is deliberately absent (like TranscriptView /
@@ -12963,6 +13327,7 @@ mod detached_verb_tests {
                 sessions,
                 active,
                 cursor,
+                win,
                 ..
             } => crate::dialogs::picker_key(
                 &mut ui,
@@ -12973,6 +13338,7 @@ mod detached_verb_tests {
                 cursor,
                 crate::text_editor::TextEditor::new("", false),
                 false,
+                win,
                 &press(KeyCode::Enter),
             )
             .unwrap(),
@@ -13271,6 +13637,7 @@ mod detached_verb_tests {
             agent: "local".into(),
             hits: vec![hit(1), hit(2)],
             cursor: 0,
+            win: 0,
         });
         let t0 = std::time::Instant::now();
         handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
@@ -13306,6 +13673,7 @@ mod detached_verb_tests {
             agent: "local".into(),
             hits: vec![hit(1), hit(2)],
             cursor: 1,
+            win: 0,
         });
         ui.job_tx
             .send(JobDone::Cited {
@@ -16219,6 +16587,7 @@ mod src_picker_tests {
             &crate::text_editor::TextEditor::new("", false),
             false,
             now,
+            crate::dialogs::DIALOGS_VISIBLE,
         );
         assert_eq!(rows.len(), 4, "header + filter + 2 sessions");
         let fresh = rows[2]
@@ -16245,6 +16614,7 @@ mod src_picker_tests {
             &crate::text_editor::TextEditor::new("", false),
             false,
             now,
+            crate::dialogs::DIALOGS_VISIBLE,
         );
         assert_eq!(
             rows.len(),
@@ -16269,6 +16639,7 @@ mod src_picker_tests {
             &crate::text_editor::TextEditor::new("", false),
             false,
             now,
+            crate::dialogs::DIALOGS_VISIBLE,
         );
         assert!(
             rows.last()
@@ -16316,6 +16687,7 @@ mod src_picker_tests {
             &crate::text_editor::TextEditor::new("", false),
             false,
             now,
+            crate::dialogs::DIALOGS_VISIBLE,
         );
         let s = flat(&rows);
         assert!(
@@ -16334,6 +16706,7 @@ mod src_picker_tests {
             &crate::text_editor::TextEditor::new("zzz", false),
             false,
             now,
+            crate::dialogs::DIALOGS_VISIBLE,
         );
         let s = flat(&rows);
         assert!(
@@ -16714,6 +17087,7 @@ mod dialogs_picker_live_tests {
             sessions: vec![ses("old")],
             active: vec![],
             cursor: 0,
+            win: 0,
         });
         // A workflow fired while you browse; the board's scan cache gains
         // the dialog (newest-first: index 0) and marks it live.
@@ -16826,6 +17200,7 @@ mod dialogs_picker_live_tests {
             sessions: vec![ses("old")],
             active: vec![],
             cursor: 0,
+            win: 0,
         });
         let f = frame(&mut ui);
         assert!(
@@ -18103,6 +18478,7 @@ mod paste_tests {
             sessions: vec![mk("s1", "alpha dialog"), mk("s2", "beta dialog")],
             active: vec![],
             cursor: 0,
+            win: 0,
         });
         paste_text(&mut ui, "al\npha").unwrap();
         match &ui.modal {
@@ -18245,6 +18621,7 @@ mod paste_tests {
             }],
             active: vec![],
             cursor: 0,
+            win: 0,
         });
         paste_text(&mut ui, "junk").unwrap();
         let Some(Modal::DialogPicker { query, .. }) = &ui.modal else {
@@ -19059,6 +19436,7 @@ mod fleet_search_tests {
             ],
             cursor: 0,
             notes: vec!["kkk: the host is slow".to_string()],
+            win: 0,
         });
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
@@ -19116,6 +19494,7 @@ mod fleet_search_tests {
             rows: rows.clone(),
             cursor: 0,
             notes: vec!["kkk: the host is slow".to_string()],
+            win: 0,
         });
         ui.job_tx
             .send(JobDone::FleetCited {

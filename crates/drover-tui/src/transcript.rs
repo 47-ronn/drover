@@ -233,11 +233,56 @@ pub(crate) fn transcript_key(
 /// exactly this page.
 pub(crate) const HITS_VISIBLE: usize = 12;
 
+/// The painted hit-row's width (the `hits_rows` shape: provider 9 +
+/// title 24 + role 8 + snippet 46) — the budget needs it to count each
+/// hit's WRAP at the popup's inner width. Keep in sync with `hits_rows`.
+pub(crate) const HITS_ROW_W: usize = 87;
+
+/// The hint header's width (" hits — j/k move · PgUp/PgDn page · g/G
+/// ends · ⏎ context · esc close ").
+pub(crate) const HITS_HEADER_W: usize = 70;
+
+/// The shared hits budget (the 868/869 contract, wave 870): how many hit
+/// rows fit THIS terminal's popup — the popup is content-sized
+/// (`picker_popup`, the wave-86 lesson reaching the hits), clamped on a
+/// short terminal, and the chrome wraps at the popup's own inner width:
+/// the header, EACH hit's row wrap (`row_w / iw`, rounded up), the tail
+/// and the honest extras (the fleet's failure notes). The const stays
+/// the ceiling on roomy terminals; one row is the floor.
+pub(crate) fn hits_core_budget(
+    area_h: u16,
+    area_w: u16,
+    total: usize,
+    header_w: usize,
+    row_w: usize,
+    extra_rows: usize,
+    ceil: usize,
+) -> usize {
+    let aw = usize::from(area_w);
+    let elastic = (aw * 60 / 100).max(6);
+    let content = (row_w.max(header_w) + 2).min(aw);
+    let iw = elastic.max(content).saturating_sub(2).max(1);
+    let hdr = header_w.div_ceil(iw).max(1);
+    let rr = row_w.div_ceil(iw).max(1);
+    let avail = usize::from(area_h)
+        .saturating_sub(4) // the clamped popup's own border rows
+        .saturating_sub(hdr + extra_rows + 1); // the tail when the list overflows
+    let roomy = avail / rr.max(1);
+    ceil.min(total.min(roomy.max(1)))
+}
+
+/// The per-host hits budget (`hits_rows` windows around the cursor by
+/// this number; the page rides the published `win`).
+pub(crate) fn hits_rows_budget(area_h: u16, area_w: u16, total: usize, ceil: usize) -> usize {
+    hits_core_budget(area_h, area_w, total, HITS_HEADER_W, HITS_ROW_W, 0, ceil)
+}
+
 pub(crate) fn hits_rows(
     hits: &[SessionSearchHit],
     cursor: usize,
+    window: usize,
 ) -> (&'static str, Vec<Line<'static>>) {
-    let height = HITS_VISIBLE.min(hits.len());
+    let height = window.min(hits.len());
     let start = cursor.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
         " hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · esc close ",
@@ -458,7 +503,7 @@ mod render_smoke_tests {
         };
         let hits: Vec<SessionSearchHit> = (0..30).map(mk).collect();
         // Mid-list: the window covers 3..17.
-        let (_, rows) = hits_rows(&hits, 10);
+        let (_, rows) = hits_rows(&hits, 10, HITS_VISIBLE);
         let tail = rows
             .last()
             .unwrap()
@@ -468,7 +513,7 @@ mod render_smoke_tests {
             .collect::<String>();
         assert!(tail.contains("… 16 of 30"), "the mid tail: {tail}");
         // The end: clamped, never past the list.
-        let (_, rows) = hits_rows(&hits, 29);
+        let (_, rows) = hits_rows(&hits, 29, HITS_VISIBLE);
         let tail = rows
             .last()
             .unwrap()
@@ -478,7 +523,7 @@ mod render_smoke_tests {
             .collect::<String>();
         assert!(tail.contains("… 30 of 30"), "the end tail: {tail}");
         // A short list shows no tail at all.
-        let (_, rows) = hits_rows(&hits[..3], 0);
+        let (_, rows) = hits_rows(&hits[..3], 0, HITS_VISIBLE);
         assert_eq!(rows.len(), 4, "header + 3 hits, no tail");
     }
 
@@ -844,6 +889,48 @@ mod tests {
         assert!(
             !verify_stale(None, 0),
             "a dropped workflow (resume path) never re-reads"
+        );
+    }
+}
+
+/// Wave 870 (the 868/869 contract): the hits budget follows the terminal
+/// and the ROWS' own wrap — a long snippet row eats several display rows
+/// at a narrow popup, and a const window painted past the fold.
+#[cfg(test)]
+mod window_fact_tests {
+    use super::*;
+
+    #[test]
+    fn a_roomy_terminal_keeps_the_const_and_a_short_one_shrinks_to_the_fact() {
+        // 150×44: the popup is content-sized (89 wide), inner 88 — every
+        // hit rides one row, the header fits one → the const 12.
+        assert_eq!(hits_rows_budget(44, 150, 40, HITS_VISIBLE), HITS_VISIBLE);
+        // 60×16: inner 58 — each ~87-char hit row wraps into 2 display
+        // rows, the header into 2 → 4 painted hits (not the const 12
+        // that painted past the fold).
+        assert_eq!(hits_rows_budget(16, 60, 40, HITS_VISIBLE), 4);
+        // A whole-fitting list needs no clamp: N hits, N painted.
+        assert_eq!(hits_rows_budget(44, 150, 5, HITS_VISIBLE), 5);
+        // Absurdly small: one row is the floor — never an empty window.
+        assert_eq!(hits_rows_budget(8, 60, 40, HITS_VISIBLE), 1);
+    }
+
+    #[test]
+    fn the_core_counts_the_notes_and_the_row_wrap_honestly() {
+        // The fleet's note rides below the list: one display row at a
+        // wide popup, so one hit row less (uncapped by the const — the
+        // const-cap is the other pin's subject).
+        let bare = hits_core_budget(30, 100, 40, 70, 74, 0, 40);
+        let note = hits_core_budget(30, 100, 40, 70, 74, 1, 40);
+        assert_eq!(note, bare - 1, "the note costs a hit row: {note} vs {bare}");
+        // At a narrow width each hit row wraps twice AND the note wraps:
+        // the budget never dips below one row (the floor holds).
+        let narrow_note = hits_core_budget(16, 60, 40, 70, 74, 1, 40);
+        let narrow_bare = hits_core_budget(16, 60, 40, 70, 74, 0, 40);
+        assert!(narrow_note <= narrow_bare, "the note never adds rows");
+        assert!(
+            narrow_bare >= 1 && narrow_note >= 1,
+            "the floor holds: {narrow_bare}/{narrow_note}"
         );
     }
 }
