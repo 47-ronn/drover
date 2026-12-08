@@ -251,7 +251,10 @@ pub(crate) async fn tick_at<F: Fleet>(
             WfState::Approved => step_approved(store, fleet, &wf, initiator, &mut events).await,
             WfState::Fired => step_fired(store, fleet, &wf, initiator, &mut events).await,
             WfState::Verifying => {
-                step_verify(store, fleet, &wf, initiator, None, &mut events).await
+                // Resumed verify: the follow-up's own verdict is not in
+                // hand here (no TaskGet on this path) — the note stays
+                // silent about it rather than guessing.
+                step_verify(store, fleet, &wf, initiator, None, &mut events, false).await
             }
             WfState::NeedsHuman { .. } => Ok(()), // a human holds the next step
             WfState::Ended { .. } => Ok(()),      // filtered out, kept exhaustive
@@ -919,7 +922,16 @@ async fn step_fired<F: Fleet>(
             }
             // Guard the transition to verifying, then verify inline.
             if store.transition(&wf.id, "fired", "verifying")? {
-                step_verify(store, fleet, wf, initiator, Some(&output), events).await
+                step_verify(
+                    store,
+                    fleet,
+                    wf,
+                    initiator,
+                    Some(&output),
+                    events,
+                    task.status == TaskStatus::Failed,
+                )
+                .await
             } else {
                 Ok(())
             }
@@ -949,6 +961,7 @@ async fn step_verify<F: Fleet>(
     initiator: &str,
     prev_output: Option<&str>,
     events: &mut Vec<WfNote>,
+    followup_failed: bool,
 ) -> Result<()> {
     let Some(verify) = &wf.verify else {
         // No verify step recorded but we are verifying: treat as done.
@@ -986,14 +999,19 @@ async fn step_verify<F: Fleet>(
     );
     if out.ok() {
         let stdout = crate::workflow::strip_ansi(out.stdout.trim());
-        let note = format!(
-            "verified: exit 0{}",
-            if stdout.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", crate::workflow::truncate(&stdout, 500))
-            }
-        );
+        // The verify verdict is the arbiter — `done` even after a failed
+        // follow-up — but the evidence must say BOTH facts: a clean
+        // `verified: exit 0` on a failed follow-up read as a success the
+        // host never delivered (the 833 live find: the provider-quota
+        // failure was invisible on the happy path).
+        let mut note = String::from("verified: exit 0");
+        if followup_failed {
+            let gist = crate::workflow::truncate(prev_output.unwrap_or(""), 200);
+            note.push_str(&format!(" — follow-up failed: {gist}"));
+        }
+        if !stdout.is_empty() {
+            note.push_str(&format!(" — {}", crate::workflow::truncate(&stdout, 500)));
+        }
         store.set_ended(&wf.id, Ending::Done, Some(&note))?;
         events.push(WfNote {
             agent: Some(wf.dst_agent.clone()),
@@ -2682,6 +2700,43 @@ mod tests {
             }
         );
         assert_eq!(fleet.execs.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn verify_pass_after_a_failed_followup_says_so() {
+        // The 833 live find: verify is the arbiter (a failed follow-up can
+        // still end `done`), but the note carried only `verified: exit 0` —
+        // the follow-up's failure was invisible on the happy path. The note
+        // must say both facts, with the follow-up's own output as the gist.
+        let s = tmp_store("verifyfailpass");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.verify = Some(VerifyStep {
+            agent: "dst".into(),
+            command: "grep ok".into(),
+        });
+        s.insert(&wf).unwrap();
+        let mut fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+        tick(&s, &fleet, "drover").await; // → fired
+        let ft = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+        fleet.finish("dst", &ft, TaskStatus::Failed); // follow-up DIES…
+        fleet.exec_results.lock().unwrap().push_back(0); // …verify passes
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Ended {
+                ending: Ending::Done
+            },
+            "verify is the arbiter — a passed verify still ends done"
+        );
+        let note = s.get("w1").unwrap().unwrap().note.expect("the end note");
+        assert!(
+            note.contains("verified: exit 0"),
+            "the verify verdict leads: {note}"
+        );
+        assert!(
+            note.contains("follow-up failed:") && note.contains("done work"),
+            "the follow-up's failure and its gist ride the note: {note}"
+        );
     }
 
     #[tokio::test]
