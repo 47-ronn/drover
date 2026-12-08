@@ -582,6 +582,10 @@ pub(crate) enum Modal {
         env: drover_core::envelope::Envelope,
         /// First visible body line (clamped at render).
         scroll: usize,
+        /// Horizontal slice of the long lines (the reading family's ←/→:
+        /// a letter that reads whole windows by logical lines and slices
+        /// the wide ones — no re-wrap, the wave-19/862 contract).
+        hx: usize,
         /// The inbox row the reader came from — esc returns to it (the
         /// place, not the top of the list).
         row: usize,
@@ -5030,9 +5034,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
         Modal::EnvelopeDetail {
             env,
             scroll,
+            hx,
             row,
             query,
-        } => crate::inbox::detail_key(ui, board, env, scroll, row, query, key),
+        } => crate::inbox::detail_key(ui, board, env, scroll, hx, row, query, key),
         Modal::Inbox {
             mail,
             cursor,
@@ -6076,8 +6081,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         return;
     }
     // The envelope detail: its own full-screen scrollable renderer.
-    if let Modal::EnvelopeDetail { env, scroll, .. } = modal {
-        crate::inbox::render_envelope_detail(f, popup, env, scroll);
+    if let Modal::EnvelopeDetail {
+        env, scroll, hx, ..
+    } = modal
+    {
+        crate::inbox::render_envelope_detail(f, popup, env, scroll, hx);
         return;
     }
     // The inbox: its own renderer (rows + the selected envelope's detail).
@@ -9606,6 +9614,7 @@ mod key_close_tests {
                         delivery_note: None,
                     },
                     scroll: 0,
+                    hx: 0,
                     row: 0,
                     query: crate::text_editor::TextEditor::default(),
                 },
@@ -15447,6 +15456,70 @@ mod src_picker_tests {
                 assert_eq!(env.id, "e-100");
                 assert_eq!(*row, 1);
                 assert!(query.is_empty(), "the filter rides along");
+            }
+            other => panic!("expected the detail, got {other:?}"),
+        }
+    }
+
+    /// The letter reads whole (the wave-865 family contract): ←/→ slice
+    /// the wide lines, esc keeps the reader's place, and a FRESH open
+    /// starts at the head — both windows reset, a stale window from the
+    /// last letter must not eat the next one's head (the 862 contract).
+    /// Driven through the REAL handle_key.
+    #[test]
+    fn left_right_slice_the_letter_and_a_fresh_open_starts_at_the_head() {
+        use drover_core::envelope::Envelope;
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let mk = |state: &str, to: &str, topic: &str, reply: Option<&str>, at: u64| Envelope {
+            id: format!("e-{at}"),
+            to_agent: to.into(),
+            topic: topic.into(),
+            payload: "the payload".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(std::convert::Into::into),
+            created_at: at,
+            delivered_at: None,
+            delivery_note: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.envelopes = vec![mk("replied", "local", "w865", Some("REPLY"), 100)];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Hosts;
+        handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::EnvelopeDetail { .. })),
+            "the detail opens: {:?}",
+            ui.modal
+        );
+        // → ×3 slice the letter (← saturation is the render's clamp, the
+        // pure layer's own pin).
+        for _ in 0..3 {
+            handle_key(&mut ui, &board, key(KeyCode::Right, KeyModifiers::NONE)).unwrap();
+        }
+        match &ui.modal {
+            Some(Modal::EnvelopeDetail { hx, .. }) => assert_eq!(*hx, 3, "→ slices"),
+            other => panic!("expected the detail, got {other:?}"),
+        }
+        // Esc returns to the inbox; a FRESH open starts at the head —
+        // the stale slice from the last letter must not eat the next
+        // one's head (the 862 reset contract).
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Inbox { .. })),
+            "esc returns to the inbox: {:?}",
+            ui.modal
+        );
+        handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::EnvelopeDetail { scroll, hx, .. }) => {
+                assert_eq!(*scroll, 0, "a fresh read starts at the head");
+                assert_eq!(*hx, 0, "a fresh read is unsliced");
             }
             other => panic!("expected the detail, got {other:?}"),
         }

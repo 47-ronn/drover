@@ -10,7 +10,7 @@ use drover_core::{envelope::Envelope, Board};
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 /// The one-letter state mark (the board's language): queued ◐ waiting for
 /// delivery, delivered → in the agent's context, replied ✓ answered,
@@ -186,14 +186,18 @@ pub fn yankable(e: &Envelope) -> Option<String> {
 }
 
 /// The envelope detail's keys: scroll (j/k, PgUp/PgDn/space, g/G Home/End),
-/// `y` yank (reply preferred, then payload — OSC52 + toast), Esc returns
-/// to the INBOX at the row the reader came from (the mail list re-derives
-/// from the board; the filter and the place are preserved).
+/// the horizontal slice (←/→ — the reading family's contract, wave 19/862:
+/// window by logical lines, slice the wide ones, no re-wrap), `y` yank
+/// (reply preferred, then payload — OSC52 + toast), Esc returns to the
+/// INBOX at the row the reader came from (the mail list re-derives from the
+/// board; the filter and the place are preserved).
+#[allow(clippy::too_many_arguments)] // the modal's full state (the transcript's shape)
 pub(crate) fn detail_key(
     ui: &mut Ui,
     board: &Board,
     env: Envelope,
     scroll: usize,
+    mut hx: usize,
     row: usize,
     query: crate::text_editor::TextEditor,
     key: &KeyEvent,
@@ -225,11 +229,14 @@ pub(crate) fn detail_key(
         KeyCode::PageUp => scroll = scroll.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
         KeyCode::Home | KeyCode::Char('g') => scroll = 0,
         KeyCode::End | KeyCode::Char('G') => scroll = usize::MAX,
+        KeyCode::Left => hx = hx.saturating_sub(1),
+        KeyCode::Right => hx = hx.saturating_add(1),
         _ => {}
     }
     ui.modal = Some(Modal::EnvelopeDetail {
         env,
         scroll,
+        hx,
         row,
         query,
     });
@@ -277,6 +284,98 @@ pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
     }
     let _ = now;
     out
+}
+
+/// The envelope title's words (the 773 rule — a hint only where it acts,
+/// the 862 family vocabulary): the identity and the verb set always; the
+/// reading place only where it acts — a vertical overflow names the
+/// position (`↑↓ scroll 5/18`), a horizontal cut names the window (`x3+`;
+/// `x0+` = at the head, more to the right — ← reaches it). A letter that
+/// fits whole keeps the quiet line: a `1/9` on a fitting page is a lie
+/// about needing to scroll. The place sits FIRST after the identity — the
+/// verbs trail, so a narrow terminal clips the verbs and keeps the place
+/// (the 741 priority).
+pub(crate) fn envelope_title(
+    e: &Envelope,
+    overflow_v: bool,
+    overflow_h: bool,
+    scroll: usize,
+    total: usize,
+    hx: usize,
+) -> String {
+    let (from, to, topic) = (&e.from, &e.to_agent, &e.topic);
+    let mut pos = Vec::new();
+    if overflow_v {
+        pos.push(format!("↑↓ scroll {}/{}", scroll + 1, total.max(1)));
+    }
+    if overflow_h {
+        pos.push(format!("x{hx}+"));
+    }
+    if pos.is_empty() {
+        format!(" envelope — {from} → {to} · {topic} · y yank · esc inbox ")
+    } else {
+        format!(
+            " envelope — {from} → {to} · {topic} · {} · y yank · esc inbox ",
+            pos.join(" · ")
+        )
+    }
+}
+
+/// The full detail of one letter, the reading family's way (the 862
+/// contract — the transcript/detail decision, BACKLOG #4: "re-wrap не
+/// делаем — точный скролл требует слайса"): the window is
+/// `skip(scroll) · take(inner_h)` over LOGICAL lines and the wide lines
+/// slice horizontally at `hx` (char-safe). The old render handed a
+/// pre-windowed list to a wrapping Paragraph: logical lines that wrapped
+/// ate display rows, so at the max scroll the TAIL of the letter —
+/// usually the reply, the thing the reader opened it for — sat below the
+/// fold, unreachable: `clamp_scroll` counts logical lines and allowed no
+/// further scroll. Now the math and the paint agree.
+pub(crate) fn render_envelope_detail(
+    f: &mut ratatui::Frame,
+    area: Rect,
+    env: &drover_core::envelope::Envelope,
+    scroll: &mut usize,
+    hx: &mut usize,
+) {
+    let now = drover_core::now_ms();
+    let lines = crate::inbox::inbox_detail(env, now);
+    let total = lines.len();
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let inner_w = area.width.saturating_sub(2) as usize;
+    // The leading space rides INSIDE the sliced string, so it counts into
+    // the widest line (the slice is the paint's exact budget).
+    let widest = lines
+        .iter()
+        .map(|l| l.chars().count() + 1)
+        .max()
+        .unwrap_or(0);
+    // The render clamps BOTH offsets each frame — the letter can flip
+    // under the reader (refresh_detail swaps in the reply when it lands;
+    // the 862 rule: the keys read the window from the CURRENT lines).
+    *scroll = crate::transcript::clamp_scroll(*scroll, total, inner_h.max(1));
+    *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
+    let overflow_v = total > inner_h;
+    let overflow_h = widest > inner_w;
+    let title = envelope_title(env, overflow_v, overflow_h, *scroll, total, *hx);
+    let rows: Vec<Line> = lines
+        .iter()
+        .skip(*scroll)
+        .take(inner_h.max(1))
+        .map(|l| {
+            Line::from(Span::styled(
+                crate::hscroll::window(&format!(" {l}"), *hx, inner_w),
+                Style::new().fg(PAL.text),
+            ))
+        })
+        .collect();
+    let p = Paragraph::new(rows).block(
+        Block::new()
+            .borders(Borders::ALL)
+            .border_style(Style::new().fg(PAL.border))
+            .title(title),
+    );
+    f.render_widget(p, area);
 }
 
 /// The delivered withdraw's outcome words (wave 744 live find): the wire
@@ -345,10 +444,14 @@ pub(crate) fn modal_key(
             } else {
                 // ⏎ on a row: the full-screen detail (long replies
                 // read whole, scrollable — the transcript pattern).
+                // A FRESH read opens at the head: both windows reset (the
+                // 862 contract — a stale window from the last letter must
+                // not eat the next one's head).
                 if let Some(e) = visible.get(cursor) {
                     ui.modal = Some(Modal::EnvelopeDetail {
                         env: e.clone(),
                         scroll: 0,
+                        hx: 0,
                         row: cursor,
                         query: query.clone(),
                     });
@@ -510,38 +613,6 @@ pub(crate) fn modal_key(
 
 // === the modals' renderers (the wave-147 mirror: keys AND render) ========
 
-pub(crate) fn render_envelope_detail(
-    f: &mut ratatui::Frame,
-    area: Rect,
-    env: &drover_core::envelope::Envelope,
-    scroll: &mut usize,
-) {
-    let now = drover_core::now_ms();
-    let mut lines: Vec<Line> = Vec::new();
-    for l in crate::inbox::inbox_detail(env, now) {
-        lines.push(Line::from(Span::styled(
-            format!(" {l}"),
-            Style::new().fg(PAL.text),
-        )));
-    }
-    let total = lines.len();
-    let inner_h = area.height.saturating_sub(2) as usize;
-    let body_h = inner_h.max(1);
-    *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
-    let start = *scroll;
-    let rows: Vec<Line> = lines.into_iter().skip(start).take(body_h).collect();
-    let p = Paragraph::new(rows).wrap(Wrap { trim: false }).block(
-        Block::new()
-            .borders(Borders::ALL)
-            .border_style(Style::new().fg(PAL.border))
-            .title(format!(
-                " envelope — {} → {} · {} · y yank · j/k PgUp/PgDn scroll · esc inbox ",
-                env.from, env.to_agent, env.topic
-            )),
-    );
-    f.render_widget(p, area);
-}
-
 pub(crate) fn render_inbox(
     f: &mut ratatui::Frame,
     area: Rect,
@@ -577,13 +648,20 @@ pub(crate) fn render_inbox(
     // render every line every frame.
     let window: Vec<&drover_core::envelope::Envelope> =
         visible.iter().skip(row_start).take(12).collect();
+    let inner_w = area.width.saturating_sub(2) as usize;
     for (i, l) in crate::inbox::inbox_lines_ref(window, now)
         .iter()
         .enumerate()
     {
         let sel = row_start + i == cursor;
         lines.push(Line::from(Span::styled(
-            format!(" {l} "),
+            // Sliced, not wrapped (the family's no-re-wrap rule): a row
+            // wider than the modal must not eat display rows below — the
+            // row math above is 1 row per envelope.
+            format!(
+                " {} ",
+                crate::hscroll::window(l, 0, inner_w.saturating_sub(2))
+            ),
             if sel {
                 Style::new().fg(PAL.accent).bold()
             } else {
@@ -593,14 +671,35 @@ pub(crate) fn render_inbox(
     }
     if let Some(e) = visible.get(cursor) {
         lines.push(Line::from(""));
-        for l in crate::inbox::inbox_detail(e, now) {
-            lines.push(Line::from(Span::styled(
-                format!(" {l}"),
-                Style::new().fg(PAL.text),
-            )));
+        // The inline PREVIEW is bounded and honest about it (the same
+        // no-re-wrap class as the detail): the old render appended the
+        // WHOLE letter below the rows and let the wrapping Paragraph eat
+        // the fold — a long payload swallowed the modal and the reply
+        // area never showed. Now it paints what fits and names the verb
+        // that reads the rest.
+        let inner_h = area.height.saturating_sub(2) as usize;
+        let avail = inner_h.saturating_sub(lines.len());
+        if avail > 0 {
+            let detail = crate::inbox::inbox_detail(e, now);
+            let show = avail.saturating_sub(1); // one row for the tail word
+            for l in detail.iter().take(show) {
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        " {}",
+                        crate::hscroll::window(l, 0, inner_w.saturating_sub(1))
+                    ),
+                    Style::new().fg(PAL.text),
+                )));
+            }
+            if detail.len() > show {
+                lines.push(Line::from(Span::styled(
+                    "  … ⏎ reads the whole letter",
+                    Style::new().fg(PAL.subtext),
+                )));
+            }
         }
     }
-    let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+    let p = Paragraph::new(lines).block(
         Block::new()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(PAL.border))
@@ -837,8 +936,9 @@ mod render_smoke_tests {
     fn render_envelope_detail_paints_its_title_and_payload() {
         let e = env();
         let mut scroll = 0usize;
+        let mut hx = 0usize;
         let s = frame_string(60, 14, |f, a| {
-            render_envelope_detail(f, a, &e, &mut scroll);
+            render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
         });
         assert!(s.contains("envelope — drover-kkk → local"), "title: {s}");
         assert!(s.contains("say pong"), "the payload renders: {s}");
@@ -1330,5 +1430,179 @@ mod tests {
             }
             other => panic!("the inbox stays open, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod reading_family_tests {
+    //! The envelope detail joined the READING FAMILY (the wave-19/862
+    //! contract): window by logical lines, slice the wide ones at ←/→, no
+    //! re-wrap, the title names the place only where it acts. The old
+    //! render handed a pre-windowed list to a wrapping Paragraph — wrapped
+    //! logical lines ate display rows, so at the max scroll the tail of
+    //! the letter (usually the reply) sat below the fold, unreachable.
+
+    use super::*;
+    use ratatui::layout::Rect;
+
+    fn frame_string(w: u16, h: u16, draw: impl FnOnce(&mut ratatui::Frame, Rect)) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| draw(f, Rect::new(0, 0, w, h))).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A letter whose tail cannot fit unwrapped: sixteen short payload
+    /// lines plus one wide line (unique head, filler, unique tail), reply
+    /// at the end — the thing the reader opened the letter for.
+    fn long_letter() -> Envelope {
+        let mut payload = String::new();
+        for i in 1..=16 {
+            payload.push_str(&format!("строка-{i:02}\n"));
+        }
+        payload.push_str("ГОЛОВА-НЕ-ВИДНА");
+        payload.push_str(&"n".repeat(180));
+        payload.push_str("ХВОСТ-СТРОКИ-ЗДЕСЬ");
+        Envelope {
+            id: "e-long".into(),
+            to_agent: "local".into(),
+            topic: "w865".into(),
+            payload,
+            from: "drover-kkk".into(),
+            state: "delivered".into(),
+            task_id: None,
+            reply: Some("хвост-письма-виден".into()),
+            created_at: 0,
+            delivered_at: None,
+            delivery_note: None,
+        }
+    }
+
+    // --- the title (the 773 rule — a hint only where it acts) -------------
+
+    #[test]
+    fn envelope_title_names_the_place_only_where_it_acts() {
+        let mut e = long_letter();
+        e.payload = "p".into();
+        e.reply = None;
+        // A fitting letter keeps the quiet line: no scroll words, no x0+ —
+        // a `1/9` on a fitting page is a lie about needing to scroll.
+        let t = envelope_title(&e, false, false, 0, 9, 0);
+        assert!(!t.contains("scroll"), "fits: the title stays quiet: {t}");
+        assert!(!t.contains("x0+"), "fits: no slice words: {t}");
+        assert!(t.contains("y yank · esc inbox"), "the verbs stay: {t}");
+        assert!(
+            t.contains("drover-kkk → local · w865"),
+            "identity first: {t}"
+        );
+        // Vertical overflow names the position; horizontal names the
+        // window (`x0+` = at the head, more to the right).
+        let t = envelope_title(&e, true, false, 4, 18, 0);
+        assert!(t.contains("↑↓ scroll 5/18"), "{t}");
+        assert!(!t.contains("x0+"), "no horizontal words without a cut: {t}");
+        let t = envelope_title(&e, false, true, 0, 5, 0);
+        assert!(t.contains("x0+"), "{t}");
+        assert!(
+            !t.contains("scroll"),
+            "no vertical words without overflow: {t}"
+        );
+        let t = envelope_title(&e, true, true, 0, 18, 5);
+        assert!(t.contains("↑↓ scroll 1/18"), "{t}");
+        assert!(t.contains("x5+"), "{t}");
+    }
+
+    // --- the vertical window: the tail is reachable at the max scroll -----
+
+    #[test]
+    fn the_letter_reads_whole_where_wrap_hid_the_tail() {
+        let e = long_letter();
+        let total = inbox_detail(&e, 0).len();
+        // 60×16: inner 14 rows. G leaves usize::MAX — the render clamps.
+        let mut scroll = usize::MAX;
+        let mut hx = 0usize;
+        let s = frame_string(60, 16, |f, a| {
+            render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
+        });
+        assert!(
+            s.contains("хвост-письма-виден"),
+            "the reply tail is IN FRAME at the max scroll: {s}"
+        );
+        assert!(
+            s.contains("ГОЛОВА-НЕ-ВИДНА"),
+            "the wide line's head row renders (sliced, one row): {s}"
+        );
+        // The title names the place (the window is real): 26 logical
+        // lines over 14 rows → max scroll 12, the window sits at 13/26.
+        assert_eq!(total, 26, "the letter's logical height");
+        assert!(s.contains("↑↓ scroll 13/26"), "the title names it: {s}");
+    }
+
+    #[test]
+    fn a_fitting_letter_keeps_the_title_quiet_and_shows_the_reply() {
+        let mut e = long_letter();
+        e.payload = "say pong".into();
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(60, 16, |f, a| {
+            render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
+        });
+        assert!(s.contains("хвост-письма-виден"), "the reply renders: {s}");
+        assert!(
+            !s.contains("↑↓ scroll"),
+            "fits: the title stays quiet (no scroll lie): {s}"
+        );
+    }
+
+    // --- the horizontal slice: the wide line reads whole -------------------
+
+    #[test]
+    fn the_slice_moves_the_line_and_names_itself() {
+        let e = long_letter();
+        // Wide frame: the title must fit whole so the slice word is
+        // visible (the narrow frame clips the trailing verbs — the 741
+        // priority — and would hide the word this pin reads).
+        let mut scroll = 0usize;
+        let mut hx = 5usize;
+        let s = frame_string(150, 44, |f, a| {
+            render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
+        });
+        assert!(s.contains("x5+"), "the title names the window: {s}");
+        assert!(
+            !s.contains("ГОЛОВА-НЕ"),
+            "the head is sliced off (char-safe, cyrillic): {s}"
+        );
+        // Clamp to the last full screen: the line's TAIL comes into frame.
+        let mut hx = usize::MAX;
+        let s = frame_string(150, 44, |f, a| {
+            render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
+        });
+        assert!(
+            s.contains("ХВОСТ-СТРОКИ-ЗДЕСЬ"),
+            "the wide line's tail is reachable: {s}"
+        );
+    }
+
+    // --- the inline preview in the LIST is bounded and honest --------------
+
+    #[test]
+    fn the_inline_preview_caps_and_names_the_open_verb() {
+        let e = long_letter();
+        let mail = vec![e];
+        let q = crate::text_editor::TextEditor::default();
+        let s = frame_string(60, 16, |f, a| {
+            render_inbox(f, a, &mail, 0, &q, false);
+        });
+        assert!(
+            s.contains("… ⏎ reads the whole letter"),
+            "the preview names the verb that reads the rest: {s}"
+        );
+        assert!(
+            s.contains("◐") || s.contains("→") || s.contains("✓"),
+            "the row itself stays in frame: {s}"
+        );
     }
 }
