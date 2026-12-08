@@ -58,6 +58,7 @@ pub(crate) fn open_host_picker(ui: &mut Ui, form: ArmFormData) {
         cursor: 0,
         query: crate::text_editor::TextEditor::new("", true),
         typing: false,
+        win: 0, // fresh open: the const applies until the first paint
     }));
 }
 
@@ -140,10 +141,19 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: HostPickerState, key: &KeyEvent) ->
             p.cursor = crate::wf_filter::shown_step(&shown_idx, p.cursor, false);
         }
         KeyCode::PageDown | KeyCode::PageUp if !p.typing => {
+            // The page rides what the renderer LAST painted (wave 869,
+            // the 868 contract): the popup shrinks on a short terminal
+            // and the const page would walk the cursor through rows
+            // nobody sees. Unpainted (0) → the const applies.
+            let page = if p.win > 0 {
+                usize::from(p.win)
+            } else {
+                HOSTS_VISIBLE
+            };
             p.cursor = crate::wf_filter::shown_page(
                 &shown_idx,
                 p.cursor,
-                HOSTS_VISIBLE,
+                page,
                 key.code == KeyCode::PageDown,
             );
         }
@@ -194,13 +204,41 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: HostPickerState, key: &KeyEvent) ->
 /// cursor by exactly this page.
 pub(crate) const HOSTS_VISIBLE: usize = 14;
 
+/// How many host rows fit the popup on THIS terminal (wave 869, the 868
+/// contract): the popup is content-sized, but a short terminal CLAMPS it
+/// — and the header (~95 chars) wraps at a narrow width. The budget
+/// subtracts that overhead WRAPPED at the narrowest plausible popup (the
+/// elastic floor), never as a row constant: an uncounted wrap is a
+/// clipped tail and a cursor walking rows nobody painted. The `borders`
+/// term is honest about the CLAMP: a popup that hits the terminal's edge
+/// (`form_height`'s `min`) keeps its own 2 border rows inside the same
+/// area, so the true inner is `area_h − 4`, not `− 2`.
+pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
+    let iw = usize::from(area_w * 60 / 100).max(20);
+    let header = 95usize.div_ceil(iw); // `the fleet's command-capable hosts — …`
+    let filter = 2; // the query line (grows while typing — pads wide)
+    let counter = 1; // `… N of M`, when it appears
+    let borders = 2; // the clamped popup's own border rows
+    let overhead = header + filter + counter + borders;
+    (usize::from(area_h).saturating_sub(2))
+        .saturating_sub(overhead)
+        .clamp(1, HOSTS_VISIBLE)
+}
+
 /// The picker's rows: the header (what this picker is for and the honest
 /// fleet size), the filter line (the family renderer — the caret rides
 /// its position while typing, an applied filter claims none, the counter
 /// keeps its columns), the windowed SHOWN host rows (the cursor's mark,
 /// the ✓ on the host the form already names, the SHOWN-rank numbers) and
-/// the `… N of M` tail for a fleet the window can't show whole.
-pub(crate) fn picker_rows(p: &HostPickerState) -> (&'static str, Vec<Line<'static>>) {
+/// the `… N of M` tail for a fleet the window can't show whole. `budget`
+/// is how many HOST rows the popup on THIS terminal really shows
+/// (`rows_budget`, the 868 contract): the standard geometry passes
+/// `HOSTS_VISIBLE` and the paint is unchanged; a short terminal's shrunk
+/// budget keeps the tail in frame.
+pub(crate) fn picker_rows(
+    p: &HostPickerState,
+    budget: usize,
+) -> (&'static str, Vec<Line<'static>>) {
     // The shown set under the query — every row, the counter and the tail
     // speak THIS set (the 792–806 family: the filter line carries the
     // N-of-M against the full list).
@@ -245,7 +283,7 @@ pub(crate) fn picker_rows(p: &HostPickerState) -> (&'static str, Vec<Line<'stati
         return (" pick the dst host ", rows);
     }
     let rank = crate::wf_filter::shown_rank(&shown_idx, p.cursor).unwrap_or(0);
-    let height = HOSTS_VISIBLE.min(n);
+    let height = budget.min(n);
     let start = rank.saturating_sub(height / 2);
     for (off, &i) in shown_idx.iter().skip(start).take(height).enumerate() {
         let h = &p.hosts[i];
@@ -377,6 +415,7 @@ mod tests {
             cursor: 1, // "local"
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         press(&mut ui, KeyCode::Enter);
         let Some(Modal::ArmForm(f)) = &ui.modal else {
@@ -392,6 +431,7 @@ mod tests {
             cursor: 0,
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         press(&mut ui, KeyCode::Esc);
         let Some(Modal::ArmForm(f)) = &ui.modal else {
@@ -414,6 +454,7 @@ mod tests {
             cursor: 0,
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         press(&mut ui, KeyCode::End);
         {
@@ -430,7 +471,7 @@ mod tests {
             assert_eq!(p.cursor, 0, "Home = the first host");
         }
         if let Some(Modal::HostPicker(p)) = &ui.modal {
-            let (_t, rows) = picker_rows(p);
+            let (_t, rows) = picker_rows(p, HOSTS_VISIBLE);
             let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
             let local = joined
                 .iter()
@@ -465,6 +506,7 @@ mod tests {
             cursor: 0, // "kkk"
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         press(&mut ui, KeyCode::Char('/'));
         {
@@ -507,6 +549,7 @@ mod tests {
             cursor: 0,
             query: crate::text_editor::TextEditor::new("local", true),
             typing: true,
+            win: 0,
         }));
         press(&mut ui, KeyCode::Enter);
         let Some(Modal::HostPicker(p)) = &ui.modal else {
@@ -533,6 +576,7 @@ mod tests {
             cursor: 1,
             query: crate::text_editor::TextEditor::new("local", true), // shown = [1]
             typing: false,
+            win: 0,
         }));
         press(&mut ui, KeyCode::Enter);
         let Some(Modal::ArmForm(f)) = &ui.modal else {
@@ -553,6 +597,7 @@ mod tests {
             cursor: 0,
             query: crate::text_editor::TextEditor::new("lo", true),
             typing: true,
+            win: 0,
         }));
         press(&mut ui, KeyCode::Esc);
         assert!(
@@ -573,9 +618,10 @@ mod tests {
             cursor: 1,
             query: crate::text_editor::TextEditor::new(query, true),
             typing,
+            win: 0,
         };
         // Typing: caret glyph on the filter line, honest counter.
-        let (_t, rows) = picker_rows(&state("lo", true));
+        let (_t, rows) = picker_rows(&state("lo", true), HOSTS_VISIBLE);
         let filter = rows[1].to_string();
         assert!(filter.contains("filter ▏ "), "the filter line: {filter}");
         assert!(
@@ -589,16 +635,16 @@ mod tests {
             "the shown row rides: {host_row}"
         );
         // Applied: no caret claims the line, the counter stays.
-        let (_t, rows) = picker_rows(&state("lo", false));
+        let (_t, rows) = picker_rows(&state("lo", false), HOSTS_VISIBLE);
         let filter = rows[1].to_string();
         assert!(!filter.contains('▕'), "an applied filter claims no caret");
         assert!(filter.contains("1 of 3"), "the counter stays: {filter}");
         // Idle on an empty query: the hint, no counter pretending.
-        let (_t, rows) = picker_rows(&state("", false));
+        let (_t, rows) = picker_rows(&state("", false), HOSTS_VISIBLE);
         let filter = rows[1].to_string();
         assert!(filter.contains("( / filters )"), "the idle hint: {filter}");
         // Nothing matches: words, not rows (the 153 honesty class).
-        let (_t, rows) = picker_rows(&state("zzz", false));
+        let (_t, rows) = picker_rows(&state("zzz", false), HOSTS_VISIBLE);
         let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
         assert!(
             joined.iter().any(|l| l.contains("(no hosts match")),
@@ -626,6 +672,7 @@ mod tests {
             cursor: 1, // "local"
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         // "aaa" sorts ABOVE the cursor's host — a row cursor would land
         // the selection on the stranger.
@@ -661,6 +708,7 @@ mod tests {
             cursor: 1, // "local"
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         };
         crate::host_picker::refresh(std::slice::from_ref(&kkk), &mut p.hosts, &mut p.cursor);
         assert_eq!(p.hosts, vec!["kkk"], "the leaver is gone");
@@ -672,6 +720,7 @@ mod tests {
             cursor: 0, // "kkk" — about to leave
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         };
         crate::host_picker::refresh(std::slice::from_ref(&local), &mut p.hosts, &mut p.cursor);
         assert_eq!(p.hosts, vec!["local"]);
@@ -680,7 +729,7 @@ mod tests {
         crate::host_picker::refresh(&[], &mut p.hosts, &mut p.cursor);
         assert!(p.hosts.is_empty(), "the honest empty roster lands");
         assert_eq!(p.cursor, 0);
-        let (_t, rows) = picker_rows(&p);
+        let (_t, rows) = picker_rows(&p, HOSTS_VISIBLE);
         let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
         assert!(
             joined
@@ -702,6 +751,7 @@ mod tests {
             cursor: 1,
             query: crate::text_editor::TextEditor::new("loc", true),
             typing: true,
+            win: 0,
         };
         crate::host_picker::refresh(&[kkk.clone(), local.clone()], &mut p.hosts, &mut p.cursor);
         assert_eq!(p.hosts, vec!["kkk", "local"], "the list untouched");
@@ -775,6 +825,100 @@ mod tests {
                 .any(|t| t.text().contains("no command-capable hosts")),
             "the refusal speaks: {:?}",
             ui.toasts.last().map(|t| t.text())
+        );
+    }
+
+    // --- wave 869 (BACKLOG #40, the 868 contract): the window follows ---
+    // --- the POPUP's fact, not the HOSTS_VISIBLE const.                ---
+
+    fn fleet(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("host-{i:02}")).collect()
+    }
+
+    fn host_state(hosts: Vec<String>, cursor: usize) -> HostPickerState {
+        HostPickerState {
+            form: arm_form(),
+            hosts,
+            cursor,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+            win: 0,
+        }
+    }
+
+    #[test]
+    fn budget_keeps_the_const_at_the_standard_geometry_and_shrinks_low() {
+        // 150×44: the popup fits whole — the const page everyone knows.
+        assert_eq!(rows_budget(44, 150), HOSTS_VISIBLE);
+        // 60×16: the popup clamps AND the ~95-char header wraps — the
+        // honest budget is a fraction of the const, never 0.
+        let short = rows_budget(16, 60);
+        assert!(short < HOSTS_VISIBLE, "60×16 shrinks: {short}");
+        assert!(short >= 1);
+        assert_eq!(rows_budget(6, 40), 1, "one row is the floor");
+    }
+
+    #[test]
+    fn the_page_rides_the_painted_window_not_the_const() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        // The renderer painted a 3-row window (a short terminal's fact):
+        // one PgDn moves the cursor by 3, not by the const 14.
+        let mut painted = host_state(fleet(40), 0);
+        painted.win = 3;
+        press_key(&mut ui, painted, KeyCode::PageDown);
+        {
+            let Some(Modal::HostPicker(p)) = &ui.modal else {
+                panic!("the picker stays, got {:?}", ui.modal)
+            };
+            assert_eq!(p.cursor, 3, "one page = what the popup paints");
+            assert_eq!(p.win, 3, "the painted window survives the key");
+        }
+        // Unpainted (win = 0, a fresh open before the first frame): the
+        // const applies.
+        press_key(&mut ui, host_state(fleet(40), 0), KeyCode::PageDown);
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.cursor, HOSTS_VISIBLE, "unpainted → the const page");
+        assert_eq!(p.win, 0, "no paint, no fact");
+    }
+
+    fn press_key(ui: &mut Ui, p: HostPickerState, c: KeyCode) {
+        ui.modal = Some(Modal::HostPicker(p));
+        if let Some(Modal::HostPicker(p)) = ui.modal.take() {
+            picker_key(ui, p, &key(c)).unwrap();
+        }
+    }
+
+    #[test]
+    fn picker_rows_paint_exactly_the_budget_and_the_tail_is_honest() {
+        let hosts = fleet(40);
+        let host_rows = |rows: &[Line<'static>]| -> Vec<String> {
+            rows.iter()
+                .map(|l| l.to_string())
+                .filter(|l| l.contains("host-"))
+                .collect()
+        };
+        // A short terminal's budget: 4 host rows painted, the tail names
+        // what the window covers.
+        let (_, rows) = picker_rows(&host_state(hosts.clone(), 0), 4);
+        let painted = host_rows(&rows);
+        assert_eq!(painted.len(), 4, "the window IS the budget: {painted:?}");
+        let tail = rows
+            .iter()
+            .map(|l| l.to_string())
+            .find(|l| l.contains("…"))
+            .expect("a tail");
+        assert!(
+            tail.contains("4 of 40"),
+            "the tail counts the window: {tail}"
+        );
+        // The const budget: 14 rows, the familiar standard paint.
+        let (_, rows) = picker_rows(&host_state(hosts, 0), HOSTS_VISIBLE);
+        assert_eq!(
+            host_rows(&rows).len(),
+            HOSTS_VISIBLE,
+            "the const keeps the standard"
         );
     }
 }

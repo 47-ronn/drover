@@ -1080,6 +1080,11 @@ pub(crate) struct HostPickerState {
     /// rows are walked by the family helpers.
     pub query: TextEditor,
     pub typing: bool,
+    /// The host-window the renderer LAST painted (wave 869, the 868
+    /// contract — the screen_h pattern): on a short terminal the popup
+    /// shrinks and the page rides what was actually visible, not the
+    /// HOSTS_VISIBLE const. 0 = not painted yet → the const applies.
+    pub win: u16,
 }
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
@@ -2688,6 +2693,7 @@ impl Ui {
                 cursor,
                 query,
                 typing,
+                win: 0, // fresh open: the const applies until the first paint
             }));
         }
     }
@@ -5033,6 +5039,7 @@ pub(crate) fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, det:
         job: Some(job),
         query: crate::text_editor::TextEditor::new("", false),
         typing: false,
+        win: 0, // fresh open: the const applies until the first paint
     }));
 }
 
@@ -6046,18 +6053,16 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             picker_popup(area, &rows)
         }
         Modal::HostPicker(p) => {
-            let (_, rows) = crate::host_picker::picker_rows(p);
+            let (_, rows) = crate::host_picker::picker_rows(
+                p,
+                crate::host_picker::rows_budget(area.height, area.width),
+            );
             picker_popup(area, &rows)
         }
         Modal::ModelPicker(p) => {
             let (_, rows) = crate::model_picker::picker_rows(
-                &p.kind,
-                &p.models,
-                p.current.as_ref(),
-                p.cursor,
-                p.job,
-                &p.query,
-                p.typing,
+                p,
+                crate::model_picker::rows_budget(area.height, area.width),
             );
             picker_popup(area, &rows)
         }
@@ -6194,7 +6199,12 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             (t, l, None)
         }
         Modal::HostPicker(p) => {
-            let (t, l) = crate::host_picker::picker_rows(p);
+            // The renderer publishes the painted window (the screen_h
+            // pattern, the 868 contract): the page rides what was drawn.
+            let budget = crate::host_picker::rows_budget(area.height, area.width);
+            let n = crate::host_picker::shown(&p.hosts, p.query.as_str()).len();
+            p.win = (budget.min(n)) as u16;
+            let (t, l) = crate::host_picker::picker_rows(p, budget);
             (t, l, None)
         }
         Modal::SendForm {
@@ -6211,15 +6221,12 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             (t, l, Some(f))
         }
         Modal::ModelPicker(p) => {
-            let (t, l) = crate::model_picker::picker_rows(
-                &p.kind,
-                &p.models,
-                p.current.as_ref(),
-                p.cursor,
-                p.job,
-                &p.query,
-                p.typing,
-            );
+            // The renderer publishes the painted window (the screen_h
+            // pattern, the 868 contract): the page rides what was drawn.
+            let budget = crate::model_picker::rows_budget(area.height, area.width);
+            let n = crate::model_picker::shown_models(&p.models, p.query.as_str()).len();
+            p.win = (budget.min(n)) as u16;
+            let (t, l) = crate::model_picker::picker_rows(p, budget);
             (t, l, None)
         }
         Modal::KeyForm {
@@ -7426,6 +7433,7 @@ mod job_tests {
             job: Some(job),
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
+            win: 0,
         })
     }
 
@@ -8664,6 +8672,187 @@ mod modal_window_fact_tests {
             other => panic!("the picker stays, got {other:?}"),
         }
     }
+
+    /// THE model-picker pin (wave 869, BACKLOG #40): on a short terminal
+    /// the clamped popup hid the window tail AND the hint line the footer
+    /// promised — the const-12 window kept painting rows nobody saw while
+    /// the cursor walked them. Now the painted budget is 2 rows at 60×16
+    /// and the honest `… 40 of 40` tail is IN FRAME at the far end.
+    #[test]
+    fn the_model_picker_tail_stays_in_frame_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let models: Vec<String> = (0..40).map(|i| format!("opencode/model-{i:02}")).collect();
+        let mut p = crate::model_picker::ModelPickerState {
+            agent: "local".into(),
+            kind: drover_core::models::AgentKind::Opencode,
+            models: models.clone(),
+            current: None,
+            cursor: 0,
+            job: None,
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
+            win: 0,
+        };
+        p.cursor = 39; // the far end: the const window painted past the fold
+        ui.modal = Some(Modal::ModelPicker(p));
+        draw(&mut ui, 60, 16); // the renderer publishes the painted budget
+        match &ui.modal {
+            Some(Modal::ModelPicker(pp)) => {
+                let want = crate::model_picker::rows_budget(16, 60) as u16;
+                assert_eq!(
+                    pp.win, want,
+                    "the paint publishes the SHORT terminal's budget, not the const"
+                );
+                assert!(pp.win < 12, "60×16 shrinks below the const: {}", pp.win);
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("opencode/model-39"),
+            "the LAST model is IN FRAME at 60×16: {s}"
+        );
+        assert!(
+            s.contains("40 of 40"),
+            "the honest tail is IN FRAME, not clipped by the const window: {s}"
+        );
+        assert!(
+            s.contains("a letter jumps"),
+            "the hint line stays above the fold: {s}"
+        );
+    }
+
+    /// THE host-picker pin (wave 869, BACKLOG #40): the same const class
+    /// on the dst picker — at 60×16 the wrapped header ate the popup and
+    /// the const-14 window's tail rode below the fold.
+    #[test]
+    fn the_host_picker_tail_stays_in_frame_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let hosts: Vec<String> = (0..40).map(|i| format!("host-{i:02}")).collect();
+        let p = crate::ui::HostPickerState {
+            form: crate::ui::ArmFormData {
+                field: 1,
+                name: crate::text_editor::TextEditor::new("", true),
+                dst: crate::text_editor::TextEditor::new("", true),
+                prompt: crate::text_editor::TextEditor::new("", true),
+                verify: crate::text_editor::TextEditor::new("", true),
+                verify_on: crate::text_editor::TextEditor::new("", true),
+                max_iter: crate::text_editor::TextEditor::new("", true),
+                wake_in: crate::text_editor::TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: crate::text_editor::TextEditor::new("", true),
+            },
+            hosts: hosts.clone(),
+            cursor: 39, // the far end
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+            win: 0,
+        };
+        ui.modal = Some(Modal::HostPicker(p));
+        draw(&mut ui, 60, 16);
+        match &ui.modal {
+            Some(Modal::HostPicker(pp)) => {
+                let want = crate::host_picker::rows_budget(16, 60) as u16;
+                assert_eq!(
+                    pp.win, want,
+                    "the paint publishes the SHORT terminal's budget, not the const"
+                );
+                assert!(pp.win < 14, "60×16 shrinks below the const: {}", pp.win);
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("host-39"),
+            "the LAST host is IN FRAME at 60×16 (the const window painted past it): {s}"
+        );
+        assert!(
+            s.contains("esc cancel"),
+            "the header's words stay above the fold: {s}"
+        );
+        // Mid-list, the window's coverage is honest: 6 painted rows and a
+        // tail naming exactly where the window stops.
+        if let Some(Modal::HostPicker(mut pp)) = ui.modal.take() {
+            pp.cursor = 0;
+            ui.modal = Some(Modal::HostPicker(pp));
+        }
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("6 of 40"),
+            "the partial window names its coverage: {s}"
+        );
+        assert!(
+            s.contains("host-05"),
+            "the head window paints exactly the budget: {s}"
+        );
+        assert!(
+            !s.contains("host-06"),
+            "nothing beyond the painted budget: {s}"
+        );
+    }
+
+    /// The standard geometry keeps the const window for both new pickers:
+    /// the budget only shrinks when the terminal genuinely cannot fit.
+    #[test]
+    fn standard_terminals_keep_the_model_and_host_consts() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let models: Vec<String> = (0..40).map(|i| format!("opencode/model-{i:02}")).collect();
+        ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            agent: "local".into(),
+            kind: drover_core::models::AgentKind::Opencode,
+            models: models.clone(),
+            current: None,
+            cursor: 0,
+            job: None,
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
+            win: 0,
+        }));
+        draw(&mut ui, 150, 44);
+        match &ui.modal {
+            Some(Modal::ModelPicker(pp)) => {
+                assert_eq!(
+                    pp.win,
+                    crate::model_picker::MODELS_VISIBLE as u16,
+                    "the standard terminal paints the const window"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        let hosts: Vec<String> = (0..40).map(|i| format!("host-{i:02}")).collect();
+        ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
+            form: crate::ui::ArmFormData {
+                field: 1,
+                name: crate::text_editor::TextEditor::new("", true),
+                dst: crate::text_editor::TextEditor::new("", true),
+                prompt: crate::text_editor::TextEditor::new("", true),
+                verify: crate::text_editor::TextEditor::new("", true),
+                verify_on: crate::text_editor::TextEditor::new("", true),
+                max_iter: crate::text_editor::TextEditor::new("", true),
+                wake_in: crate::text_editor::TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: crate::text_editor::TextEditor::new("", true),
+            },
+            hosts,
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+            win: 0,
+        }));
+        draw(&mut ui, 150, 44);
+        match &ui.modal {
+            Some(Modal::HostPicker(pp)) => {
+                assert_eq!(
+                    pp.win,
+                    crate::host_picker::HOSTS_VISIBLE as u16,
+                    "the standard terminal paints the const window"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -9607,6 +9796,7 @@ mod key_close_tests {
         ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
+            win: 0,
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: (0..30).map(|i| format!("opencode/model-{i:02}")).collect(),
@@ -9723,6 +9913,7 @@ mod key_close_tests {
         ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
+            win: 0,
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: (0..30).map(|i| format!("opencode/model-{i:02}")).collect(),
@@ -9860,6 +10051,7 @@ mod key_close_tests {
                     job: None,
                     query: crate::text_editor::TextEditor::new("", false),
                     typing: false,
+                    win: 0,
                 }),
             ),
             (
@@ -9873,6 +10065,7 @@ mod key_close_tests {
                     job: Some(9),
                     query: crate::text_editor::TextEditor::new("", false),
                     typing: false,
+                    win: 0,
                 }),
             ),
             (
@@ -10385,6 +10578,7 @@ mod key_close_tests {
         let modal = Modal::ModelPicker(crate::model_picker::ModelPickerState {
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
+            win: 0,
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: vec!["a/b".into()],
@@ -16597,6 +16791,7 @@ mod dialogs_picker_live_tests {
             cursor: 1, // "local"
             query: TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         // "aaa" sorts ABOVE the cursor's host and joins while you browse.
         {
@@ -17921,6 +18116,7 @@ mod paste_tests {
         ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
             query: TextEditor::new("", true),
             typing: true,
+            win: 0,
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: vec!["opencode/alpha".into(), "opencode/beta".into()],
@@ -18012,6 +18208,7 @@ mod paste_tests {
             cursor: 0, // names "kkk" — the paste hides it
             query: TextEditor::new("", true),
             typing: true,
+            win: 0,
         }));
         paste_text(&mut ui, "local").unwrap();
         match &ui.modal {
@@ -18106,6 +18303,7 @@ mod paste_tests {
             cursor: 0,
             query: TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         paste_text(&mut ui, "junk").unwrap();
         let Some(Modal::HostPicker(p)) = &ui.modal else {

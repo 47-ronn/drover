@@ -29,6 +29,11 @@ pub(crate) struct ModelPickerState {
     /// `model_matches` over the full list.
     pub query: crate::text_editor::TextEditor,
     pub typing: bool,
+    /// The model-window the renderer LAST painted (wave 869, the 868
+    /// contract — the screen_h pattern): on a short terminal the popup
+    /// shrinks and the page rides what was actually visible, not the
+    /// MODELS_VISIBLE const. 0 = not painted yet → the const applies.
+    pub win: u16,
 }
 
 /// How many model rows the window shows (`picker_rows` windows around the
@@ -36,6 +41,30 @@ pub(crate) struct ModelPickerState {
 /// exactly this page. Letters stay the wave-129 letter-jump, so the ends
 /// ride paging alone here.
 pub(crate) const MODELS_VISIBLE: usize = 12;
+
+/// How many model rows fit the popup on THIS terminal (wave 869, the 868
+/// contract): the popup is content-sized, but a short terminal CLAMPS it —
+/// and the chrome wraps at a narrow width (the header alone is ~76 chars).
+/// The budget subtracts that overhead WRAPPED at the narrowest plausible
+/// popup (the elastic floor), never as a row constant: an uncounted wrap
+/// is a clipped tail and a cursor walking rows nobody painted. The
+/// `borders` term is honest about the CLAMP: a popup that hits the
+/// terminal's edge (`form_height`'s `min`) keeps its own 2 border rows
+/// inside the same area, so the true inner is `area_h − 4`, not `− 2`.
+pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
+    let iw = usize::from(area_w * 60 / 100).max(20);
+    let header = 76usize.div_ceil(iw); // `{kind} models — / filter · …`
+    let hint = 55usize.div_ceil(iw); // the letter-jump footer line
+    let filter = 2; // the query line (grows while typing — pads wide)
+    let current = 1; // `current: …`, when the host names one
+    let blanks = 2; // separators
+    let counter = 1; // `… N of M`, when it appears
+    let borders = 2; // the clamped popup's own border rows
+    let overhead = header + hint + filter + current + blanks + counter + borders;
+    (usize::from(area_h).saturating_sub(2))
+        .saturating_sub(overhead)
+        .clamp(1, MODELS_VISIBLE)
+}
 
 /// The picker's keys: j/k move over the SHOWN rows (never on an empty/
 /// loading list), PgUp/PgDn page (same guards), ⏎ sets the cursor model on
@@ -64,6 +93,7 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
         job,
         mut query,
         mut typing,
+        win,
     } = p;
     // BACKLOG #15: while the list loads (or is somehow empty) there
     // is nothing to move over or pick — j/k must not underflow on
@@ -95,13 +125,18 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
         // wave-10 board pattern; the window in `picker_rows` is
         // MODELS_VISIBLE rows). NO g/G: the letters stay the wave-129
         // letter-jump when idle and feed the filter when typing.
+        // The page rides what the renderer LAST painted (wave 869, the
+        // 868 contract): the popup shrinks on a short terminal and the
+        // const page would walk the cursor through rows nobody sees.
+        // Unpainted (0) → the const applies.
         KeyCode::PageDown | KeyCode::PageUp if !typing && !loading && !shown.is_empty() => {
-            cursor = crate::wf_filter::shown_page(
-                &shown,
-                cursor,
-                MODELS_VISIBLE,
-                key.code == KeyCode::PageDown,
-            );
+            let page = if win > 0 {
+                usize::from(win)
+            } else {
+                MODELS_VISIBLE
+            };
+            cursor =
+                crate::wf_filter::shown_page(&shown, cursor, page, key.code == KeyCode::PageDown);
         }
         KeyCode::Enter => {
             if typing {
@@ -182,6 +217,7 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
             job,
             query,
             typing,
+            win,
         }));
     }
     Ok(())
@@ -206,16 +242,24 @@ pub(crate) fn shown_models(list: &[String], query: &str) -> Vec<usize> {
 
 /// The picker's rows: the honest loading row while the job is in flight,
 /// else the windowed list (cursor highlighted, the ● current-model mark,
-/// the `… N of M` tail and the letter-jump hint).
+/// the `… N of M` tail and the letter-jump hint). `budget` is how many
+/// MODEL rows the popup on THIS terminal really shows (`rows_budget`, the
+/// 868 contract): the standard geometry passes `MODELS_VISIBLE` and the
+/// paint is unchanged; a short terminal's shrunk budget keeps the tail
+/// and the keys line in frame.
 pub(crate) fn picker_rows(
-    kind: &AgentKind,
-    list: &[String],
-    current: Option<&String>,
-    cursor: usize,
-    job: Option<u64>,
-    query: &crate::text_editor::TextEditor,
-    typing: bool,
+    p: &ModelPickerState,
+    budget: usize,
 ) -> (&'static str, Vec<Line<'static>>) {
+    let (kind, list, current, cursor, job, query, typing) = (
+        &p.kind,
+        &p.models,
+        p.current.as_ref(),
+        p.cursor,
+        p.job,
+        &p.query,
+        p.typing,
+    );
     // The filter line (the 795 family renderer) rides EVERY state — even
     // loading: pre-typing a query is free, and the counter stays honest
     // (`0 of 0` until the list lands). The caret draws only while typing
@@ -248,7 +292,7 @@ pub(crate) fn picker_rows(
     // and the numbering ride the SHOWN set (a filtered list numbers what
     // the eye sees).
     let rank = crate::wf_filter::shown_rank(&shown, cursor).unwrap_or(0);
-    let height = MODELS_VISIBLE.min(shown.len());
+    let height = budget.min(shown.len());
     let start = rank.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(format!(
         " {} models — / filter · j/k move · PgUp/PgDn page · ⏎ set · esc cancel",
@@ -345,6 +389,7 @@ mod jump_tests {
             job,
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
+            win: 0,
         }
     }
 
@@ -557,7 +602,9 @@ mod jump_tests {
         .map(|s| (*s).to_string())
         .collect();
         let q = crate::text_editor::TextEditor::new("big", false);
-        let (_, rows) = picker_rows(&AgentKind::Opencode, &models, None, 1, None, &q, false);
+        let mut st = state(models, 1, None);
+        st.query = q;
+        let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
         let flat: Vec<String> = rows
             .iter()
             .map(|l| {
@@ -583,7 +630,6 @@ mod jump_tests {
     /// matches nothing keeps the match words.
     #[test]
     fn an_empty_model_set_on_an_idle_filter_blames_the_host_not_a_filter() {
-        let empty: Vec<String> = vec![];
         let flat = |rows: &[ratatui::text::Line<'static>]| -> String {
             rows.iter()
                 .map(|l| {
@@ -596,7 +642,9 @@ mod jump_tests {
                 .join("\n")
         };
         let q = crate::text_editor::TextEditor::new("", false);
-        let (_, rows) = picker_rows(&AgentKind::Opencode, &empty, None, 0, None, &q, false);
+        let mut st = state(Vec::new(), 0, None);
+        st.query = q;
+        let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
         let s = flat(&rows);
         assert!(
             s.contains("(no models listed on this host)"),
@@ -607,11 +655,127 @@ mod jump_tests {
             "no filter — no match words: {s}"
         );
         let q = crate::text_editor::TextEditor::new("zzz", false);
-        let (_, rows) = picker_rows(&AgentKind::Opencode, &empty, None, 0, None, &q, false);
+        let mut st = state(Vec::new(), 0, None);
+        st.query = q;
+        let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
         let s = flat(&rows);
         assert!(
             s.contains("(no models match \"zzz\")"),
             "a real filter miss speaks the match words: {s}"
         );
+    }
+}
+
+/// Wave 869 (BACKLOG #40, the 868 contract): the model window follows the
+/// POPUP's fact, not the MODELS_VISIBLE const — on a short terminal the
+/// popup clamps, and a const window painted rows nobody saw while the
+/// cursor walked them.
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::KeyModifiers;
+
+    fn key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn many(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("opencode/model-{i:02}")).collect()
+    }
+
+    fn state(models: Vec<String>, cursor: usize, job: Option<u64>) -> ModelPickerState {
+        ModelPickerState {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            models,
+            current: None,
+            cursor,
+            job,
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
+            win: 0,
+        }
+    }
+
+    fn flat(rows: &[Line<'static>]) -> Vec<String> {
+        rows.iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn model_rows(rows: &[Line<'static>]) -> Vec<String> {
+        flat(rows)
+            .into_iter()
+            .filter(|l| l.contains("opencode/model-"))
+            .collect()
+    }
+
+    #[test]
+    fn budget_keeps_the_const_at_the_standard_geometry_and_shrinks_low() {
+        // 150×44: the popup fits whole — the const page everyone knows.
+        assert_eq!(rows_budget(44, 150), MODELS_VISIBLE);
+        // 60×16: the popup clamps AND the chrome wraps — the honest
+        // budget is a fraction of the const, never 0 (something shows).
+        let short = rows_budget(16, 60);
+        assert!(short < MODELS_VISIBLE, "60×16 shrinks: {short}");
+        assert!(short >= 1);
+        // Absurdly short: one row is the floor — the picker never lies
+        // with an empty window.
+        assert_eq!(rows_budget(6, 40), 1);
+    }
+
+    #[test]
+    fn the_page_rides_the_painted_window_not_the_const() {
+        let (mut ui, _cap) = ui_with_engine();
+        let models = many(30);
+        // The renderer painted a 3-row window (a short terminal's fact):
+        // one PgDn moves the cursor by 3, not by the const 12.
+        let mut painted = state(models.clone(), 0, None);
+        painted.win = 3;
+        picker_key(&mut ui, painted, &key(KeyCode::PageDown)).unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => {
+                assert_eq!(p.cursor, 3, "one page = what the popup paints");
+                assert_eq!(p.win, 3, "the painted window survives the key");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // Unpainted (win = 0, a fresh open before the first frame): the
+        // const applies — the standard page everyone knows.
+        picker_key(&mut ui, state(many(30), 0, None), &key(KeyCode::PageDown)).unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => {
+                assert_eq!(p.cursor, MODELS_VISIBLE, "unpainted → the const page");
+                assert_eq!(p.win, 0, "no paint, no fact");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn picker_rows_paint_exactly_the_budget_and_the_tail_is_honest() {
+        let models = many(30);
+        // A short terminal's budget: 4 model rows painted, the tail names
+        // what the window covers.
+        let st = state(models.clone(), 0, None);
+        let (_, rows) = picker_rows(&st, 4);
+        let painted = model_rows(&rows);
+        assert_eq!(painted.len(), 4, "the window IS the budget: {painted:?}");
+        let lines = flat(&rows);
+        let tail = lines.iter().find(|l| l.contains("…")).expect("a tail");
+        assert!(
+            tail.contains("4 of 30"),
+            "the tail counts the window: {tail}"
+        );
+        // The const budget: 12 rows, the familiar standard paint.
+        let st = state(models, 0, None);
+        let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
+        assert_eq!(model_rows(&rows).len(), 12, "the const keeps the standard");
     }
 }

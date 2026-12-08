@@ -166,6 +166,7 @@ fn sample_modal(name: &str) -> Modal {
             job: None,
             query: TextEditor::new("", false),
             typing: false,
+            win: 0,
         }),
         "KeyForm" => Modal::KeyForm {
             agent: "local".into(),
@@ -332,6 +333,7 @@ fn sample_modal(name: &str) -> Modal {
             cursor: 0,
             query: TextEditor::new("", true),
             typing: false,
+            win: 0,
         }),
         "Confirm" => Modal::Confirm {
             question: "sure?".into(),
