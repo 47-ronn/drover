@@ -320,7 +320,14 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
             }
         }
         KeyCode::Char('s') => {
-            let to = TextEditor::new(ui.agent_name().as_str(), true);
+            // The row leads (the inbox's `s` prefills the selected
+            // envelope's host the same way, wave 838): the workflow's dst
+            // is the agent this row ran on — messaging it is the natural
+            // continuation of the row. No row → the aimed agent.
+            let to = rows
+                .get(ui.wf_idx)
+                .map_or_else(|| ui.agent_name(), |(wf, _)| wf.dst_agent.clone());
+            let to = TextEditor::new(to.as_str(), true);
             ui.modal = Some(Modal::SendForm {
                 field: 0,
                 to,

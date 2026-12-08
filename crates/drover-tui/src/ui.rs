@@ -13823,6 +13823,66 @@ mod src_picker_tests {
     }
 
     #[test]
+    fn s_on_a_workflow_row_prefills_the_rows_dst_the_aim_is_only_the_fallback() {
+        // The inbox's `s` prefills the selected envelope's host (wave 838):
+        // the board's `s` must lead with its own row too — the workflow's
+        // dst is the agent this row ran on. The aimed agent (the roster's
+        // first host) is only the fallback when no row is selected.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let wf = drover_core::workflow::Workflow {
+            id: "w-s".into(),
+            name: "nightly".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "run the nightly".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:failed".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf];
+            b.agents = vec![crate::ui::direct_mode_tests::agent("kkk")]; // the aim — NOT the row's dst
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        handle_key(&mut ui, &board, key(KeyCode::Char('s'), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::SendForm { to, .. }) => {
+                assert_eq!(
+                    to.to_string(),
+                    "local",
+                    "the row's dst leads the prefill (the aim is kkk)"
+                );
+            }
+            other => panic!("expected the send form, got {other:?}"),
+        }
+        // No row (empty board): the aimed agent is the only word left.
+        ui.modal = None;
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows.clear();
+        }
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::Char('s'), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::SendForm { to, .. }) => {
+                assert_eq!(to.to_string(), "kkk", "no row → the aimed agent");
+            }
+            other => panic!("expected the send form, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn rearm_prefills_a_multiline_prompt_collapsed_the_form_arms_what_it_shows() {
         // The editor is single-line: a multi-line prompt enters COLLAPSED
         // (the 716 class — a raw \n in the buffer is not a row break). The
