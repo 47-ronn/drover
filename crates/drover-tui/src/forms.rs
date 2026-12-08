@@ -172,6 +172,26 @@ pub(crate) fn send_form_key(
                 toast(ui, "payload is empty — nothing to send".into(), true);
                 refused = Some(2);
             }
+            let send_only: Option<String> = (!t.trim().is_empty())
+                .then(|| ui.board.blocking_read())
+                .and_then(|b| {
+                    b.agents
+                        .iter()
+                        .find(|a| !a.accepts_commands && (a.name == t.trim() || a.id == t.trim()))
+                        .map(|a| a.name.clone())
+                });
+            if let Some(host) = send_only {
+                // The roster-provable impossibility, refused at the door
+                // (the resume/steer doors' rule): the letter would sit
+                // queued forever and the engine would knock it every
+                // cooldown. Honest words, the caret leads back to `to`.
+                toast(
+                    ui,
+                    format!("{host} is send-only (it runs nothing) — pick a receiver"),
+                    true,
+                );
+                refused = Some(0);
+            }
             if let Some(idx) = refused {
                 f = idx;
                 ui.modal = Some(Modal::SendForm {

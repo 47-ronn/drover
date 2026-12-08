@@ -268,7 +268,7 @@ pub(crate) async fn manage(
             );
             if let Some(t) = wf.wake_at {
                 println!(
-                    "  wake: fires anyway at {}",
+                    "  wake: fires anyway {}",
                     drover_core::engine::fmt_age_until(t)
                 );
             }

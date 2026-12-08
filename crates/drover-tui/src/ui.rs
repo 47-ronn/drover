@@ -13474,6 +13474,64 @@ mod src_picker_tests {
         );
     }
 
+    /// The roster-provable impossibility, refused AT THE DOOR (the live
+    /// probe of the engine's forever-knock): a letter to a send-only
+    /// host can never be delivered — the form says the roster's words,
+    /// the caret leads back to `to`, NOTHING queues. A receiver queues
+    /// normally.
+    #[test]
+    fn send_form_refuses_a_send_only_target_before_the_store() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        {
+            let mut closed = super::direct_mode_tests::agent("drover");
+            closed.accepts_commands = false;
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![super::direct_mode_tests::agent("local"), closed];
+        }
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: TextEditor::from("drover"),
+            topic: TextEditor::from("probe"),
+            payload: TextEditor::from("withdraw me"),
+        });
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("send-only (it runs nothing)")),
+            "the roster's words call it out: {:?}",
+            ui.toasts
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::SendForm { .. })),
+            "the form stays"
+        );
+        let Some(Modal::SendForm { field, .. }) = &ui.modal else {
+            unreachable!()
+        };
+        assert_eq!(*field, 0, "the caret leads back to the `to` row");
+        assert!(
+            ui.store.envelopes().unwrap().is_empty(),
+            "nothing queues — the letter can never be delivered"
+        );
+        // A receiver queues normally (the refusal is target-specific).
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: TextEditor::from("local"),
+            topic: TextEditor::from("probe"),
+            payload: TextEditor::from("reach me"),
+        });
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(
+            !matches!(ui.modal, Some(Modal::SendForm { .. })),
+            "the letter went through"
+        );
+        assert_eq!(ui.store.envelopes().unwrap().len(), 1);
+    }
+
     #[test]
     fn send_form_refuses_empty_payload_and_empty_to() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();

@@ -51,9 +51,28 @@ pub trait Fleet {
     /// Cancel a running/queued autonomous task (the host kills its
     /// process group) — the STOP half of a workflow cancel.
     async fn task_cancel(&self, agent: &str, task_id: &str) -> Result<()>;
+    /// Why this host can NEVER receive a dispatch, when the roster proves
+    /// it (a send-only peer accepts no commands). `None` = it may — the
+    /// wire stays the judge of everything else (down, slow, gone). The
+    /// default knows no roster: nothing is refused, today's behavior.
+    async fn delivery_refusal(&self, _agent: &str) -> Option<String> {
+        None
+    }
 }
 
 impl Fleet for crate::peer::Peer {
+    async fn delivery_refusal(&self, agent: &str) -> Option<String> {
+        // The same roster words the manual re-scan speaks (rescan_gate):
+        // a send-only peer accepts no commands — a letter to it can never
+        // be delivered, and every knock burns PROBE_TIMEOUT of tick time.
+        let roster = self.roster().await;
+        roster
+            .iter()
+            .find(|a| a.id == agent || a.name == agent)
+            .filter(|a| !a.accepts_commands)
+            .map(|a| format!("{} is send-only (it runs nothing)", a.name))
+    }
+
     async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>> {
         match self
             .command(
@@ -337,6 +356,17 @@ async fn deliver_envelopes<F: Fleet>(
         // (the wave-24 residual, softened here).
         let earliest = cooldown.get(&env.id).copied().unwrap_or(0);
         if crate::now_ms() < earliest {
+            continue;
+        }
+        // The ROSTER-PROVABLE impossibility dies before the wire: a
+        // send-only host can never receive, so knocking is forever — and
+        // every knock burns PROBE_TIMEOUT of tick time (the live probe:
+        // two letters to the send-only peer stretched each 5 s tick by
+        // 2×10 s, and a 6 s wake deadline fired ~17 s late). One honest
+        // death — the row flips ✗ with the roster's words, no retries.
+        if let Some(why) = fleet.delivery_refusal(&env.to_agent).await {
+            let _ = store.set_envelope_failed(&env.id, &why);
+            tracing::info!("drover: message {} refused: {why}", env.id);
             continue;
         }
         let prompt = crate::envelope::envelope_prompt(&env);
@@ -3264,6 +3294,74 @@ mod tests {
             "the line names the suspect (the slow host): {:?}",
             ev[1].detail
         );
+    }
+
+    /// A letter to a ROSTER-PROVABLE impossibility dies ONCE, before the
+    /// wire (the live probe: two letters to the send-only peer burned
+    /// 2×PROBE_TIMEOUT per 5 s tick — forever — and a 6 s wake deadline
+    /// fired ~17 s late; the journal said "the host is slow", a lie: the
+    /// host is CLOSED and the roster says so). Zero knocks, the row ✗
+    /// with the roster's words, and a deliverable host is untouched.
+    #[tokio::test]
+    async fn a_send_only_target_refuses_before_the_wire() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct RefusingFleet {
+            knocks: AtomicUsize,
+        }
+        impl Fleet for RefusingFleet {
+            async fn task_get(&self, _a: &str, t: &str) -> Result<Option<AutonomousTask>> {
+                // The delivered letter's task answers DONE (the reply path).
+                Ok((t == "task-delivered").then(|| task("the reply", TaskStatus::Done)))
+            }
+            async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+                self.knocks.fetch_add(1, Ordering::SeqCst);
+                Ok("task-delivered".into())
+            }
+            async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+                Err(anyhow::anyhow!("no exec"))
+            }
+            async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+                Err(anyhow::anyhow!("no cancel"))
+            }
+            async fn delivery_refusal(&self, agent: &str) -> Option<String> {
+                (agent == "drover").then(|| "drover is send-only (it runs nothing)".to_string())
+            }
+        }
+
+        let s = tmp_store("env-sendonly");
+        let dead = s.queue_envelope("drover", "proof", "body", "me").unwrap();
+        let live = s.queue_envelope("local", "proof", "body", "me").unwrap();
+        let fleet = RefusingFleet {
+            knocks: AtomicUsize::new(0),
+        };
+        tick(&s, &fleet, "drover").await;
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            fleet.knocks.load(Ordering::SeqCst),
+            1,
+            "exactly one knock — the deliverable host's; the send-only target was never wired"
+        );
+        let envs = s.envelopes().unwrap();
+        let dead_row = envs.iter().find(|e| e.id == dead.id).unwrap();
+        assert_eq!(
+            dead_row.state, "failed",
+            "died once at the first tick, no eternal queue"
+        );
+        assert!(
+            dead_row
+                .reply
+                .as_deref()
+                .unwrap_or_default()
+                .contains("send-only"),
+            "the roster's words ride the row: {:?}",
+            dead_row.reply
+        );
+        let live_row = envs.iter().find(|e| e.id == live.id).unwrap();
+        assert_eq!(
+            live_row.state, "replied",
+            "a receiver runs its whole arc untouched"
+        );
+        assert_eq!(live_row.reply.as_deref(), Some("the reply"));
     }
 
     /// Cancelling a workflow is a STOP the dispatched task must feel:
