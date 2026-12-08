@@ -187,6 +187,23 @@ fn find_binary() -> Result<(PathBuf, String)> {
 /// Spawn the local agent companion. `Ok(None)` (with a warning logged) when
 /// the binary can't be found — drover continues without it.
 pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Option<LocalAgent>> {
+    spawn_inner(cfg, runner, false, no_local)
+}
+
+/// The respawn-watch's spawn: the same companion, the same identity —
+/// but QUIET. The boot `println!` owns pre-TUI stdout; a respawn happens
+/// mid-session, when the console owns the terminal — a raw print there
+/// would eat a frame.
+fn spawn_quiet(cfg: &Config, runner: Option<&str>) -> Result<Option<LocalAgent>> {
+    spawn_inner(cfg, runner, true, false)
+}
+
+fn spawn_inner(
+    cfg: &Config,
+    runner: Option<&str>,
+    quiet: bool,
+    no_local: bool,
+) -> Result<Option<LocalAgent>> {
     if no_local {
         return Ok(None);
     }
@@ -237,15 +254,9 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
     // Pin a STABLE unique identity (per drover data dir): explicit id in
     // config.toml always wins over the machine agent-id, so the companion
     // never evicts (nor is evicted by) the user's own agent on this host.
-    let id_file = dir.join("agent-id");
-    let agent_id = std::fs::read_to_string(&id_file)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            let id = uuid::Uuid::new_v4().to_string();
-            let _ = std::fs::write(&id_file, &id);
-            id
-        });
+    // The respawn watch re-runs this whole spawn — the SAME file is the
+    // contract that a respawned companion comes back as the SAME peer.
+    let agent_id = read_or_create_agent_id(&dir);
     let config_toml = format!(
         "# drover local-agent companion (drover owns this file)\nid = {agent_id:?}\nname = \"local\"\n\n[security]\nmode = \"bypass\"\n{runner_toml}"
     );
@@ -295,9 +306,11 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
     // The honest identity line: which binary got picked (the version
     // FORMAT probe can pass a zombie — the join-watch owns the join
     // truth, this line owns the "what am I even running" truth).
-    println!(
-        "local agent: pid {pid} as 'local' — binary {bin_label} (joining the room; dispatches wait for the join)"
-    );
+    if !quiet {
+        println!(
+            "local agent: pid {pid} as 'local' — binary {bin_label} (joining the room; dispatches wait for the join)"
+        );
+    }
     tracing::info!("drover: local agent companion spawned (pid {pid}, binary {bin_label})");
     Ok(Some(LocalAgent {
         child: Mutex::new(Some(child)),
@@ -312,6 +325,22 @@ pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Optio
 #[must_use]
 pub fn companion_label(bin: &std::path::Path, version: &str) -> String {
     format!("{} ({version})", bin.display())
+}
+
+/// Pin a STABLE unique identity for the companion (per drover data dir).
+/// Pure-ish file helper so the pin can prove the respawn contract: two
+/// calls — the SAME id (a respawned companion comes back as the same
+/// peer; it never evicts, nor is evicted by, the user's own agent).
+fn read_or_create_agent_id(dir: &std::path::Path) -> String {
+    let id_file = dir.join("agent-id");
+    std::fs::read_to_string(&id_file)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            let id = uuid::Uuid::new_v4().to_string();
+            let _ = std::fs::write(&id_file, &id);
+            id
+        })
 }
 
 /// How long the join-watch waits before saying the companion never
@@ -407,6 +436,140 @@ pub async fn join_watch(board: SharedBoard, agent_id: String, label: String, pid
         }
         if watch.settled() || elapsed >= COMPANION_WATCH_MAX_MS {
             break;
+        }
+    }
+}
+
+// --- the respawn watch ------------------------------------------------------
+
+/// Crash-fuse window: three deaths inside ten minutes is a companion
+/// that cannot live here (bad binary, hostile env) — respawn would burn
+/// CPU forever and flood the journal. The fuse is per drover-run.
+pub const RESPAWN_WINDOW_MS: u64 = 10 * 60_000;
+pub const RESPAWN_MAX_CRASHES: usize = 3;
+
+/// The one-step fuse: a crash inside the window counts, an old one
+/// falls out; the (MAX)-th crash inside the window says NO. Pure, pinned.
+struct RespawnFuse {
+    crashes: std::collections::VecDeque<u64>,
+}
+
+impl RespawnFuse {
+    fn push(&mut self, now: u64) -> bool {
+        while self
+            .crashes
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) > RESPAWN_WINDOW_MS)
+        {
+            self.crashes.pop_front();
+        }
+        self.crashes.push_back(now);
+        // The third crash inside the window is the last straw: TWO free
+        // respawns, then the watch speaks the fused word and stops.
+        self.crashes.len() < RESPAWN_MAX_CRASHES
+    }
+}
+
+/// The journal's words (pure, pinned — the operator reads these in F3).
+fn respawn_exit_line(pid: u32, why: &str) -> String {
+    format!("local agent died (pid {pid}, {why}) — respawning")
+}
+
+fn respawn_fused_line(crashes: usize) -> String {
+    format!(
+        "companion keeps dying ({crashes} crashes in {} min) — no more respawns; restart drover to bring it back",
+        RESPAWN_WINDOW_MS / 60_000
+    )
+}
+
+fn respawn_failed_line(err: &str) -> String {
+    format!("local agent respawn failed: {err} — no more respawns")
+}
+
+/// One journal line, straight onto the board's journal (newest-first,
+/// the [`crate::board::merge_journal`] keeps existing rows on publish —
+/// the line survives every tick).
+async fn journal_line(board: &crate::board::SharedBoard, line: String) {
+    board.write().await.journal.insert(
+        0,
+        crate::board::JournalLine {
+            t: crate::now_ms(),
+            agent: Some("local".into()),
+            line,
+        },
+    );
+}
+
+/// Keep the companion ALIVE for the whole session: on child exit, speak
+/// once in the journal, respawn the SAME identity (the id-file contract)
+/// and re-arm the boot join-watch for the new pid. Any exit respawns —
+/// a crash, a signal, a kill: the console's off-switch is `--no-local`,
+/// not killing a child; the fuse is the honesty for a companion that
+/// cannot live here. The lock windows are micro (try_wait is non-
+/// blocking, no await inside) — a concurrent teardown `kill()` either
+/// wins the child (None → this tick skips) or lands after the respawn
+/// and kills the CURRENT child.
+pub async fn respawn_watch(
+    cfg: crate::config::Config,
+    runner: Option<String>,
+    agent: std::sync::Arc<LocalAgent>,
+    board: crate::board::SharedBoard,
+) {
+    let mut fuse = RespawnFuse {
+        crashes: std::collections::VecDeque::new(),
+    };
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+        let dead = {
+            let mut g = agent.child.lock().unwrap();
+            match g.as_mut() {
+                None => None, // teardown took it — drover is exiting
+                Some(child) => match child.try_wait() {
+                    Ok(None) => None, // alive
+                    Ok(Some(status)) => g.take().map(|c| (c.id(), status.to_string())),
+                    Err(e) => {
+                        tracing::warn!("drover: local agent try_wait: {e}");
+                        None
+                    }
+                },
+            }
+        };
+        let Some((pid, why)) = dead else { continue };
+        let line = respawn_exit_line(pid, &why);
+        tracing::warn!("drover: {line}");
+        journal_line(&board, line).await;
+        if !fuse.push(crate::now_ms()) {
+            let line = respawn_fused_line(RESPAWN_MAX_CRASHES);
+            tracing::warn!("drover: {line}");
+            journal_line(&board, line).await;
+            return;
+        }
+        match spawn_quiet(&cfg, runner.as_deref()) {
+            Ok(Some(fresh)) => {
+                let pid = fresh.pid;
+                let child = fresh.child.lock().unwrap().take();
+                if let Some(child) = child {
+                    *agent.child.lock().unwrap() = Some(child);
+                }
+                tokio::spawn(join_watch(
+                    board.clone(),
+                    agent.agent_id.clone(),
+                    agent.bin_label.clone(),
+                    pid,
+                ));
+            }
+            Ok(None) => {
+                let line = respawn_failed_line("no companion possible here");
+                tracing::warn!("drover: {line}");
+                journal_line(&board, line).await;
+                return;
+            }
+            Err(e) => {
+                let line = respawn_failed_line(&format!("{e:#}"));
+                tracing::warn!("drover: {line}");
+                journal_line(&board, line).await;
+                return;
+            }
         }
     }
 }
@@ -720,5 +883,70 @@ mod join_watch_tests {
             ),
             "/home/kkk/.cargo/bin/remote-agent (remote-agent 0.1.10)"
         );
+    }
+
+    #[test]
+    fn the_respawn_fuse_allows_two_then_fuses_and_expires() {
+        let mut f = RespawnFuse {
+            crashes: std::collections::VecDeque::new(),
+        };
+        let t0 = 1_000_000;
+        assert!(f.push(t0), "the first crash respawns");
+        assert!(f.push(t0 + 60_000), "the second crash respawns");
+        assert!(
+            !f.push(t0 + 120_000),
+            "three crashes inside the window fuse the watch"
+        );
+        // An old crash falls out of the window: one crash, then eleven
+        // quiet minutes, then a crash — the count is 1, still allowed.
+        let mut f = RespawnFuse {
+            crashes: std::collections::VecDeque::new(),
+        };
+        assert!(f.push(t0));
+        assert!(
+            f.push(t0 + RESPAWN_WINDOW_MS + 60_000),
+            "the stale crash expired — the new one counts alone"
+        );
+    }
+
+    #[test]
+    fn the_respawn_words_are_exact() {
+        // The journal is the operator's only eyes on a dead companion —
+        // the words are pinned verbatim.
+        assert_eq!(
+            respawn_exit_line(4242, "exit status: 1"),
+            "local agent died (pid 4242, exit status: 1) — respawning"
+        );
+        assert_eq!(
+            respawn_fused_line(RESPAWN_MAX_CRASHES),
+            "companion keeps dying (3 crashes in 10 min) — no more respawns; restart drover to bring it back"
+        );
+        assert_eq!(
+            respawn_failed_line("No such file"),
+            "local agent respawn failed: No such file — no more respawns"
+        );
+    }
+
+    #[test]
+    fn the_companion_identity_is_stable_across_spawns() {
+        // The respawn contract: the SAME id-file, the SAME peer. A fresh
+        // dir mints an id once; the next read keeps it — a respawned
+        // companion never evicts (nor is evicted by) the user's agent.
+        let dir = std::env::temp_dir().join(format!("drover-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = read_or_create_agent_id(&dir);
+        let b = read_or_create_agent_id(&dir);
+        assert_eq!(a, b, "two spawns — one identity");
+        assert!(!a.trim().is_empty());
+        let other =
+            std::env::temp_dir().join(format!("drover-identity-other-{}", std::process::id()));
+        std::fs::create_dir_all(&other).unwrap();
+        assert_ne!(
+            a,
+            read_or_create_agent_id(&other),
+            "another dir — another id"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&other).ok();
     }
 }

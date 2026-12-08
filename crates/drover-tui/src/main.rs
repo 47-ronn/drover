@@ -418,11 +418,16 @@ async fn run_console(
     // The local agent companion (Herdr's "your machine is a first-class
     // peer"): drover standalone is a complete fleet — panes, autonomous
     // tasks, file ops on THIS machine through the same room.
-    let companion = drover_core::localagent::spawn(cfg, local_runner, no_local_agent)?;
+    let companion =
+        drover_core::localagent::spawn(cfg, local_runner, no_local_agent)?.map(std::sync::Arc::new);
 
     let shared_board = board::shared();
     // The join-watch says what the spawn line can't: a stale binary can
     // pass the version probe and join nobody — the word names the fix.
+    // The respawn-watch (its sibling): a companion that DIES mid-session
+    // comes back — same identity (the id-file contract), the journal
+    // speaks the death and the return, the crash-fuse keeps a companion
+    // that cannot live here from respawning forever.
     if let Some(a) = &companion {
         let watch = drover_core::localagent::join_watch(
             shared_board.clone(),
@@ -431,6 +436,13 @@ async fn run_console(
             a.pid,
         );
         tokio::spawn(watch);
+        let respawns = drover_core::localagent::respawn_watch(
+            cfg.clone(),
+            local_runner.map(str::to_string),
+            a.clone(),
+            shared_board.clone(),
+        );
+        tokio::spawn(respawns);
     }
     let (wake_tx, wake_rx) = tokio::sync::mpsc::channel::<()>(4);
     let (req_tx, req_rx) = tokio::sync::mpsc::channel::<drover_core::UiRequest>(64);

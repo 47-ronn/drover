@@ -1324,7 +1324,20 @@ async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
     match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fleet.task_get(agent, task_id)).await {
         Ok(Ok(Some(t))) => Probe::Task(t),
         Ok(Ok(None)) => Probe::Missing,
-        Ok(Err(e)) => Probe::Unreachable(e.to_string()),
+        // The real peer answers a MISSING task with an ERROR — its exact
+        // words: `<session>: no autonomous task '<id>'` (found live: a
+        // vanished task's workflow sat `fired` forever, the note begging
+        // "unreachable" while the peer, very much alive, kept saying the
+        // task is not there). A definitive not-found from a live peer IS
+        // the vanished answer — everything else stays unreachable.
+        Ok(Err(e)) => {
+            let text = e.to_string();
+            if text.contains("no autonomous task") && text.contains(task_id) {
+                Probe::Missing
+            } else {
+                Probe::Unreachable(text)
+            }
+        }
         Err(_) => Probe::Unreachable("probe timed out".into()),
     }
 }
@@ -1863,6 +1876,29 @@ mod tests {
         }
     }
 
+    /// The REAL peer's not-found: an ERROR carrying its session id and the
+    /// exact words `no autonomous task '<id>'` (a store-backed peer never
+    /// answers Ok(None) — found live, wave 824: the vanished path was
+    /// unreachable against real peers and a vanished task's workflow sat
+    /// `fired` forever begging "unreachable").
+    struct PeerNotFoundFleet;
+    impl Fleet for PeerNotFoundFleet {
+        async fn task_get(&self, _a: &str, t: &str) -> Result<Option<AutonomousTask>> {
+            Err(anyhow::anyhow!(
+                "9477dcc9-d505-4645-95b8-af8fdd0f683c: no autonomous task '{t}'"
+            ))
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Err(anyhow::anyhow!("nothing dispatches here"))
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("nothing cancels here"))
+        }
+    }
+
     #[tokio::test]
     async fn resume_task_speaks_start_then_end_in_the_journal() {
         let s = tmp_store("resume-done");
@@ -2000,6 +2036,43 @@ mod tests {
             s.live_resume_tasks().unwrap().is_empty(),
             "ended, not polled forever"
         );
+    }
+
+    #[tokio::test]
+    async fn the_peer_s_not_found_answer_speaks_missing() {
+        // The real peer answers an unknown task with an ERROR carrying its
+        // session and the exact words `no autonomous task '<id>'` — a
+        // definitive answer from a LIVE peer. The probe must file it as
+        // Missing (the vanished path), not Unreachable (retry forever):
+        // found live, wave 824 — the workflow sat `fired` for 15 minutes
+        // while the note begged "dst local unreachable" for a peer that
+        // answered every probe.
+        let s = tmp_store("peer-not-found");
+        let mut wf = wf_all(&[]);
+        wf.name = "vanish-real".into();
+        s.insert(&wf).unwrap();
+        let task = "b202e9d5-21a1-431e-8ddf-82e0e7d60633";
+        assert!(s.set_fired(&wf.id, task, 1).unwrap());
+        let fleet = PeerNotFoundFleet;
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            state(&s, &wf.id).await,
+            WfState::Ended {
+                ending: Ending::Failed
+            },
+            "the vanished path fires on the peer's words"
+        );
+        let stored = s.get(&wf.id).unwrap().unwrap();
+        let note = stored.note.expect("the vanished note");
+        let short = short_id(task);
+        assert!(
+            note.contains(&format!(
+                "follow-up task {short} vanished on {}",
+                wf.dst_agent
+            )),
+            "the note speaks the handle: {note}"
+        );
+        assert!(!note.contains(task), "no full uuid in the note: {note}");
     }
 
     #[tokio::test]

@@ -87,6 +87,8 @@ Everywhere: `Tab` cycles views; `M` opens the inbox (list views); `1`/`2`/`3` ju
 
 Drover is a **send-only peer** (`accepts_commands: false`): visible in the room, dispatches work, never executes commands from other peers — hosts can't drive the orchestrator.
 
+**The local companion stays alive for the session**: `local` — drover's own peer on this machine — is respawned if it dies (same stable identity, the F3 journal speaks the death and the return, `host joined` marks the comeback). A companion that keeps dying (3 crashes in 10 minutes) is left alone with a loud journal line instead of an endless respawn loop. `--no-local` is the off-switch; a killed child is a fault, not a choice. A task that vanished from its host (the peer answers "no autonomous task") ends its workflow `failed` honestly — `follow-up task <id8> vanished on <host>` — instead of waiting forever.
+
 
 ## Desktop app (`drover-app`)
 
