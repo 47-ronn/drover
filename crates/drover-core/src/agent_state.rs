@@ -265,6 +265,24 @@ fn shell_at_prompt(screen: &str) -> bool {
         || last.is_empty()
 }
 
+/// The announce's last mile (waves 787–791): the toast says WHERE a question
+/// is held — `◐ ra:shell.0 (kkk) waits for you` — and one key should take
+/// you there. Pure walk over the strip's own data (`Option<AgentState>` per
+/// pane, `None` = never peeked yet): the next pane AFTER `from` (wrapping)
+/// whose state is `Waiting`. The aimed pane itself matches only when nothing
+/// else waits — the cursor lands where it already is (an honest snap) rather
+/// than the console claiming "no waiting panes" while `◐` sits on the very
+/// pane you watch. `None` = nobody waits: the honest-empty answer.
+pub fn next_waiting(states: &[Option<AgentState>], from: usize) -> Option<usize> {
+    if states.is_empty() {
+        return None;
+    }
+    let from = from.min(states.len() - 1);
+    (1..=states.len())
+        .map(|step| (from + step) % states.len())
+        .find(|&i| states[i] == Some(AgentState::Waiting))
+}
+
 /// Should the console ANNOUNCE this pane's transition — and if so, which
 /// state took over? (waves 787/789) The waiting state is on the strip and
 /// the tree, but an operator deep in a workflow or watching another pane
@@ -674,5 +692,35 @@ kkk@host ~/dev/drover $ ./release-checks
             announce_transition(Some(AgentState::Working), AgentState::Dead, true),
             None
         );
+    }
+
+    #[test]
+    fn next_waiting_walks_the_marks_and_wraps() {
+        use AgentState::{Dead, Idle, Waiting, Working};
+        let states = [
+            Some(Idle),
+            Some(Waiting), // ← the question
+            Some(Working),
+            None, // never peeked yet: not waiting, not lying either
+        ];
+        // from the aimed pane 0: the next ◐ is 1.
+        assert_eq!(next_waiting(&states, 0), Some(1));
+        // from the pane AFTER the question: it wraps past the tail to 1.
+        assert_eq!(next_waiting(&states, 2), Some(1));
+        // from the question itself: the next OTHER waiting — none — so the
+        // walk lands back on the aimed pane (honest snap, no lying toast).
+        assert_eq!(next_waiting(&states, 1), Some(1));
+        // Two questions: the walk visits them in order, not the aimed one.
+        let two = [Some(Waiting), Some(Idle), Some(Waiting)];
+        assert_eq!(next_waiting(&two, 0), Some(2));
+        assert_eq!(next_waiting(&two, 2), Some(0));
+        // A dead pane never counts: death is loud elsewhere, the walk is
+        // for questions.
+        let dead = [Some(Dead), Some(Idle)];
+        assert_eq!(next_waiting(&dead, 0), None);
+        // Nobody waits at all / nothing to walk: honest-empty.
+        let none = [Some(Idle), Some(Working), None];
+        assert_eq!(next_waiting(&none, 1), None);
+        assert_eq!(next_waiting(&[], 0), None);
     }
 }

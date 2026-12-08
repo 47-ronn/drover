@@ -29,6 +29,9 @@ drover — the console
                 silent — it is in front of you; the question is the
                 program's word — the shell's echo of your typing never
                 counts as one
+              ctrl+n = the announce's last mile: the cursor jumps to the
+                next ◐ pane of the aimed agent (any view; nobody waits →
+                honest words; in DIRECT the chord is the agent's)
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled returns
               ctrl+t DIRECT: every key goes to the agent — Tab completion,
