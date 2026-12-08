@@ -435,7 +435,14 @@ impl Store {
                 &conn,
                 "fired",
                 id,
-                &format!("iteration {iterations} → task {fired_task}"),
+                // The evidence trail speaks the handle currency (the 811
+                // class): the journal line names the task the short way —
+                // the id8 opens `drover log <id8>` (wave 815), the full
+                // uuid stays in fired_task (machine truth).
+                &format!(
+                    "iteration {iterations} → task {}",
+                    crate::engine::short_id(fired_task)
+                ),
             )?;
         }
         Ok(n == 1)
@@ -461,7 +468,12 @@ impl Store {
                 &conn,
                 "redispatch",
                 id,
-                &format!("iteration {iterations} → task {fired_task}"),
+                // Same handle currency as `set_fired` — the re-fire is the
+                // same verb family, the same reader.
+                &format!(
+                    "iteration {iterations} → task {}",
+                    crate::engine::short_id(fired_task)
+                ),
             )?;
         }
         Ok(n == 1)
@@ -2313,6 +2325,48 @@ mod tests {
         assert!(
             !detail.contains(task),
             "no full uuid in the journal line: {detail}"
+        );
+    }
+
+    #[test]
+    fn the_fired_and_redispatch_lines_speak_the_task_s_id8() {
+        // The workflow's own evidence trail is the same human surface
+        // (`drover log <wf>` prints the fired line verbatim): its task
+        // rides the id8 handle — the F3 journal already speaks the short
+        // way (fire_line), the stored line was the 811 class's workflow
+        // survivor (found live, wave 823). The re-fire is the same verb.
+        let s = tmp_store("fired-id8");
+        let mut w = wf("fire-id8");
+        w.state = "armed".into();
+        s.insert(&w).unwrap();
+        let task = "8941ccf2-20d8-47ba-88d3-3cdee39d8020";
+        assert!(s.set_fired(&w.id, task, 1).unwrap());
+        assert!(s.redispatch(&w.id, task, 2).unwrap());
+        let events = s.events_for(&w.id).unwrap();
+        let fired = events
+            .iter()
+            .find(|e| e.kind == "fired")
+            .expect("the fired line")
+            .detail
+            .clone();
+        let redispatch = events
+            .iter()
+            .find(|e| e.kind == "redispatch")
+            .expect("the redispatch line")
+            .detail
+            .clone();
+        let short = crate::engine::short_id(task);
+        assert!(
+            fired == format!("iteration 1 → task {short}"),
+            "the fired line speaks the handle: {fired}"
+        );
+        assert!(
+            redispatch == format!("iteration 2 → task {short}"),
+            "the redispatch line speaks the handle: {redispatch}"
+        );
+        assert!(
+            !fired.contains(task) && !redispatch.contains(task),
+            "no full uuid in the journal lines"
         );
     }
 

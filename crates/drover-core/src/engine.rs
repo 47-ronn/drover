@@ -296,7 +296,10 @@ pub(crate) async fn tick_at<F: Fleet>(
                     let _ = store.record(
                         "task-cancel",
                         &wf.id,
-                        &format!("cancelled task {task} on {}", wf.dst_agent),
+                        // The handle currency (the 811 class): the
+                        // operator-readable stop line names the task the
+                        // short way, like every other journal line.
+                        &format!("cancelled task {} on {}", short_id(&task), wf.dst_agent),
                     );
                     events.push(WfNote {
                         agent: Some(wf.dst_agent.clone()),
@@ -837,7 +840,14 @@ async fn step_fired<F: Fleet>(
     let task = match task.await {
         Probe::Task(t) => t,
         Probe::Missing => {
-            let note = format!("follow-up task {task_id} vanished on {}", wf.dst_agent);
+            // The end-note rides the board AND the log — it speaks the
+            // handle currency (the 811 class), like the resume-arc's own
+            // vanished line.
+            let note = format!(
+                "follow-up task {} vanished on {}",
+                short_id(&task_id),
+                wf.dst_agent
+            );
             store.set_ended(&wf.id, Ending::Failed, Some(&note))?;
             events.push(WfNote {
                 agent: Some(wf.dst_agent.clone()),
@@ -1990,6 +2000,38 @@ mod tests {
             s.live_resume_tasks().unwrap().is_empty(),
             "ended, not polled forever"
         );
+    }
+
+    #[tokio::test]
+    async fn a_vanished_follow_up_speaks_the_task_s_id8() {
+        // The vanished end-note rides the board row AND `drover log` — a
+        // human surface in both lives. It names the task the short way
+        // (the 811 class; found live, wave 823): the id8 opens the
+        // evidence doors, the full uuid stays in fired_task.
+        let s = tmp_store("fired-vanished");
+        let mut wf = wf_all(&[]); // no sources, no gate
+        wf.name = "vanishme".into();
+        s.insert(&wf).unwrap();
+        // A mid-flight fired row whose task is longer than the handle:
+        // the empty fleet answers Ok(None) — the host lost the task.
+        let task = "ft-cccc3333-full-uuid";
+        assert!(s.set_fired(&wf.id, task, 1).unwrap());
+        let fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            state(&s, &wf.id).await,
+            WfState::Ended {
+                ending: Ending::Failed
+            }
+        );
+        let stored = s.get(&wf.id).unwrap().unwrap();
+        let note = stored.note.expect("the vanished note");
+        let short = short_id(task);
+        assert!(
+            note == format!("follow-up task {short} vanished on {}", wf.dst_agent),
+            "the note speaks the handle: {note}"
+        );
+        assert!(!note.contains(task), "no full uuid in the note: {note}");
     }
 
     #[tokio::test]
@@ -3612,28 +3654,43 @@ mod tests {
         let mut wf = wf_all(&[]); // no sources, no gate → fires at once
         wf.name = "stopme".into();
         s.insert(&wf).unwrap();
-        let fleet = FakeFleet::default();
-
-        // Fire it: the follow-up is RUNNING on dst.
-        tick(&s, &fleet, "drover").await;
-        let stored = s.get("w1").unwrap().unwrap();
-        let task = stored.fired_task.clone().expect("the fired task");
+        // The follow-up carries a FULL uuid (the wire's currency), so the
+        // journal-line pins below discriminate the handle from the id.
+        let task = "cccc3333-20d8-47ba-88d3-3cdee39d8020";
+        let fleet = FakeFleet::with_task(&wf.dst_agent, task, TaskStatus::Running, "working");
+        assert!(s.set_fired(&wf.id, task, 1).unwrap());
         assert!(matches!(state(&s, "w1").await, WfState::Fired));
 
         // The human cancels the RUNNING workflow.
-        assert!(s.cancel(&stored.id).unwrap());
+        assert!(s.cancel(&wf.id).unwrap());
 
         // The tick hands the STOP to the dispatched task.
         tick(&s, &fleet, "drover").await;
         assert_eq!(
             fleet.cancelled.lock().unwrap().as_slice(),
-            &[(stored.dst_agent.clone(), task.clone())],
+            &[(wf.dst_agent.clone(), task.to_string())],
             "the stop reaches the dispatched task"
         );
-        let ev = s.events(&stored.id).unwrap();
+        let ev = s.events(&wf.id).unwrap();
         assert!(
             ev.iter().any(|e| e.kind == "task-cancel"),
             "the journal records the stop"
+        );
+        // The stop line speaks the handle currency (the 811 class): the
+        // id8 opens `drover log <id8>`; the full uuid stays in fired_task.
+        let cancel_line = ev
+            .iter()
+            .find(|e| e.kind == "task-cancel")
+            .expect("the stop line")
+            .detail
+            .clone();
+        assert!(
+            cancel_line == format!("cancelled task {} on {}", short_id(task), wf.dst_agent),
+            "the stop line speaks the handle: {cancel_line}"
+        );
+        assert!(
+            !cancel_line.contains(task),
+            "no full uuid in the stop line: {cancel_line}"
         );
 
         // The next tick does NOT re-cancel (the journal is the dedup).
