@@ -10,7 +10,7 @@ use drover_core::workflow::Workflow;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
 /// Wave 703 (live find): the strip's mark said capability with the STATE
@@ -183,6 +183,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             .unwrap_or_default();
         let pane_target = ui.pane().map(|p| p.target.clone()).unwrap_or_default();
         let inner_h = screen_area.height.saturating_sub(2) as usize; // borders
+        let inner_w = screen_area.width.saturating_sub(2) as usize;
         ui.screen_h = inner_h as u16;
         let all: Vec<String> = ui.screen.lines().map(str::to_string).collect();
         let total = all.len();
@@ -227,6 +228,20 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         // the drag selected (release copied the right 18 chars) but drew
         // nothing until release.
         let paint_sel = in_copy || ui.mouse_sel.is_some();
+        // The paint slices, never re-wraps (the reading family's no-re-wrap
+        // rule, applied to the live mirror): a pane row wider than the
+        // viewport is CROPPED at the inner width. The old render handed the
+        // pre-windowed `all[start..end]` to a wrapping Paragraph — the wrap
+        // turned one wide buffer row into several display rows, so the
+        // visible bottom fell silent rows behind the truth: the agent's
+        // PROMPT (the live bottom, the reason scroll=0 follows it) sat
+        // under the fold while the title still said `[N/N]`, and every
+        // 1:1 assumption around the paint (the scrollbar, the copy-mode
+        // cursor, the mouse row map, `screen_first_row`) drifted. The math
+        // here was always logical; now the paint is too. Crop is stated in
+        // the title with the family's x-word — a fact, since the screen
+        // carries no ←/→ keys to advertise.
+        let crop = all[start..end].iter().any(|l| l.chars().count() > inner_w);
         let lines: Vec<Line> = all[start..end]
             .iter()
             .enumerate()
@@ -234,9 +249,13 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 if paint_sel {
                     let row = start + i;
                     let ranges = copy_mode::match_ranges_for_row(&hits, needle_chars, row);
-                    styled_copy_line(l, row, copy_cursor, copy_sel, &ranges)
+                    crate::detail::hslice_line(
+                        &styled_copy_line(l, row, copy_cursor, copy_sel, &ranges),
+                        0,
+                        inner_w,
+                    )
                 } else {
-                    Line::from(Span::raw((*l).clone()))
+                    Line::from(Span::raw(crate::hscroll::window(l, 0, inner_w)))
                 }
             })
             .collect();
@@ -257,11 +276,18 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             Some(st) => format!(" {} {}", st.icon(), st.label()),
             None => String::new(),
         };
-        let title =
-            format!(" {agent_name} {pane_target}{tail}{copy_badge}{direct_badge}{state_badge}");
-        let screen = Paragraph::new(lines)
-            .block(simple_block(&title))
-            .wrap(Wrap { trim: false });
+        // The crop word rides with the scroll tail: the pane is wider than
+        // the view — the right side is cut (the family's x-word; x0+ is
+        // implied at the head, the cut width names the viewport).
+        let crop_badge = if crop {
+            format!(" x{inner_w}+")
+        } else {
+            String::new()
+        };
+        let title = format!(
+            " {agent_name} {pane_target}{tail}{crop_badge}{copy_badge}{direct_badge}{state_badge}"
+        );
+        let screen = Paragraph::new(lines).block(simple_block(&title));
         f.render_widget(screen, screen_area);
         // Scrollbar: a 1-column thumb on the screen's right inner edge.
         if max_scroll > 0 {
@@ -643,6 +669,75 @@ mod render_tests {
         assert!(
             s.contains("⌕ 0 · ⏎ jump · esc cancel"),
             "the counter is honest and the hint keeps its place: {s}"
+        );
+    }
+
+    /// The screen is a live mirror over a FIXED-SIZE pane (the peer's tmux
+    /// picks the geometry, the console cannot resize it). A pane row wider
+    /// than the viewport must CROP, not re-wrap: the old render handed the
+    /// pre-windowed buffer to a wrapping Paragraph — one wide row became
+    /// several display rows, the visible bottom fell rows behind the truth
+    /// and the agent's PROMPT (the live bottom, scroll=0's whole point)
+    /// sat under the fold while the title kept saying bottom. The math
+    /// here was always logical (scroll, scrollbar, copy cursor, the mouse
+    /// row map); now the paint is too, and the crop states itself with
+    /// the family's x-word. Found live (150×44 console, peer pane resized
+    /// to 140 columns — the prompt vanished from the console while the
+    /// pane's own tmux showed it).
+    #[test]
+    fn the_wide_pane_row_crops_and_the_live_bottom_stays_in_frame() {
+        let (mut ui, _cap) = ui_with_engine();
+        // 45 short rows + one 143-char row + the prompt row — the last
+        // window (39 rows at 150×44) carries the wide row and the prompt.
+        let mut rows: Vec<String> = (0..45).map(|i| format!("row {i}")).collect();
+        rows.push(format!("HEAD{}TAIL-ICON", "m".repeat(130))); // 143 chars
+        rows.push("agent@host:~$".into()); // the live bottom
+        ui.screen = rows.join("\n");
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("agent@host:~$"),
+            "THE pin: the live bottom is in frame over a wide pane row: {s}"
+        );
+        assert!(s.contains("HEAD"), "the wide row paints (cropped): {s}");
+        assert!(
+            !s.contains("TAIL-ICON"),
+            "the wide row is cropped at the viewport, not wrapped into rows: {s}"
+        );
+        assert!(
+            s.contains("x122+"),
+            "the crop states itself (the family's x-word, the viewport width): {s}"
+        );
+    }
+
+    #[test]
+    fn a_fitting_screen_keeps_the_title_quiet() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.screen = (0..10)
+            .map(|i| format!("row {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !s.contains("x122+"),
+            "nothing is cropped: the title stays quiet: {s}"
         );
     }
 
