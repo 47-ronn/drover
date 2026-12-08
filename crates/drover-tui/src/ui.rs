@@ -1059,8 +1059,11 @@ pub(crate) struct Ui {
     pub(crate) screen_h: u16,
     /// Scrollback lines the last `pane_read` asked for (0 = visible only).
     pub(crate) history: u32,
-    /// Composing input line (sent into the pane on ⏎).
-    pub(crate) input: String,
+    /// Composing input line (sent into the pane on ⏎). A real editor
+    /// (the herdr TextEditor): cursor, mid-line editing, kill ring — see
+    /// `screen_keys` for the editing regime (with text in the line the
+    /// cursor keys edit it; empty line, they browse as before).
+    pub(crate) input: crate::text_editor::TextEditor,
     /// Direct mode: every key goes to the pane (Tab completion, arrows,
     /// ctrl+c, Esc) instead of composing a local line. Protocol: the pure
     /// mapping lives in `keys.rs`; this flag only says "we are in it".
@@ -3102,7 +3105,8 @@ impl Ui {
     fn send_input(&mut self) {
         let Some(p) = self.pane() else { return };
         let name = self.agent_name();
-        let text = std::mem::take(&mut self.input);
+        let text = self.input.as_str().to_string();
+        self.input.clear();
         if name.is_empty() || text.is_empty() {
             return;
         }
@@ -3142,7 +3146,7 @@ impl Ui {
         if self.scroll > 0 {
             self.scroll_by(-i32::from(self.max_scroll()));
         }
-        self.input.push_str(&line);
+        self.input.insert(&line);
     }
 
     /// One paste, direct mode (wave 728): the chunk rides as ONE PaneSend
@@ -3254,7 +3258,7 @@ fn app(
         scroll: 0,
         screen_h: 0,
         history: 0,
-        input: String::new(),
+        input: crate::text_editor::TextEditor::new("", false),
         direct: false,
         direct_buf: String::new(),
         ticks: 0,
@@ -3679,21 +3683,49 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 ui.select_agent(ui.agent_idx + 1);
             }
         }
+        // ←/→: an EMPTY line browses panes (the documented verb); a line
+        // with text is being edited — the cursor moves instead. ONE arm
+        // each, so the regime can't shadow and can't lose the editor (the
+        // first draft had the browse arm first: ← with text switched the
+        // pane and never moved the cursor — caught by the routing pin
+        // before any commit).
         KeyCode::Left => {
-            if !ui.panes.is_empty() {
-                ui.select_pane(ui.pane_idx.saturating_sub(1));
+            if ui.input.as_str().is_empty() {
+                if !ui.panes.is_empty() {
+                    ui.select_pane(ui.pane_idx.saturating_sub(1));
+                }
+            } else {
+                ui.input.handle_key(&key);
             }
         }
         KeyCode::Right => {
-            if ui.pane_idx + 1 < ui.panes.len() {
-                ui.select_pane(ui.pane_idx + 1);
+            if ui.input.as_str().is_empty() {
+                if ui.pane_idx + 1 < ui.panes.len() {
+                    ui.select_pane(ui.pane_idx + 1);
+                }
+            } else {
+                ui.input.handle_key(&key);
             }
         }
-        // The input line.
+        // The input line. With text IN the line it is being edited — the
+        // cursor/editing keys belong to it (the herdr rule for a text
+        // field): ←/→ move the cursor, Home/End, ctrl+a/e line ends,
+        // ctrl+u/k kill, ctrl+w kill word, ctrl+b/ctrl+f (and ctrl+←/→)
+        // word motion, ctrl+d delete forward, Delete forward. An EMPTY
+        // line has nothing to edit — ←/→ browse panes and ctrl+u/d/e/End
+        // scroll/snap as documented. esc clears (browse again); ctrl+y/F2
+        // copy mode and ctrl+t/p/k verbs stay theirs in BOTH regimes.
         KeyCode::Enter => ui.send_input(),
-        KeyCode::Backspace => {
-            ui.input.pop();
+        KeyCode::Backspace | KeyCode::Delete | KeyCode::Home => {
+            ui.input.handle_key(&key);
         }
+        KeyCode::End if !ui.input.as_str().is_empty() => {
+            ui.input.handle_key(&key);
+        }
+        // End = the same snap-to-live (HELP documents "ctrl+e (or End)";
+        // the key used to fall into `_ => {}` — a documented dead key).
+        // With text in the line End is the line's cursor-end (above).
+        KeyCode::End => ui.scroll_by(-i32::from(ui.max_scroll())),
         KeyCode::Esc => {
             ui.input.clear();
         }
@@ -3701,18 +3733,36 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         // must scroll). Wheel does the same; End/ctrl+e snaps back to live.
         KeyCode::PageUp => ui.scroll_by(i32::from(ui.screen_h.max(1))),
         KeyCode::PageDown => ui.scroll_by(-i32::from(ui.screen_h.max(1))),
-        KeyCode::Char('u') if ctrl => ui.scroll_by(i32::from((ui.screen_h / 2).max(1))),
-        KeyCode::Char('d') if ctrl => ui.scroll_by(-i32::from((ui.screen_h / 2).max(1))),
-        KeyCode::Char('e') if ctrl => ui.scroll_by(-i32::from(ui.max_scroll())),
-        // End = the same snap-to-live (HELP documents "ctrl+e (or End)";
-        // the key used to fall into `_ => {}` — a documented dead key).
-        KeyCode::End => ui.scroll_by(-i32::from(ui.max_scroll())),
+        KeyCode::Char('u') if ctrl && ui.input.as_str().is_empty() => {
+            ui.scroll_by(i32::from((ui.screen_h / 2).max(1)))
+        }
+        KeyCode::Char('d') if ctrl && ui.input.as_str().is_empty() => {
+            ui.scroll_by(-i32::from((ui.screen_h / 2).max(1)))
+        }
+        KeyCode::Char('e') if ctrl && ui.input.as_str().is_empty() => {
+            ui.scroll_by(-i32::from(ui.max_scroll()))
+        }
+        // With text in the line the editor also owns ctrl+a/e (line ends),
+        // ctrl+u (kill to start — the empty line still half-pages), ctrl+w
+        // (kill word), ctrl+d (delete forward).
+        KeyCode::Char(c)
+            if ctrl
+                && matches!(c, 'a' | 'e' | 'u' | 'w' | 'd')
+                && !ui.input.as_str().is_empty() =>
+        {
+            ui.input.handle_key(&key);
+        }
+        KeyCode::Char(c) if ctrl && matches!(c, 'b' | 'f') => {
+            // Readline word motion (ctrl+b/ctrl+f) — no empty-line meaning
+            // existed, the editor takes it in both regimes.
+            ui.input.handle_key(&key);
+        }
         KeyCode::Char(c) if !ctrl => {
             // Typing while scrolled = you want to write: snap to live first.
             if ui.scroll > 0 {
                 ui.scroll_by(-i32::from(ui.max_scroll()));
             }
-            ui.input.push(c);
+            ui.input.insert(&c.to_string());
         }
         // Copy mode (P1.1): pin the screen, move a cursor, select, yank
         // via OSC52. ctrl+y / F2 (plain `y` still types into the pane).
@@ -5945,7 +5995,7 @@ mod freeze_tests {
             scroll: 0,
             screen_h: 10,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -6366,7 +6416,7 @@ mod freeze_tests {
             t1.elapsed()
         );
         // Compose ⏎ is just as detached.
-        ui.input = "echo hi".into();
+        ui.input.insert("echo hi");
         let t2 = std::time::Instant::now();
         handle_key(&mut ui, &board, k(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
@@ -6486,7 +6536,7 @@ mod job_tests {
             scroll: 0,
             screen_h: 0,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -7491,7 +7541,7 @@ mod key_close_tests {
             scroll: 0,
             screen_h: 0,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -7884,7 +7934,10 @@ mod key_close_tests {
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, key(KeyCode::End, KeyModifiers::NONE)).unwrap();
         assert_eq!(ui.scroll, 0, "End snaps to live");
-        assert!(ui.input.is_empty(), "End never types into the input line");
+        assert!(
+            ui.input.as_str().is_empty(),
+            "End never types into the input line"
+        );
         assert!(ui.modal.is_none(), "End opens nothing");
         // ctrl+e stays the same snap (pair regression on the same arm).
         ui.scroll_by(i32::from(ui.max_scroll()));
@@ -8720,13 +8773,16 @@ mod key_close_tests {
         // Movement does NOT leak into pane input, and does not exit.
         handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
         assert!(ui.copy.is_some());
-        assert!(ui.input.is_empty(), "copy mode must not type into the pane");
+        assert!(
+            ui.input.as_str().is_empty(),
+            "copy mode must not type into the pane"
+        );
         // Esc closes it for real.
         handle_key(&mut ui, &board, esc()).unwrap();
         assert!(ui.copy.is_none(), "Esc must exit copy mode");
         // And ordinary typing works again afterwards.
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
-        assert_eq!(ui.input, "x");
+        assert_eq!(ui.input.as_str(), "x");
     }
 
     #[test]
@@ -8761,7 +8817,7 @@ mod key_close_tests {
         }
         assert_eq!(ui.copy_search.as_deref(), Some("err"));
         assert!(
-            ui.input.is_empty(),
+            ui.input.as_str().is_empty(),
             "the prompt must not type into the pane"
         );
         // Enter commits: prompt closes, cursor lands on the first match
@@ -8796,7 +8852,7 @@ mod key_close_tests {
         assert!(ui.copy_search.is_none() && ui.copy_last.is_none() && ui.copy_hit.is_none());
         // Ordinary typing works again.
         handle_key(&mut ui, &board, k(KeyCode::Char('x'))).unwrap();
-        assert_eq!(ui.input, "x");
+        assert_eq!(ui.input.as_str(), "x");
     }
 
     #[test]
@@ -9308,7 +9364,7 @@ mod key_close_tests {
             scroll: 0,
             screen_h: 0,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -9442,7 +9498,7 @@ mod key_close_tests {
             scroll: 0,
             screen_h: 0,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -9994,7 +10050,7 @@ pub(crate) mod direct_mode_tests {
             scroll: 0,
             screen_h: 10,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -10051,7 +10107,7 @@ pub(crate) mod direct_mode_tests {
             handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
         }
         assert!(
-            ui.input.is_empty(),
+            ui.input.as_str().is_empty(),
             "direct mode never touches the compose line"
         );
         handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
@@ -10095,7 +10151,7 @@ pub(crate) mod direct_mode_tests {
             ui.modal.is_none(),
             "`?` must not open help in the screen view"
         );
-        assert_eq!(ui.input, "?", "`?` goes to the compose line");
+        assert_eq!(ui.input.as_str(), "?", "`?` goes to the compose line");
     }
 
     #[test]
@@ -11289,7 +11345,7 @@ mod workflow_filter_tests {
             scroll: 0,
             screen_h: 0,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -11645,7 +11701,7 @@ mod journal_tests {
             scroll: 0,
             screen_h: 0,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -11793,7 +11849,7 @@ mod journal_tests {
             scroll: 0,
             screen_h: 0,
             history: 0,
-            input: String::new(),
+            input: crate::text_editor::TextEditor::new("", false),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -13742,7 +13798,8 @@ mod paste_tests {
         let (mut ui, cap) = ui_with_engine();
         paste_text(&mut ui, "echo one\ntwo\tthree\n2").unwrap();
         assert_eq!(
-            ui.input, "echo one two three 2",
+            ui.input.as_str(),
+            "echo one two three 2",
             "folded to ONE line, whole"
         );
         assert!(ui.modal.is_none());
@@ -13757,7 +13814,7 @@ mod paste_tests {
         let (mut ui, _cap) = ui_with_engine();
         paste_text(&mut ui, "12\t3").unwrap();
         assert_eq!(ui.view, View::Screen, "a paste is text, not the view arm");
-        assert_eq!(ui.input, "12 3");
+        assert_eq!(ui.input.as_str(), "12 3");
     }
 
     #[test]
@@ -14037,7 +14094,7 @@ mod paste_tests {
         let (mut ui, cap) = ui_with_engine();
         let big = "x".repeat(crate::paste::PASTE_MAX + 1);
         paste_text(&mut ui, &big).unwrap();
-        assert!(ui.input.is_empty(), "refused at the border, whole");
+        assert!(ui.input.as_str().is_empty(), "refused at the border, whole");
         assert!(
             ui.toasts.iter().any(|t| t.text.contains("paste dropped")),
             "the refusal says so: {:?}",
@@ -14930,6 +14987,184 @@ mod follow_tests {
             ui.toasts.is_empty(),
             "the console said nothing: {:?}",
             ui.toasts
+        );
+    }
+}
+
+#[cfg(test)]
+mod compose_line_tests {
+    //! The compose line is a REAL editor (the herdr rule for a text field):
+    //! with text in the line the cursor/editing keys edit it; an empty line
+    //! browses/scrolls as documented. THE pin of the regime: ←/→ switch
+    //! panes only when there is nothing to edit — and the wave-637 End pin
+    //! (snap to live, never leaks) holds in BOTH regimes.
+
+    use super::direct_mode_tests::ui_with_engine;
+    use super::*;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn board_of(ui: &Ui) -> drover_core::Board {
+        ui.board.blocking_read().clone()
+    }
+
+    fn pane(target: &str, window: &str) -> drover_core::remote_agents_shared::PaneInfo {
+        drover_core::remote_agents_shared::PaneInfo {
+            target: target.into(),
+            pane_id: format!("%{}", window),
+            session: "ra".into(),
+            window: window.into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    #[test]
+    fn the_line_edits_midline_and_sends_the_edited_text() {
+        let (mut ui, cap) = ui_with_engine();
+        let board = board_of(&ui);
+        for ch in "echo worlg".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        assert_eq!(ui.input.as_str(), "echo worlg");
+        // ctrl+w kills the botched word back; the correction lands at the
+        // cursor; ⏎ sends WHAT THE LINE SAYS, not a stale tail.
+        handle_key(&mut ui, &board, ctrl('w')).unwrap();
+        assert_eq!(ui.input.as_str(), "echo ", "the word died, the rest stands");
+        for ch in "world".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        assert_eq!(ui.input.as_str(), "echo world");
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert_eq!(
+            cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            ("echo world".to_string(), true, None),
+            "the edited line went to the pane"
+        );
+        assert!(
+            ui.input.as_str().is_empty(),
+            "the line emptied for the next one"
+        );
+    }
+
+    #[test]
+    fn arrows_edit_a_line_with_text_and_browse_an_empty_one() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![direct_mode_tests::agent("local")];
+        }
+        ui.panes = vec![pane("ra:one.0", "0"), pane("ra:two.0", "2")];
+        ui.select_pane(1);
+        let board = board_of(&ui);
+        // Empty line: ← browses panes (the documented verb).
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        assert_eq!(ui.pane_idx, 0, "empty line: ← switches the pane");
+        // Type: now the line is being edited — ← moves the cursor, the
+        // pane stays put.
+        for ch in "ab".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        assert_eq!(ui.pane_idx, 0, "a line with text: ← does not switch");
+        handle_key(&mut ui, &board, press(KeyCode::Char('X'))).unwrap();
+        assert_eq!(ui.input.as_str(), "aXb", "the insert landed at the cursor");
+        // esc clears; the browse verb returns.
+        handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+        assert!(ui.input.as_str().is_empty(), "esc clears the line");
+        handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+        assert_eq!(ui.pane_idx, 1, "empty again: → browses panes");
+    }
+
+    #[test]
+    fn ctrl_u_kills_to_start_and_the_empty_line_scrolls_again() {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = board_of(&ui);
+        for ch in "hello world".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        // The cursor rides at the end: ctrl+u kills the WHOLE line.
+        handle_key(&mut ui, &board, ctrl('u')).unwrap();
+        assert!(
+            ui.input.as_str().is_empty(),
+            "ctrl+u with text kills to the start"
+        );
+        // Mid-line: type again, Home, one insert — the cursor sits after
+        // it, ctrl+u kills from the start TO the cursor (not beyond).
+        for ch in "world".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        handle_key(&mut ui, &board, ctrl('a')).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('X'))).unwrap();
+        assert_eq!(ui.input.as_str(), "Xworld", "ctrl+a went home");
+        handle_key(&mut ui, &board, ctrl('u')).unwrap();
+        assert_eq!(ui.input.as_str(), "world", "ctrl+u killed to the cursor");
+        // The empty line returns ctrl+u to its documented half-page scroll.
+        ui.input.clear();
+        ui.screen = (1..=30)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui.screen_h = 10;
+        let before = ui.scroll;
+        assert_eq!(before, 0, "precondition: live");
+        handle_key(&mut ui, &board, ctrl('u')).unwrap();
+        assert!(
+            ui.scroll > before,
+            "empty line: ctrl+u scrolls again (the editing regime ends with the text)"
+        );
+    }
+
+    /// THE honesty pin of the render: however long the line grows, the
+    /// `→ target` keeps its place (the old render clipped it away — a long
+    /// prompt hid WHERE the line goes), and the bar-cursor stays visible.
+    #[test]
+    fn a_long_line_keeps_the_target_and_the_cursor_visible() {
+        let long = "x".repeat(200);
+        let editor = crate::text_editor::TextEditor::new(&long, false);
+        let hint = "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll";
+        // The cursor sits at the END of a 200-char line: the viewport
+        // follows it (the tail is visible, not the head).
+        let spans = crate::screen::compose_input_spans(&editor, "→ ra:one.0", hint, 120);
+        let text: String = spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            text.contains("→ ra:one.0"),
+            "the target survives a long line: {text}"
+        );
+        assert!(text.contains(hint), "the hints survive: {text}");
+        assert!(
+            text.contains('…'),
+            "the viewport says it is a window: {text}"
+        );
+        assert!(
+            !text.contains(&long),
+            "the whole 200 chars cannot render — the window is honest: {text}"
+        );
+        // The cursor rides AT the end (the bar between the visible tail
+        // and the target — the target keeps its column).
+        assert!(
+            text.contains("▍ → ra:one.0   ⏎ send"),
+            "the bar sits between the tail and the target: {text}"
+        );
+        // Home: the cursor at 0 — the window follows BACK (the head shows,
+        // the bar right after the prefix).
+        let mut home = editor.clone();
+        home.handle_key(&KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        let spans = crate::screen::compose_input_spans(&home, "→ ra:one.0", hint, 120);
+        let text: String = spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            text.starts_with("input ▏ ▍xxx"),
+            "Home: the bar lands right after the prefix: {text}"
         );
     }
 }

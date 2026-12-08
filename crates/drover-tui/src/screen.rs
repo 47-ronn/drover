@@ -355,18 +355,45 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 );
             }
         } else {
-            f.render_widget(
-                Line::from(vec![
-                    Span::styled("input ▏ ", Style::new().fg(PAL.accent)),
-                    Span::raw(ui.input.clone()),
-                    Span::styled("▍", Style::new().fg(PAL.accent)),
-                    Span::styled(format!(" {to}"), Style::new().fg(PAL.subtext)),
-                    Span::styled(hint, Style::new().fg(PAL.subtext)),
-                ]),
-                input_area,
-            );
+            let spans = compose_input_spans(&ui.input, &to, &hint, input_area.width);
+            f.render_widget(Line::from(spans), input_area);
         }
     }
+}
+
+/// The compose input line's spans: the editor's VIEWPORT (the cursor stays
+/// visible however long the line grows), the bar-cursor at its position,
+/// then `→ target` and the hints — which keep their columns instead of
+/// being pushed off the edge by a long line (the old render clipped them
+/// silently: a long prompt hid WHERE the line goes). Pure — pinned by
+/// tests.
+pub(crate) fn compose_input_spans(
+    input: &crate::text_editor::TextEditor,
+    to: &str,
+    hint: &str,
+    width: u16,
+) -> Vec<Span<'static>> {
+    let prefix = "input ▏ ";
+    let to_span = format!(" {to}");
+    let suffixes = to_span.chars().count() + hint.chars().count();
+    let vis_width = width
+        .saturating_sub(prefix.chars().count() as u16)
+        .saturating_sub(suffixes.min(usize::from(width)) as u16)
+        .max(3);
+    let (vis, off) = input.viewport(vis_width);
+    let off = off as usize;
+    let left = vis[..off].to_string();
+    let right = vis[off..].to_string();
+    let mut spans = vec![
+        Span::styled(prefix, Style::new().fg(PAL.accent)),
+        Span::raw(left),
+        Span::styled("▍", Style::new().fg(PAL.accent)),
+        Span::raw(right),
+        Span::styled(to_span, Style::new().fg(PAL.subtext)),
+        Span::styled(hint.to_string(), Style::new().fg(PAL.subtext)),
+    ];
+    spans.retain(|s| !s.content.is_empty());
+    spans
 }
 
 /// One row of the screen view's needs-you box: `!! <name>` plus the gloss

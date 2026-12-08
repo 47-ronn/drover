@@ -32,6 +32,15 @@ drover — the console
               ctrl+n = the announce's last mile: the cursor jumps to the
                 next ◐ pane of the aimed agent (any view; nobody waits →
                 honest words; in DIRECT the chord is the agent's)
+              the input line is a text editor (herdr's): ←/→ Home/End move
+                the cursor, ctrl+a/e line ends, ctrl+u/k kill to the
+                start/end, ctrl+w kill word, ctrl+b/f word step, ctrl+d
+                delete, Delete forward — WITH text in the line these edit
+                it; an EMPTY line has nothing to edit: ←/→ browse panes,
+                ctrl+u/d/e/End scroll/snap as before; esc clears (browse
+                again); a long line windows and keeps the cursor visible,
+                → target and hints keep their columns; paste lands at the
+                cursor
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled returns
               ctrl+t DIRECT: every key goes to the agent — Tab completion,

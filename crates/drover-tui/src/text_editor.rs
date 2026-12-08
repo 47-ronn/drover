@@ -90,17 +90,29 @@ pub fn viewport_slice(text: &str, cursor: usize, width: u16) -> (String, u16) {
     }
     let w = width.max(3) as usize;
     let tail = w.saturating_sub(1);
-    let start = cursor.saturating_sub(tail);
-    let mut end = start + w;
-    if end > text.len() {
-        end = text.len();
+    // The window cuts at CHAR boundaries — a byte cut inside a multibyte
+    // char would panic the render (the 738 class: the render never panics).
+    let mut start = cursor.saturating_sub(tail);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
     }
+    let mut end = (start + w).min(text.len());
+    while end < text.len() && !text.is_char_boundary(end) {
+        end += 1;
+    }
+    let head = if start > 0 { '…'.len_utf8() } else { 0 };
     let mut s = String::new();
     if start > 0 {
         s.push('…');
     }
     s.push_str(&text[start..end]);
-    (s, (cursor - start + usize::from(start > 0)).min(w) as u16)
+    // The cursor's byte offset WITHIN the window. The ellipsis rides its
+    // REAL byte width: the old +1 put the caret block 2 bytes left of the
+    // true cursor in every ellipsised window (found by the compose-line
+    // render pin, wave 792 — a display bug shared by every viewported
+    // field, not a new one).
+    let off = (cursor - start + head).min(s.len()) as u16;
+    (s, off)
 }
 
 impl TextEditor {
@@ -401,7 +413,41 @@ mod tests {
         let (vis, cur) = viewport_slice(&long, 59, 34);
         assert!(vis.starts_with('…'), "the head is cut: {vis}");
         assert_eq!(vis.chars().count(), 35, "… + the 34-char window");
-        assert_eq!(cur, 34, "the cursor rides the window's edge");
+        // Wave 792: the offset is the cursor's BYTE offset inside the
+        // window — the ellipsis rides its real 3 bytes (the old +1 put the
+        // caret block 2 bytes left of the true cursor in every ellipsised
+        // window). Cursor 59 = window tail byte 36 (… is 3, 33 x follow).
+        assert_eq!(cur, 36, "the caret sits on the true cursor: {vis}");
+        // The offset SLICES the window: left + right (caret excluded)
+        // reconstruct the visible text.
+        assert_eq!(
+            format!("{}{}", &vis[..cur as usize], &vis[cur as usize..]),
+            vis,
+            "the offset is a char boundary inside the window"
+        );
+    }
+
+    /// The 738 class on the viewport: a multibyte line must window WITHOUT
+    /// a byte-cut panic, and the caret offset must stay on a char boundary
+    /// (a кириллица prompt windows exactly like an ASCII one).
+    #[test]
+    fn viewport_slices_multibyte_lines_on_char_boundaries() {
+        let line = "привет мир ".repeat(12); // 120 chars, 240 bytes — multibyte
+        let cursor = line.len();
+        let (vis, off) = viewport_slice(&line, cursor, 30);
+        assert!(vis.starts_with('…'), "the head is cut: {vis}");
+        assert!(
+            vis.is_char_boundary(off as usize),
+            "the caret offset is a char boundary: {vis} @ {off}"
+        );
+        assert_eq!(
+            format!("{}{}", &vis[..off as usize], &vis[off as usize..]),
+            vis,
+            "left + right (caret excluded) reconstruct the window"
+        );
+        // A cursor dropped mid-char (the editor never does, but the pure
+        // function must not panic either): the window still cuts clean.
+        let (_, _) = viewport_slice(&line, cursor - 1, 30);
     }
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -481,8 +527,10 @@ mod tests {
         assert!(vis.starts_with('x') && !vis.starts_with('…'));
         e.cursor = long.len();
         let (vis, off) = e.viewport(10);
-        // last column: 40-31 start + 1 ellipsis → the caret sits at column 10.
-        assert_eq!(off, 10, "cursor at the last column of the window");
+        // The caret at the very end: the window rides "…"(3 bytes) + the
+        // tail — the caret sits AFTER the window (byte 12), not 2 bytes
+        // early (the old +1 ellipsis maths, corrected in wave 792).
+        assert_eq!(off, 12, "cursor at the last byte of the window");
         assert!(vis.contains('…'));
     }
 
