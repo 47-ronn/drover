@@ -1049,7 +1049,16 @@ pub fn fmt_age(ms: u64) -> String {
     let mins = ms / 60_000;
     let (h, m) = (mins / 60, mins % 60);
     if h >= 24 {
-        format!("{}d {}h", h / 24, h % 24)
+        // The days word saturates at the cell boundary (the 812 lesson:
+        // an unclamped days branch rendered `213503982334d 14h` for a
+        // huge age and tore every pad it sat in). Numeric words stay
+        // within 7 columns (`23h 59m`); `99d+` is honest about "more" —
+        // every consumer cell holds its columns on ANY age now.
+        let days = h / 24;
+        if days > 99 {
+            return "99d+".into();
+        }
+        format!("{}d {}h", days, h % 24)
     } else if h > 0 {
         format!("{h}h {m}m")
     } else {
@@ -2817,6 +2826,17 @@ mod tests {
         assert_eq!(fmt_age(0), "0s");
         assert_eq!(fmt_age(59_999), "59s");
         assert_eq!(fmt_age(60_000), "1m", "the minute boundary stays minute");
+        // The days word saturates at the cell boundary (the 812 lesson,
+        // wave 819): an unclamped branch rendered `213503982334d 14h` and
+        // tore every pad it sat in. "99d+" is honest about "more"; the
+        // numeric branches stay within 7 columns.
+        assert_eq!(fmt_age(100 * 86_400_000), "99d+");
+        assert_eq!(fmt_age(u64::MAX), "99d+");
+        assert_eq!(
+            fmt_age(23 * 60 * 60 * 1000 + 59 * 60_000),
+            "23h 59m",
+            "the widest numeric word is exactly 7 columns"
+        );
     }
 
     #[tokio::test]

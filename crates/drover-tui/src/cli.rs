@@ -207,10 +207,15 @@ fn inbox_tail(e: &drover_core::envelope::Envelope) -> String {
         .unwrap_or_else(|| e.state.clone())
 }
 
-/// One `drover inbox` list row. The id column speaks the id8 HANDLE (the
-/// 811/814/815 currency: journal, cards, verbs — a 36-char uuid here was
-/// the envelope family's survivor, found live), the topic, the
-/// destination, the age, and the tail's one-line truth. The tail is a
+/// One `drover inbox` list row — a GRID: every cell holds its columns on
+/// any input (the 812 family contract; the 817 row carried pad-only
+/// topic/host cells and an unbounded age — a long topic or a letter
+/// aged 100 days pushed every later column off its layout). The id cell
+/// speaks the id8 HANDLE (the 811/814/815 currency: journal, cards,
+/// verbs — a 36-char uuid here was the envelope family's survivor, found
+/// live), the topic and the destination ride `shorten` (9+`…` = 10, 13+`…`
+/// = 14 — multibyte-safe, the 738 lesson), the age word saturates
+/// (`99d+`, `fmt_age`), and the tail's one-line truth. The tail is a
 /// quick-scan surface: the reply's ANSI styling is garbage here (the
 /// wave-720 live find: raw `[91m[1m` rode the print), newlines would tear
 /// the one-row table, and the truncation marker rides the line — `…`, not
@@ -224,10 +229,10 @@ fn inbox_row(e: &drover_core::envelope::Envelope, now: u64) -> String {
         60,
     );
     format!(
-        "{:<9} {:<10} → {:<14} {:>6}  {}",
+        "{:<9} {:<10} → {:<14} {:>7}  {}",
         drover_core::engine::short_id(&e.id),
-        e.topic,
-        e.to_agent,
+        crate::ui::shorten(&e.topic, 9),
+        crate::ui::shorten(&e.to_agent, 13),
         age,
         tail
     )
@@ -1019,6 +1024,80 @@ mod cli_tests {
         );
         let id_cell = row.split(' ').next().expect("id cell first").len();
         assert!(id_cell <= 9, "the handle keeps its cell: {row}");
+    }
+
+    /// The row is a GRID: a 39-char topic, a 39-char destination and a
+    /// 100-day age each keep their cell — no pad-only column pushes the
+    /// later ones off the layout (the 812 class; the 817 row carried
+    /// pad-only topic/host cells and an unbounded age word). Multibyte
+    /// input rides the same columns (the 738 lesson).
+    #[test]
+    fn inbox_row_holds_its_grid_on_long_cells_and_old_letters() {
+        use drover_core::envelope::Envelope;
+        let mk = |topic: &str, to: &str, created: u64| Envelope {
+            id: "fd56291c-e794-4161-aa3d-c6490dfc86ba".into(),
+            to_agent: to.into(),
+            topic: topic.into(),
+            payload: "p".into(),
+            from: "drover-kkk".into(),
+            state: "queued".into(),
+            task_id: None,
+            reply: None,
+            created_at: created,
+            delivered_at: None,
+            delivery_note: None,
+        };
+        let long_topic = "w819-really-long-topic-name-for-the-grid-check-39";
+        let long_to = "w819-really-long-agent-name-for-grid-check";
+        // A fixed "created" instant so the ages read as intentions.
+        let created = 1_000_000_000u64;
+        // now 100 days after creation: the days word saturates.
+        let row = inbox_row(
+            &mk(long_topic, long_to, created),
+            created + 100 * 86_400_000,
+        );
+        // The `→` separator sits at its column: 9 (id) + 1 (sep) + 10 (topic)
+        // + 1 (sep) = index 21.
+        assert_eq!(
+            row.chars().nth(21),
+            Some('→'),
+            "the topic cell holds 10 columns: {row}"
+        );
+        assert!(
+            !row.contains(long_topic),
+            "the topic rides its cell, not the row: {row}"
+        );
+        assert!(row.contains("w819-rea…"), "trimmed to 8+…: {row}");
+        assert!(
+            !row.contains(long_to),
+            "the destination rides its cell: {row}"
+        );
+        // Age cell: 7 columns right-aligned, days saturate at the cap.
+        assert!(row.contains("99d+"), "the age saturates honestly: {row}");
+        assert!(
+            !row.contains("100d") && !row.contains("2400h"),
+            "no unbounded age word: {row}"
+        );
+        // Multibyte: the same columns, no panic (the 738 lesson).
+        let row = inbox_row(
+            &mk(
+                "привет-кириллица-очень-длинная-тема-для-сет",
+                "local",
+                created,
+            ),
+            created + 90_000,
+        );
+        assert_eq!(
+            row.chars().nth(21),
+            Some('→'),
+            "cyrillic keeps the grid: {row}"
+        );
+        // A numeric age keeps its own ≤7 contract (23h 59m = 86_340_000 ms).
+        let row = inbox_row(&mk("t", "local", created), created + 86_340_000);
+        assert!(
+            row.contains("23h 59m"),
+            "the numeric branch reads as before: {row}"
+        );
     }
 
     /// The `drover log` header's human slot for a message speaks the
