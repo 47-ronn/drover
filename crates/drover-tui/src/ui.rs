@@ -8343,6 +8343,38 @@ mod key_close_tests {
         );
     }
 
+    /// Wave 804: the key form's editor renders BULLETS — the hint
+    /// "(shown masked: the key never renders in full)" used to lie (the
+    /// raw text rode form_line and the whole secret sat in the frame).
+    /// Pinned through a REAL frame render, paste included.
+    #[test]
+    fn the_key_form_never_renders_the_secret() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::KeyForm {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            provider: "openrouter".into(),
+            value: TextEditor::from("sk-abc123def456ghi789"),
+        });
+        let frame = form_frame(&mut ui);
+        assert!(
+            !frame.contains("abc123def456"),
+            "the secret leaks into the frame:\n{frame}"
+        );
+        assert!(
+            !frame.contains("sk-"),
+            "the key's head leaks into the frame:\n{frame}"
+        );
+        assert!(
+            frame.matches('•').count() >= 21,
+            "one bullet per character of the key:\n{frame}"
+        );
+        assert!(
+            frame.contains("(shown masked: the key never renders in full)"),
+            "the hint stays:\n{frame}"
+        );
+    }
+
     /// Wave 642 (live find 641): the pickers sat in the PERCENT bucket
     /// (`centered(60, 50)`) and a percent height clips the modal's OWN
     /// rows when the content grows — the src picker's keys line was below

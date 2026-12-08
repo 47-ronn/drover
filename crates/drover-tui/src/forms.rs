@@ -938,6 +938,14 @@ pub(crate) fn model_form_rows(
 
 /// The api-key form's rows: the provider header, the focused editor and
 /// the masked-storage hint.
+///
+/// The editor row renders BULLETS, one per character (wave 804): the hint
+/// below it says "the key never renders in full" and used to LIE — the
+/// raw text rode `form_line` and the whole secret sat on screen (and in
+/// any capture) while typing. `mask_key`'s head+tail is a collapse-mask
+/// for toasts/cards; a live editor needs a length-preserving mask so the
+/// caret rides its real position. The chars never render; only their
+/// count does.
 pub(crate) fn key_form_rows(
     kind: &AgentKind,
     provider: &str,
@@ -956,7 +964,7 @@ pub(crate) fn key_form_rows(
                 Style::new().fg(PAL.subtext),
             )),
             Line::from(""),
-            form_line("", value, true),
+            secret_line("", value, true),
             Line::from(Span::styled(
                 "   (shown masked: the key never renders in full)",
                 Style::new().fg(PAL.subtext),
@@ -966,6 +974,24 @@ pub(crate) fn key_form_rows(
         ],
         3, // the editor row
     )
+}
+
+/// The key editor's row: the viewport's characters replaced one-for-one
+/// with bullets — length-preserving (the caret rides its real position),
+/// secret-free (no character of the value ever reaches the frame).
+pub(crate) fn secret_line(label: &str, value: &TextEditor, focused: bool) -> Line<'static> {
+    let style = if focused {
+        Style::new().fg(PAL.accent).bold()
+    } else {
+        Style::new().fg(PAL.subtext)
+    };
+    let (vis, _) = value.viewport(34);
+    let masked: String = vis.chars().map(|_| '•').collect();
+    Line::from(vec![
+        Span::styled(format!("{label:<10}"), style),
+        Span::styled(masked, Style::new().fg(PAL.text)),
+        cursor_mark(focused),
+    ])
 }
 
 /// The resume form's rows: the dialog title, the focused prompt editor
@@ -1323,6 +1349,52 @@ mod rows_tests {
         );
         assert_eq!(focus, 1);
         assert!(rows[1].to_string().contains("t"), "topic row: {}", rows[1]);
+    }
+
+    // --- wave 804: the key form's editor renders bullets — the hint
+    // --- "(shown masked: the key never renders in full)" used to LIE ---
+    // --- the raw text rode form_line and the whole secret sat on screen ---
+
+    fn line_text(l: &Line<'_>) -> String {
+        l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn secret_line_renders_bullets_never_the_chars() {
+        let l = secret_line("", &TextEditor::from("sk-abc123def456"), true);
+        let text = line_text(&l);
+        assert!(!text.contains("abc123"), "the secret leaks: {text}");
+        assert!(!text.contains("sk-"), "the head leaks: {text}");
+        assert_eq!(
+            text.matches('•').count(),
+            "sk-abc123def456".chars().count(),
+            "one bullet per character: {text}"
+        );
+    }
+
+    #[test]
+    fn secret_line_is_length_preserving_and_honest_when_empty() {
+        // Length-preserving within the viewport (34 cols, the form family's
+        // width): one bullet per VISIBLE character — a longer value scrolls
+        // in its window exactly like form_line, and no char ever renders.
+        let s = "a".repeat(60);
+        let long = secret_line("", &TextEditor::from(s.as_str()), true);
+        let long_text = line_text(&long);
+        assert_eq!(
+            long_text.matches('•').count(),
+            34,
+            "the viewport's width: {long_text}"
+        );
+        assert!(
+            !long_text.contains('a'),
+            "the char leaks past the viewport: {long_text}"
+        );
+        let empty = secret_line("", &TextEditor::from(""), true);
+        assert!(
+            !line_text(&empty).contains('•'),
+            "an empty editor shows no bullets: {}",
+            line_text(&empty)
+        );
     }
 }
 
