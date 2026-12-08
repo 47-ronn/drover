@@ -4080,11 +4080,39 @@ pub(crate) fn osc52_bytes(text: &str, in_tmux: bool) -> Vec<u8> {
 }
 
 pub(crate) fn emit_osc52(text: &str, in_tmux: bool) {
-    use std::io::Write;
     let bytes = osc52_bytes(text, in_tmux);
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(&bytes);
-    let _ = out.flush();
+    #[cfg(test)]
+    {
+        // The suite is not a terminal: under test the "stdout" is the
+        // harness's log, and a raw OSC52 in it is a clipboard WRITE for
+        // every OSC52-capable viewer of that log (kitty / ghostty /
+        // wezterm / tmux-passthrough) — the old emitter bypassed the
+        // harness capture and sprayed `]52;c;…` ten times per `cargo
+        // test`. The bytes land in a sink tests assert on; the
+        // production path below stays byte-identical.
+        osc52_sink()
+            .lock()
+            .expect("osc52 sink")
+            .extend_from_slice(&bytes);
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&bytes);
+        let _ = out.flush();
+    }
+}
+
+/// Test-only receiver for the bytes a yank WOULD write (see
+/// [`emit_osc52`]): under `cfg(test)` the emitter feeds this instead of
+/// the harness's stdout. Process-wide — yank tests share it, so pins
+/// assert on their own payload's presence, never on the sink's whole
+/// content.
+#[cfg(test)]
+pub(crate) fn osc52_sink() -> &'static std::sync::Mutex<Vec<u8>> {
+    static SINK: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    &SINK
 }
 
 // === screen view (the agent wrapper) =====================================
@@ -8128,6 +8156,47 @@ mod key_close_tests {
         assert!(inner.starts_with("\x1bPtmux;"));
         assert!(inner.contains(&raw));
         assert!(inner.ends_with("\x1b\\"));
+    }
+
+    /// The suite is not a terminal: a yank through the REAL copy-mode door
+    /// puts exactly the terminal-bound bytes into the test sink — and none
+    /// of them reach the harness's stdout. The old emitter wrote `]52;c;…`
+    /// straight to fd 1 (bypassing the capture), so every `cargo test` run
+    /// carried ten raw clipboard writes — any OSC52-capable viewer of the
+    /// log applied them.
+    #[test]
+    fn yank_through_the_real_door_feeds_the_sink_never_the_terminal() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = "PINBODY".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_some(), "F2 must enter copy mode");
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_none(), "y yanks and exits copy mode");
+        // No selection: the whole CURRENT line, no trailing newline —
+        // exactly what the terminal would have received.
+        let want = osc52_bytes("PINBODY", ui.term_caps.tmux);
+        // Other yank tests share this process's sink and may interleave —
+        // the pin owns its payload: PINBODY's bytes appear verbatim. The
+        // message never carries the sink's bytes themselves (a dump here
+        // would spray escapes back into the log it guards).
+        let sink = osc52_sink().lock().expect("osc52 sink");
+        assert!(
+            sink.windows(want.len()).any(|w| w == want),
+            "the yank's OSC52 bytes (PINBODY) never reached the sink — sink len {}",
+            sink.len()
+        );
     }
 
     pub(crate) fn bare_ui() -> Ui {
@@ -15034,7 +15103,6 @@ mod src_picker_tests {
         let wf = wfs
             .first()
             .unwrap_or_else(|| panic!("Enter must insert a workflow"));
-        eprintln!("SUBDBG modal={:?} src={:?}", ui.modal.is_some(), wf.sources);
         assert_eq!(
             wf.sources,
             vec![drover_core::SourceRef {

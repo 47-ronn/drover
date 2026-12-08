@@ -699,12 +699,9 @@ mod teardown_tests {
         // The teardown: the Drop TERMs the whole group.
         drop(agent);
         let mut gone = false;
-        for i in 0..80 {
+        for _ in 0..80 {
             let a1 = bash_alive(&child_pid);
             let a2 = sleep_alive(&tag);
-            if i % 10 == 0 {
-                eprintln!("DBG t={i} bash={a1} sleep={a2}");
-            }
             if !a1 && !a2 {
                 gone = true;
                 break;
