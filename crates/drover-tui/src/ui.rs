@@ -942,6 +942,11 @@ pub(crate) struct HostPickerState {
     /// `src_picker::src_hosts` rule).
     pub hosts: Vec<String>,
     pub cursor: usize,
+    /// The type-to-filter query (the 792–806 family, here too — wave
+    /// 809): `/` starts typing, the verbs gate on `!typing`, the shown
+    /// rows are walked by the family helpers.
+    pub query: TextEditor,
+    pub typing: bool,
 }
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
@@ -15248,6 +15253,39 @@ mod paste_tests {
             }
             other => panic!("the src picker stays, got {other:?}"),
         }
+        // The dst host picker (wave 809, the family's newest member),
+        // typing — the pasted filter hides the row the cursor named.
+        ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
+            form: crate::ui::ArmFormData {
+                field: 1,
+                name: TextEditor::new("", true),
+                dst: TextEditor::new("", true),
+                prompt: TextEditor::new("", true),
+                verify: TextEditor::new("", true),
+                verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
+                wake_in: TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: TextEditor::new("", true),
+            },
+            hosts: vec!["kkk".into(), "local".into()],
+            cursor: 0, // names "kkk" — the paste hides it
+            query: TextEditor::new("", true),
+            typing: true,
+        }));
+        paste_text(&mut ui, "local").unwrap();
+        match &ui.modal {
+            Some(Modal::HostPicker(p)) => {
+                assert_eq!(p.query.as_str(), "local", "one line at the caret");
+                assert!(p.typing, "the host picker stays open mid-filter");
+                assert_eq!(
+                    p.cursor, 1,
+                    "the cursor reseated onto the shown host, not hidden row 0"
+                );
+            }
+            other => panic!("the host picker stays, got {other:?}"),
+        }
     }
 
     /// A paste on an IDLE picker filter (not typing) goes nowhere — the
@@ -15301,6 +15339,36 @@ mod paste_tests {
         }));
         paste_text(&mut ui, "junk").unwrap();
         let Some(Modal::SrcPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.query.as_str(), "");
+        assert!(ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("nowhere to paste")));
+        // Same contract for the dst host picker (wave 809).
+        ui.toasts.clear();
+        ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
+            form: crate::ui::ArmFormData {
+                field: 1,
+                name: TextEditor::new("", true),
+                dst: TextEditor::new("", true),
+                prompt: TextEditor::new("", true),
+                verify: TextEditor::new("", true),
+                verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
+                wake_in: TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: TextEditor::new("", true),
+            },
+            hosts: vec!["local".into()],
+            cursor: 0,
+            query: TextEditor::new("", true),
+            typing: false,
+        }));
+        paste_text(&mut ui, "junk").unwrap();
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
             panic!("the picker stays, got {:?}", ui.modal)
         };
         assert_eq!(p.query.as_str(), "");

@@ -72,7 +72,8 @@ drover — the console
               a refused submit lands the caret on the row
               that refused (empty name/dst/prompt, bad max-iter/wake-in)
               dst row (p) = pick the host the workflow runs on —
-              command-capable peers only (send-only runs nothing)
+              command-capable peers only (send-only runs nothing);
+              / filters by name — a real editor, esc returns the form
               src row (p) = pick LIVE tasks — starts on dst,
               Tab cycles all command-capable hosts
               / filter (a real editor — prompt/id) ·

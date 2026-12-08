@@ -326,6 +326,8 @@ fn sample_modal(name: &str) -> Modal {
             },
             hosts: vec!["local".into()],
             cursor: 0,
+            query: TextEditor::new("", true),
+            typing: false,
         }),
         "Confirm" => Modal::Confirm {
             question: "sure?".into(),

@@ -329,6 +329,18 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             }
             ui.modal = Some(Modal::SrcPicker(p));
         }
+        // Wave 809: the dst host picker joined the family — its filter is
+        // a real editor too, a paste lands AT THE CARET while typing.
+        Some(Modal::HostPicker(mut p)) => {
+            if p.typing {
+                p.query.insert(&line);
+                let shown = crate::host_picker::shown(&p.hosts, p.query.as_str());
+                p.cursor = crate::wf_filter::shown_reseat(&shown, p.cursor);
+            } else {
+                paste_nowhere(ui);
+            }
+            ui.modal = Some(Modal::HostPicker(p));
+        }
         // No text surface here — the modal goes back untouched (a paste may
         // never close it).
         other => {

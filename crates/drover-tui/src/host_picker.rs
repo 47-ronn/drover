@@ -11,6 +11,13 @@
 //! typing replaces it, BSpace edits), Esc returns unchanged. The form is
 //! carried through both paths, so a closed picker can never eat keys (the
 //! `esc_on_src_picker_returns_to_the_arm_form` contract).
+//!
+//! Wave 809: the picker joins the 792–806 family — `/` is a type-to-filter
+//! real editor (printable keys feed the query, the nav verbs gate on
+//! `!typing`), the cursor walks and picks the SHOWN rows, a paste lands at
+//! the caret, and the render speaks the filter honestly (the family
+//! `filter_line`, the `N of M` against the full list, words on an empty
+//! set). A fleet of many hosts is navigated by name, not by j-k count.
 
 use crate::ui::{toast, ArmFormData, HostPickerState, Modal, Ui, PAL};
 use anyhow::Result;
@@ -36,16 +43,49 @@ pub(crate) fn open_host_picker(ui: &mut Ui, form: ArmFormData) {
         form,
         hosts,
         cursor: 0,
+        query: crate::text_editor::TextEditor::new("", true),
+        typing: false,
     }));
 }
 
-/// The picker's keys — Esc returns to the arm form (VISIBLE — the picker
-/// can never eat keys), j/k move over the roster, PgUp/PgDn page a big
-/// fleet, Home/End jump to the ends, ⏎ fills dst with the picked host and
-/// returns the form with the focus ON the dst row (Tab continues to the
-/// prompt naturally).
+/// Does a host match the query? Substring, case-insensitive, over the
+/// name the row shows (the family matcher — the row's visible words only;
+/// an empty query shows everything).
+pub(crate) fn host_matches(host: &str, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    q.is_empty() || host.to_lowercase().contains(&q)
+}
+
+/// The shown rows under the query — indices into the full list, order
+/// preserved (the family `shown_indices` walker; nav verbs and the pick
+/// ride this set — a filtered list never hides a row from the cursor).
+pub(crate) fn shown(hosts: &[String], query: &str) -> Vec<usize> {
+    crate::wf_filter::shown_indices(hosts, query, |h: &String, q: &str| host_matches(h, q))
+}
+
+/// The picker's keys — the interactive layer: Esc returns to the arm form
+/// (VISIBLE — the picker can never eat keys), j/k move over the SHOWN
+/// rows, PgUp/PgDn page a big fleet, Home/End jump to the shown ends, ⏎
+/// fills dst with the picked host and returns the form with the focus ON
+/// the dst row (Tab continues to the prompt naturally).
+///
+/// The filter (the 792–806 family, here too — wave 809): `/` starts
+/// typing, every printable key then feeds the query (the verbs gate on
+/// `!typing` — nothing is lost, j moves once you are not), ⏎ keeps the
+/// filter and drops the caret (no pick from the filter line — the 794
+/// rule), esc closes the picker ALWAYS — mid-typing too (the modal
+/// invariant). The cursor stays an index into the FULL list and names a
+/// SHOWN row at every mutation point: an edit that filtered the current
+/// row out reseats it onto the first shown one.
 pub(crate) fn picker_key(ui: &mut Ui, mut p: HostPickerState, key: &KeyEvent) -> Result<()> {
-    let n = p.hosts.len();
+    // The shown set under the query AS IT STANDS — the nav verbs ride it;
+    // the edit arm recomputes it after feeding the editor (the inbox
+    // lesson: the clamp reads the CURRENT query, not the stale one).
+    let mut shown_idx = shown(&p.hosts, p.query.as_str());
+    // Repair any stale state BEFORE the key runs (the 805 dialogs rule):
+    // the cursor names a shown row at every key, so ⏎ never picks a
+    // hidden host.
+    p.cursor = crate::wf_filter::shown_reseat(&shown_idx, p.cursor);
     // Return path: the form ALWAYS comes back — picked or escaped. The
     // modal is replaced (not re-created after closing itself) — the guard
     // contract: esc closes the picker ALWAYS and the VISIBLE form returns.
@@ -53,22 +93,48 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: HostPickerState, key: &KeyEvent) ->
     let mut back = false;
     match key.code {
         KeyCode::Esc => back = true,
-        KeyCode::Down | KeyCode::Char('j') => {
-            p.cursor = (p.cursor + 1).min(n.saturating_sub(1));
+        KeyCode::Char('/') if !p.typing => p.typing = true,
+        KeyCode::Down | KeyCode::Char('j') if !p.typing => {
+            p.cursor = crate::wf_filter::shown_step(&shown_idx, p.cursor, true);
         }
-        KeyCode::Up | KeyCode::Char('k') => p.cursor = p.cursor.saturating_sub(1),
-        KeyCode::PageDown | KeyCode::PageUp => {
-            p.cursor = crate::wf_filter::page_cursor(
+        KeyCode::Up | KeyCode::Char('k') if !p.typing => {
+            p.cursor = crate::wf_filter::shown_step(&shown_idx, p.cursor, false);
+        }
+        KeyCode::PageDown | KeyCode::PageUp if !p.typing => {
+            p.cursor = crate::wf_filter::shown_page(
+                &shown_idx,
                 p.cursor,
-                n,
                 HOSTS_VISIBLE,
                 key.code == KeyCode::PageDown,
             );
         }
-        KeyCode::Home => p.cursor = 0,
-        KeyCode::End => p.cursor = n.saturating_sub(1),
+        KeyCode::Home if !p.typing => {
+            p.cursor = shown_idx.first().copied().unwrap_or(0);
+        }
+        KeyCode::End if !p.typing => {
+            p.cursor = shown_idx.last().copied().unwrap_or(0);
+        }
         KeyCode::Enter => {
-            picked = p.hosts.get(p.cursor).cloned();
+            if p.typing {
+                // Applied filter claims no focus (the 794 rule); Enter on
+                // the filter line never picks a host.
+                p.typing = false;
+            } else {
+                // The SHOWN row under the cursor — the rank in the shown
+                // set maps back to the full-list index, so a filtered
+                // view picks exactly the host the operator sees.
+                let rank = crate::wf_filter::shown_rank(&shown_idx, p.cursor).unwrap_or(0);
+                picked = shown_idx.get(rank).and_then(|&i| p.hosts.get(i)).cloned();
+            }
+        }
+        // The editor owns the keyboard while typing (the 795 family):
+        // printable, Backspace/Delete, ←/→ caret, the ctrl-chords, space.
+        // An edit that filtered the cursor's row out reseats it onto the
+        // first shown row — a cursor on an invisible row is a lie.
+        _ if p.typing => {
+            p.query.handle_key(key);
+            shown_idx = shown(&p.hosts, p.query.as_str());
+            p.cursor = crate::wf_filter::shown_reseat(&shown_idx, p.cursor);
         }
         _ => {}
     }
@@ -90,17 +156,38 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: HostPickerState, key: &KeyEvent) ->
 pub(crate) const HOSTS_VISIBLE: usize = 14;
 
 /// The picker's rows: the header (what this picker is for and the honest
-/// fleet size), the windowed host rows (the cursor's mark, the ✓ on the
-/// host the form already names) and the `… N of M` tail for a fleet the
-/// window can't show whole.
+/// fleet size), the filter line (the family renderer — the caret rides
+/// its position while typing, an applied filter claims none, the counter
+/// keeps its columns), the windowed SHOWN host rows (the cursor's mark,
+/// the ✓ on the host the form already names, the SHOWN-rank numbers) and
+/// the `… N of M` tail for a fleet the window can't show whole.
 pub(crate) fn picker_rows(p: &HostPickerState) -> (&'static str, Vec<Line<'static>>) {
-    let n = p.hosts.len();
+    // The shown set under the query — every row, the counter and the tail
+    // speak THIS set (the 792–806 family: the filter line carries the
+    // N-of-M against the full list).
+    let shown_idx = shown(&p.hosts, p.query.as_str());
+    let n = shown_idx.len();
     let current = p.form.dst.trim().to_string();
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        " the fleet's command-capable hosts — ⏎ pick · j/k move · PgUp/PgDn page · esc cancel",
+        " the fleet's command-capable hosts — ⏎ pick · j/k move · / filter · PgUp/PgDn page · esc cancel",
         Style::new().fg(PAL.subtext),
     ))];
-    if n == 0 {
+    // The filter line (the family): the caret rides ITS position while
+    // typing; an applied-but-idle filter claims no caret (the 794 rule);
+    // the counter keeps its columns however long the query grows.
+    let suffix = if p.query.as_str().is_empty() && !p.typing {
+        "( / filters )".to_string()
+    } else {
+        format!("  ·  {} of {}", n, p.hosts.len())
+    };
+    rows.push(Line::from(crate::filter_line::filter_line_spans(
+        "filter ▏ ",
+        &p.query,
+        &suffix,
+        70,
+        p.typing,
+    )));
+    if p.hosts.is_empty() {
         // Legally unreachable (the open path refuses an empty roster) —
         // the render still says the truth instead of drawing nothing.
         rows.push(Line::from(Span::styled(
@@ -109,9 +196,20 @@ pub(crate) fn picker_rows(p: &HostPickerState) -> (&'static str, Vec<Line<'stati
         )));
         return (" pick the dst host ", rows);
     }
+    if n == 0 {
+        // Words, not rows (the wave-153 honesty class): a filter that
+        // matches nothing says so and draws no host rows.
+        rows.push(Line::from(Span::styled(
+            format!("(no hosts match {:?})", p.query.as_str()),
+            Style::new().fg(PAL.subtext),
+        )));
+        return (" pick the dst host ", rows);
+    }
+    let rank = crate::wf_filter::shown_rank(&shown_idx, p.cursor).unwrap_or(0);
     let height = HOSTS_VISIBLE.min(n);
-    let start = p.cursor.saturating_sub(height / 2);
-    for (i, h) in p.hosts.iter().enumerate().skip(start).take(height) {
+    let start = rank.saturating_sub(height / 2);
+    for (off, &i) in shown_idx.iter().skip(start).take(height).enumerate() {
+        let h = &p.hosts[i];
         let sel = i == p.cursor;
         let style = if sel {
             Style::new().fg(PAL.accent).bold()
@@ -120,8 +218,10 @@ pub(crate) fn picker_rows(p: &HostPickerState) -> (&'static str, Vec<Line<'stati
         };
         let mark = if *h == current { "✓" } else { " " };
         rows.push(Line::from(vec![
+            // Row numbers speak the SHOWN rank (the 805 model-picker
+            // rule): the number is the position in what you see.
             Span::styled(
-                format!("{:>2} {mark} ", i + 1),
+                format!("{:>2} {mark} ", start + off + 1),
                 Style::new().fg(PAL.subtext),
             ),
             Span::styled(h.clone(), style),
@@ -236,6 +336,8 @@ mod tests {
             form: form.clone(),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 1, // "local"
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
         }));
         press(&mut ui, KeyCode::Enter);
         let Some(Modal::ArmForm(f)) = &ui.modal else {
@@ -249,6 +351,8 @@ mod tests {
             form,
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
         }));
         press(&mut ui, KeyCode::Esc);
         let Some(Modal::ArmForm(f)) = &ui.modal else {
@@ -269,6 +373,8 @@ mod tests {
             form,
             hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
             cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
         }));
         press(&mut ui, KeyCode::End);
         {
@@ -303,5 +409,165 @@ mod tests {
         } else {
             panic!("the picker stays, got {:?}", ui.modal);
         }
+    }
+
+    // --- wave 809: the filter is a real editor (the 792–806 family) ----
+
+    /// `/` starts typing; printed letters feed the QUERY, not the verbs —
+    /// `j` filters instead of moving, the shown set narrows and the
+    /// cursor is NOT stranded on a hidden row. The old picker ate these
+    /// keys in `_ => {}` — a letter typed here was lost silently.
+    #[test]
+    fn slash_starts_typing_and_letters_filter_not_move() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::HostPicker(HostPickerState {
+            form: arm_form(),
+            hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
+            cursor: 0, // "kkk"
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+        }));
+        press(&mut ui, KeyCode::Char('/'));
+        {
+            let Some(Modal::HostPicker(p)) = &ui.modal else {
+                panic!("the picker stays, got {:?}", ui.modal)
+            };
+            assert!(p.typing, "`/` opens the filter");
+        }
+        press(&mut ui, KeyCode::Char('l'));
+        press(&mut ui, KeyCode::Char('o'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.query.as_str(), "lo", "the letters feed the editor");
+        assert!(p.typing, "still typing");
+        let shown_idx = shown(&p.hosts, p.query.as_str());
+        assert_eq!(shown_idx, vec![1], "only `local` matches");
+        assert_eq!(p.cursor, 1, "the cursor reseated onto the shown row");
+        // `j` while typing is a LETTER in the query, never a move.
+        press(&mut ui, KeyCode::Char('j'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.query.as_str(), "loj", "j fed the editor, not the walk");
+        assert!(
+            matches!(ui.modal, Some(Modal::HostPicker(_))),
+            "no move, no form — the picker stays"
+        );
+    }
+
+    /// ⏎ while typing APPLIES the filter (caret leaves, query kept) and
+    /// never picks a host from the filter line (the 794 rule) — the
+    /// picker stays open, the form does NOT come back.
+    #[test]
+    fn enter_applies_the_filter_and_never_picks_from_the_filter_line() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::HostPicker(HostPickerState {
+            form: arm_form(),
+            hosts: vec!["kkk".into(), "local".into()],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("local", true),
+            typing: true,
+        }));
+        press(&mut ui, KeyCode::Enter);
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert!(!p.typing, "the caret left the filter");
+        assert_eq!(p.query.as_str(), "local", "the filter is kept");
+        assert_eq!(
+            p.form.dst.trim(),
+            "",
+            "Enter on the filter line fills nothing"
+        );
+    }
+
+    /// After the filter is applied, ⏎ picks the SHOWN row — the full
+    /// list's row 0 stays untouched even though the cursor sits on a
+    /// filtered list whose first visible row is not list row 0.
+    #[test]
+    fn picking_after_apply_takes_the_shown_row() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::HostPicker(HostPickerState {
+            form: arm_form(),
+            hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
+            cursor: 1,
+            query: crate::text_editor::TextEditor::new("local", true), // shown = [1]
+            typing: false,
+        }));
+        press(&mut ui, KeyCode::Enter);
+        let Some(Modal::ArmForm(f)) = &ui.modal else {
+            panic!("the form must come back, got {:?}", ui.modal)
+        };
+        assert_eq!(f.dst.trim(), "local", "the SHOWN row was picked");
+        assert_eq!(f.field, 1, "the focus stays on the dst row");
+    }
+
+    /// Esc closes the picker ALWAYS — mid-typing too — and the VISIBLE
+    /// arm form comes back (the invisible-modal invariant).
+    #[test]
+    fn esc_mid_typing_returns_to_the_arm_form() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::HostPicker(HostPickerState {
+            form: arm_form(),
+            hosts: vec!["local".into()],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("lo", true),
+            typing: true,
+        }));
+        press(&mut ui, KeyCode::Esc);
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "esc mid-typing returns to the form, got {:?}",
+            ui.modal
+        );
+    }
+
+    /// The render speaks the filter honestly: the filter line carries the
+    /// caret while typing and the honest `N of M` against the FULL list;
+    /// a query matching nothing says so in words and draws no host rows.
+    #[test]
+    fn render_speaks_the_filter_honestly() {
+        let state = |query: &str, typing: bool| HostPickerState {
+            form: arm_form(),
+            hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
+            cursor: 1,
+            query: crate::text_editor::TextEditor::new(query, true),
+            typing,
+        };
+        // Typing: caret glyph on the filter line, honest counter.
+        let (_t, rows) = picker_rows(&state("lo", true));
+        let filter = rows[1].to_string();
+        assert!(filter.contains("filter ▏ "), "the filter line: {filter}");
+        assert!(
+            filter.contains('▕'),
+            "the caret rides while typing: {filter}"
+        );
+        assert!(filter.contains("1 of 3"), "honest counter: {filter}");
+        let host_row = rows[2].to_string();
+        assert!(
+            host_row.contains("local"),
+            "the shown row rides: {host_row}"
+        );
+        // Applied: no caret claims the line, the counter stays.
+        let (_t, rows) = picker_rows(&state("lo", false));
+        let filter = rows[1].to_string();
+        assert!(!filter.contains('▕'), "an applied filter claims no caret");
+        assert!(filter.contains("1 of 3"), "the counter stays: {filter}");
+        // Idle on an empty query: the hint, no counter pretending.
+        let (_t, rows) = picker_rows(&state("", false));
+        let filter = rows[1].to_string();
+        assert!(filter.contains("( / filters )"), "the idle hint: {filter}");
+        // Nothing matches: words, not rows (the 153 honesty class).
+        let (_t, rows) = picker_rows(&state("zzz", false));
+        let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
+        assert!(
+            joined.iter().any(|l| l.contains("(no hosts match")),
+            "honest empty: {joined:?}"
+        );
+        assert!(
+            !joined.iter().any(|l| l.contains("local")),
+            "no host rows under an empty shown set: {joined:?}"
+        );
     }
 }
