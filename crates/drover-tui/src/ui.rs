@@ -3366,11 +3366,23 @@ impl Ui {
     /// recall history, ctrl+c interrupts, Esc cancels.
     fn enter_direct(&mut self) {
         if self.pane().is_none() {
-            toast(
-                self,
-                "no pane to type into — ctrl+p starts one".into(),
-                true,
-            );
+            // Wave 839: on a send-only host "ctrl+p starts one" is false
+            // advice — ctrl+p refuses there (the guard speaks send-only).
+            // The refusal names the host instead of pointing at a dead key.
+            let name = self.agent_name();
+            if self.send_only_check(&name).is_err() {
+                toast(
+                    self,
+                    format!("{name} is send-only — pick a host that runs things"),
+                    true,
+                );
+            } else {
+                toast(
+                    self,
+                    "no pane to type into — ctrl+p starts one".into(),
+                    true,
+                );
+            }
             return;
         }
         self.direct = true;
@@ -3459,9 +3471,35 @@ impl Ui {
     /// never parks on either (a silent host delays the failure toast, not
     /// the console).
     fn send_input(&mut self) {
-        let Some(p) = self.pane() else { return };
         let name = self.agent_name();
         let text = self.input.as_str().to_string();
+        let Some(p) = self.pane() else {
+            // Wave 839 live find: with text in the line and NO pane, ⏎ used
+            // to return silently — the footer advertises `⏎ send`, and a
+            // silent no-op is the 838 class (an advertised verb that
+            // swallows). The refusal speaks the situation's own words and
+            // KEEPS the draft: start a pane (ctrl+p) and the same ⏎ sends
+            // it. On a send-only host the pane can never exist — the
+            // words are the ctrl+p guard's (ctrl+p would refuse too), so
+            // the refusal never advises a key that refuses back. An EMPTY
+            // line has nothing to send — the no-op stays silent.
+            if !text.is_empty() {
+                if self.send_only_check(&name).is_err() {
+                    toast(
+                        self,
+                        format!("{name} is send-only — pick a host that runs things"),
+                        true,
+                    );
+                } else {
+                    toast(
+                        self,
+                        "no pane to type into — ctrl+p starts one".into(),
+                        true,
+                    );
+                }
+            }
+            return;
+        };
         self.input.clear();
         if name.is_empty() || text.is_empty() {
             return;
@@ -11145,6 +11183,102 @@ pub(crate) mod direct_mode_tests {
         handle_key(&mut ui, &board, press_ctrl('t')).unwrap();
         assert!(!ui.direct, "no pane → stays in compose mode");
         assert!(ui.toasts.iter().any(|t| t.text.contains("no pane")));
+    }
+
+    /// Wave 839 live find: compose ⏎ with text and NO pane returned
+    /// silently — the footer advertises `⏎ send`, and a silent no-op is
+    /// the 838 class (an advertised verb that swallows). The refusal
+    /// speaks and KEEPS the draft: start a pane and the same ⏎ sends it.
+    #[test]
+    fn compose_send_without_a_pane_speaks_and_keeps_the_draft() {
+        let (mut ui, cap) = ui_with_engine();
+        ui.panes.clear();
+        ui.view = View::Screen;
+        ui.input.insert("hi there");
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("no pane to type into — ctrl+p starts one")),
+            "the refusal speaks: {:?}",
+            ui.toasts
+        );
+        assert_eq!(
+            ui.input.as_str(),
+            "hi there",
+            "the draft stays — start a pane and the same ⏎ sends it"
+        );
+        assert!(
+            cap.try_recv().is_err(),
+            "nothing went out on the wire: {:?}",
+            ui.toasts
+        );
+        // An EMPTY line has nothing to send — the no-op stays silent (an
+        // idle ⏎ must not toast on every press).
+        ui.toasts.clear();
+        ui.input.clear();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            ui.toasts.is_empty(),
+            "an empty ⏎ stays silent: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// Wave 839: on a send-only host the no-pane refusal never advises
+    /// `ctrl+p starts one` — ctrl+p refuses there (the pane can never
+    /// exist). Both no-pane doors (compose ⏎ and ctrl+t direct) speak the
+    /// ctrl+p guard's own words instead, and both keep the compose draft.
+    #[test]
+    fn the_no_pane_refusal_on_a_send_only_host_never_advises_ctrl_p() {
+        let (mut ui, cap) = ui_with_engine();
+        let mut so = agent("drover");
+        so.autonomous = false;
+        so.accepts_commands = false;
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![so];
+        }
+        ui.panes.clear();
+        ui.view = View::Screen;
+        ui.input.insert("hi there");
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("drover is send-only — pick a host that runs things")),
+            "the refusal names the send-only host: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !ui.toasts
+                .iter()
+                .any(|t| t.text.contains("ctrl+p starts one")),
+            "no dead advice: ctrl+p refuses on this host: {:?}",
+            ui.toasts
+        );
+        assert_eq!(ui.input.as_str(), "hi there", "the draft stays");
+        assert!(cap.try_recv().is_err(), "nothing went out on the wire");
+
+        // The direct door says the same: the mode does not open and the
+        // words are the send-only ones, not "ctrl+p starts one".
+        ui.toasts.clear();
+        handle_key(&mut ui, &board, press_ctrl('t')).unwrap();
+        assert!(!ui.direct, "no pane → stays in compose mode");
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("send-only")),
+            "direct names the send-only host: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !ui.toasts
+                .iter()
+                .any(|t| t.text.contains("ctrl+p starts one")),
+            "no dead advice from the direct door: {:?}",
+            ui.toasts
+        );
     }
 
     #[test]
