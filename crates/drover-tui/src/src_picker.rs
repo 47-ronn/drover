@@ -116,6 +116,32 @@ pub fn task_mark(status: TaskStatus) -> &'static str {
     }
 }
 
+/// Does a task match the query? Substring, case-insensitive, over the words
+/// the row shows — the `task_label` text (the workflow name · body for our
+/// dispatches, the raw prompt otherwise) — plus the task's id, the canonical
+/// handle the journal and the board speak (`task <id> ended …`). An empty
+/// query shows everything (the family `shown_indices` contract).
+pub(crate) fn task_matches(
+    t: &drover_core::remote_agents_shared::AutonomousTask,
+    query: &str,
+) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    task_label(&t.prompt).to_lowercase().contains(&q) || t.id.to_lowercase().contains(&q)
+}
+
+/// The shown rows under the query — indices into the full list, order
+/// preserved (the family `shown_indices` walker; nav verbs and the toggle
+/// ride this set — a filtered list never hides a row from the cursor).
+pub(crate) fn shown(
+    tasks: &[drover_core::remote_agents_shared::AutonomousTask],
+    query: &str,
+) -> Vec<usize> {
+    crate::wf_filter::shown_indices(tasks, query, task_matches)
+}
+
 /// The hosts worth picking sources from: command-capable roster entries by
 /// name, sorted, deduped. Send-only peers (the console itself) can't answer
 /// `task_list` — they're not sources.
@@ -140,44 +166,90 @@ pub fn next_host(hosts: &[String], current: &str) -> Option<String> {
     Some(hosts[(i + 1) % hosts.len()].clone())
 }
 
+/// Toggle the SHOWN row under the cursor (⏎/space in the picker): the
+/// rank in the shown set maps back to the full-list index, so a filtered
+/// view toggles exactly the row the operator sees. An empty shown set or
+/// a stale cursor toggles nothing.
+fn toggle_shown(p: &mut SrcPickerState, shown_idx: &[usize]) {
+    let rank = crate::wf_filter::shown_rank(shown_idx, p.cursor).unwrap_or(0);
+    let Some(&full) = shown_idx.get(rank) else {
+        return;
+    };
+    let Some(t) = p.tasks.get(full) else {
+        return;
+    };
+    let src = drover_core::SourceRef {
+        agent: p.agent.clone(),
+        task: t.id.clone(),
+    };
+    p.picked = crate::src_picker::toggle_source(&p.picked, &src);
+}
+
 /// The src picker's keys — the interactive layer: Esc returns to the arm
-/// form (VISIBLE — the picker can never eat keys), j/k move, PgUp/PgDn
-/// page a long task list, Enter/space toggles a task, `g` merges the
+/// form (VISIBLE — the picker can never eat keys), j/k move over the SHOWN
+/// rows, PgUp/PgDn page a long (filtered) task list, Home/End jump to the
+/// ends, Enter/space toggle the SHOWN row under the cursor, `g` merges the
 /// picks into the arm form's src text, Tab cycles to the next
 /// command-capable host (the wire `TaskList`).
+///
+/// The filter (the 792–806 family, here too): `/` starts typing, every
+/// printable key then feeds the query (the verbs gate on `!typing` —
+/// nothing is lost, `g` merges once you are not), ⏎ keeps the filter and
+/// leaves the caret (no toggle from the filter line — the 794 rule), esc
+/// closes the picker ALWAYS — mid-typing too (the modal invariant). The
+/// cursor stays an index into the FULL list and names a SHOWN row at every
+/// mutation point: an edit that filtered the current row out reseats it
+/// onto the first shown one.
 pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> Result<()> {
-    let n = p.tasks.len();
+    // The shown set under the query AS IT STANDS — the nav verbs ride it;
+    // the edit arm recomputes it after feeding the editor (the inbox
+    // lesson: the clamp reads the CURRENT query, not the stale one).
+    let mut shown_idx = shown(&p.tasks, p.query.as_str());
+    // Repair any stale state BEFORE the key runs (the 805 dialogs rule):
+    // the cursor names a shown row at every key, so ⏎ never toggles a
+    // hidden row.
+    p.cursor = crate::wf_filter::shown_reseat(&shown_idx, p.cursor);
     // Return path: Some(form) = back to the arm form (which is VISIBLE
     // again — the picker is gone, so it can never eat keys); None =
     // stay in the picker. `g` merges the picks, Esc returns unchanged.
     let mut back: Option<ArmFormData> = None;
     match key.code {
         KeyCode::Esc => back = Some(p.form.clone()),
-        KeyCode::Down | KeyCode::Char('j') => {
-            p.cursor = (p.cursor + 1).min(n.saturating_sub(1));
+        KeyCode::Char('/') if !p.typing => p.typing = true,
+        KeyCode::Down | KeyCode::Char('j') if !p.typing => {
+            p.cursor = crate::wf_filter::shown_step(&shown_idx, p.cursor, true);
         }
-        KeyCode::Up | KeyCode::Char('k') => p.cursor = p.cursor.saturating_sub(1),
-        // A host can run dozens of tasks — page the list (the wave-10
+        KeyCode::Up | KeyCode::Char('k') if !p.typing => {
+            p.cursor = crate::wf_filter::shown_step(&shown_idx, p.cursor, false);
+        }
+        // A host can run dozens of tasks — page the SHOWN list (the wave-10
         // board pattern); `g` is taken by merge, so the ends stay on
-        // PgUp/PgDn only.
-        KeyCode::PageDown | KeyCode::PageUp => {
-            p.cursor = crate::wf_filter::page_cursor(
+        // PgUp/PgDn and Home/End.
+        KeyCode::PageDown | KeyCode::PageUp if !p.typing => {
+            p.cursor = crate::wf_filter::shown_page(
+                &shown_idx,
                 p.cursor,
-                n,
                 TASKS_VISIBLE,
                 key.code == KeyCode::PageDown,
             );
         }
-        KeyCode::Enter | KeyCode::Char(' ') => {
-            if let Some(t) = p.tasks.get(p.cursor) {
-                let src = drover_core::SourceRef {
-                    agent: p.agent.clone(),
-                    task: t.id.clone(),
-                };
-                p.picked = crate::src_picker::toggle_source(&p.picked, &src);
+        KeyCode::Home if !p.typing => {
+            p.cursor = shown_idx.first().copied().unwrap_or(0);
+        }
+        KeyCode::End if !p.typing => {
+            p.cursor = shown_idx.last().copied().unwrap_or(0);
+        }
+        KeyCode::Enter => {
+            if p.typing {
+                // Applied filter claims no focus (the 794 rule); Enter on
+                // the filter line never toggles a task.
+                p.typing = false;
+            } else {
+                toggle_shown(&mut p, &shown_idx);
             }
         }
-        KeyCode::Char('g') => {
+        KeyCode::Char(' ') if !p.typing => toggle_shown(&mut p, &shown_idx),
+        KeyCode::Char('g') if !p.typing => {
             let mut f = p.form.clone();
             let merged = crate::src_picker::append_sources_to_text(&f.src.to_string(), &p.picked);
             f.src = TextEditor::new(merged.as_str(), true);
@@ -186,8 +258,10 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
         // P3 #10-добор: cycle to the next command-capable host and
         // list ITS live tasks. Detached (wave 747): the picker stays with
         // its current tasks; the answer refills it in the drain — same
-        // host only (a cycled-away picker is not resurrected).
-        KeyCode::Tab => {
+        // host only (a cycled-away picker is not resurrected). The query
+        // rides across hosts (the intent survives the switch; the drain
+        // reseats the cursor onto the shown set of the fresh list).
+        KeyCode::Tab if !p.typing => {
             if let Some(next) = crate::src_picker::next_host(&p.hosts, &p.agent) {
                 // The picker advances AT ONCE — the header names the host
                 // whose tasks are on the way; the answer refills it in the
@@ -209,6 +283,15 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
                     });
                 }
             }
+        }
+        _ if p.typing => {
+            // The editor owns the keyboard while typing (the 795 family):
+            // printable, Backspace/Delete, ←/→ caret, the ctrl-chords, space.
+            // An edit that filtered the cursor's row out reseats it onto the
+            // first shown row — a cursor on an invisible row is a lie.
+            p.query.handle_key(key);
+            shown_idx = shown(&p.tasks, p.query.as_str());
+            p.cursor = crate::wf_filter::shown_reseat(&shown_idx, p.cursor);
         }
         _ => {}
     }
@@ -275,46 +358,81 @@ fn dispatch_header_parts(prompt: &str) -> Option<(String, String)> {
 pub(crate) const TASKS_VISIBLE: usize = 18;
 
 pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static>>) {
-    let n = p.tasks.len();
-    let start = p.cursor.saturating_sub(8);
+    // The shown set under the query — every row, the counter and the tail
+    // speak THIS set (the 792–806 family: the filter line carries the
+    // N-of-M against the full list).
+    let shown_idx = shown(&p.tasks, p.query.as_str());
+    let n = shown_idx.len();
     // The host counter tells the truth: with zero command-capable hosts
     // the header reads (0/0), not a clamped (1/1) pretending there is
     // something to cycle (wave 153's honesty class).
     let host_total = p.hosts.len();
     let host_now = if host_total == 0 { 0 } else { p.host_idx + 1 };
     let mut rows: Vec<Line> = vec![Line::from(format!(
-        " pick sources from {} ({}/{}) — tab next host · ⏎ toggle · g done · esc cancel",
+        " pick sources from {} ({}/{}) — / filter · tab next host · ⏎ toggle · g done · esc cancel",
         p.agent, host_now, host_total
     ))];
+    // The filter line (the 792–806 family): the caret rides ITS position
+    // while typing; an applied-but-idle filter claims no caret (the 794
+    // rule); the counter keeps its columns however long the query grows.
+    let suffix = if p.query.as_str().is_empty() && !p.typing {
+        "( / filters — prompt/id )".to_string()
+    } else {
+        format!("  ·  {} of {}", n, p.tasks.len())
+    };
+    rows.push(Line::from(crate::filter_line::filter_line_spans(
+        "filter ▏ ",
+        &p.query,
+        &suffix,
+        70,
+        p.typing,
+    )));
     rows.push(Line::from(Span::styled(
         format!("picked: {}", format_sources(&p.picked)),
         Style::new().fg(PAL.subtext),
     )));
     rows.push(Line::from(""));
-    for (i, t) in p.tasks.iter().enumerate().skip(start).take(TASKS_VISIBLE) {
-        let sel = i == p.cursor;
-        let on = p.picked.iter().any(|s| s.task == t.id);
-        let mark = task_mark(t.status);
-        let style = if sel {
-            Style::new().fg(PAL.accent).bold()
-        } else {
-            Style::new().fg(PAL.text)
-        };
-        let tick = if on { " ✓" } else { "" };
-        let label = task_label(&t.prompt);
-        rows.push(Line::from(vec![
-            Span::styled(
-                format!("{:>2} {mark} ", i + 1),
-                Style::new().fg(PAL.subtext),
-            ),
-            Span::styled(format!("{label}{tick}"), style),
-        ]));
-    }
-    if n > start + TASKS_VISIBLE {
+    if n == 0 {
         rows.push(Line::from(Span::styled(
-            format!("… {} of {}", start + TASKS_VISIBLE, n),
+            format!("(no tasks match {:?})", p.query.as_str()),
             Style::new().fg(PAL.subtext),
         )));
+    } else {
+        let rank = crate::wf_filter::shown_rank(&shown_idx, p.cursor).unwrap_or(0);
+        let height = TASKS_VISIBLE.min(n);
+        let start = rank.saturating_sub(8);
+        for (off, &i) in shown_idx.iter().skip(start).take(height).enumerate() {
+            let t = &p.tasks[i];
+            let sel = i == p.cursor;
+            let on = p.picked.iter().any(|s| s.task == t.id);
+            let mark = task_mark(t.status);
+            let style = if sel {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.text)
+            };
+            let tick = if on { " ✓" } else { "" };
+            let label = task_label(&t.prompt);
+            rows.push(Line::from(vec![
+                // Row numbers speak the SHOWN rank (the 805 model-picker
+                // rule): the number is the position in what you see.
+                Span::styled(
+                    format!("{:>2} {mark} ", start + off + 1),
+                    Style::new().fg(PAL.subtext),
+                ),
+                Span::styled(format!("{label}{tick}"), style),
+            ]));
+        }
+        if n > start + height {
+            // The tail counts what the window actually covers — clamped to
+            // the shown list (the wave-153 honesty class); the filter line
+            // carries the N-of-M against the full list.
+            let seen = (start + height).min(n);
+            rows.push(Line::from(Span::styled(
+                format!("… {seen} of {n}"),
+                Style::new().fg(PAL.subtext),
+            )));
+        }
     }
     rows.push(Line::from(""));
     rows.push(Line::from(Span::styled(
@@ -375,6 +493,8 @@ mod tests {
                 .collect(),
             picked: vec![],
             cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
         };
         ui.modal = Some(Modal::SrcPicker(p.clone()));
         if let Some(Modal::SrcPicker(p)) = ui.modal.take() {
@@ -439,6 +559,8 @@ mod tests {
             tasks: vec![],
             picked: vec![],
             cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
         };
         let (title, rows) = picker_rows(&p);
         assert_eq!(title, " pick sources ");
@@ -552,7 +674,8 @@ mod tests {
         );
         let p = picker_state(vec![task("t-кир", &prompt, TaskStatus::Done)]);
         let (_title, rows) = picker_rows(&p); // pre-fix: panics right here
-        let row = rows[3].to_string();
+                                              // rows: header, filter line, picked, blank, then the task rows.
+        let row = rows[4].to_string();
         assert!(
             row.contains(&prompt),
             "the whole 21-char prompt rides the row: {row}"
@@ -565,7 +688,7 @@ mod tests {
         assert_eq!(long.len(), 90, "fixture: 90 bytes");
         let p = picker_state(vec![task("t-long", &long, TaskStatus::Running)]);
         let (_title, rows) = picker_rows(&p);
-        let row = rows[3].to_string();
+        let row = rows[4].to_string();
         assert!(row.ends_with(" …"), "the clip marks itself: {row}");
         assert!(
             row.contains(&"и".repeat(40)),
@@ -678,6 +801,8 @@ mod tests {
             tasks,
             picked: vec![],
             cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
         }
     }
 
@@ -742,6 +867,282 @@ mod tests {
             next_host(&single, "kkk"),
             None,
             "one host: nothing to cycle"
+        );
+    }
+
+    // --- wave 806: the filter is a real editor (the 792–806 family) -----
+
+    fn key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn three_tasks() -> Vec<drover_core::remote_agents_shared::AutonomousTask> {
+        vec![
+            task("t1", "task one alpha", TaskStatus::Running),
+            task("t2", "task two beta", TaskStatus::Queued),
+            task("t3", "task three gamma", TaskStatus::Done),
+        ]
+    }
+
+    /// The matcher rides the words the ROW shows (the 805 lesson: the
+    /// filter must never match machinery the operator cannot see — here
+    /// the dispatch header's uuid) plus the task's id, the handle the
+    /// journal speaks (`task <id> ended …`).
+    #[test]
+    fn task_matches_rides_the_visible_words_and_the_id() {
+        let headered = task(
+            "da500db6-1ee0",
+            "[workflow 73c21f5f-1ee0-4875-912b-fb90cd6ab4da | w806 | iteration 1/1]\n\nпокажи список файлов",
+            TaskStatus::Running,
+        );
+        assert!(task_matches(&headered, "w806"), "the workflow NAME rides");
+        assert!(
+            task_matches(&headered, "список"),
+            "the body rides (case-insensitive, cyrillic)"
+        );
+        assert!(
+            !task_matches(&headered, "73c21f5f"),
+            "the uuid is machinery and never matches"
+        );
+        assert!(
+            task_matches(&headered, "da50"),
+            "the id — the journal's handle — rides"
+        );
+        let plain = task("t-1", "build backend", TaskStatus::Done);
+        assert!(task_matches(&plain, "BUILD"), "case-insensitive");
+        assert!(task_matches(&plain, "   "), "blank query matches all");
+        assert!(!task_matches(&plain, "frontend"), "a miss is a miss");
+    }
+
+    /// Drive the picker through a real `Ui` — the keys land through
+    /// `picker_key`, the modal comes back or not.
+    fn press_picker(ui: &mut Ui, c: KeyCode) {
+        if let Some(Modal::SrcPicker(p)) = ui.modal.take() {
+            picker_key(ui, p, &key(c)).unwrap();
+        } else {
+            panic!("the picker must still be open, got {:?}", ui.modal);
+        }
+    }
+
+    /// `/` starts typing; printed letters feed the QUERY, not the verbs —
+    /// `g` filters instead of merging, the shown set narrows and the
+    /// cursor stays on a visible row.
+    #[test]
+    fn slash_starts_typing_and_letters_feed_the_query_not_the_verbs() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut p = picker_state(three_tasks());
+        p.cursor = 1; // "task two beta"
+        ui.modal = Some(Modal::SrcPicker(p));
+        press_picker(&mut ui, KeyCode::Char('/'));
+        {
+            let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+                unreachable!()
+            };
+            assert!(p.typing, "`/` opens the filter");
+        }
+        press_picker(&mut ui, KeyCode::Char('t'));
+        press_picker(&mut ui, KeyCode::Char('w'));
+        press_picker(&mut ui, KeyCode::Char('o'));
+        {
+            let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(p.query.as_str(), "two", "the letters feed the editor");
+            assert!(p.typing, "still typing");
+            // The shown set narrowed to the matching row and the cursor —
+            // which named full-index 1 — is NOT stranded on a hidden row.
+            let shown_idx = shown(&p.tasks, p.query.as_str());
+            assert_eq!(shown_idx, vec![1], "only `task two beta` matches");
+            assert_eq!(p.cursor, 1, "the cursor still names the shown row");
+        }
+        // `g` while typing is a LETTER in the query, never a merge.
+        press_picker(&mut ui, KeyCode::Char('g'));
+        {
+            let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(p.query.as_str(), "twog", "g fed the editor");
+        }
+        assert!(
+            matches!(ui.modal, Some(Modal::SrcPicker(_))),
+            "no merge, no form — the picker stays"
+        );
+    }
+
+    /// ⏎ while typing APPLIES the filter (caret leaves, query kept) and
+    /// never toggles a task from the filter line (the 794 rule).
+    #[test]
+    fn enter_applies_the_filter_and_never_toggles_from_the_filter_line() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut p = picker_state(three_tasks());
+        p.cursor = 1;
+        p.query = TextEditor::new("two", true);
+        p.typing = true;
+        ui.modal = Some(Modal::SrcPicker(p));
+        press_picker(&mut ui, KeyCode::Enter);
+        let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+            unreachable!()
+        };
+        assert!(!p.typing, "the caret left the filter");
+        assert_eq!(p.query.as_str(), "two", "the filter is kept");
+        assert!(
+            p.picked.is_empty(),
+            "Enter on the filter line toggles nothing"
+        );
+    }
+
+    /// After the filter is applied, ⏎ toggles the SHOWN row — the full
+    /// list's row 0 stays untouched even though the cursor sits on a
+    /// filtered list whose first visible row is not list row 0.
+    #[test]
+    fn toggle_after_apply_takes_the_shown_row() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut p = picker_state(three_tasks());
+        p.query = TextEditor::new("gamma", true); // shown = full index 2
+        p.cursor = 2;
+        ui.modal = Some(Modal::SrcPicker(p));
+        press_picker(&mut ui, KeyCode::Enter);
+        {
+            let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(
+                p.picked,
+                vec![drover_core::SourceRef {
+                    agent: "local".into(),
+                    task: "t3".into()
+                }],
+                "the SHOWN row toggled, not full-index 0"
+            );
+        }
+        // space toggles the shown row out again (the same judge).
+        press_picker(&mut ui, KeyCode::Char(' '));
+        let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+            unreachable!()
+        };
+        assert!(p.picked.is_empty(), "space un-toggled the shown row");
+    }
+
+    /// Esc closes the picker ALWAYS — mid-typing too — and the VISIBLE
+    /// arm form comes back (the invisible-modal invariant).
+    #[test]
+    fn esc_mid_typing_returns_to_the_arm_form() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut p = picker_state(three_tasks());
+        p.typing = true;
+        p.query = TextEditor::new("ga", true);
+        ui.modal = Some(Modal::SrcPicker(p));
+        press_picker(&mut ui, KeyCode::Esc);
+        assert!(
+            matches!(ui.modal, Some(Modal::ArmForm(_))),
+            "esc mid-typing returns to the form, got {:?}",
+            ui.modal
+        );
+    }
+
+    /// Home/End walk the SHOWN set's ends (g is merge, so the ends ride
+    /// Home/End next to PgUp/PgDn — the same rule the board uses).
+    #[test]
+    fn home_and_end_walk_the_shown_ends() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut p = picker_state(three_tasks());
+        // "task t" matches "task two beta" and "task three gamma" — NOT
+        // "task one alpha" ("task one" has no second word starting with t).
+        // The shown set is [1, 2]; the ends ride exactly that set.
+        p.query = TextEditor::new("task t", true);
+        assert_eq!(
+            shown(&p.tasks, p.query.as_str()),
+            vec![1, 2],
+            "fixture honesty: the shown set is the two matching rows"
+        );
+        p.cursor = 1;
+        ui.modal = Some(Modal::SrcPicker(p));
+        press_picker(&mut ui, KeyCode::End);
+        {
+            let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(p.cursor, 2, "End = the last SHOWN row");
+        }
+        press_picker(&mut ui, KeyCode::Home);
+        let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(p.cursor, 1, "Home = the first SHOWN row");
+    }
+
+    /// The render speaks the filter honestly: the filter line carries the
+    /// caret while typing and the honest `N of M` against the FULL list;
+    /// a query matching nothing says so in words (wave 153) and shows no
+    /// task rows.
+    #[test]
+    fn render_speaks_the_filter_honestly() {
+        // Typing: caret glyph on the filter line, honest counter.
+        let mut p = picker_state(three_tasks());
+        p.typing = true;
+        p.query = TextEditor::new("beta", true);
+        let (_t, rows) = picker_rows(&p);
+        let filter = rows[1].to_string();
+        assert!(filter.contains("filter ▏ "), "the filter line: {filter}");
+        assert!(
+            filter.contains('▕'),
+            "the caret rides while typing: {filter}"
+        );
+        assert!(filter.contains("1 of 3"), "honest counter: {filter}");
+        let task_row = rows[4].to_string();
+        assert!(
+            task_row.contains("task two beta"),
+            "the shown row rides: {task_row}"
+        );
+        // Applied: no caret claims the line, the counter stays.
+        p.typing = false;
+        let (_t, rows) = picker_rows(&p);
+        let filter = rows[1].to_string();
+        assert!(!filter.contains('▕'), "an applied filter claims no caret");
+        assert!(filter.contains("1 of 3"), "the counter stays: {filter}");
+        // Nothing matches: words, not rows (the 153 honesty class).
+        p.query = TextEditor::new("zzz", true);
+        let (_t, rows) = picker_rows(&p);
+        let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
+        assert!(
+            joined.iter().any(|l| l.contains("(no tasks match")),
+            "honest empty: {joined:?}"
+        );
+        assert!(
+            !joined.iter().any(|l| l.contains("task two")),
+            "no task rows under an empty shown set: {joined:?}"
+        );
+    }
+
+    /// A refill (the Tab drain, same host) KEEPS the query and reseats the
+    /// cursor onto the shown set — the landing names a visible row even
+    /// when the fresh list's row 0 is filtered out.
+    #[test]
+    fn a_refill_keeps_the_query_and_reseats_onto_the_shown_set() {
+        use drover_core::remote_agents_shared::CommandResult;
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut p = picker_state(three_tasks());
+        p.query = TextEditor::new("gamma", true); // only full-index 2 shows
+        p.typing = false;
+        ui.modal = Some(Modal::SrcPicker(p));
+        // The fresh list's row 0 ("task one") does NOT match the query.
+        ui.job_tx
+            .send(JobDone::HostTasks {
+                agent: "local".into(),
+                form: None,
+                outcome: Ok(CommandResult::TaskList {
+                    tasks: three_tasks(),
+                }),
+            })
+            .unwrap();
+        ui.drain_until(&|ui| matches!(&ui.modal, Some(Modal::SrcPicker(p)) if p.cursor == 2));
+        let Modal::SrcPicker(p) = ui.modal.clone().unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(p.query.as_str(), "gamma", "the query survives the refill");
+        assert_eq!(
+            p.cursor, 2,
+            "the cursor landed on the shown row, not on hidden row 0"
         );
     }
 }

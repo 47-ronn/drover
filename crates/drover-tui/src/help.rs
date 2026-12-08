@@ -71,6 +71,7 @@ drover — the console
               (after R re-arm: one press lands on the gate)
               src row (p) = pick LIVE tasks — starts on dst,
               Tab cycles all command-capable hosts
+              / filter (a real editor — prompt/id) ·
               ⏎ toggle · g merge into the workflow · esc cancel ·
               or type agent:task pairs free; malformed tokens (no ':') are
               dropped WITH a warning toast, never silently

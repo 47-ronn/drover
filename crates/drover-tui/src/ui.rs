@@ -916,6 +916,11 @@ pub(crate) struct SrcPickerState {
     /// Tasks toggled on with ⏎ (SourceRef{agent, task} pairs).
     pub picked: Vec<drover_core::SourceRef>,
     pub cursor: usize,
+    /// The type-to-filter query (the 792–806 family, here too): `/`
+    /// starts typing, the verbs gate on `!typing`, the shown rows are
+    /// walked by the family helpers.
+    pub query: TextEditor,
+    pub typing: bool,
 }
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
@@ -2065,6 +2070,12 @@ impl Ui {
             if let Some(tasks) = tasks {
                 p.tasks = tasks;
                 p.cursor = 0;
+                // The query survives the refill (the family: the filter is
+                // part of the picker's state, a Tab to the next host keeps
+                // the intent) — reseat the cursor onto the shown set so the
+                // landing names a visible row (the 802 pre-step rule).
+                let shown = crate::src_picker::shown(&p.tasks, p.query.as_str());
+                p.cursor = crate::wf_filter::shown_reseat(&shown, 0);
             } else {
                 // The picker's host stopped listing tasks: say it, keep what
                 // the picker had (the Tab words, verbatim).
@@ -4181,6 +4192,8 @@ fn open_src_picker_with_tasks(
         tasks,
         picked: Vec::new(),
         cursor: 0,
+        query: TextEditor::new("", true),
+        typing: false,
     }));
 }
 
@@ -8484,6 +8497,8 @@ mod key_close_tests {
                 .collect(),
             picked: vec![],
             cursor: 0,
+            query: TextEditor::new("", true),
+            typing: false,
         }));
         let frame = form_frame(&mut ui);
         assert!(
@@ -15013,6 +15028,176 @@ mod paste_tests {
             matches!(ui.modal, Some(Modal::Confirm { .. })),
             "a paste may never close (let alone recreate) a modal"
         );
+        assert!(ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("nowhere to paste")));
+    }
+
+    /// Waves 805/806: the three pickers' type-to-filter queries are real
+    /// editors — a paste lands AT THE CARET while typing, the cursor is
+    /// reseated onto the shown set (a pasted filter may hide the row the
+    /// cursor named), the surface never closes.
+    #[test]
+    fn paste_lands_at_the_caret_of_the_picker_filters() {
+        let (mut ui, _cap) = ui_with_engine();
+        use drover_core::remote_agents_shared::SessionMeta;
+        // The dialogs picker, typing.
+        let mk = |id: &str, title: &str| SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: title.into(),
+            updated: 0,
+            cwd: None,
+            resumable: true,
+        };
+        ui.modal = Some(Modal::DialogPicker {
+            query: TextEditor::new("", true),
+            typing: true,
+            agent: "local".into(),
+            agent_id: "aid".into(),
+            sessions: vec![mk("s1", "alpha dialog"), mk("s2", "beta dialog")],
+            active: vec![],
+            cursor: 0,
+        });
+        paste_text(&mut ui, "al\npha").unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { query, typing, .. }) => {
+                assert_eq!(query.as_str(), "al pha", "one line at the caret");
+                assert!(typing, "the picker stays open mid-filter");
+            }
+            other => panic!("the dialogs picker stays, got {other:?}"),
+        }
+        // The model picker, typing.
+        ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            query: TextEditor::new("", true),
+            typing: true,
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            models: vec!["opencode/alpha".into(), "opencode/beta".into()],
+            current: None,
+            cursor: 0,
+            job: None,
+        }));
+        paste_text(&mut ui, "beta").unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => {
+                assert_eq!(p.query.as_str(), "beta");
+                assert!(p.typing, "the model picker stays open mid-filter");
+            }
+            other => panic!("the model picker stays, got {other:?}"),
+        }
+        // The src picker, typing — the pasted filter hides the row the
+        // cursor named, so the cursor reseats onto the shown set.
+        let mut form = match arm_form(0) {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        form.src = TextEditor::new("", true);
+        ui.modal = Some(Modal::SrcPicker(SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks: vec![
+                drover_core::remote_agents_shared::AutonomousTask {
+                    id: "t1".into(),
+                    initiator: None,
+                    prompt: "first task".into(),
+                    status: drover_core::remote_agents_shared::TaskStatus::Running,
+                    result: None,
+                    error: None,
+                    created_at: 1,
+                    started_at: None,
+                    finished_at: None,
+                    exit_code: None,
+                },
+                drover_core::remote_agents_shared::AutonomousTask {
+                    id: "t2".into(),
+                    initiator: None,
+                    prompt: "second task".into(),
+                    status: drover_core::remote_agents_shared::TaskStatus::Queued,
+                    result: None,
+                    error: None,
+                    created_at: 1,
+                    started_at: None,
+                    finished_at: None,
+                    exit_code: None,
+                },
+            ],
+            picked: vec![],
+            cursor: 0, // names "first task" — the paste hides it
+            query: TextEditor::new("", true),
+            typing: true,
+        }));
+        paste_text(&mut ui, "second").unwrap();
+        match &ui.modal {
+            Some(Modal::SrcPicker(p)) => {
+                assert_eq!(p.query.as_str(), "second");
+                assert!(p.typing, "the src picker stays open mid-filter");
+                assert_eq!(
+                    p.cursor, 1,
+                    "the cursor reseated onto the shown row, not hidden row 0"
+                );
+            }
+            other => panic!("the src picker stays, got {other:?}"),
+        }
+    }
+
+    /// A paste on an IDLE picker filter (not typing) goes nowhere — the
+    /// surface and its query stay untouched, and the paste says so.
+    #[test]
+    fn paste_on_an_idle_picker_filter_says_nowhere() {
+        let (mut ui, _cap) = ui_with_engine();
+        use drover_core::remote_agents_shared::SessionMeta;
+        ui.modal = Some(Modal::DialogPicker {
+            query: TextEditor::new("", true),
+            typing: false,
+            agent: "local".into(),
+            agent_id: "aid".into(),
+            sessions: vec![SessionMeta {
+                provider: "opencode".into(),
+                id: "s1".into(),
+                title: "alpha".into(),
+                updated: 0,
+                cwd: None,
+                resumable: true,
+            }],
+            active: vec![],
+            cursor: 0,
+        });
+        paste_text(&mut ui, "junk").unwrap();
+        let Some(Modal::DialogPicker { query, .. }) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(query.as_str(), "", "an idle filter takes no paste");
+        assert!(ui
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("nowhere to paste")));
+        // Same contract for the src picker.
+        ui.toasts.clear();
+        let mut form = match arm_form(0) {
+            Modal::ArmForm(f) => f,
+            _ => unreachable!(),
+        };
+        form.src = TextEditor::new("", true);
+        ui.modal = Some(Modal::SrcPicker(SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks: vec![],
+            picked: vec![],
+            cursor: 0,
+            query: TextEditor::new("", true),
+            typing: false,
+        }));
+        paste_text(&mut ui, "junk").unwrap();
+        let Some(Modal::SrcPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.query.as_str(), "");
         assert!(ui
             .toasts
             .iter()

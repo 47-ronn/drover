@@ -278,6 +278,8 @@ fn sample_modal(name: &str) -> Modal {
         "SrcPicker" => Modal::SrcPicker(crate::ui::SrcPickerState {
             hosts: vec!["local".into()],
             host_idx: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
             form: crate::ui::ArmFormData {
                 verify_on: TextEditor::new("", true),
                 max_iter: TextEditor::new("", true),

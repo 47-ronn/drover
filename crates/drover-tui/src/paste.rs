@@ -279,6 +279,56 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 typing,
             });
         }
+        // The pickers' type-to-filter queries (waves 805/806): a paste
+        // lands AT THE CARET while typing — the filters are real editors
+        // everywhere. Not typing → nowhere, honestly (the surface is
+        // never closed or recreated by a paste).
+        Some(Modal::DialogPicker {
+            agent,
+            agent_id,
+            sessions,
+            active,
+            mut cursor,
+            mut query,
+            typing,
+        }) => {
+            if typing {
+                query.insert(&line);
+                let shown = crate::dialogs::shown(&sessions, query.as_str());
+                cursor = crate::wf_filter::shown_reseat(&shown, cursor);
+            } else {
+                paste_nowhere(ui);
+            }
+            ui.modal = Some(Modal::DialogPicker {
+                agent,
+                agent_id,
+                sessions,
+                active,
+                cursor,
+                query,
+                typing,
+            });
+        }
+        Some(Modal::ModelPicker(mut p)) => {
+            if p.typing {
+                p.query.insert(&line);
+                let shown = crate::model_picker::shown_models(&p.models, p.query.as_str());
+                p.cursor = crate::wf_filter::shown_reseat(&shown, p.cursor);
+            } else {
+                paste_nowhere(ui);
+            }
+            ui.modal = Some(Modal::ModelPicker(p));
+        }
+        Some(Modal::SrcPicker(mut p)) => {
+            if p.typing {
+                p.query.insert(&line);
+                let shown = crate::src_picker::shown(&p.tasks, p.query.as_str());
+                p.cursor = crate::wf_filter::shown_reseat(&shown, p.cursor);
+            } else {
+                paste_nowhere(ui);
+            }
+            ui.modal = Some(Modal::SrcPicker(p));
+        }
         // No text surface here — the modal goes back untouched (a paste may
         // never close it).
         other => {
