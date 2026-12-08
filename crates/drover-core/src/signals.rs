@@ -1,18 +1,26 @@
-//! How the binary learns it was asked to stop: SIGINT (Ctrl-C) **or**
-//! SIGTERM (`systemctl --user stop`, plain `kill`). One primitive so every
-//! run path — TUI console, headless, web — tears down the SAME way.
+//! How the binary learns it was asked to stop: SIGINT (Ctrl-C), SIGTERM
+//! (`systemctl --user stop`, plain `kill`) **or** SIGHUP (`tmux kill-session`
+//! sends it to the pane's process group; a closed terminal, a dropped ssh).
+//! One primitive so every run path — TUI console, headless, web — tears down
+//! the SAME way.
 //!
 //! The wave-656 hole this closes: only Ctrl-C was caught, so a SIGTERM
 //! killed drover without running its teardown — the local companion
 //! (own process group, guarded by [`crate::localagent::LocalAgent`]'s
 //! Drop) was never dropped and survived as an orphan, rejoining rooms
 //! with nobody owning it. A stopped drover must stop its herd.
+//!
+//! The wave-827 hole, same class: SIGHUP was still on the DEFAULT killer —
+//! `tmux kill-session` murdered the console mid-flight and the (respawned)
+//! companion survived as an orphan with a subreaper parent (BACKLOG #35).
+//! Reproduced live: kill -HUP to the console pid → console gone, companion
+//! reparented, zero teardown words in the log.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// The installed stop flag. Poll it (the TUI's 250 ms loop) or await
-/// [`wait`]; SIGINT and SIGTERM both flip it, whichever lands first.
+/// [`wait`]; SIGINT, SIGTERM and SIGHUP all flip it, whichever lands first.
 #[derive(Clone)]
 pub struct StopFlag(Arc<AtomicBool>);
 
@@ -23,7 +31,7 @@ impl StopFlag {
     }
 }
 
-/// Install the SIGINT/SIGTERM listeners that flip the shared flag.
+/// Install the SIGINT/SIGTERM/SIGHUP listeners that flip the shared flag.
 /// Idempotent: one listener set per process, whoever calls first wins.
 /// Installing REPLACES the signals' default (terminate) for the rest of
 /// the process — the only exit from then on is the caller's teardown,
@@ -40,6 +48,12 @@ pub fn install_stop_flag() -> StopFlag {
         // (the test caught it dying).
         let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
         let mut int = signal(SignalKind::interrupt()).expect("install SIGINT handler");
+        // SIGHUP rides the same flag (827): tmux kill-session, a closed
+        // terminal or a dropped ssh deliver it to the console — the old
+        // default (terminate) skipped the teardown and orphaned the
+        // companion. Registration REPLACES the default killer, exactly
+        // like the two above.
+        let mut hup = signal(SignalKind::hangup()).expect("install SIGHUP handler");
         let flag = StopFlag(Arc::new(AtomicBool::new(false)));
         let setter = flag.clone();
         tokio::spawn(async move {
@@ -47,6 +61,7 @@ pub fn install_stop_flag() -> StopFlag {
                 tokio::select! {
                     _ = term.recv() => {}
                     _ = int.recv() => {}
+                    _ = hup.recv() => {}
                 }
                 setter.0.store(true, Ordering::SeqCst);
             }
@@ -72,11 +87,12 @@ mod tests {
     /// The contract, for real: after the listeners are installed a SIGTERM
     /// to OUR OWN pid must flip the flag instead of killing the process
     /// (the wave-656 hole was exactly that a SIGTERM murdered drover
-    /// mid-flight, orphaning its companion).
+    /// mid-flight, orphaning its companion). No pre-assert on the flag:
+    /// it is ONE process-wide instance and the sibling signal test below
+    /// may have flipped it already (parallel test threads).
     #[tokio::test]
     async fn sigterm_flips_the_stop_flag_instead_of_killing_us() {
         let flag = install_stop_flag();
-        assert!(!flag.requested(), "nobody asked to stop yet");
         std::process::Command::new("sh")
             .arg("-c")
             .arg(format!("kill -TERM {}", std::process::id()))
@@ -91,5 +107,30 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         panic!("SIGTERM never flipped the stop flag — the default killer survived");
+    }
+
+    /// SIGHUP rides the same contract (wave 827, BACKLOG #35): tmux
+    /// kill-session / terminal close / dropped ssh used to hit the DEFAULT
+    /// killer — the process died mid-flight with no teardown and the
+    /// companion survived as an orphan (reproduced live: kill -HUP to the
+    /// console pid → companion reparented to the user subreaper, zero
+    /// teardown words in the log). The discriminant is ALREADY reaching
+    /// this poll loop: without the registration the kill above murders
+    /// the whole test binary.
+    #[tokio::test]
+    async fn sighup_flips_the_stop_flag_instead_of_killing_us() {
+        let flag = install_stop_flag();
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("kill -HUP {}", std::process::id()))
+            .output()
+            .expect("deliver SIGHUP to ourselves");
+        for _ in 0..50 {
+            if flag.requested() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("SIGHUP never flipped the stop flag — the default killer survived");
     }
 }
