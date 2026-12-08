@@ -249,6 +249,35 @@ pub(crate) fn page_tree_cursor(ui: &mut Ui, board: &Board, down: bool) {
 }
 
 pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
+    // Row-independent verbs answer FIRST — even on an EMPTY tree (a drained
+    // roster: the relay went away, every peer left). The fleet search and
+    // the help are view verbs (no row decides them — S's own comment says
+    // so), and esc must always reach home. The row verbs fall through to
+    // the empty-tree guard below.
+    match key.code {
+        KeyCode::Char('S') => {
+            // The FLEET search (wave 786): one query, every drivable host's
+            // own BM25 index — the dialogs live on the hosts, and finding
+            // "where did we discuss this" should not mean visiting each
+            // machine to retype the query. A view verb: no row decides it.
+            ui.modal = Some(Modal::FleetSearchForm {
+                query: TextEditor::new("", true),
+            });
+            ui.fleet_search = None;
+        }
+        KeyCode::Char('?') => {
+            ui.modal = Some(Modal::Info {
+                title: " help ".into(),
+                body: crate::help::HELP.into(),
+                scroll: 0,
+            });
+        }
+        KeyCode::Esc => {
+            ui.view = View::Screen;
+            ui.landing_refresh();
+        }
+        _ => {}
+    }
     let rows = hosts_tree(board, ui);
     let n = rows.len();
     if n == 0 {
@@ -427,16 +456,6 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 value: TextEditor::new("", true),
             });
         }
-        KeyCode::Char('S') => {
-            // The FLEET search (wave 786): one query, every drivable host's
-            // own BM25 index — the dialogs live on the hosts, and finding
-            // "where did we discuss this" should not mean visiting each
-            // machine to retype the query. A view verb: no row decides it.
-            ui.modal = Some(Modal::FleetSearchForm {
-                query: TextEditor::new("", true),
-            });
-            ui.fleet_search = None;
-        }
         KeyCode::Char('/') => {
             // Search the host's whole dialog history (the agent's own BM25
             // index — "search all the bases on the host", from drover).
@@ -512,17 +531,8 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 }
             }
         },
-        KeyCode::Char('?') => {
-            ui.modal = Some(Modal::Info {
-                title: " help ".into(),
-                body: crate::help::HELP.into(),
-                scroll: 0,
-            });
-        }
-        KeyCode::Esc => {
-            ui.view = View::Screen;
-            ui.landing_refresh();
-        }
+        // S / ? / esc are handled ABOVE the empty-tree guard — they are
+        // row-independent view verbs and must answer on a drained roster.
         _ => {}
     }
     Ok(())

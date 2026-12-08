@@ -27,7 +27,7 @@
 //!   and the host's EXISTING dialogs (auto-indexed at startup via the
 //!   remote agent's own history index — nobody presses "detect"):
 //!   ⏎ dialogs (pick → resume), / search the whole history,
-//!   m model · K key · d re-scan.
+//!   S search the whole fleet · m model · K key · d re-scan.
 //!
 //! Everywhere: 1/2/3 switch views, Tab cycles, F1 help, Ctrl+Q quit.
 
@@ -5398,7 +5398,7 @@ fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'stat
             "esc screen",
         ),
         (View::Hosts, _) => (
-            "j/k move · ←/→ fold · d re-scan   ⏎ open · / search · m model · K key",
+            "j/k move · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key",
             "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan",
             "j/k · ⏎ open",
             "esc screen",
@@ -10134,6 +10134,13 @@ mod key_close_tests {
         assert!(
             keys.contains("type + ⏎ → send into the pane"),
             "150 cols keeps the full screen footer: {keys}"
+        );
+        // The hosts full tier names EVERY verb (wave 853): the fleet search
+        // rode only the selected row's card line — the footer skipped it.
+        let (hosts, _) = footer_keys(View::Hosts, false, 150);
+        assert!(
+            hosts.contains("S fleet") && hosts.contains("/ search"),
+            "150 cols keeps the whole hosts verb set: {hosts}"
         );
         // The exits are the contracts.
         let (k1, e1) = footer_keys(View::Screen, false, 92);

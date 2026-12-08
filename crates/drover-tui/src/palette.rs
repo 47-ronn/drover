@@ -12,7 +12,9 @@
 //! already means *kill pane* — and the screen view is the agent's own
 //! terminal, not a place for a command menu (the "terminal is the product"
 //! model). The palette serves the management views where the many-letters
-//! shortcuts (`a/s/x/t/y`, `d/m/K//`) are easy to forget.
+//! shortcuts (`a/s/x/t/y`, `d/m/K//S`) are easy to forget — and it must name
+//! EVERY view verb (wave 853: the fleet search `S`, the inbox `M`, the board
+//! filter `/` and the view jumps drifted out of the lists the handlers grew).
 
 use crate::board::Board;
 use crate::ui::{shorten, Modal, Ui, PAL};
@@ -70,6 +72,11 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             key: k(KeyCode::Char('x')),
         },
         Cmd {
+            label: "filter the board",
+            hint: "/",
+            key: k(KeyCode::Char('/')),
+        },
+        Cmd {
             label: "task transcript",
             hint: "t",
             key: k(KeyCode::Char('t')),
@@ -88,6 +95,11 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             label: "jump to screen",
             hint: "1",
             key: k(KeyCode::Char('1')),
+        },
+        Cmd {
+            label: "jump to hosts",
+            hint: "3",
+            key: k(KeyCode::Char('3')),
         },
         Cmd {
             label: "help",
@@ -119,6 +131,16 @@ pub fn host_cmds() -> Vec<Cmd> {
             label: "search dialogs",
             hint: "/",
             key: k(KeyCode::Char('/')),
+        },
+        Cmd {
+            label: "search the whole fleet",
+            hint: "S",
+            key: k(KeyCode::Char('S')),
+        },
+        Cmd {
+            label: "inbox — messages and replies",
+            hint: "M",
+            key: k(KeyCode::Char('M')),
         },
         Cmd {
             label: "open dialogs",
@@ -596,6 +618,49 @@ mod tests {
         );
     }
 
+    /// The palette routes the NEW verbs for real (wave 853), and the
+    /// re-route lands even on an EMPTY tree: a drained roster (relay gone,
+    /// every peer left) used to dead-end the hosts handler's early return —
+    /// the fleet search the palette just advertised would have opened
+    /// nothing. Driven through the REAL handle_key both times.
+    #[test]
+    fn the_new_view_verbs_route_from_the_palette_on_an_empty_tree() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.view = crate::ui::View::Hosts;
+        // A PERSONAL empty board (the 799 lesson: the shared fixture board
+        // races with parallel tests) — the pin needs the drained roster.
+        ui.board = std::sync::Arc::new(tokio::sync::RwLock::new(Board::default()));
+        let board = ui.board.blocking_read().clone();
+        assert!(
+            crate::ui::hosts_tree(&board, &ui).is_empty(),
+            "the pin rides an empty tree: the old early return ate these keys"
+        );
+        let ctrl_k = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        // "fleet" → ⏎ → the fleet search form opens (no row decides it).
+        crate::ui::handle_key(&mut ui, &board, ctrl_k).unwrap();
+        for ch in ['f', 'l', 'e', 'e', 't'] {
+            crate::ui::handle_key(&mut ui, &board, k(KeyCode::Char(ch))).unwrap();
+        }
+        crate::ui::handle_key(&mut ui, &board, k(KeyCode::Enter)).unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+            "⏎ on 'fleet' opens the fleet search — on an empty tree too, got {:?}",
+            ui.modal
+        );
+        // Esc closes the form (the invariant), and the NEXT esc — the one
+        // the early return used to eat — still reaches home from the empty
+        // tree.
+        crate::ui::handle_key(&mut ui, &board, k(KeyCode::Esc)).unwrap();
+        assert!(ui.modal.is_none(), "esc closes the form");
+        assert_eq!(ui.view, crate::ui::View::Hosts);
+        crate::ui::handle_key(&mut ui, &board, k(KeyCode::Esc)).unwrap();
+        assert_eq!(
+            ui.view,
+            crate::ui::View::Screen,
+            "esc reaches home even on an empty tree"
+        );
+    }
+
     #[test]
     fn filter_matches_label_substring_case_insensitive() {
         let hit = cmd_filter(&host_cmds(), "MODEL");
@@ -638,6 +703,24 @@ mod tests {
         assert!(
             cmd_filter(&hosts, "dial").len() >= 2,
             "\"dial\" finds both dialog commands"
+        );
+        // Wave 853 (the same class, four more holes): every view verb the
+        // handlers grew is findable by its own word.
+        assert!(
+            cmd_filter(&hosts, "fleet").iter().any(|c| c.hint == "S"),
+            "\"fleet\" finds the whole-fleet search"
+        );
+        assert!(
+            cmd_filter(&hosts, "inbox").iter().any(|c| c.hint == "M"),
+            "\"inbox\" finds the inbox on hosts too (it works there)"
+        );
+        assert!(
+            cmd_filter(&wf, "filter").iter().any(|c| c.hint == "/"),
+            "\"filter\" finds the board filter"
+        );
+        assert!(
+            cmd_filter(&wf, "hosts").iter().any(|c| c.hint == "3"),
+            "\"hosts\" finds the jump (the hosts list has its own jumps)"
         );
     }
 
