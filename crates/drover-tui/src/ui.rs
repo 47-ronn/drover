@@ -337,9 +337,14 @@ pub(crate) enum Modal {
         value: TextEditor,
     },
     /// The host's indexed dialogs (auto-filled from the board's startup
-    /// scan — `SessionList` over the wire): pick one to resume.
+    /// scan — `SessionList` over the wire): pick one to resume. The modal
+    /// carries the agent's ID (`board.sessions` is keyed by id, the wave-766
+    /// lesson: name ≠ id) so the render pre-step can follow the board —
+    /// wave 802: the open picker rides every scan, not its open-time
+    /// snapshot (the 639/797/798 class, last surface).
     DialogPicker {
         agent: String,
+        agent_id: String,
         sessions: Vec<drover_core::remote_agents_shared::SessionMeta>,
         active: Vec<String>,
         cursor: usize,
@@ -4603,10 +4608,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
         } => crate::confirm::confirm_key(ui, *then_do, restore, key),
         Modal::DialogPicker {
             agent,
+            agent_id,
             sessions,
             active,
             cursor,
-        } => crate::dialogs::picker_key(ui, agent, sessions, active, cursor, key),
+        } => crate::dialogs::picker_key(ui, agent, agent_id, sessions, active, cursor, key),
         Modal::ResumeForm {
             agent,
             provider,
@@ -5216,6 +5222,24 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         // snapshot stays (a reading surface never closes itself).
         if let Modal::EnvelopeDetail { env, .. } = &mut modal {
             crate::inbox::refresh_detail(env, &board.envelopes);
+        }
+        // The dialogs PICKER lives too (wave 802 — the class's last
+        // snapshot surface): the board's dialog cache is scan-refreshed
+        // behind the open modal, so a dialog created while you browse
+        // shows up without an esc+reopen — and the cursor rides its
+        // session id, not its row (a fresh dialog lands at index 0 on a
+        // newest-first list; a row cursor would move onto the stranger).
+        // A board-local read, zero wire; an unknown agent keeps the
+        // snapshot (no news, reading surface never closes itself).
+        if let Modal::DialogPicker {
+            agent_id,
+            sessions,
+            active,
+            cursor,
+            ..
+        } = &mut modal
+        {
+            crate::dialogs::refresh(board.sessions.get(agent_id), sessions, active, cursor);
         }
         // The transcript's verify journal rides the workflow's board
         // heartbeat (wave 799 — the task body went live in 798, the WHY
@@ -8383,6 +8407,7 @@ mod key_close_tests {
         let sessions: Vec<SessionMeta> = (0..40).map(|i| mk(&format!("s{i}"))).collect();
         ui.modal = Some(Modal::DialogPicker {
             agent: "local".into(),
+            agent_id: "aid".into(),
             sessions,
             active: vec![],
             cursor: 0,
@@ -8490,6 +8515,7 @@ mod key_close_tests {
         };
         ui.modal = Some(Modal::DialogPicker {
             agent: "local".into(),
+            agent_id: "aid".into(),
             sessions: (0..40).map(|i| mk(&format!("s{i}"))).collect(),
             active: vec![],
             cursor: 0,
@@ -8668,6 +8694,7 @@ mod key_close_tests {
                 "DialogPicker",
                 Modal::DialogPicker {
                     agent: "local".into(),
+                    agent_id: "aid".into(),
                     sessions: vec![drover_core::remote_agents_shared::SessionMeta {
                         provider: "opencode".into(),
                         id: "ses_1".into(),
@@ -11075,12 +11102,14 @@ mod detached_verb_tests {
         match picker {
             Modal::DialogPicker {
                 agent,
+                agent_id,
                 sessions,
                 active,
                 cursor,
             } => crate::dialogs::picker_key(
                 &mut ui,
                 agent,
+                agent_id,
                 sessions,
                 active,
                 cursor,
@@ -13972,6 +14001,108 @@ mod src_picker_tests {
             "the workflow still arms"
         );
         assert!(ui.modal.is_none(), "Enter submits, form closes");
+    }
+}
+
+#[cfg(test)]
+mod dialogs_picker_live_tests {
+    //! Wave 802: the OPEN dialogs picker follows the board — the render
+    //! pre-step refreshes it every frame from the scan cache, and the
+    //! cursor rides its session id (a fresh dialog lands at index 0 on a
+    //! newest-first list; a row cursor would move onto the stranger).
+    //! Pinned through a REAL frame render, the 797/798 way.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use drover_core::remote_agents_shared::SessionMeta;
+
+    fn ses(id: &str) -> SessionMeta {
+        SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: format!("dialog {id}"),
+            updated: 0,
+            cwd: None,
+            resumable: true,
+        }
+    }
+
+    fn frame(ui: &mut Ui) -> String {
+        let board = ui.board.blocking_read().clone();
+        let backend = ratatui::backend::TestBackend::new(150, 44);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| render(f, &board, ui)).unwrap();
+        let buf = term.backend().buffer();
+        (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_open_picker_carries_a_new_scan_in_one_frame_and_the_cursor_rides() {
+        let (mut ui, _cap) = ui_with_engine();
+        // The scan the picker was opened on.
+        ui.board.blocking_write().sessions.insert(
+            "aid".into(),
+            drover_core::board::HostSessions {
+                list: vec![ses("old")],
+                active: vec![],
+            },
+        );
+        ui.modal = Some(Modal::DialogPicker {
+            agent: "local".into(),
+            agent_id: "aid".into(),
+            sessions: vec![ses("old")],
+            active: vec![],
+            cursor: 0,
+        });
+        // A workflow fired while you browse; the board's scan cache gains
+        // the dialog (newest-first: index 0) and marks it live.
+        ui.board.blocking_write().sessions.insert(
+            "aid".into(),
+            drover_core::board::HostSessions {
+                list: vec![ses("new"), ses("old")],
+                active: vec!["new".into()],
+            },
+        );
+        // ONE frame, NO keys: the fresh dialog is IN the still-open picker…
+        let f = frame(&mut ui);
+        assert!(
+            f.contains("dialog new"),
+            "the fresh dialog lands in the open picker:\n{f}"
+        );
+        assert!(f.contains("●"), "the live mark rides the same scan:\n{f}");
+        // …and the cursor RODE its session (the modal holds the re-aimed
+        // index; ⏎ would resume `old`, not what row 0 became).
+        match &ui.modal {
+            Some(Modal::DialogPicker {
+                sessions, cursor, ..
+            }) => {
+                assert_eq!(sessions[*cursor].id, "old", "the cursor rides its session");
+                assert_eq!(sessions.len(), 2, "the refreshed list is held by the modal");
+            }
+            other => panic!("the picker stays open, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_agent_never_empties_the_open_picker() {
+        // The modal's agent_id is NOT in the board (pruned/left) — the
+        // snapshot stays; the reading surface never empties itself.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(Modal::DialogPicker {
+            agent: "local".into(),
+            agent_id: "gone".into(),
+            sessions: vec![ses("old")],
+            active: vec![],
+            cursor: 0,
+        });
+        let f = frame(&mut ui);
+        assert!(
+            f.contains("dialog old"),
+            "the snapshot survives an unknown agent:\n{f}"
+        );
     }
 }
 

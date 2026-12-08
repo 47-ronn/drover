@@ -175,6 +175,7 @@ fn sample_modal(name: &str) -> Modal {
         },
         "DialogPicker" => Modal::DialogPicker {
             agent: "local".into(),
+            agent_id: "aid".into(),
             sessions: vec![drover_core::remote_agents_shared::SessionMeta {
                 provider: "opencode".into(),
                 id: "ses_1".into(),

@@ -460,6 +460,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                     Some(hs) if !hs.list.is_empty() => {
                         ui.modal = Some(Modal::DialogPicker {
                             agent: a.name.clone(),
+                            agent_id: a.id.clone(),
                             sessions: hs.list.clone(),
                             active: hs.active.clone(),
                             cursor: 0,
