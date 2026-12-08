@@ -90,7 +90,10 @@ drover — the console
               a CLI with many panes caps them (8) + … N more · ⏎ show all row
 
 ctrl+k        command palette (workflows & hosts — the management views):
-              type to filter · ↑↓/j/k pick · ⏎ run · esc close. The agent's
+              type to filter — a real editor: ←/→ move the caret,
+              Home/End jump, ctrl+a/e/u/k/w/d/y edit mid-line (before,
+              an arrow CLOSED the palette mid-typo) · ↑↓/j/k pick ·
+              ⏎ run · esc close. The agent's
               own terminal ([1] screen) keeps its keys — ctrl+k is still
               kill-pane there.
 
@@ -135,7 +138,10 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              mistyped payload must not reach the agent) — a DELIVERED
              one is withdrawn harder: its running task is cancelled
              on the host.
-             / filters (host/topic/reply text), Enter keeps, esc closes.
+             / filters (host/topic/reply text) — a real editor: ←/→
+             move the caret, ctrl+a/e/u/k/w/d/y kill/delete mid-line;
+             Enter keeps (the caret leaves an applied filter), esc
+             closes.
   ⏎ in the inbox: the envelope full-screen — y yanks there too, esc
              returns to YOUR row (the filter and the place ride along).
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,

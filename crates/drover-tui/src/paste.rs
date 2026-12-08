@@ -219,13 +219,14 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             query.insert(&line);
             ui.modal = Some(Modal::FleetSearchForm { query });
         }
-        // Type-to-filter modals take the plain-String path.
+        // Type-to-filter modals: the paste lands AT THE CARET (wave 795 —
+        // the filters are real editors; the palette's caret too).
         Some(Modal::Palette {
             items,
             mut query,
             cursor,
         }) => {
-            query.push_str(&line);
+            query.insert(&line);
             ui.modal = Some(Modal::Palette {
                 items,
                 query,
@@ -264,7 +265,8 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             typing,
         }) => {
             if typing {
-                query.push_str(&line);
+                // At the caret (wave 795): the filter is a real editor.
+                query.insert(&line);
             } else {
                 paste_nowhere(ui);
             }

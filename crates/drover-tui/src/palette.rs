@@ -211,21 +211,26 @@ pub fn popup_height(n_filtered: usize, area_h: u16) -> u16 {
 /// filtering: type-to-filter (a typed char NARROWS the list, it is not
 /// dispatched as a shortcut), backspace, ↑↓/j/k, and ⏎ running the
 /// highlighted command by re-routing its key through the view handler
-/// (that is what makes the palette discoverability-only). Esc and any
-/// other key close.
+/// (that is what makes the palette discoverability-only). Esc closes.
+///
+/// Wave 795 (the 792/793/794 class): the query is a REAL editor. The old
+/// catch-all arm CLOSED the palette on ←/→, Home/End, Delete and the
+/// ctrl-chords — a typo could not be fixed, the arrow killed the menu
+/// mid-word. Those keys edit the query now; Esc keeps its own arm and
+/// closes ALWAYS (the invariant).
 pub(crate) fn palette_key(
     ui: &mut Ui,
     board: &Board,
     items: Vec<Cmd>,
-    mut query: String,
+    mut query: crate::text_editor::TextEditor,
     mut cursor: usize,
     key: &KeyEvent,
 ) -> Result<()> {
-    let filtered = cmd_filter(&items, &query);
+    let filtered = cmd_filter(&items, query.as_str());
     let n = filtered.len();
     cursor = clamp_cursor(cursor, n);
     // Re-open (write the mutated state back) after filter/nav edits.
-    let reopen = |ui: &mut Ui, items: Vec<Cmd>, query: String, cursor: usize| {
+    let reopen = |ui: &mut Ui, items: Vec<Cmd>, query, cursor: usize| {
         ui.modal = Some(Modal::Palette {
             items,
             query,
@@ -234,15 +239,21 @@ pub(crate) fn palette_key(
     };
 
     match key.code {
+        // Esc FIRST and alone: the palette closes on esc ALWAYS (the
+        // invariant) — the editor arm below must never swallow it.
+        KeyCode::Esc => {
+            ui.modal = None;
+            Ok(())
+        }
         // Type-to-filter (the palette's point — the typed char filters
         // a list, it is NOT dispatched as a shortcut).
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            query.push(c);
+        KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            query.handle_key(key);
             reopen(ui, items, query, 0);
             Ok(())
         }
         KeyCode::Backspace => {
-            query.pop();
+            query.handle_key(key);
             reopen(ui, items, query, cursor);
             Ok(())
         }
@@ -266,9 +277,19 @@ pub(crate) fn palette_key(
                 Ok(())
             }
         }
+        // The editor arm (wave 795): ←/→ move the caret, ctrl+←/→ step
+        // words, Home/End jump, Delete deletes forward, ctrl-chords
+        // (a/e/u/k/w/d/y) edit mid-line. The old catch-all CLOSED the
+        // palette on every one of them.
         _ => {
-            // Esc and anything else: close (the esc guard covers it).
-            ui.modal = None;
+            if query.handle_key(key) == Some(true) {
+                let n = cmd_filter(&items, query.as_str()).len();
+                reopen(ui, items, query, clamp_cursor(cursor, n));
+            } else {
+                // A genuinely foreign key: close, as the catch-always
+                // always did (esc is handled above, on its own arm).
+                ui.modal = None;
+            }
             Ok(())
         }
     }
@@ -282,10 +303,10 @@ pub(crate) fn render_palette(
     f: &mut ratatui::Frame,
     area: Rect,
     items: &[Cmd],
-    query: &str,
+    query: &crate::text_editor::TextEditor,
     cursor: &mut usize,
 ) {
-    let filtered = cmd_filter(items, query);
+    let filtered = cmd_filter(items, query.as_str());
     let n = filtered.len();
     *cursor = clamp_cursor(*cursor, n);
 
@@ -296,9 +317,16 @@ pub(crate) fn render_palette(
     // list (the same trade the forms' fold window makes).
     let body_h = n.min(PAL_PAGE).min(inner_h.saturating_sub(2)).max(1);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
-    rows.push(Line::from(Span::styled(
-        format!(" {query}▕  {n} of {}", cmd_filter(items, "").len()),
-        Style::new().fg(PAL.accent).bold(),
+    // The query line (wave 795 — the family renderer, `filter_line`): the
+    // caret rides ITS position (the palette is always typing — every
+    // printable feeds it), the counter keeps its columns however long the
+    // query grows (the old glue-the-glyph-to-the-end render is gone).
+    rows.push(Line::from(crate::filter_line::filter_line_spans(
+        " ",
+        query,
+        &format!("  {n} of {}", cmd_filter(items, "").len()),
+        area.width.saturating_sub(2),
+        true,
     )));
     for (i, cmd) in filtered.iter().enumerate().take(body_h) {
         if i == *cursor {
@@ -365,12 +393,50 @@ mod render_smoke_tests {
         let items = items();
         let mut cursor = 0usize;
         let s = frame_string(60, 12, |f, a| {
-            render_palette(f, a, &items, "", &mut cursor);
+            render_palette(
+                f,
+                a,
+                &items,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
         });
         assert!(s.contains(" command palette "), "title: {s}");
         assert!(s.contains(" 2 of 2"), "the counter: {s}");
         assert!(s.contains("arm"), "the row renders: {s}");
         assert!(s.contains("type to filter"), "the hint: {s}");
+    }
+
+    #[test]
+    fn the_palette_query_line_rides_the_caret_and_keeps_the_counter() {
+        // Wave 795: the query line renders through the family renderer —
+        // the caret rides ITS position (the palette is always typing),
+        // the counter keeps its columns however long the query grows
+        // (the old render glued the glyph to the END and let a long
+        // query push the counter off the popup).
+        let items = items();
+        let mut q = crate::text_editor::TextEditor::default();
+        q.insert("model");
+        q.set_cursor("mo".len());
+        let mut cursor = 0usize;
+        let s = frame_string(60, 12, |f, a| {
+            render_palette(f, a, &items, &q, &mut cursor);
+        });
+        assert!(s.contains(" mo▕del"), "the caret sits mid-line: {s}");
+        assert!(
+            s.contains("0 of 2"),
+            "the live counter is honest (model matches nothing) and keeps its place: {s}"
+        );
+        // A long query windows; the counter keeps its columns.
+        let long = crate::text_editor::TextEditor::new("фильтр-палитры-".repeat(8).as_str(), false);
+        let s = frame_string(60, 12, |f, a| {
+            render_palette(f, a, &items, &long, &mut cursor);
+        });
+        let line = s
+            .lines()
+            .find(|l| l.contains("of 2"))
+            .expect("the counter survives a long query");
+        assert!(line.contains("of 2"), "the counter keeps its place: {line}");
     }
 
     /// Wave 644 (the 642 lesson, last straggler): the popup hugs its
@@ -383,7 +449,13 @@ mod render_smoke_tests {
         let mut cursor = 0usize;
         let h = popup_height(items.len(), 40);
         let s = frame_string(46, h, |f, a| {
-            render_palette(f, a, &items, "", &mut cursor);
+            render_palette(
+                f,
+                a,
+                &items,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
         });
         let lines: Vec<&str> = s.lines().collect();
         let hint = lines
@@ -422,7 +494,13 @@ mod render_smoke_tests {
         let mut cursor = 0usize;
         assert_eq!(popup_height(many.len(), 40), PAL_PAGE as u16 + 4);
         let s = frame_string(46, popup_height(many.len(), 40), |f, a| {
-            render_palette(f, a, &many, "", &mut cursor);
+            render_palette(
+                f,
+                a,
+                &many,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
         });
         assert!(s.contains("cmd 11"), "the 12th item paints: {s}");
         assert!(!s.contains("cmd 12"), "the page cap holds: {s}");
@@ -438,6 +516,73 @@ mod render_smoke_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- the palette query is a REAL editor (wave 795, the 792/793/794
+    // --- class): routing pins through the REAL handler --------------------
+
+    /// Drive one key the way the dispatcher does.
+    fn feed_key(ui: &mut Ui, board: &Board, key: &KeyEvent) {
+        if let Some(Modal::Palette {
+            items,
+            query,
+            cursor,
+        }) = ui.modal.take()
+        {
+            palette_key(ui, board, items, query, cursor, key).unwrap();
+        } else {
+            panic!("the palette must stay open for the editor pins");
+        }
+    }
+
+    #[test]
+    fn the_arrow_that_used_to_close_the_palette_edits_now() {
+        // Wave 795: the old catch-all arm CLOSED the palette on ←/→, Home,
+        // End, Delete and the ctrl-chords — a typo could not be fixed, the
+        // arrow killed the menu mid-word. They edit now; esc alone closes.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::Palette {
+            items: host_cmds(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+        });
+        for ch in ['m', 'o', 'd'] {
+            feed_key(&mut ui, &board, &k(KeyCode::Char(ch)));
+        }
+        // "mod" — now the arrow: THE pin. It used to close the palette.
+        feed_key(&mut ui, &board, &k(KeyCode::Left));
+        assert!(
+            matches!(ui.modal, Some(Modal::Palette { .. })),
+            "← edits the query, it does not close the palette"
+        );
+        feed_key(&mut ui, &board, &k(KeyCode::Char('e')));
+        match &ui.modal {
+            Some(Modal::Palette { query, .. }) => {
+                assert_eq!(query.as_str(), "moed", "the insert landed at the caret");
+            }
+            other => panic!("the palette stays, got {other:?}"),
+        }
+        // ctrl+u kills start→caret (the caret sits after 'e'); the tail
+        // survives; Home jumps the caret to 0 — all without closing.
+        feed_key(
+            &mut ui,
+            &board,
+            &KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        match &ui.modal {
+            Some(Modal::Palette { query, .. }) => assert_eq!(query.as_str(), "d"),
+            other => panic!("the palette stays, got {other:?}"),
+        }
+        feed_key(&mut ui, &board, &k(KeyCode::Home));
+        feed_key(&mut ui, &board, &k(KeyCode::Char('m')));
+        match &ui.modal {
+            Some(Modal::Palette { query, .. }) => assert_eq!(query.as_str(), "md"),
+            other => panic!("the palette stays, got {other:?}"),
+        }
+        // Esc closes ALWAYS (its own arm, ahead of the editor arm).
+        feed_key(&mut ui, &board, &k(KeyCode::Esc));
+        assert!(ui.modal.is_none(), "esc closes the palette");
+    }
 
     #[test]
     fn empty_query_returns_all_within_page() {

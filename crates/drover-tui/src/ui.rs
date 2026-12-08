@@ -440,8 +440,10 @@ pub(crate) enum Modal {
         mail: Vec<drover_core::envelope::Envelope>,
         /// The row under the cursor.
         cursor: usize,
-        /// Type-to-filter (the journal's pattern): host/topic/reply text.
-        query: String,
+        /// Type-to-filter (the journal's pattern): host/topic/reply text —
+        /// a REAL editor (wave 795, the 792/793/794 class): caret,
+        /// mid-line kills, honest viewport.
+        query: crate::text_editor::TextEditor,
         /// The filter is being typed (letters feed it, Enter keeps it).
         typing: bool,
     },
@@ -456,7 +458,7 @@ pub(crate) enum Modal {
         /// place, not the top of the list).
         row: usize,
         /// The inbox filter as it was — esc restores the view as left.
-        query: String,
+        query: crate::text_editor::TextEditor,
     },
     /// P2 #5 command palette (`ctrl+k`, workflows+hosts views): a
     /// context-aware, type-to-filter menu of the view's commands. Each item
@@ -466,8 +468,11 @@ pub(crate) enum Modal {
     Palette {
         /// The full command list for the view the palette was opened in.
         items: Vec<Cmd>,
-        /// The filter the user types ("N of M" shown).
-        query: String,
+        /// The filter the user types ("N of M" shown) — a REAL editor
+        /// (wave 795, the 792/793/794 class): caret, mid-line kills;
+        /// ←/Home once CLOSED the palette mid-typo (the old catch-all
+        /// arm), now they edit.
+        query: crate::text_editor::TextEditor,
         /// Index into the FILTERED list (clamped on filter change).
         cursor: usize,
     },
@@ -3561,7 +3566,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             let is_workflows = ui.view == View::Workflows;
             ui.modal = Some(Modal::Palette {
                 items: palette::cmds_for(is_workflows),
-                query: String::new(),
+                query: crate::text_editor::TextEditor::default(),
                 cursor: 0,
             });
             return Ok(());
@@ -3572,7 +3577,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             ui.modal = Some(Modal::Inbox {
                 mail: crate::inbox::sorted_newest_first(&board.envelopes),
                 cursor: 0,
-                query: String::new(),
+                query: crate::text_editor::TextEditor::default(),
                 typing: false,
             });
             return Ok(());
@@ -5090,7 +5095,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             crate::inbox::refresh(
                 mail,
                 cursor,
-                query,
+                query.as_str(),
                 &board.envelopes,
                 &mut ui.locally_failed_mail,
             );
@@ -7120,7 +7125,7 @@ mod job_tests {
         ui.modal = Some(Modal::Inbox {
             mail: vec![row],
             cursor: 0,
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             typing: false,
         });
         ui.job_tx
@@ -8279,7 +8284,7 @@ mod key_close_tests {
         ui.view = View::Workflows;
         ui.modal = Some(Modal::Palette {
             items: crate::palette::cmds_for(true),
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             cursor: 0,
         });
         let frame = form_frame(&mut ui);
@@ -8321,7 +8326,7 @@ mod key_close_tests {
 
         ui.modal = Some(Modal::Palette {
             items: crate::palette::cmds_for(true),
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             cursor: 0,
         });
         let frame = form_frame_at(&mut ui, 100, 26);
@@ -8621,7 +8626,7 @@ mod key_close_tests {
                 Modal::Inbox {
                     mail: Vec::new(),
                     cursor: 0,
-                    query: String::new(),
+                    query: crate::text_editor::TextEditor::default(),
                     typing: false,
                 },
             ),
@@ -8643,14 +8648,14 @@ mod key_close_tests {
                     },
                     scroll: 0,
                     row: 0,
-                    query: String::new(),
+                    query: crate::text_editor::TextEditor::default(),
                 },
             ),
             (
                 "Palette",
                 Modal::Palette {
                     items: palette::workflow_cmds(),
-                    query: String::new(),
+                    query: crate::text_editor::TextEditor::default(),
                     cursor: 0,
                 },
             ),
@@ -12860,7 +12865,7 @@ mod src_picker_tests {
                 cursor,
                 ..
             }) => {
-                assert_eq!(query, "inboxproof");
+                assert_eq!(query.as_str(), "inboxproof");
                 assert!(typing, "letters feed the filter");
                 assert_eq!(*cursor, 0);
             }

@@ -5,7 +5,7 @@
 
 use crate::ui::{emit_osc52, toast, Modal, Ui, PAL};
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::{envelope::Envelope, Board};
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
@@ -166,7 +166,7 @@ pub(crate) fn detail_key(
     env: Envelope,
     scroll: usize,
     row: usize,
-    query: String,
+    query: crate::text_editor::TextEditor,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut scroll = scroll;
@@ -279,23 +279,26 @@ pub(crate) fn withdraw_outcome(
 }
 
 /// The inbox modal's keys — the interactive layer over the pure
-/// filtering/marks: j/k move, PgUp/PgDn page, `/` filters (letters feed,
-/// Enter keeps), `y` yanks via OSC52, `x` withdraws a queued envelope
-/// (the delivery stops) or cancels a delivered one's task, `⏎` opens the
-/// full-screen detail, esc closes.
+/// filtering/marks: j/k move, PgUp/PgDn page, `/` filters, `y` yanks via
+/// OSC52, `x` withdraws a queued envelope (the delivery stops) or cancels
+/// a delivered one's task, `⏎` opens the full-screen detail, esc closes.
+/// The filter is a REAL editor (wave 795, the 792/793/794 class): while
+/// typing, ←/→ move the caret, ctrl+a/e/u/k/w/d/y edit mid-line, Delete
+/// deletes forward; Enter keeps the filter and the caret leaves it (an
+/// applied filter claims no focus, the 794 rule).
 pub(crate) fn modal_key(
     ui: &mut Ui,
     mut mail: Vec<drover_core::envelope::Envelope>,
     mut cursor: usize,
-    mut query: String,
+    mut query: crate::text_editor::TextEditor,
     mut typing: bool,
     key: &KeyEvent,
 ) -> Result<()> {
-    // While typing, letters feed the filter (the journal's pattern);
-    // Enter keeps it. Otherwise: j/k move, g/G ends, Esc closes
-    // (Inbox is in modals()). The render draws the filtered rows and
-    // the selected envelope's detail below.
-    let visible = inbox_filtered(&mail, &query);
+    // While typing, editing keys feed the filter (the journal's pattern,
+    // now with the editor's caret); Enter keeps it. Otherwise: j/k move,
+    // g/G ends, Esc closes (Inbox is in modals()). The render draws the
+    // filtered rows and the selected envelope's detail below.
+    let visible = inbox_filtered(&mail, query.as_str());
     let n = visible.len();
     match key.code {
         KeyCode::Esc => {
@@ -318,12 +321,6 @@ pub(crate) fn modal_key(
                     return Ok(());
                 }
             }
-        }
-        KeyCode::Backspace if typing => {
-            query.pop();
-        }
-        KeyCode::Char(c) if typing && !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            query.push(c);
         }
         KeyCode::Down | KeyCode::Char('j') if !typing => {
             cursor = (cursor + 1).min(n.saturating_sub(1));
@@ -424,9 +421,23 @@ pub(crate) fn modal_key(
             cursor = crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, false);
         }
         KeyCode::Char('/') if !typing => typing = true,
+        // The editor arm (typing): printable, Backspace/Delete, ←/→ caret
+        // moves, ctrl-chords — the filter edits mid-line now (wave 795,
+        // the 792/793/794 class). Keys the editor does not know answer
+        // Some(false) and change nothing; either way the modal stays.
+        _ if typing => {
+            query.handle_key(key);
+        }
         _ => {}
     }
-    let cursor = cursor.min(visible.len().saturating_sub(1));
+    // The clamp reads the CURRENT query: the editor arm may just have
+    // changed it, and a stale count would clamp the cursor off a row the
+    // operator can still see (the backspace-widens case).
+    let cursor = cursor.min(
+        inbox_filtered(&mail, query.as_str())
+            .len()
+            .saturating_sub(1),
+    );
     ui.modal = Some(Modal::Inbox {
         mail,
         cursor,
@@ -475,22 +486,28 @@ pub(crate) fn render_inbox(
     area: Rect,
     mail: &[drover_core::envelope::Envelope],
     cursor: usize,
-    query: &str,
+    query: &crate::text_editor::TextEditor,
     typing: bool,
 ) {
     let now = drover_core::now_ms();
-    let visible = crate::inbox::inbox_filtered(mail, query);
+    let visible = crate::inbox::inbox_filtered(mail, query.as_str());
     let mut lines: Vec<Line> = Vec::new();
-    // The filter line: what's typed + how many match (the journal's "N of M").
-    lines.push(Line::from(Span::styled(
-        if typing {
-            format!("filter ▏ {query}▍")
-        } else if query.is_empty() {
-            "filter ▏ (type to filter — host/topic/reply)".to_string()
-        } else {
-            format!("filter ▏ {query}  ·  {} of {}", visible.len(), mail.len())
-        },
-        Style::new().fg(PAL.subtext),
+    // The filter line (wave 795 — the family renderer, `filter_line`):
+    // the caret rides ITS position while typing (mid-line edits are
+    // visible, not silent); an APPLIED filter claims no caret (the 794
+    // rule — a glyph there would lie about the focus); the counter keeps
+    // its columns however long the query grows.
+    let suffix = if query.as_str().is_empty() && !typing {
+        "(type to filter — host/topic/reply)".to_string()
+    } else {
+        format!("  ·  {} of {}", visible.len(), mail.len())
+    };
+    lines.push(Line::from(crate::filter_line::filter_line_spans(
+        "filter ▏ ",
+        query,
+        &suffix,
+        area.width.saturating_sub(2),
+        typing,
     )));
     // The rows window: keep the cursor visible, cap at 12 rows so the
     // detail below always has room (the journal's window_start).
@@ -716,12 +733,43 @@ mod render_smoke_tests {
     fn render_inbox_paints_its_title_and_filter() {
         let mail = vec![env()];
         let s = frame_string(60, 14, |f, a| {
-            render_inbox(f, a, &mail, 0, "", false);
+            render_inbox(
+                f,
+                a,
+                &mail,
+                0,
+                &crate::text_editor::TextEditor::default(),
+                false,
+            );
         });
         assert!(s.contains(" inbox — 1 envelope "), "title: {s}");
         assert!(s.contains("x withdraw"), "the title speaks the verbs: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
+    }
+
+    #[test]
+    fn an_applied_inbox_filter_claims_no_caret_and_keeps_the_counter() {
+        // The 794 rule: a caret glyph on an APPLIED filter would claim a
+        // focus the field does not have (wave 795 — the filter renders
+        // through the family renderer now). While typing the caret rides
+        // mid-line; the counter keeps its columns.
+        let mail = vec![
+            with_id(env(), "e1", 100, "replied", Some("INBOXPROOF")),
+            with_id(env(), "e2", 200, "queued", None),
+        ];
+        let mut q = crate::text_editor::TextEditor::default();
+        q.insert("INBOXPROOF");
+        let s = frame_string(60, 14, |f, a| render_inbox(f, a, &mail, 0, &q, false));
+        assert!(!s.contains('▕'), "an applied filter claims no caret: {s}");
+        assert!(s.contains("1 of 2"), "the counter renders: {s}");
+        q.set_cursor("INBOX".len());
+        let s = frame_string(60, 14, |f, a| render_inbox(f, a, &mail, 0, &q, true));
+        assert!(s.contains("INBOX▕PROOF"), "the caret sits mid-line: {s}");
+        assert!(
+            s.contains("1 of 2"),
+            "the live counter keeps its columns while typing: {s}"
+        );
     }
 
     #[test]
@@ -905,6 +953,108 @@ mod tests {
         assert_eq!(inbox_filtered(&mail, "zzz").len(), 0);
     }
 
+    // --- the inbox filter is a REAL editor (wave 795, the 792/793/794
+    // --- class): routing pins through the REAL handler --------------------
+
+    /// Drive one key the way the dispatcher does: take the modal apart,
+    /// call `modal_key`, let it put the modal back.
+    fn feed_key(ui: &mut Ui, key: &KeyEvent) {
+        if let Some(Modal::Inbox {
+            mail,
+            cursor,
+            query,
+            typing,
+        }) = ui.modal.take()
+        {
+            crate::inbox::modal_key(ui, mail, cursor, query, typing, key).unwrap();
+        } else {
+            panic!("the inbox must stay open for the editor pins");
+        }
+    }
+
+    use crossterm::event::KeyModifiers;
+
+    fn plain(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_inbox_filter_edits_mid_line_at_the_caret() {
+        // The old push/pop line had no caret: ← was inert while typing, so
+        // "fix one letter" meant "retype the query". Now the caret moves
+        // and the insert lands AT it; ctrl-chords kill mid-line.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![
+                env("replied", Some("INBOXPROOF"), 100),
+                env("queued", None, 200),
+            ],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        for k in [
+            plain(KeyCode::Char('/')),
+            plain(KeyCode::Char('i')),
+            plain(KeyCode::Char('n')),
+            plain(KeyCode::Char('s')),
+        ] {
+            feed_key(&mut ui, &k);
+        }
+        feed_key(&mut ui, &plain(KeyCode::Left)); // the caret, not a no-op
+        feed_key(&mut ui, &plain(KeyCode::Char('x'))); // lands AT the caret
+        match &ui.modal {
+            Some(Modal::Inbox { query, typing, .. }) => {
+                assert_eq!(query.as_str(), "inxs", "the insert landed at the caret");
+                assert!(*typing, "still typing");
+            }
+            other => panic!("the inbox stays, got {other:?}"),
+        }
+        // ctrl+u from the caret kills start→caret, the tail survives
+        // (emacs semantics — the 794 lesson: the first instinct was wrong,
+        // the semantics are right). Caret sits after 'x'; step one back.
+        feed_key(&mut ui, &plain(KeyCode::Left));
+        feed_key(
+            &mut ui,
+            &KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        match &ui.modal {
+            Some(Modal::Inbox { query, .. }) => {
+                assert_eq!(query.as_str(), "xs", "start→caret is dead, the tail lives");
+            }
+            other => panic!("the inbox stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn verb_letters_feed_the_filter_while_typing() {
+        // The guard family (726/794): while the inbox filter is typing,
+        // y/x are TEXT, not verbs — nothing is yanked, nothing withdrawn.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![env("replied", Some("INBOXPROOF"), 100)],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: true,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('y')));
+        feed_key(&mut ui, &plain(KeyCode::Char('x')));
+        match &ui.modal {
+            Some(Modal::Inbox { query, typing, .. }) => {
+                assert_eq!(query.as_str(), "yx", "both letters feed the filter");
+                assert!(*typing, "still typing");
+            }
+            other => panic!("the inbox stays, got {other:?}"),
+        }
+        let spoken: Vec<String> = ui.toasts.iter().map(|t| t.text().to_string()).collect();
+        assert!(
+            spoken
+                .iter()
+                .all(|t| !t.contains("copied") && !t.contains("withdrawn")),
+            "no verb fired while typing: {spoken:?}"
+        );
+    }
+
     #[test]
     fn yankable_prefers_the_reply_then_the_payload() {
         // The reply is the thing you paste — it wins.
@@ -952,12 +1102,20 @@ mod tests {
         ui.modal = Some(Modal::Inbox {
             mail,
             cursor: 0,
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             typing: false,
         });
         let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
         if let Some(Modal::Inbox { mail, .. }) = ui.modal.take() {
-            modal_key(&mut ui, mail, 0, String::new(), false, &key).unwrap();
+            modal_key(
+                &mut ui,
+                mail,
+                0,
+                crate::text_editor::TextEditor::default(),
+                false,
+                &key,
+            )
+            .unwrap();
         }
         // The cancel DETACHES (wave 745): the flip is immediate, the
         // outcome words speak from the drain.
