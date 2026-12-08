@@ -432,6 +432,28 @@ pub(crate) fn modal_key(
                 }
             }
         }
+        // `s`: write a new letter from where you read. The footer has
+        // advertised `s send` since 773, but the key was dead here — the
+        // form only opened from the board (the 838 live find). The prefill
+        // is this view's currency: the selected envelope's host (the
+        // board's `s` pre-fills the aimed agent); typing-over replaces it
+        // (the 136 semantics), an empty inbox hands the form an empty `to`
+        // and the submit refusal speaks as always.
+        KeyCode::Char('s') if !typing => {
+            let to = match visible.get(cursor) {
+                Some(e) => crate::text_editor::TextEditor::new(e.to_agent.as_str(), true),
+                None => crate::text_editor::TextEditor::new("", true),
+            };
+            ui.modal = Some(Modal::SendForm {
+                field: 0,
+                to,
+                topic: crate::text_editor::TextEditor::new("", true),
+                payload: crate::text_editor::TextEditor::new("", true),
+            });
+            // The tail re-puts the Inbox snapshot unconditionally — an arm
+            // that swaps the modal must return through it (Esc/Enter do).
+            return Ok(());
+        }
         KeyCode::PageDown if !typing => {
             cursor = crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, true);
         }
@@ -979,6 +1001,46 @@ mod tests {
 
     // --- the inbox filter is a REAL editor (wave 795, the 792/793/794
     // --- class): routing pins through the REAL handler --------------------
+
+    #[test]
+    fn s_from_the_inbox_opens_the_send_form_typing_still_feeds_the_filter() {
+        // The 838 live find: the footer advertised `s send` since 773 and
+        // the key was dead — the send form only opened from the board. Not
+        // typing, `s` opens the form prefilled with the selected envelope's
+        // host; while typing, `s` still feeds the filter (the 794 family).
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![env("queued", None, 100)],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('s')));
+        match &ui.modal {
+            Some(Modal::SendForm { to, field, .. }) => {
+                assert_eq!(to.as_str(), "local", "prefilled with the envelope's host");
+                assert_eq!(*field, 0, "the caret starts on the to row");
+            }
+            other => panic!("the send form opens, got {other:?}"),
+        }
+        // While typing, `s` is a filter character — the form must NOT open.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![env("queued", None, 200)],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('/'))); // typing on
+        feed_key(&mut ui, &plain(KeyCode::Char('s')));
+        match &ui.modal {
+            Some(Modal::Inbox { query, typing, .. }) => {
+                assert_eq!(query.as_str(), "s", "the filter ate the letter");
+                assert!(*typing, "still typing");
+            }
+            other => panic!("the inbox stays while typing, got {other:?}"),
+        }
+    }
 
     /// Drive one key the way the dispatcher does: take the modal apart,
     /// call `modal_key`, let it put the modal back.
