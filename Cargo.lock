@@ -1203,6 +1203,7 @@ dependencies = [
  "clap",
  "crossterm",
  "drover-core",
+ "libc",
  "ratatui",
  "rustls",
  "serde_json",

@@ -484,7 +484,7 @@ async fn run_console(
             ui_overrides.scrollback_lines,
             ui_overrides.poll_ms,
         );
-        ui::spawn_watchdog(liveness.clone());
+        ui::spawn_watchdog(liveness.clone(), companion.clone());
         // The file stays the source: the console re-reads it when its
         // mtime changes (wave 197 — edits apply live, no restart).
         let reload = Some((

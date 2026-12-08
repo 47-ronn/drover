@@ -19,6 +19,19 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+/// The installed stop flag lives here (not inside the init fn) so the
+/// watchdog can raise it programmatically.
+static FLAG: OnceLock<StopFlag> = OnceLock::new();
+
+/// Raise the installed stop flag programmatically — the graceful half of
+/// the watchdog's terminal-death path (the loop checks the flag every
+/// tick, when it can reach its check at all).
+pub fn request_stop() {
+    if let Some(flag) = FLAG.get() {
+        flag.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// The installed stop flag. Poll it (the TUI's 250 ms loop) or await
 /// [`wait`]; SIGINT, SIGTERM and SIGHUP all flip it, whichever lands first.
 #[derive(Clone)]
@@ -37,7 +50,6 @@ impl StopFlag {
 /// the process — the only exit from then on is the caller's teardown,
 /// which is exactly the point.
 pub fn install_stop_flag() -> StopFlag {
-    static FLAG: OnceLock<StopFlag> = OnceLock::new();
     FLAG.get_or_init(|| {
         use tokio::signal::unix::{signal, SignalKind};
         // The registrations ARE the handler install and happen HERE,
@@ -83,6 +95,18 @@ pub async fn wait() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The watchdog's graceful half (828): raising the stop programmatically
+    /// must flip the SAME process-wide flag the loop polls. No pre-assert:
+    /// sibling signal tests share this one flag (parallel test threads).
+    /// A tokio test: install_stop_flag spawns the listener task on the
+    /// runtime (like its siblings).
+    #[tokio::test]
+    async fn request_stop_flips_the_installed_flag() {
+        let flag = install_stop_flag();
+        request_stop();
+        assert!(flag.requested(), "request_stop flips the shared flag");
+    }
 
     /// The contract, for real: after the listeners are installed a SIGTERM
     /// to OUR OWN pid must flip the flag instead of killing the process

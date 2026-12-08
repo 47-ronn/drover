@@ -97,6 +97,58 @@ pub fn run(
 }
 
 const QUIT: &str = "__drover_quit__";
+
+/// The pty can die under the console: the tmux SERVER killed (its death
+/// HUPs the pane's shell, not us), a terminal closed in a way the kernel
+/// does not translate into SIGHUP. Then the loop spins forever on a
+/// hung-up slave: crossterm's poll keeps answering "no event", ratatui's
+/// diff stays empty so no write ever trips EIO, every `?` stays quiet —
+/// the console becomes a zombie drawing to nothing with the companion
+/// captive (the wave-828 finding, diagnosed live: console thread RUNNING
+/// at wchan=0 for minutes, fd 0 a deleted pts, zero words in the log,
+/// watchdog happy — the loop breathes). One poll(2) per tick with a zero
+/// timeout: the kernel raises POLLHUP on a slave the moment its master
+/// is gone — that is the terminal telling us it is gone. Death = the
+/// same clean quit as ctrl+q (the caller's teardown kills the
+/// companion; never a zombie).
+fn stdin_revents() -> i16 {
+    let mut fds = [libc::pollfd {
+        fd: 0, // stdin — the pane's pty slave (the fd the diagnosis showed "(deleted)")
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    // SAFETY: one fd, owned one-element buffer; a 0 timeout can never block.
+    unsafe { libc::poll(fds.as_mut_ptr(), 1, 0) };
+    fds[0].revents
+}
+
+/// HUP/ERR/NVAL are the terminal's death; POLLIN alone is just input
+/// waiting to be read (the poll in the loop consumes it as usual).
+fn stdin_dead(revents: i16) -> bool {
+    revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
+#[cfg(test)]
+mod stdin_death_tests {
+    use super::stdin_dead;
+
+    /// HUP/ERR/NVAL are the kernel's "this fd is gone" words; POLLIN is
+    /// traffic (input waiting) and must NEVER read as death — a busy
+    /// terminal is the opposite of a dead one.
+    #[test]
+    fn hangup_words_are_death_and_input_is_not() {
+        assert!(stdin_dead(libc::POLLHUP), "hangup is the death word");
+        assert!(stdin_dead(libc::POLLERR), "error condition is death");
+        assert!(stdin_dead(libc::POLLNVAL), "invalid fd is death");
+        assert!(!stdin_dead(0), "silence is a healthy terminal");
+        assert!(!stdin_dead(libc::POLLIN), "input pending is ALIVE");
+        assert!(
+            stdin_dead(libc::POLLIN | libc::POLLHUP),
+            "readable AND hung up: death wins"
+        );
+    }
+}
+
 fn is_quit(e: &anyhow::Error) -> bool {
     e.to_string().contains(QUIT)
 }
@@ -163,13 +215,44 @@ const CONSOLE_STALL_MS: u64 = 15_000;
 /// in the log (the wave-732 live find: a frozen console left zero words —
 /// the frame on screen was the only "evidence"). Exits when the process
 /// does; the stamp lives with the boot.
-pub(crate) fn spawn_watchdog(liveness: std::sync::Arc<std::sync::atomic::AtomicU64>) {
+pub(crate) fn spawn_watchdog(
+    liveness: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    companion: Option<std::sync::Arc<drover_core::localagent::LocalAgent>>,
+) {
     std::thread::Builder::new()
         .name("drover-watchdog".into())
         .spawn(move || {
             let mut spoken = false;
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(5));
+                // The 828 enforcement: the pty can die under the console
+                // (tmux server SIGKILLed, pane closed from outside) and the
+                // loop then WEDGES inside crossterm's event::poll — the
+                // tty fd answers POLLIN|POLLHUP forever, crossterm spins
+                // internally and never returns to the loop's stop-check or
+                // the in-loop probe (diagnosed live: zero loop ticks after
+                // the server died, console thread RUNNING at wchan=0). The
+                // watchdog cannot wedge — it sleeps on a timer. So the
+                // terminal-death detection lives HERE: quit gracefully if
+                // the loop still can, and kill the companion regardless —
+                // never a zombie drawing to nothing with the companion
+                // captive.
+                if stdin_dead(stdin_revents()) {
+                    tracing::error!(
+                        "drover console: the terminal is gone (stdin hung up) — quitting; the companion dies with us"
+                    );
+                    drover_core::signals::request_stop(); // graceful path first
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    if let Some(a) = &companion {
+                        // The loop is wedged (or already gone): LocalAgent::kill
+                        // takes the CURRENT slot child — a respawned companion
+                        // dies with us too. Double-kill is tolerated by design.
+                        a.kill();
+                    }
+                    // The wedged loop cannot unwind — the companion is dead,
+                    // the room seat is released; leave without fanfare.
+                    std::process::exit(70);
+                }
                 let age = drover_core::now_ms()
                     .saturating_sub(liveness.load(std::sync::atomic::Ordering::Relaxed));
                 if stall_speaks(age, spoken) {
@@ -3590,6 +3673,17 @@ fn app(
         // released, companion dropped by the caller) — never a mid-flight
         // murder (wave 656).
         if boot.stop.requested() {
+            return Err(anyhow!(QUIT));
+        }
+        // The 828 probe: the terminal can die under the console (tmux
+        // server killed, pane closed from outside — no signal reaches us),
+        // and the loop would spin forever drawing to nothing with the
+        // companion captive. One poll(2) per tick: POLLHUP on stdin = the
+        // pty is gone = the same clean quit as ctrl+q.
+        if stdin_dead(stdin_revents()) {
+            tracing::error!(
+                "drover console: the terminal is gone (stdin hung up) — quitting cleanly; the companion dies with us"
+            );
             return Err(anyhow!(QUIT));
         }
         let snapshot: Board = ui.board.blocking_read().clone();

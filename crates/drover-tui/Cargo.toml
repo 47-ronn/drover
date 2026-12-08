@@ -27,4 +27,9 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+# stdin-health probe (wave 828): one poll(2) per tick — POLLHUP on the
+# pane's slave means the pty died under the console (tmux server killed,
+# pane closed from outside). libc is already in the tree via
+# crossterm/tokio; declared here because we call it directly.
+libc = "0.2"
 toml.workspace = true
