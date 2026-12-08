@@ -13,7 +13,7 @@
 //! host and `fail` to failed transitions. Empty query = everything.
 
 use crate::text_editor::TextEditor;
-use crate::ui::{toast, Action, Modal, Ui, PAL};
+use crate::ui::{shorten, toast, Action, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use drover_core::board::JournalLine;
@@ -107,6 +107,14 @@ pub fn age(ms: u64) -> String {
     let (h, m) = (m / 60, m % 60);
     let (d, h) = (h / 24, h % 24);
     if d > 0 {
+        // The age cell pads to 8 (`{age:>8}`) — 7 chars by construction.
+        // Numeric days past "98d 23h" (8 chars already at 99) would shove
+        // the row grid the same way the host cell's pad-only format did;
+        // a corrupt future timestamp saturates into huge day counts too.
+        // The saturating word stays honest about "more".
+        if d > 98 {
+            return "99d+".into();
+        }
         format!("{d}d {h}h")
     } else if h > 0 {
         format!("{h}h {m}m")
@@ -115,6 +123,18 @@ pub fn age(ms: u64) -> String {
     } else {
         format!("{s}s")
     }
+}
+
+/// The host cell of a journal row: EXACTLY 16 columns for any roster name —
+/// short names pad, long names truncate with `…` (the fleet-search family
+/// contract `{:<W}` + `shorten`, wave 786). The row grid is sel(2) +
+/// age(9) + host(16) = the 27-col PREFIX the hscroll math assumes; a
+/// pad-only `{host:<16}` let a long `--name` shove the line text right,
+/// desynced ←/→ scrolling, and left a ragged text column (the fix rides
+/// wave 811's "the journal speaks names" — the cell now holds the grid it
+/// names).
+pub(crate) fn host_cell(host: &str) -> String {
+    format!("{:<16}", shorten(host, 16))
 }
 
 /// The resume-task row a journal row points at, if any: the resume
@@ -465,7 +485,7 @@ pub(crate) fn render_journal(
             Span::styled(if sel { "▸ " } else { "  " }, Style::new().fg(PAL.accent)),
             Span::styled(format!("{age:>8} "), Style::new().fg(PAL.subtext)),
             Span::styled(
-                format!("{host:<16}"),
+                host_cell(host),
                 if sel {
                     Style::new().fg(PAL.accent).bold()
                 } else {
@@ -569,6 +589,37 @@ mod render_smoke_tests {
         });
         assert!(s.contains(" event journal · live "), "title: {s}");
         assert!(s.contains("workflow wf-1 fired"), "the entry renders: {s}");
+    }
+
+    /// A long roster name renders the TRUNCATED 16-col cell (family
+    /// contract): the row grid holds and the full 30-char name never paints
+    /// (old code drew it verbatim, shoving the line text right).
+    #[test]
+    fn a_long_host_name_renders_the_sixteen_column_cell() {
+        let entries = vec![JournalLine {
+            t: drover_core::now_ms(),
+            agent: Some("w812-really-long-hostname-for-the-grid-check".into()),
+            line: "left".into(),
+        }];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(80, 12, |f, a| {
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+            );
+        });
+        assert!(s.contains("w812-really-lon…"), "truncated cell: {s}");
+        assert!(
+            !s.contains("w812-really-long-hostname"),
+            "full name leaked: {s}"
+        );
     }
 
     #[test]
@@ -912,6 +963,63 @@ mod tests {
         assert_eq!(age(65_000), "1m 5s");
         assert_eq!(age(3_600_000 + 120_000), "1h 2m");
         assert_eq!(age(86_400_000 + 7_200_000), "1d 2h");
+    }
+
+    /// The age cell never exceeds the `{age:>8}` pad (7 chars max at every
+    /// branch boundary): the row grid's age column is 9 wide by
+    /// construction, and a wider age would shove every later cell right —
+    /// the same drift the host cell's pad-only format had. Found BY this
+    /// pin: the days branch grew unbounded (`age(u64::MAX)` = 17 chars,
+    /// and "99d 23h" — a 3-month-old entry — was already 8).
+    #[test]
+    fn age_never_exceeds_the_eight_column_pad() {
+        assert_eq!(age(98 * 86_400_000 + 23 * 3_600_000), "98d 23h");
+        assert_eq!(age(99 * 86_400_000), "99d+");
+        for ms in [
+            0,
+            999,
+            59_000,
+            59_999,
+            60_000,
+            3_599_999,
+            3_600_000,
+            86_399_999,
+            86_400_000,
+            31_622_400_000, // a year
+            u64::MAX,
+        ] {
+            let a = age(ms);
+            assert!(
+                a.chars().count() <= 7,
+                "age({ms}) = {a:?} breaks the 8-col pad"
+            );
+        }
+    }
+
+    /// The host cell holds EXACTLY 16 columns for any roster name (the
+    /// fleet-search family contract): short pads, 16 stays, long truncates
+    /// with `…` — and the whole row prefix stays the 27 columns the
+    /// hscroll math assumes. Old code was pad-only: a 30-char `--name`
+    /// widened the cell to 30 and pushed the line text right.
+    #[test]
+    fn host_cell_holds_sixteen_columns_for_any_name() {
+        use super::host_cell;
+        // Short name pads to exactly 16.
+        assert_eq!(host_cell("kkk"), "kkk             ");
+        assert_eq!(host_cell("kkk").chars().count(), 16);
+        // Exactly 16 survives untouched (no ellipsis on a fitting name).
+        let fit = "exactly-sixteen1";
+        assert_eq!(host_cell(fit), fit);
+        // Long name truncates: 15 chars + `…` = 16 columns, cell stays 16.
+        let long = "w812-really-long-hostname-for-the-grid-check";
+        let cell = host_cell(long);
+        assert_eq!(cell.chars().count(), 16, "cell: {cell:?}");
+        assert!(cell.ends_with('…'), "cell: {cell:?}");
+        assert!(cell.starts_with("w812-really-lon"), "cell: {cell:?}");
+        // Multibyte names truncate on a char boundary, no panic, same 16.
+        let cyrillic = " очень-длинное-имя-хоста-в-журнале-для-проверки";
+        let cell = host_cell(cyrillic);
+        assert_eq!(cell.chars().count(), 16, "cell: {cell:?}");
     }
 
     #[test]
