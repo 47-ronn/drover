@@ -5834,11 +5834,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         // settings at 18% of a 44-row pane = 8 rows for 11 content rows —
         // notify/scrollback/poll drew OUTSIDE the border; wave 13 shipped
         // it, wave 72 grew the content, nobody saw the spill until now).
-        Modal::Settings { .. } => centered_abs(
-            area,
-            62.min(area.width.saturating_sub(2)),
-            ((crate::help::INFO_VISIBLE + 5) as u16).min(area.height.saturating_sub(2)),
-        ),
+        // The settings size from their OWN rows now (863: the height was
+        // the help window's `INFO_VISIBLE + 5` — 23 rows for 11 content
+        // rows — and the 62-column box clipped three row tails).
+        Modal::Settings { cfg } => crate::settings::settings_rect(area, cfg),
         // The help: wide enough for its hand-wrapped 72-char lines (no
         // re-wrap — the scroll window counts LOGICAL lines, so display
         // wrapping would push the tail below the fold again).

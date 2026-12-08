@@ -1,6 +1,16 @@
 //! The F4 ui-settings modal's renderer: the resolved `[ui]` values —
 //! the config file, the log file, notify/scrollback/poll — read-only
 //! (the wave-13 design: it shows what you are actually running).
+//!
+//! The modal is FIXED-CONTENT and its geometry comes from its OWN rows
+//! ([`settings_rect`] sizes the box from [`settings_rows`] — one source
+//! with the render, the palette contract). The 863 validation find: the
+//! height was borrowed from the SCROLLING help (`INFO_VISIBLE + 5` = 23
+//! rows for 11 content rows — ten blank rows in the box), the 62-column
+//! box clipped three row tails mid-word (the poll hint read "min 25"
+//! for "min 250 ms" — a data lie), and on a short terminal the render
+//! loop painted rows PAST the border (the wave-86 spill class alive in
+//! the loop).
 
 use crate::ui::{Ui, PAL};
 use anyhow::Result;
@@ -11,8 +21,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear};
 use ratatui::Frame;
 
-pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
-    let rows = [
+/// The rows the settings modal draws — the ONE source for the renderer
+/// and the geometry ([`settings_rect`] sizes the box from this; a row
+/// added here rides the box with no second place to update).
+pub(crate) fn settings_rows(cfg: &UiConfig) -> Vec<Line<'static>> {
+    vec![
         Line::from(Span::styled(
             "effective [ui] settings · esc close",
             Style::new().fg(PAL.subtext),
@@ -81,9 +94,29 @@ pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
             "flags --scrollback-lines / --poll-ms override the file.",
             Style::new().fg(PAL.subtext),
         )),
-    ];
-    // Rendering inside a block with Wrap would re-flow the layout; draw the
-    // block shell and the rows separately (all rows fit the fixed height).
+    ]
+}
+
+/// The modal's geometry from its OWN rows: the height is what the rows
+/// need (+ borders — NOT the help window's `INFO_VISIBLE + 5`, which
+/// left ten blank rows), the width fits the widest row (a clipped tail
+/// is a read lie). Centered, clamped to the area (`centered_abs` — a
+/// terminal genuinely narrower than the content clips honestly AT the
+/// border; the render never paints past it either way).
+pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig) -> Rect {
+    let rows = settings_rows(cfg);
+    let widest = rows.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let height = (rows.len() as u16).saturating_add(2);
+    let width = widest.saturating_add(2);
+    crate::geometry::centered_abs(area, width, height)
+}
+
+/// The settings renderer: the block shell, then the rows — each row its
+/// own single-line rect inside the border, and NEVER past it: a box
+/// clamped by a short terminal clips its tail at the border instead of
+/// overpainting the frame (the wave-86 spill class).
+pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
+    let rows = settings_rows(cfg);
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(PAL.accent))
@@ -91,7 +124,7 @@ pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
     let inner = block.inner(area);
     f.render_widget(Clear, area);
     f.render_widget(block, area);
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in rows.iter().take(inner.height as usize).enumerate() {
         f.render_widget(
             row.clone(),
             ratatui::layout::Rect {
@@ -115,26 +148,131 @@ pub(crate) fn settings_key(ui: &mut Ui) -> Result<()> {
 mod render_tests {
     use super::*;
 
+    fn frame_string(term: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+        let buf = term.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The wave-86 star gets its pin: the settings render INSIDE the
     /// given area (absolute geometry — rows never spill outside).
     #[test]
     fn render_settings_paints_inside_its_area() {
         use ratatui::backend::TestBackend;
-        use ratatui::layout::Rect;
         use ratatui::Terminal;
 
         let cfg = UiConfig::default();
-        let backend = TestBackend::new(62, 20);
+        let backend = TestBackend::new(80, 20);
         let mut term = Terminal::new(backend).unwrap();
-        let area = Rect::new(0, 0, 62, 20);
+        let area = Rect::new(0, 0, 80, 20);
         term.draw(|f| render_settings(f, area, &cfg)).unwrap();
-        let buf = term.backend().buffer();
-        let s: String = (0..20)
-            .map(|y| (0..62).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let s = frame_string(&term);
         assert!(s.contains("ui settings"), "the title renders: {s}");
         // The rows never spill below the area: everything is inside 20 rows.
         assert!(s.contains("notify"), "the notify row renders: {s}");
+    }
+
+    /// The 863 root pin: the box is what the ROWS need — the height is
+    /// rows + borders (the old help-window formula `INFO_VISIBLE + 5`
+    /// drew 23 rows for 11 content rows: ten blank rows in the box) and
+    /// the width fits the widest row (the old 62-column box clipped
+    /// three tails — widest here is 67).
+    #[test]
+    fn settings_rect_is_what_its_rows_need_not_the_help_window() {
+        let cfg = UiConfig::default();
+        let rows = settings_rows(&cfg);
+        let widest = rows.iter().map(Line::width).max().unwrap_or(0);
+        assert_eq!(rows.len(), 11, "fixture honesty: the content rows");
+        assert_eq!(widest, 65, "fixture honesty: the widest row");
+        let r = settings_rect(Rect::new(0, 0, 150, 42), &cfg);
+        assert_eq!(
+            r.height as usize,
+            rows.len() + 2,
+            "the box is the rows + borders, no blank tail from the help formula"
+        );
+        assert_eq!(
+            r.width as usize,
+            widest + 2,
+            "the box fits the widest row, no clipped tail"
+        );
+    }
+
+    /// The read truth: every hint rides WHOLE — no tail stops mid-word.
+    /// The old box (inner width 60 for 67-char rows) clipped the poll
+    /// hint to "(min 25" (a lie about the floor), the scrollback hint to
+    /// "…screen read r", and the config-file row to "…/conf".
+    #[test]
+    fn the_hints_render_whole_no_tail_stops_mid_word() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let cfg = UiConfig::default();
+        let mut term = Terminal::new(TestBackend::new(150, 44)).unwrap();
+        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg);
+        term.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        let s = frame_string(&term);
+        assert!(
+            s.contains("cadence (min 250 ms)"),
+            "the poll hint rides whole — the clip read \"min 25\": {s}"
+        );
+        assert!(
+            s.contains("how far a scrolled screen read reaches"),
+            "the scrollback hint rides whole: {s}"
+        );
+        assert!(
+            s.contains("<config-dir>/config.toml;"),
+            "the file row rides whole: {s}"
+        );
+        assert!(
+            s.contains("override the file."),
+            "the flags row rides whole: {s}"
+        );
+    }
+
+    /// The spill class (wave 86) on a clamped box: on a terminal too
+    /// short for the content the box clamps and the rows clip AT the
+    /// border — content never paints below the box, and the bottom
+    /// border survives intact (the old loop drew all 11 rows over the
+    /// border and onto the view beneath).
+    #[test]
+    fn on_a_short_terminal_the_rows_never_paint_past_the_border() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let cfg = UiConfig::default();
+        let area = Rect::new(0, 0, 46, 12);
+        let r = settings_rect(area, &cfg);
+        let rows = settings_rows(&cfg);
+        assert!(
+            (r.height as usize) < rows.len() + 2,
+            "fixture honesty: this terminal genuinely clamps the box"
+        );
+        let mut term = Terminal::new(TestBackend::new(46, 12)).unwrap();
+        term.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        let lines: Vec<String> = frame_string(&term).lines().map(String::from).collect();
+        // Below the box: no content at all.
+        for (y, line) in lines.iter().enumerate().skip(r.bottom() as usize) {
+            assert!(
+                !line.contains("override")
+                    && !line.contains("config")
+                    && !line.contains("notify")
+                    && !line.contains("effective"),
+                "content painted below the box at y={y}: {line:?}"
+            );
+        }
+        // The bottom border row is still a WHOLE border (the old loop's
+        // rows landed exactly here and overwrote its middle).
+        let border = &lines[r.bottom() as usize - 1];
+        let trimmed = border.trim_end();
+        assert!(
+            !trimmed.is_empty() && trimmed.chars().all(|c| c == '└' || c == '─' || c == '┘'),
+            "the bottom border survived the render whole: {border:?}"
+        );
     }
 }
