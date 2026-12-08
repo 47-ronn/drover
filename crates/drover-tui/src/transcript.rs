@@ -180,15 +180,19 @@ pub(crate) fn transcript_key(
     verify_ts: u64,
     receipt: Option<String>,
     job: Option<u64>,
+    restore: Option<Box<Modal>>,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut sc = scroll;
     let mut hh = hx;
-    let mut left = false;
     match key.code {
         KeyCode::Esc => {
-            ui.modal = None;
-            left = true;
+            // Wave 843 (the 800 family): the transcript that REPLACED a
+            // reading surface returns it on esc — the journal's `T` holds
+            // the journal, and `esc` puts the operator back mid-read.
+            // `None` (the board's `t`, the detail card) closes outright.
+            ui.modal = restore.map(|m| *m);
+            return Ok(());
         }
         KeyCode::Down | KeyCode::Char('j') => sc = sc.saturating_add(1),
         KeyCode::Up | KeyCode::Char('k') => sc = sc.saturating_sub(1),
@@ -203,20 +207,19 @@ pub(crate) fn transcript_key(
         KeyCode::Right => hh = hh.saturating_add(1),
         _ => {}
     }
-    if !left {
-        ui.modal = Some(Modal::TaskTranscript {
-            wf_name,
-            agent,
-            task,
-            scroll: sc,
-            hx: hh,
-            verify,
-            wf_id,
-            verify_ts,
-            receipt,
-            job,
-        });
-    }
+    ui.modal = Some(Modal::TaskTranscript {
+        wf_name,
+        agent,
+        task,
+        scroll: sc,
+        hx: hh,
+        verify,
+        wf_id,
+        verify_ts,
+        receipt,
+        job,
+        restore,
+    });
     Ok(())
 }
 

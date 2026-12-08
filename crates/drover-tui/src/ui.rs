@@ -553,6 +553,12 @@ pub(crate) enum Modal {
         receipt: Option<String>,
         /// The loading job this modal waits on, if any.
         job: Option<u64>,
+        /// The modal this transcript REPLACED (wave 843, the 800 family):
+        /// the journal's `T` swaps the journal for the transcript, so esc
+        /// must return the journal — a reading surface never closes itself
+        /// (the 800 rule). `None` (the board's `t`, the detail card) closes
+        /// to the view, as always.
+        restore: Option<Box<Modal>>,
     },
     /// The console's inbox (P2 parity): the envelopes `s` sent — state
     /// marks, the reply previews, ⏎ opens the full detail of the selection.
@@ -2645,6 +2651,7 @@ impl Ui {
             verify_ts,
             receipt,
             task: held,
+            restore,
             ..
         }) = self.modal.clone()
         else {
@@ -2666,6 +2673,7 @@ impl Ui {
                     verify_ts,
                     receipt,
                     job: None,
+                    restore,
                 });
             }
             Ok(None) => {
@@ -2686,6 +2694,7 @@ impl Ui {
                         verify_ts,
                         receipt,
                         job: None,
+                        restore,
                     });
                 } else {
                     self.modal = None;
@@ -2715,6 +2724,7 @@ impl Ui {
                         verify_ts,
                         receipt,
                         job: None,
+                        restore,
                     });
                 }
             }
@@ -4269,7 +4279,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
 /// detached worker parks on the reply bound — a silent host costs the
 /// console nothing (it used to eat the full 30 s `CMD_REPLY_TIMEOUT` before
 /// the toast). A workflow that hasn't fired has nothing to show.
-pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
+pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<Box<Modal>>) {
     use drover_core::remote_agents_shared::{Command, CommandResult};
     let Some(task_id) = wf.fired_task.clone() else {
         toast(ui, "no fired task yet — nothing to show".into(), true);
@@ -4316,6 +4326,7 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         verify_ts: wf.state_changed_at,
         receipt: None,
         job: Some(job),
+        restore,
     });
 }
 
@@ -4325,7 +4336,11 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
 /// detached job, the board-transcript way); if the host no longer keeps
 /// the task, the modal falls back to the store's receipt — the evidence
 /// survives where the work's record lives (the read is local, no wire).
-pub(crate) fn open_resume_transcript(ui: &mut Ui, rt: &drover_core::store::ResumeTask) {
+pub(crate) fn open_resume_transcript(
+    ui: &mut Ui,
+    rt: &drover_core::store::ResumeTask,
+    restore: Option<Box<Modal>>,
+) {
     use drover_core::remote_agents_shared::{Command, CommandResult};
     let agent = rt.agent.clone();
     // Send-only guard first (local roster check, no wire): never spawn a
@@ -4380,6 +4395,7 @@ pub(crate) fn open_resume_transcript(ui: &mut Ui, rt: &drover_core::store::Resum
         verify_ts: 0,
         receipt,
         job: Some(job),
+        restore,
     });
 }
 
@@ -5196,8 +5212,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             verify_ts,
             receipt,
             job,
+            restore,
         } => crate::transcript::transcript_key(
-            ui, wf_name, agent, task, scroll, hx, verify, wf_id, verify_ts, receipt, job, key,
+            ui, wf_name, agent, task, scroll, hx, verify, wf_id, verify_ts, receipt, job, restore,
+            key,
         ),
 
         Modal::Info {
@@ -6895,7 +6913,7 @@ mod freeze_tests {
             fired_task_status: None,
         };
         let t0 = std::time::Instant::now();
-        open_task_transcript(&mut ui, &wf);
+        open_task_transcript(&mut ui, &wf, None);
         assert!(
             t0.elapsed() < std::time::Duration::from_secs(1),
             "the transcript must open before any wire reply, took {:?}",
@@ -7191,6 +7209,7 @@ mod job_tests {
             hx: 0,
             receipt: None,
             job: Some(job),
+            restore: None,
         }
     }
 
@@ -7392,6 +7411,7 @@ mod job_tests {
             hx: 1,
             receipt: None,
             job: Some(3),
+            restore: None,
         });
         ui.job_tx
             .send(JobDone::Task {
@@ -7438,6 +7458,7 @@ mod job_tests {
             hx: 0,
             receipt: Some("resumed \"Echo w771\" on a1 — done\nalive-again".into()),
             job: Some(3),
+            restore: None,
         });
         ui.job_tx
             .send(JobDone::Task {
@@ -9264,6 +9285,7 @@ mod key_close_tests {
                     hx: 0,
                     receipt: None,
                     job: None,
+                    restore: None,
                 },
             ),
             (
@@ -9279,6 +9301,7 @@ mod key_close_tests {
                     hx: 0,
                     receipt: None,
                     job: Some(9),
+                    restore: None,
                 },
             ),
             (
@@ -9847,6 +9870,7 @@ mod key_close_tests {
             verify_ts: 0,
             receipt: None,
             job: None,
+            restore: None,
         });
         let frame = form_frame(&mut ui);
         assert!(
@@ -9880,6 +9904,7 @@ mod key_close_tests {
             verify_ts: 0,
             receipt: None,
             job: None,
+            restore: None,
         });
         let b = board.blocking_read().clone();
         handle_key(&mut ui, &b, esc()).unwrap();
@@ -10340,6 +10365,7 @@ mod key_close_tests {
             verify_ts: 0,
             receipt: None,
             job: Some(7),
+            restore: None,
         });
         ui.fill_task(7, Ok(None));
         match &ui.modal {
@@ -10381,6 +10407,7 @@ mod key_close_tests {
             verify_ts: 0,
             receipt: None,
             job: Some(7),
+            restore: None,
         });
         ui.fill_task(7, Err("wire down".into()));
         assert!(matches!(
@@ -10404,6 +10431,7 @@ mod key_close_tests {
             verify_ts: 0,
             receipt: None,
             job: Some(9),
+            restore: None,
         });
         ui.fill_task(9, Err("wire down".into()));
         assert!(ui.modal.is_none(), "the initial fill answers hard");
@@ -10454,6 +10482,7 @@ mod key_close_tests {
             verify_ts: 100,
             receipt: None,
             job: None,
+            restore: None,
         });
         // ONE frame: the journal is read from the store and painted.
         let frame = form_frame_at(&mut ui, 92, 42);
@@ -10495,6 +10524,7 @@ mod key_close_tests {
             verify_ts: 0,
             receipt: Some("receipt".into()),
             job: None,
+            restore: None,
         });
         let frame = form_frame_at(&mut ui, 92, 42);
         assert!(

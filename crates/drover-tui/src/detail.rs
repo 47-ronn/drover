@@ -289,7 +289,7 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                     .find(|w| w.id == *id)
                     .cloned();
                 if let Some(wf) = wf {
-                    open_task_transcript(ui, &wf);
+                    open_task_transcript(ui, &wf, None);
                 }
                 return Ok(());
             }

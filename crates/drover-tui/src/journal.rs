@@ -376,7 +376,19 @@ pub(crate) fn journal_key(
             };
             let rows = ui.store.all_resume_tasks().unwrap_or_default();
             if let Some(rt) = resume_row_target(&rows, selected) {
-                crate::ui::open_resume_transcript(ui, rt);
+                // Wave 843 (the 800 family): the transcript REPLACES the
+                // journal — the held journal rides in the modal and esc
+                // returns it (a reading surface never closes itself; the
+                // X door's restore, generalized to the T door).
+                let restore = Some(Box::new(Modal::Journal {
+                    entries,
+                    query,
+                    cursor,
+                    can_stop: true,
+                    can_read: true,
+                    hx,
+                }));
+                crate::ui::open_resume_transcript(ui, rt, restore);
                 return Ok(());
             }
             // Wave 772: the same door for a FIRED workflow's task — the
@@ -385,7 +397,17 @@ pub(crate) fn journal_key(
             // journal rides, the title is the workflow's name).
             let wfs = ui.store.fired_task_workflows().unwrap_or_default();
             match workflow_row_target(&wfs, selected) {
-                Some(wf) => crate::ui::open_task_transcript(ui, wf),
+                Some(wf) => {
+                    let restore = Some(Box::new(Modal::Journal {
+                        entries,
+                        query,
+                        cursor,
+                        can_stop: true,
+                        can_read: true,
+                        hx,
+                    }));
+                    crate::ui::open_task_transcript(ui, wf, restore);
+                }
                 None => {
                     toast(
                         ui,
@@ -843,6 +865,69 @@ mod tests {
     }
 
     #[test]
+    fn the_transcript_returns_the_journal_on_esc() {
+        // Wave 843 (the 800 family): the journal's `T` REPLACES the
+        // journal with the transcript — and esc must put the operator
+        // back MID-READ, the filter and the cursor riding along (a
+        // reading surface never closes itself). The old code closed to
+        // nothing: the journal was gone, the filter gone with it.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.store
+            .track_resume_task("local", "Echo w843-alive", "task-eeee843-rest-of-it")
+            .unwrap();
+        let short = drover_core::engine::short_id("task-eeee843-rest-of-it");
+        let entries = vec![
+            ev(Some("local"), "host joined"),
+            ev(Some("local"), &format!("task {short} running on local")),
+        ];
+        let mut query = crate::text_editor::TextEditor::default();
+        query.insert("running");
+        ui.modal = Some(Modal::Journal {
+            entries: entries.clone(),
+            query: query.clone(),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        });
+        journal_key(&mut ui, entries, query, 0, 0, &key('T')).unwrap();
+        let restore = match std::mem::take(&mut ui.modal) {
+            Some(Modal::TaskTranscript { restore, .. }) => {
+                assert!(restore.is_some(), "the journal rides in the modal");
+                restore
+            }
+            other => panic!("T on a resume row must open the transcript: {other:?}"),
+        };
+        // The transcript goes back and the REAL dispatcher answers esc —
+        // the journal returns with the operator's state.
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "Echo w843-alive".into(),
+            agent: "local".into(),
+            task: None,
+            scroll: 0,
+            hx: 0,
+            verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
+            receipt: None,
+            job: None,
+            restore,
+        });
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        )
+        .unwrap();
+        let Some(Modal::Journal { query, cursor, .. }) = std::mem::take(&mut ui.modal) else {
+            panic!("esc from the transcript must return the journal");
+        };
+        assert_eq!(query.as_str(), "running", "the filter rides along");
+        assert_eq!(cursor, 0, "the cursor rides along");
+    }
+
+    #[test]
     fn t_on_a_fired_row_opens_the_workflows_transcript() {
         // Wave 772 guard, real handler: a fired line + the workflow in the
         // store → T opens the SAME transcript the board's t opens (verify
@@ -878,6 +963,7 @@ mod tests {
             agent,
             job,
             receipt,
+            restore,
             ..
         }) = std::mem::take(&mut ui.modal)
         else {
@@ -887,6 +973,12 @@ mod tests {
         assert_eq!(agent, "local");
         assert!(job.is_some(), "the TaskGet job is in flight");
         assert!(receipt.is_none(), "a workflow transcript has no receipt");
+        // Wave 843: BOTH transcript doors from the journal carry the
+        // journal back (the fired door, like the resume door).
+        assert!(
+            restore.is_some(),
+            "the journal rides through the fired door"
+        );
     }
 
     fn ev(agent: Option<&str>, line: &str) -> JournalLine {

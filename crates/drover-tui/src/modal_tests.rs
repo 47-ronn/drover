@@ -277,6 +277,7 @@ fn sample_modal(name: &str) -> Modal {
             scroll: 0,
             hx: 0,
             job: None,
+            restore: None,
         },
         "SrcPicker" => Modal::SrcPicker(crate::ui::SrcPickerState {
             hosts: vec!["local".into()],

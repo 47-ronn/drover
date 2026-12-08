@@ -292,7 +292,7 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         // P1.4 transcript: `t` on a fired workflow → full TaskGet output.
         KeyCode::Char('t') => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
-                open_task_transcript(ui, wf);
+                open_task_transcript(ui, wf, None);
             }
         }
         KeyCode::Char('a') => {
