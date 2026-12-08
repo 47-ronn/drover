@@ -484,7 +484,7 @@ async fn step_armed<F: Fleet>(
         if wf.wake_at.is_some_and(|t| now < t) && !wf.require_gate {
             return Ok(());
         }
-        return join_met(store, fleet, wf, &[], initiator, events).await;
+        return join_met(store, fleet, wf, &[], false, initiator, events).await;
     }
 
     let mut joined: Vec<(SourceRef, String, String)> = Vec::new();
@@ -534,16 +534,24 @@ async fn step_armed<F: Fleet>(
                     tracing::info!("drover: workflow {} blocked: {note}", wf.id);
                     return Ok(());
                 }
-                return join_met(store, fleet, wf, &joined, initiator, events).await;
+                return join_met(store, fleet, wf, &joined, false, initiator, events).await;
             }
             // Woken: fire with whatever finished; failed/pending rows ride along.
             let _ = store.record(
                 "wake",
                 &wf.id,
                 &format!(
-                    "deadline passed with {}/{} sources pending — firing",
+                    "deadline passed with {}/{} sources pending — {}",
                     pending.len(),
-                    wf.sources.len()
+                    wf.sources.len(),
+                    if wf.require_gate {
+                        // The gate holds past the wake (the invariant): we
+                        // PARK at needs_human next, so "firing" would be the
+                        // wrong word one line before it.
+                        "the gate holds: approve to dispatch"
+                    } else {
+                        "firing"
+                    }
                 ),
             );
             let mut ctx = joined;
@@ -553,7 +561,7 @@ async fn step_armed<F: Fleet>(
             for src in pending {
                 ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
             }
-            join_met(store, fleet, wf, &ctx, initiator, events).await
+            join_met(store, fleet, wf, &ctx, true, initiator, events).await
         }
         (crate::workflow::Join::Any, true) => {
             // First terminal source wins. A failed source counts as terminal
@@ -566,7 +574,7 @@ async fn step_armed<F: Fleet>(
                 },
                 |s| vec![s],
             );
-            join_met(store, fleet, wf, &ctx, initiator, events).await
+            join_met(store, fleet, wf, &ctx, false, initiator, events).await
         }
         // Deadline passed with the join NOT met: fire anyway — every pending
         // source is an explicit `timeout` row in the context (Compozy wake).
@@ -575,9 +583,14 @@ async fn step_armed<F: Fleet>(
                 "wake",
                 &wf.id,
                 &format!(
-                    "deadline passed with {}/{} sources pending — firing",
+                    "deadline passed with {}/{} sources pending — {}",
                     pending.len(),
-                    wf.sources.len()
+                    wf.sources.len(),
+                    if wf.require_gate {
+                        "the gate holds: approve to dispatch"
+                    } else {
+                        "firing"
+                    }
                 ),
             );
             let mut ctx = joined;
@@ -587,7 +600,7 @@ async fn step_armed<F: Fleet>(
             for src in pending {
                 ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
             }
-            join_met(store, fleet, wf, &ctx, initiator, events).await
+            join_met(store, fleet, wf, &ctx, true, initiator, events).await
         }
         (_, false) => {
             // progress note: how far the barrier is, and when the wake fires
@@ -609,21 +622,35 @@ async fn step_armed<F: Fleet>(
     }
 }
 
-/// The join is met: park at the gate or dispatch the first iteration.
+/// The join is met — or the wake expired the wait: park at the gate or
+/// dispatch the first iteration. `woke` says the deadline (not the
+/// sources) brought us here: the pending rows are explicit timeouts, and
+/// the words must say so.
 async fn join_met<F: Fleet>(
     store: &Store,
     fleet: &F,
     wf: &Workflow,
     sources: &[(SourceRef, String, String)],
+    woke: bool,
     initiator: &str,
     events: &mut Vec<WfNote>,
 ) -> Result<()> {
     if wf.require_gate {
-        // The honest reason: an empty join is vacuously met — nothing is
+        // The honest reasons: an empty join is vacuously met — nothing is
         // being waited for, so the old `.max(1)` clamp lied ("1 source"
-        // on a zero-source arm, wave 152's cosmetic). The plural rides
-        // the real count.
-        let reason = if sources.is_empty() {
+        // on a zero-source arm, wave 152's cosmetic); the plural rides
+        // the real count. A WOKEN join is NOT met — the deadline expired
+        // the wait and pending sources ride as explicit timeout rows;
+        // the old wording claimed "join met" one line after the wake
+        // counted them pending (found live, wave 820: the two journal
+        // lines contradicted each other).
+        let reason = if woke {
+            let pending = sources.iter().filter(|(_, st, _)| st == "timeout").count();
+            format!(
+                "wake passed with {pending}/{} source(s) pending — approve to dispatch",
+                wf.sources.len()
+            )
+        } else if sources.is_empty() {
             "no sources — the join is vacuously met: approve to dispatch".to_string()
         } else {
             format!(
@@ -2888,6 +2915,51 @@ mod tests {
             .map(|e| e.kind.clone())
             .collect();
         assert!(kinds.iter().any(|k| k == "wake"));
+    }
+
+    #[tokio::test]
+    async fn a_woken_gate_parks_saying_the_deadline_not_a_met_join() {
+        // Found live (wave 820): a gated workflow waiting on sources whose
+        // wake deadline passed parked with the reason "join met (1
+        // source)" ONE journal line after the wake had counted that very
+        // source pending — the two lines contradicted each other, and the
+        // contract echoed the lie at NEEDS YOU. The wake expired the
+        // JOIN wait; the words must say the deadline, not a met join.
+        let s = tmp_store("wake-gate");
+        let mut wf = wf_all(&[("ghost", "t9")]);
+        wf.require_gate = true;
+        wf.wake_at = Some(crate::now_ms() - 500); // the deadline already passed
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default(); // the source never existed
+
+        tick(&s, &fleet, "drover").await;
+        match state(&s, "w1").await {
+            WfState::NeedsHuman { reason } => {
+                assert!(
+                    reason.contains("wake passed with 1/1 source(s) pending"),
+                    "the park reason names the deadline: {reason}"
+                );
+                assert!(
+                    !reason.contains("join met"),
+                    "the join is NOT met — the old wording lied: {reason}"
+                );
+            }
+            other => panic!("expected needs_human, got {other:?}"),
+        }
+        // The gate holds: no dispatch happened.
+        assert!(fleet.dispatched.lock().unwrap().is_empty(), "gate holds");
+        // The journal is coherent: the wake names the hold, not "firing".
+        let lines = s.events("w1").unwrap();
+        let wake_line = lines
+            .iter()
+            .find(|e| e.kind == "wake")
+            .map(|e| e.detail.clone())
+            .expect("the wake is recorded");
+        assert!(
+            wake_line.contains("the gate holds"),
+            "the gated wake says the gate holds: {wake_line}"
+        );
+        assert!(!wake_line.contains("firing"), "nothing fired: {wake_line}");
     }
 
     #[tokio::test]
