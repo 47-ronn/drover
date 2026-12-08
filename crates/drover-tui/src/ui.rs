@@ -5296,10 +5296,35 @@ fn emit_terminal_notification(
         return;
     }
     tracing::info!("drover console: terminal notification {message}");
-    use std::io::Write as _;
-    let mut out = std::io::stdout().lock();
-    let _ = out.write_all(&bytes);
-    let _ = out.flush();
+    #[cfg(test)]
+    {
+        // The fd-1 class, sibling of the OSC52 emitter (see `emit_osc52`):
+        // under test the "terminal" is the harness's log — an OSC 9 there
+        // is a desktop notification for whoever reads the log, a BEL
+        // rings their bell. The bytes land in a sink tests assert on;
+        // the production path below stays byte-identical.
+        notify_sink()
+            .lock()
+            .expect("notify sink")
+            .extend_from_slice(&bytes);
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&bytes);
+        let _ = out.flush();
+    }
+}
+
+/// Test-only receiver for terminal-notification bytes (see
+/// [`emit_terminal_notification`]): under `cfg(test)` the emitter feeds
+/// this instead of the harness's stdout. Process-wide — pins assert on
+/// their own payload, never on the sink's whole content.
+#[cfg(test)]
+pub(crate) fn notify_sink() -> &'static std::sync::Mutex<Vec<u8>> {
+    static SINK: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    &SINK
 }
 
 pub(crate) fn toast(ui: &mut Ui, text: String, err: bool) {
@@ -8195,6 +8220,82 @@ mod key_close_tests {
         assert!(
             sink.windows(want.len()).any(|w| w == want),
             "the yank's OSC52 bytes (PINBODY) never reached the sink — sink len {}",
+            sink.len()
+        );
+    }
+
+    /// The NEEDS YOU notification edge rides the REAL tick path: a
+    /// workflow that parks while the console watches speaks OSC 9 — into
+    /// the test sink, never the harness's stdout. This door had NO
+    /// live-path pin at all: the fixtures all run `notify = off`, so the
+    /// fd-1 emitter survived unwired (the wave-844 class audit stopped at
+    /// its own OSC52 member).
+    #[test]
+    fn the_needs_you_edge_notification_feeds_the_sink_never_the_terminal() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        let wf = |state: &str| drover_core::Workflow {
+            id: "wf-845".into(),
+            name: "w845-notify".into(),
+            sources: Vec::new(),
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        // The first snapshot seeds silently (history is not news); the
+        // parked row arriving on the SECOND pass is the edge.
+        let seed = drover_core::Board::default();
+        ui.note_changes(&seed);
+        assert!(ui.notif_prev.is_some(), "the first snapshot seeds");
+        let mut parked = seed.clone();
+        parked.workflows.push(wf("needs_human"));
+        ui.note_changes(&parked);
+        let want = crate::notify::osc9_sequence("drover: w845-notify needs you");
+        // Other notification tests share this process's sink — the pin
+        // owns its payload, and the message never carries the bytes.
+        let sink = notify_sink().lock().expect("notify sink");
+        assert!(
+            sink.windows(want.len()).any(|w| w == want),
+            "the OSC 9 needs-you bytes never reached the sink — sink len {}",
+            sink.len()
+        );
+    }
+
+    /// The waiting-pane announce rides the REAL transition path: a pane
+    /// that takes a question while nobody watches speaks (OSC 9) — into
+    /// the test sink, never the harness's stdout. Same fd-1 class; the
+    /// transition policy itself (first sighting never speaks) is core
+    /// `announce_transition`'s, pinned there — here the WIRE is pinned.
+    #[test]
+    fn the_waiting_announce_notification_feeds_the_sink_never_the_terminal() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        ui.view = View::Hosts; // nobody watches this pane
+        use drover_core::agent_state::AgentState;
+        ui.announce_pane_state(
+            "ra",
+            "ra:1.0",
+            Some(AgentState::Working),
+            AgentState::Waiting,
+        );
+        let want = crate::notify::osc9_sequence("drover: ra:1.0 (ra) waits for you");
+        let sink = notify_sink().lock().expect("notify sink");
+        assert!(
+            sink.windows(want.len()).any(|w| w == want),
+            "the OSC 9 waiting-announce bytes never reached the sink — sink len {}",
             sink.len()
         );
     }
