@@ -387,11 +387,21 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 );
                 return Ok(());
             };
-            let Some(d) = dets.iter().find(|d| d.kind.editable()) else {
+            // THE ROW LEADS, like its `K` twin one arm below: a pane/More
+            // row carries the CLI it runs under — `m` edits THAT CLI's
+            // model, never the host's first editable one (the 855 board
+            // lesson, tree edition: on a host with two editable CLIs, `m`
+            // on a claude pane row opened opencode's picker). Rows without
+            // a CLI of their own (the host row, the shell subtree) keep
+            // the first-editable fallback.
+            let kind = row
+                .cli
+                .or_else(|| dets.iter().find(|d| d.kind.editable()).map(|d| d.kind));
+            let Some(d) = kind.and_then(|k| dets.iter().find(|x| x.kind == k).cloned()) else {
                 toast(ui, format!("no editable CLI on {}", a.name), true);
                 return Ok(());
             };
-            model_picker_for(ui, &a, d.clone());
+            model_picker_for(ui, &a, d);
         }
         KeyCode::Char('K') => {
             let Some(a) = ui.agents().get(row.agent_idx).cloned() else {

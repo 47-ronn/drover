@@ -5415,7 +5415,7 @@ fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'stat
             "esc screen",
         ),
         (View::Hosts, _) => (
-            "j/k move · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key",
+            "j/k move · PgUp/PgDn page · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key",
             "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan",
             "j/k · ⏎ open",
             "esc screen",
@@ -10154,9 +10154,14 @@ mod key_close_tests {
         );
         // The hosts full tier names EVERY verb (wave 853): the fleet search
         // rode only the selected row's card line — the footer skipped it.
+        // Wave 858: the same class one sibling later — the tree got
+        // PgUp/PgDn paging (wave 803), README and help say it, the footer
+        // didn't.
         let (hosts, _) = footer_keys(View::Hosts, false, 150);
         assert!(
-            hosts.contains("S fleet") && hosts.contains("/ search"),
+            hosts.contains("S fleet")
+                && hosts.contains("/ search")
+                && hosts.contains("PgUp/PgDn page"),
             "150 cols keeps the whole hosts verb set: {hosts}"
         );
         // The exits are the contracts.
@@ -15883,6 +15888,118 @@ mod hosts_verb_tests {
             "/ refuses honestly: {:?}",
             ui.toasts
         );
+    }
+
+    /// Wave 858 (reading find, the 855 board lesson, tree edition): `m`
+    /// and its `K` twin DISAGREED on the same pane row. `K` edits the CLI
+    /// the pane runs under; `m` fell through to the host's FIRST editable
+    /// CLI — on a host with two editable CLIs, `m` on a claude pane row
+    /// opened opencode's picker while pointing at claude. The row leads
+    /// for both twins now: a row that carries a CLI edits THAT CLI; rows
+    /// without one (the host row) keep the first-editable fallback.
+    #[test]
+    fn m_on_a_pane_row_edits_the_panes_own_cli_like_its_k_twin() {
+        let (mut ui, mut b) = setup();
+        // Two EDITABLE CLIs on one host — the shape that exposed the
+        // fall-through (with one CLI the fallback and the row agreed).
+        b.detected.insert(
+            "a1".into(),
+            vec![
+                Detected {
+                    kind: AgentKind::Opencode,
+                    home: "/home/kkk".into(),
+                    config_root: String::new(),
+                    data_root: String::new(),
+                },
+                Detected {
+                    kind: AgentKind::Claude,
+                    home: "/home/kkk".into(),
+                    config_root: String::new(),
+                    data_root: String::new(),
+                },
+            ],
+        );
+        *ui.board.blocking_write() = b.clone();
+        let mut oc = bash_pane();
+        oc.target = "ra:oc.0".into();
+        oc.window = "oc".into();
+        oc.command = "opencode".into();
+        let mut cl = bash_pane();
+        cl.target = "ra:cl.0".into();
+        cl.window = "cl".into();
+        cl.command = "claude".into();
+        ui.panes = vec![oc, cl];
+        ui.expanded.insert("host:a1".into());
+        ui.expanded.insert("cli:a1:opencode".into());
+        ui.expanded.insert("cli:a1:claude".into());
+        let rows = hosts_tree(&b, &ui);
+        let claude_row = rows
+            .iter()
+            .position(|r| r.kind == TreeKind::Pane && r.cli == Some(AgentKind::Claude))
+            .expect("the claude pane row is in the tree");
+
+        // `m` on the claude pane row: the ROW's CLI, not the first editable.
+        ui.tree_idx = claude_row;
+        ui.tree_sel = Some(tree_key(&rows[claude_row], &b));
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        match ui.modal.take() {
+            Some(Modal::ModelPicker(st)) => {
+                assert_eq!(
+                    st.kind,
+                    AgentKind::Claude,
+                    "m edits the CLI the pane runs under"
+                );
+                assert_eq!(st.agent, "a1", "the picker speaks the row's host (by id)");
+            }
+            other => panic!("m on a claude pane row opens claude's picker, got {other:?}"),
+        }
+
+        // The twin agrees on the same row: `K` edits claude's key slot
+        // (a non-opencode kind answers providers locally — no wire wait).
+        handle_key(&mut ui, &b, press('K')).unwrap();
+        match ui.modal.take() {
+            Some(Modal::KeyForm { agent, kind, .. }) => {
+                assert_eq!(kind, AgentKind::Claude, "K leads with the row's CLI");
+                assert_eq!(agent, "kkk");
+            }
+            other => panic!("K on a claude pane row opens claude's key form, got {other:?}"),
+        }
+
+        // The opencode pane row leads the same way — the row decides, not
+        // the detection order.
+        let oc_row = rows
+            .iter()
+            .position(|r| r.kind == TreeKind::Pane && r.cli == Some(AgentKind::Opencode))
+            .expect("the opencode pane row is in the tree");
+        ui.tree_idx = oc_row;
+        ui.tree_sel = Some(tree_key(&rows[oc_row], &b));
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        match ui.modal.take() {
+            Some(Modal::ModelPicker(st)) => {
+                assert_eq!(
+                    st.kind,
+                    AgentKind::Opencode,
+                    "the opencode row stays itself"
+                );
+            }
+            other => panic!("m on an opencode pane row opens opencode's picker, got {other:?}"),
+        }
+
+        // The host row has no CLI of its own — the first-editable fallback
+        // stays (the wave-848 live contract, opencode first in the roster).
+        ui.tree_idx = 0;
+        ui.tree_sel = Some(tree_key(&rows[0], &b));
+        handle_key(&mut ui, &b, press('m')).unwrap();
+        match ui.modal.take() {
+            Some(Modal::ModelPicker(st)) => {
+                assert_eq!(
+                    st.kind,
+                    AgentKind::Opencode,
+                    "a CLI-less row keeps the first-editable fallback"
+                );
+            }
+            other => panic!("m on the host row falls back to the first editable, got {other:?}"),
+        }
     }
 
     /// The root: a focus move RESHAPES the tree (pane children attach to the
