@@ -43,10 +43,14 @@ fn age(ts: Option<u64>, now: u64) -> String {
     }
 }
 
-/// Header facts above the raw output: id, status, exit code, timestamps.
+/// Header facts above the raw output: the task's id8 handle, status, exit
+/// code, timestamps. The handle speaks the same id8 currency as the journal
+/// lines and the board cards (the 811/814 class, closed on the third pass
+/// in wave 821 — this was the last surface still rendering the full uuid);
+/// `drover log <id8>` opens the evidence the handle names.
 pub fn transcript_header(task: &AutonomousTask, now_ms: u64) -> Vec<String> {
     vec![
-        format!("task     {}", task.id),
+        format!("task     {}", drover_core::engine::short_id(&task.id)),
         format!("status   {}", status_label(task.status)),
         match task.exit_code {
             Some(c) => format!("exit     {c}"),
@@ -393,7 +397,10 @@ pub(crate) fn render_task_transcript(
     let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
     *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 2);
-    let head = format!("agent {agent} · task {}", task.id);
+    let head = format!(
+        "agent {agent} · task {}",
+        drover_core::engine::short_id(&task.id)
+    );
     rows.push(Line::from(Span::styled(head, Style::new().fg(PAL.subtext))));
     for l in lines.iter().skip(*scroll).take(body_h) {
         rows.push(Line::from(crate::hscroll::window(l, *hx, inner_w)));
@@ -525,6 +532,40 @@ mod render_smoke_tests {
         );
     }
 
+    /// Wave 821: the frame speaks id8 at BOTH id sites — the head line and
+    /// the facts row — and the full uuid is painted nowhere (the 814-style
+    /// discriminating pin: the third pass closes the class).
+    #[test]
+    fn render_paints_the_id8_handle_and_never_the_full_uuid() {
+        let mut t = render_task();
+        t.id = "6ed42fbf-9c31-4b2e-a1d7-5f3c2b8e9041".into();
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = Vec::new();
+        let s = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf-name",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+            );
+        });
+        assert!(
+            s.contains("agent local · task 6ed42fbf"),
+            "head line id8: {s}"
+        );
+        assert!(s.contains("task     6ed42fbf"), "facts row id8: {s}");
+        assert!(
+            !s.contains("6ed42fbf-9c31"),
+            "the full uuid painted nowhere: {s}"
+        );
+    }
+
     #[test]
     fn render_task_transcript_shows_the_honest_loading_row() {
         let mut scroll = 0usize;
@@ -615,6 +656,25 @@ mod tests {
         assert!(h.iter().any(|l| l == "exit     1"));
         assert!(h.iter().any(|l| l == "started  2m ago"), "{h:?}");
         assert!(h.iter().any(|l| l == "finished 1m ago"), "{h:?}");
+    }
+
+    /// Wave 821: the facts speak the id8 handle — the journal/cards
+    /// currency (the 811/814 class, third pass) — and the full uuid rides
+    /// no header line. The handle the transcript prints is a working key:
+    /// `drover log 6ed42fbf` opens the evidence (store pin, wave 815).
+    #[test]
+    fn header_speaks_the_id8_handle_not_the_full_uuid() {
+        let mut t = task();
+        t.id = "6ed42fbf-9c31-4b2e-a1d7-5f3c2b8e9041".into();
+        let h = transcript_header(&t, 1_100_000);
+        assert!(
+            h.iter().any(|l| l == "task     6ed42fbf"),
+            "the id8 handle in the facts: {h:?}"
+        );
+        assert!(
+            !h.iter().any(|l| l.contains("6ed42fbf-9c31")),
+            "the full uuid rides no header line: {h:?}"
+        );
     }
 
     #[test]
