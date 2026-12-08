@@ -17,18 +17,31 @@ pub const WF_PAGE: usize = 10;
 /// The active filter state on the workflows board.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WfFilter {
-    /// The typed query; `""` = a closed/empty filter (show everything).
-    pub query: String,
+    /// The typed query — a REAL editor (wave 794, the 792/793 class):
+    /// caret, mid-line kills, honest viewport. `""` = a closed/empty
+    /// filter (show everything).
+    pub edit: crate::text_editor::TextEditor,
     /// Whether the user is currently typing a filter (`/` pressed, not yet
-    /// exited). While active, printable + Backspace edit the query instead
-    /// of running board actions.
+    /// exited). While active, editing keys feed the editor instead of
+    /// running board actions.
     pub typing: bool,
 }
 
 impl WfFilter {
+    /// The query text as it filters (the editor owns text + caret).
+    pub fn text(&self) -> &str {
+        self.edit.as_str()
+    }
+
+    /// Put text into the filter (caret at the end) — tests and drivers.
+    #[cfg(test)]
+    pub fn set_text(&mut self, s: &str) {
+        self.edit = crate::text_editor::TextEditor::new(s, false);
+    }
+
     /// A closed, empty filter is the "off" state — the board shows all.
     pub fn is_off(&self) -> bool {
-        self.query.is_empty() && !self.typing
+        self.edit.as_str().is_empty() && !self.typing
     }
 }
 

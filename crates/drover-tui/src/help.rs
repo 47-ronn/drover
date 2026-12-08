@@ -60,8 +60,9 @@ drover — the console
               ⏎ details
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc)
-              / live filter (type to narrow by name/agent/note, Enter keeps,
-              esc clears) · N of M in the header
+              / live filter — a real editor (type to narrow by name/agent/
+              note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line, Enter
+              keeps, esc clears) · N of M keeps its place in the header
               a → arm form: ctrl+n jumps to the gate row
               (after R re-arm: one press lands on the gate)
               src row (p) = pick LIVE tasks — starts on dst,

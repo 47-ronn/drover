@@ -7,6 +7,7 @@
 
 mod agent_state;
 mod copy_mode;
+mod filter_line;
 mod fleet_search;
 mod hscroll;
 mod inbox;

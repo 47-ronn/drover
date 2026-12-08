@@ -3550,7 +3550,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             }
             return Ok(());
         }
-        KeyCode::Char('r') if ui.view != View::Screen => {
+        KeyCode::Char('r') if ui.view != View::Screen && !ui.wf_filter.typing => {
             let _ = ui.wake.try_send(());
             return Ok(());
         }
@@ -3568,7 +3568,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         }
         // `M` (mail): the inbox from ANY list view (the screen view is a
         // typing context — `M` types there).
-        KeyCode::Char('M') if ui.view != View::Screen => {
+        KeyCode::Char('M') if ui.view != View::Screen && !ui.wf_filter.typing => {
             ui.modal = Some(Modal::Inbox {
                 mail: crate::inbox::sorted_newest_first(&board.envelopes),
                 cursor: 0,
@@ -7971,7 +7971,7 @@ mod key_close_tests {
                 "`{ch}` must not switch the view while the filter types"
             );
             assert!(
-                ui.wf_filter.query.contains(ch),
+                ui.wf_filter.text().contains(ch),
                 "`{ch}` must land in the filter query"
             );
             assert!(ui.wf_filter.typing, "typing stays on");
@@ -11316,6 +11316,12 @@ mod workflow_filter_tests {
         k
     }
 
+    fn press_ctrl_u() -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
     fn bare_ui() -> Ui {
         let (wake, _wr) = mpsc::channel::<()>(1);
         let (req, _rr) = mpsc::channel::<UiRequest>(1);
@@ -11389,7 +11395,7 @@ mod workflow_filter_tests {
         // Board actions are frozen while typing: `y` must go INTO the query.
         handle_key(&mut ui, &board, press(KeyCode::Char('y'))).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Char('a'))).unwrap();
-        assert_eq!(ui.wf_filter.query, "ya");
+        assert_eq!(ui.wf_filter.text(), "ya");
         assert!(ui.detail.is_none(), "no action fired while typing");
     }
 
@@ -11401,9 +11407,9 @@ mod workflow_filter_tests {
         handle_key(&mut ui, &board, press(KeyCode::Char('f'))).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Char('a'))).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
-        assert_eq!(ui.wf_filter.query, "f");
+        assert_eq!(ui.wf_filter.text(), "f");
         handle_key(&mut ui, &board, esc()).unwrap();
-        assert_eq!(ui.wf_filter.query, "", "Esc empties the query");
+        assert_eq!(ui.wf_filter.text(), "", "Esc empties the query");
         assert!(!ui.wf_filter.typing, "Esc exits typing");
     }
 
@@ -11415,7 +11421,7 @@ mod workflow_filter_tests {
         handle_key(&mut ui, &board, press(KeyCode::Char('l'))).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
         assert!(!ui.wf_filter.typing, "Enter closes typing");
-        assert_eq!(ui.wf_filter.query, "l", "but the filter stays applied");
+        assert_eq!(ui.wf_filter.text(), "l", "but the filter stays applied");
     }
 
     #[test]
@@ -11430,7 +11436,66 @@ mod workflow_filter_tests {
             matches!(ui.modal, Some(Modal::ArmForm(_))),
             "`a` arms again"
         );
-        assert!(!ui.wf_filter.typing && ui.wf_filter.query.is_empty());
+        assert!(!ui.wf_filter.typing && ui.wf_filter.text().is_empty());
+    }
+
+    #[test]
+    fn the_board_filter_edits_mid_line_like_every_typed_line() {
+        // Wave 794 (the 792/793 class): the query is a real editor —
+        // arrows move the caret once the query has text, the insert lands
+        // AT the caret, ctrl+u kills back to its start. Fixing one missed
+        // letter no longer means retyping the whole query.
+        let mut ui = bare_ui();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        for c in "flter".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(c))).unwrap();
+        }
+        // ← ← ← parks the caret between `l` and `t`; the missing `i` lands
+        // exactly there — mid-line, not appended.
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('i'))).unwrap();
+        assert_eq!(
+            ui.wf_filter.text(),
+            "fliter",
+            "the insert lands at the caret"
+        );
+        assert_eq!(
+            ui.wf_filter.edit.cursor(),
+            3,
+            "the caret rides past the insert"
+        );
+        handle_key(&mut ui, &board, press_ctrl_u()).unwrap();
+        assert_eq!(
+            ui.wf_filter.text(),
+            "ter",
+            "ctrl+u kills from the CARET back and lands the caret at the kill point"
+        );
+        handle_key(&mut ui, &board, press(KeyCode::End)).unwrap();
+        handle_key(&mut ui, &board, press_ctrl_u()).unwrap();
+        assert_eq!(
+            ui.wf_filter.text(),
+            "",
+            "caret to the end, kill again: empty"
+        );
+        assert!(ui.wf_filter.typing, "editing keys never close the filter");
+        // An empty query has no caret to move: the arrows stay inert, the
+        // board keeps its frozen contract (nothing arms, nothing jumps).
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+        assert!(ui.wf_filter.typing && ui.wf_filter.text().is_empty());
+        assert!(ui.detail.is_none(), "no board action fired while typing");
+        // The globals that carry board actions (`r` rescan-wake, `M`
+        // inbox) yield to the typing context — wave 726's digit guard,
+        // family complete. Found by THIS pin: the `r` in "flter" used to
+        // fire the rescan path and silently drop from the query.
+        handle_key(&mut ui, &board, press(KeyCode::Char('r'))).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Char('M'))).unwrap();
+        assert_eq!(ui.wf_filter.text(), "rM", "r and M type into the filter");
+        assert!(ui.modal.is_none(), "no inbox opened mid-filter");
+        assert!(ui.wf_filter.typing, "still typing");
     }
 
     fn board_with_wfs(names: &[String]) -> Board {
@@ -11629,7 +11694,7 @@ mod workflow_filter_tests {
             names.push(format!("beta-{i:02}"));
         }
         let board = board_with_wfs(&names);
-        ui.wf_filter.query = "alpha".into();
+        ui.wf_filter.set_text("alpha");
         handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
         assert_eq!(ui.wf_idx, crate::wf_filter::WF_PAGE, "pages within matches");
         handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
@@ -13824,7 +13889,7 @@ mod paste_tests {
         ui.view = View::Workflows;
         ui.wf_filter.typing = true;
         paste_text(&mut ui, "w72\n6").unwrap();
-        assert_eq!(ui.wf_filter.query, "w72 6");
+        assert_eq!(ui.wf_filter.text(), "w72 6");
         assert!(ui.wf_filter.typing, "the filter stays open");
         assert_eq!(ui.view, View::Workflows, "no view jump mid-filter");
     }
@@ -14203,7 +14268,7 @@ mod wf_reaim_tests {
         ui.record_wf_sel(&first, 1);
         let after = board_two("fired", "needs_human");
         ui.wf_idx = 0;
-        ui.wf_filter.query = "wA".into(); // shows only `a`; hides the watched `b`
+        ui.wf_filter.set_text("wA"); // shows only `a`; hides the watched `b`
         ui.wf_filter.typing = false;
         ui.retarget_workflow(&after);
         assert_eq!(ui.wf_idx, 0, "the narrowed list keeps its cursor");

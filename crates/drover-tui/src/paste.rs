@@ -72,9 +72,10 @@ pub(crate) fn paste_text(ui: &mut Ui, raw: &str) -> Result<()> {
         // The compose line: fold to ONE line, land whole, no early Enter.
         View::Screen => ui.paste_compose(raw),
         // The board filter is a typing context (wave 726): pasted digits
-        // must never jump views mid-filter.
+        // must never jump views mid-filter. The paste lands AT the caret,
+        // folded to one line (the editor's own insert).
         View::Workflows if ui.wf_filter.typing => {
-            ui.wf_filter.query.push_str(&normalize_inline(raw));
+            ui.wf_filter.edit.insert(raw);
         }
         _ => paste_nowhere(ui),
     }

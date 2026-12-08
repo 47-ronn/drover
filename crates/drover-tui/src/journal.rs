@@ -398,37 +398,6 @@ pub(crate) fn journal_key(
 
 // === the modal's own renderer (the wave-147 mirror) =======================
 
-/// The filter line's spans — the query's editor VIEWPORT (the caret rides
-/// its position however long the query grows; mid-line edits are visible,
-/// not silent) and the honest suffix (`N of M`) that KEEPS its columns
-/// instead of being pushed off the modal edge by a long query. The old
-/// render printed the whole query plus a glyph glued to its END — a lie
-/// once the caret can sit mid-line, and a long Cyrillic query pushed the
-/// counter off the 92-column modal entirely (the compose line's rule,
-/// wave 792 — the filter family joins). Pure — pinned by tests.
-pub(crate) fn filter_line_spans(
-    query: &TextEditor,
-    suffix: &str,
-    width: u16,
-) -> Vec<Span<'static>> {
-    let prefix = " ";
-    let budget = (width as usize)
-        .saturating_sub(prefix.chars().count())
-        .saturating_sub(suffix.chars().count())
-        .max(3);
-    let (vis, off) = query.viewport(budget as u16);
-    let off = off as usize;
-    let mut spans = vec![
-        Span::styled(prefix, Style::new().fg(PAL.accent).bold()),
-        Span::raw(vis[..off].to_string()),
-        Span::styled("▕", Style::new().fg(PAL.accent).bold()),
-        Span::raw(vis[off..].to_string()),
-        Span::styled(suffix.to_string(), Style::new().fg(PAL.subtext)),
-    ];
-    spans.retain(|s| !s.content.is_empty());
-    spans
-}
-
 /// Render the event journal (P2 #9): a query line, then the windowed event
 /// rows with the selected one highlighted. Newest on top (the board reports
 /// newest first); age is relative — seconds matter, the journal is read right
@@ -468,10 +437,12 @@ pub(crate) fn render_journal(
     *hx = crate::hscroll::clamp_h(*hx, widest, line_w);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
     let suffix = format!("  {n} of {}", entries.len());
-    rows.push(Line::from(filter_line_spans(
+    rows.push(Line::from(crate::filter_line::filter_line_spans(
+        "",
         query,
         &suffix,
         inner_w as u16,
+        true,
     )));
     for (i, e) in filtered.iter().enumerate().skip(start).take(body_h) {
         let host = e.agent.as_deref().unwrap_or("relay");
@@ -1179,7 +1150,7 @@ mod filter_editor_tests {
     #[test]
     fn the_filter_line_keeps_the_suffix_columns_on_a_long_query() {
         let q = TextEditor::new("фильтр-журнала-".repeat(10).as_str(), false);
-        let spans = filter_line_spans(&q, "  9 of 51", 90);
+        let spans = crate::filter_line::filter_line_spans("", &q, "  9 of 51", 90, true);
         let joined: String = spans.iter().map(|s| s.content.to_string()).collect();
         assert!(
             joined.ends_with("  9 of 51"),
@@ -1193,7 +1164,7 @@ mod filter_editor_tests {
     fn the_caret_rides_its_position_and_multibyte_text_does_not_panic() {
         let mut q = TextEditor::new("поиск-в-журнале", false);
         q.set_cursor("поиск-".len());
-        let spans = filter_line_spans(&q, "  2 of 9", 60);
+        let spans = crate::filter_line::filter_line_spans("", &q, "  2 of 9", 60, true);
         let joined: String = spans.iter().map(|s| s.content.to_string()).collect();
         assert!(
             joined.contains("поиск-▕в-журнале"),

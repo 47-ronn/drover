@@ -10,7 +10,7 @@ use crate::ui::{
     ArmFormData, Detail, Modal, Ui, View, PAL,
 };
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use drover_core::workflow::{WfState, Workflow};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
@@ -31,19 +31,28 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
     };
     let rows = wf_rows(board, ui);
     let (items, item_of) = wf_items(&rows, ui.wf_idx, list_area.width as usize);
-    let title = if ui.wf_filter.is_off() {
-        " workflows — the board ".to_string()
+    let block = if ui.wf_filter.is_off() {
+        simple_block(" workflows — the board ")
     } else {
+        // The filter line lives in the title: the editor's viewport with
+        // the caret at its position, and `shown of total` keeping its
+        // columns (the 792/793 class — a long query used to push the
+        // counter off the board edge). No caret glyph while the filter is
+        // merely APPLIED (typing=false) — the field is not focused.
         let total = crate::ui::board_rows(board).len();
         let shown = rows.len();
-        let cursor = if ui.wf_filter.typing { "▕" } else { "" };
-        format!(
-            " filter · {} {cursor}· {shown} of {total} ",
-            ui.wf_filter.query
-        )
+        let inner_w = list_area.width.saturating_sub(2);
+        let spans = crate::filter_line::filter_line_spans(
+            " filter · ",
+            &ui.wf_filter.edit,
+            &format!("· {shown} of {total} "),
+            inner_w,
+            ui.wf_filter.typing,
+        );
+        simple_block("").title(ratatui::text::Line::from(spans))
     };
     let list = List::new(items)
-        .block(simple_block(&title))
+        .block(block)
         .highlight_style(Style::new().bg(PAL.subtext));
     let mut st = ListState::default();
     // Group headers are items too: select the ITEM that holds the workflow
@@ -192,16 +201,17 @@ fn wf_items(
 pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
 
-    // P2 #6: while a filter is being typed, printable + Backspace edit the
-    // query and j/k still move within the SHOWN rows; every other board
-    // action is frozen until the user exits with Esc (clear) or Enter (keep).
+    // P2 #6: while a filter is being typed, editing keys feed the query's
+    // REAL editor (wave 794) and j/k still move within the SHOWN rows;
+    // every other board action is frozen until the user exits with Esc
+    // (clear) or Enter (keep).
     if ui.wf_filter.typing {
         return workflow_filter_keys(ui, board, key);
     }
     // Esc also clears an APPLIED (not typing) filter before it does anything
     // else — BACKLOG #6 "esc сброс". Only when the board is narrowed.
     if code == KeyCode::Esc && !ui.wf_filter.is_off() {
-        ui.wf_filter.query.clear();
+        ui.wf_filter.edit.clear();
         ui.record_wf_sel(board, 0);
         return Ok(());
     }
@@ -212,7 +222,7 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         // P2 #6: `/` starts a board filter.
         KeyCode::Char('/') => {
             ui.wf_filter.typing = true;
-            ui.wf_filter.query.clear();
+            ui.wf_filter.edit.clear();
             ui.record_wf_sel(board, 0);
         }
         KeyCode::Down | KeyCode::Char('j') => {
@@ -319,17 +329,20 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
 /// off, else only the matches. Keeps selection/actions/tooltips on the same
 /// list the renderer paints (never the mismatch bug).
 pub(crate) fn wf_rows(board: &Board, ui: &Ui) -> Vec<(Workflow, &'static str)> {
-    crate::wf_filter::filter_rows(&board_rows(board), &ui.wf_filter.query)
+    crate::wf_filter::filter_rows(&board_rows(board), ui.wf_filter.text())
 }
 
-/// Keys while a board filter is being typed (P2 #6): printable + Backspace
-/// edit the query, j/k/↑/↓ move within the live matches, Enter keeps the
-/// filter (closes typing), Esc clears and exits. Clamps the selection to the
-/// shrinking result set on every edit.
+/// Keys while a board filter is being typed (P2 #6). The query is a REAL
+/// editor (wave 794, the 792/793 class): printable, Backspace, Delete and
+/// the ctrl-chords (a/e/u/k/w/d/y) edit mid-line; arrows move the caret
+/// once the query has text. j/k, arrows-when-empty and PgUp/PgDn move
+/// within the live matches; Enter keeps the filter (closes typing); Esc
+/// clears and exits. The selection is clamped to the shrinking result set
+/// on every edit.
 pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     match key.code {
         KeyCode::Esc => {
-            ui.wf_filter.query.clear();
+            ui.wf_filter.edit.clear();
             ui.wf_filter.typing = false;
             ui.record_wf_sel(board, 0);
         }
@@ -359,17 +372,22 @@ pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) ->
             );
             ui.record_wf_sel(board, cur);
         }
-        KeyCode::Backspace => {
-            ui.wf_filter.query.pop();
+        KeyCode::Backspace | KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            ui.wf_filter.edit.handle_key(&key);
             let n = wf_rows(board, ui).len();
             ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
         }
-        KeyCode::Char(c) => {
-            ui.wf_filter.query.push(c);
-            let n = wf_rows(board, ui).len();
-            ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
+        _ => {
+            // The editor owns the rest of its grammar (wave 794): Delete,
+            // the ctrl-chords, and ←/→ once the query has text (an empty
+            // query has no caret to move — the arrows stay inert, as
+            // before). Nothing here closes typing either: the board keeps
+            // its frozen contract.
+            if ui.wf_filter.edit.handle_key(&key).is_some() {
+                let n = wf_rows(board, ui).len();
+                ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
+            }
         }
-        _ => {}
     }
     Ok(())
 }

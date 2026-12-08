@@ -159,7 +159,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     let rows = if shown.iter().any(|(w, _)| w.id == id) {
                         shown
                     } else {
-                        ui.wf_filter.query.clear();
+                        ui.wf_filter.edit.clear();
                         ui.wf_filter.typing = false;
                         board_rows(board)
                     };
@@ -1336,7 +1336,7 @@ mod board_wheel_tests {
     fn the_wheel_moves_within_the_shown_rows_under_a_filter() {
         let (mut ui, b) = five_parked();
         ui.view = View::Workflows;
-        ui.wf_filter.query = "w651c".into();
+        ui.wf_filter.set_text("w651c");
         ui.wf_filter.typing = false;
         for _ in 0..4 {
             handle_mouse(&mut ui, &b, wheel_down());
@@ -1359,7 +1359,7 @@ mod board_wheel_tests {
     fn the_wheel_stays_within_the_matches_while_typing() {
         let (mut ui, b) = five_parked();
         ui.view = View::Workflows;
-        ui.wf_filter.query = "w651a".into();
+        ui.wf_filter.set_text("w651a");
         ui.wf_filter.typing = true;
         for _ in 0..7 {
             handle_mouse(&mut ui, &b, wheel_down());
@@ -1375,7 +1375,7 @@ mod board_wheel_tests {
     #[test]
     fn a_needs_you_jump_is_visible_when_the_filter_hides_the_target() {
         let (mut ui, b) = five_parked();
-        ui.wf_filter.query = "w651a".into(); // shown: only `a`; target `c` hidden
+        ui.wf_filter.set_text("w651a"); // shown: only `a`; target `c` hidden
         ui.wf_filter.typing = false;
         handle_mouse(&mut ui, &b, click(10, 23)); // inner row 2 → "c"
         assert_eq!(ui.view, View::Workflows);
@@ -1397,11 +1397,11 @@ mod board_wheel_tests {
     #[test]
     fn a_needs_you_jump_keeps_a_filter_that_shows_the_target() {
         let (mut ui, b) = five_parked();
-        ui.wf_filter.query = "w651c".into(); // shown: only `c`
+        ui.wf_filter.set_text("w651c"); // shown: only `c`
         ui.wf_filter.typing = false;
         handle_mouse(&mut ui, &b, click(10, 23)); // inner row 2 → "c"
         assert_eq!(ui.view, View::Workflows);
-        assert_eq!(ui.wf_filter.query, "w651c", "a showing filter stays");
+        assert_eq!(ui.wf_filter.text(), "w651c", "a showing filter stays");
         let shown = crate::workflows::wf_rows(&b, &ui);
         assert_eq!(
             shown.get(ui.wf_idx).map(|(w, _)| w.id.as_str()),
