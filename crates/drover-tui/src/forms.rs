@@ -503,17 +503,23 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
 }
 
 /// The start-a-pane form: the agent/name/cli fields; Enter starts the
-/// pane on the host (`PaneStart` through the bounded cmd path).
+/// pane on the host (the ask spawns — wave 747). The CLI list is CARRIED
+/// (wave 822): the ctrl+p form opens with shell offered and the host's
+/// probe lands from a worker (`JobDone::Clis`) — the form's keys, the
+/// picker row's ←/→/space included, wait on NO wire (the probe used to
+/// re-run on every keypress, a reply bound each).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pane_form_key(
     ui: &mut Ui,
     field: usize,
     agent: TextEditor,
     name: TextEditor,
     cli_idx: usize,
+    clis: Vec<usize>,
+    job: Option<u64>,
     key: &KeyEvent,
 ) -> Result<()> {
     let (mut f, mut a, mut n, mut ci) = (field, agent, name, cli_idx);
-    let clis = crate::ui::detect_cli_templates(&drover_core::models::ReqCmd(&ui.req), a.trim());
     let mut fields: [&mut TextEditor; 2] = [&mut a, &mut n];
     let n_rows = 3usize; // agent, name, cli picker
     let mut action = None;
@@ -592,6 +598,8 @@ pub(crate) fn pane_form_key(
             agent: a,
             name: n,
             cli_idx: ci,
+            clis,
+            job,
         });
     }
     Ok(())
@@ -610,18 +618,40 @@ pub(crate) fn model_form_key(
     match key.code {
         KeyCode::Esc => ui.modal = None,
         KeyCode::Enter => {
-            ui.modal = None;
-            let det = models::detect(&models::ReqCmd(&ui.req), &agent)
-                .ok()
-                .and_then(|l| l.into_iter().find(|d| d.kind == kind))
-                .unwrap_or(models::Detected {
-                    kind,
-                    home: String::new(),
-                });
-            match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, v.trim()) {
-                Ok(()) => toast(ui, format!("{} model → {}", kind.as_str(), v.trim()), false),
-                Err(e) => toast(ui, format!("set model: {e}"), true),
+            // Wave 822: the write is a wire read+write (detect + set_model)
+            // — it used to ride ON the ⏎, the console parked up to two
+            // reply bounds before the toast. The press re-guards send-only
+            // instantly, spawns the job, closes; the drain speaks the
+            // verb's words (the 747 tail).
+            if let Err(e) = ui.send_only_check(&agent) {
+                toast(ui, format!("models: {e}"), true);
+                return Ok(());
             }
+            ui.modal = None;
+            let (tx, req, aid, k, model) = (
+                ui.job_tx.clone(),
+                ui.req.clone(),
+                agent.clone(),
+                kind,
+                v.trim().to_string(),
+            );
+            std::thread::spawn(move || {
+                let cmd = models::ReqCmd(&req);
+                let det = models::detect(&cmd, &aid)
+                    .ok()
+                    .and_then(|l| l.into_iter().find(|d| d.kind == kind))
+                    .unwrap_or(models::Detected {
+                        kind,
+                        home: String::new(),
+                    });
+                let outcome =
+                    models::set_model(&cmd, &aid, &det, &model).map_err(|e| e.to_string());
+                let _ = tx.send(JobDone::ModelSet {
+                    kind: k,
+                    model,
+                    outcome,
+                });
+            });
         }
         _ => {
             v.handle_key(key);
@@ -650,27 +680,43 @@ pub(crate) fn key_form_key(
     match key.code {
         KeyCode::Esc => ui.modal = None,
         KeyCode::Enter => {
-            ui.modal = None;
-            let det = models::detect(&models::ReqCmd(&ui.req), &agent)
-                .ok()
-                .and_then(|l| l.into_iter().find(|d| d.kind == kind))
-                .unwrap_or(models::Detected {
-                    kind,
-                    home: String::new(),
-                });
-            match models::set_key(&models::ReqCmd(&ui.req), &agent, &det, v.trim(), &provider) {
-                Ok(()) => toast(
-                    ui,
-                    format!(
-                        "{} {} key → {}",
-                        kind.as_str(),
-                        provider,
-                        models::mask_key(v.trim())
-                    ),
-                    false,
-                ),
-                Err(e) => toast(ui, format!("set key: {e}"), true),
+            // Wave 822: the write is a wire read+write (detect + set_key)
+            // — the press re-guards send-only instantly, spawns the job,
+            // closes; the drain speaks the MASKED key — the secret never
+            // leaves the worker (it rides neither the job payload nor any
+            // surface).
+            if let Err(e) = ui.send_only_check(&agent) {
+                toast(ui, format!("keys: {e}"), true);
+                return Ok(());
             }
+            ui.modal = None;
+            let (tx, req, aid, k, provider, secret) = (
+                ui.job_tx.clone(),
+                ui.req.clone(),
+                agent.clone(),
+                kind,
+                provider,
+                v.trim().to_string(),
+            );
+            std::thread::spawn(move || {
+                let cmd = models::ReqCmd(&req);
+                let det = models::detect(&cmd, &aid)
+                    .ok()
+                    .and_then(|l| l.into_iter().find(|d| d.kind == kind))
+                    .unwrap_or(models::Detected {
+                        kind,
+                        home: String::new(),
+                    });
+                let masked = models::mask_key(&secret);
+                let outcome = models::set_key(&cmd, &aid, &det, &secret, &provider)
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(JobDone::KeySet {
+                    kind: k,
+                    provider,
+                    masked,
+                    outcome,
+                });
+            });
         }
         _ => {
             v.handle_key(key);

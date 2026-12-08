@@ -296,6 +296,13 @@ pub(crate) enum Modal {
         name: TextEditor,
         /// Index into `CLI_TEMPLATES` (detected for this host).
         cli_idx: usize,
+        /// The CLI snapshot the form CARRIES (wave 822): opened with shell
+        /// offered, the host's probe patches it from the drain — the
+        /// form's keys wait on NO wire.
+        clis: Vec<usize>,
+        /// The probe job while the list is in flight (identity for the
+        /// patch: a closed or re-aimed form never resurrects).
+        job: Option<u64>,
     },
     /// Arm a workflow (name, dst, prompt, verify, gate, src). The dst field
     /// has a hint from the roster (Fleet agents — press ↑↓ in it to pick);
@@ -560,6 +567,34 @@ pub(crate) enum JobDone {
         list: Vec<String>,
         err: Option<String>,
     },
+    /// The pane form's CLI probe landed (wave 822): the ctrl+p form opened
+    /// instantly with shell offered, the worker's `command -v` probe
+    /// patches the carried list — the form's keys never wait on the wire
+    /// (the 747 tail: the probe rode on ctrl+p and again on EVERY key).
+    /// `err` = the probe never answered: keep the shell-only snapshot and
+    /// say so once.
+    Clis {
+        job: u64,
+        agent: String,
+        clis: Vec<usize>,
+        err: Option<String>,
+    },
+    /// A model set finished (wave 822 — the last sync write verb): the
+    /// picker's/form's ⏎ closed at once, the drain speaks the verb's words.
+    ModelSet {
+        kind: drover_core::models::AgentKind,
+        model: String,
+        outcome: std::result::Result<(), String>,
+    },
+    /// An API key set finished. The drain speaks the MASKED key — the
+    /// secret never leaves the worker (it rides neither the job payload
+    /// nor any surface).
+    KeySet {
+        kind: drover_core::models::AgentKind,
+        provider: String,
+        masked: String,
+        outcome: std::result::Result<(), String>,
+    },
     /// The `t` transcript payload. `Ok(None)` = the task vanished on the
     /// host (restarted?); `Err` = the wire call failed.
     Task {
@@ -749,7 +784,7 @@ pub(crate) enum ReadKind {
 /// Job ids are globally unique: a stale drain result can never match a newer
 /// modal opened for the same verb (m → esc → m must not fill the new picker
 /// with the old host's list).
-fn next_job_id() -> u64 {
+pub(crate) fn next_job_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
@@ -959,7 +994,10 @@ pub(crate) const CLI_TEMPLATES: &[(&str, &str)] = &[
 ];
 
 /// Which templates actually exist on `agent` (by PATH probe through the wire).
-pub(crate) fn detect_cli_templates(cmd: &models::ReqCmd<'_>, agent: &str) -> Vec<usize> {
+pub(crate) fn detect_cli_templates(
+    cmd: &models::ReqCmd<'_>,
+    agent: &str,
+) -> Result<Vec<usize>, String> {
     use drover_core::models::Cmd;
     let probe = CLI_TEMPLATES
         .iter()
@@ -969,7 +1007,10 @@ pub(crate) fn detect_cli_templates(cmd: &models::ReqCmd<'_>, agent: &str) -> Vec
         .collect::<Vec<_>>()
         .join("; ");
     let mut out = vec![0usize];
-    if let Ok(drover_core::remote_agents_shared::CommandResult::Exec { stdout, .. }) = cmd.run(
+    // The wire's own failure speaks (wave 822): a silent host is an Err —
+    // the caller keeps the shell-only snapshot and says so; an answered
+    // probe (any CommandResult shape) just parses.
+    match cmd.run(
         agent,
         drover_core::remote_agents_shared::Command::Exec {
             command: format!("{{ {probe}; }} 2>/dev/null"),
@@ -977,13 +1018,17 @@ pub(crate) fn detect_cli_templates(cmd: &models::ReqCmd<'_>, agent: &str) -> Vec
             cwd: None,
         },
     ) {
-        for (i, _) in CLI_TEMPLATES.iter().enumerate().skip(1) {
-            if stdout.contains(&format!("yes_{i}")) {
-                out.push(i);
+        Ok(drover_core::remote_agents_shared::CommandResult::Exec { stdout, .. }) => {
+            for (i, _) in CLI_TEMPLATES.iter().enumerate().skip(1) {
+                if stdout.contains(&format!("yes_{i}")) {
+                    out.push(i);
+                }
             }
+            Ok(out)
         }
+        Ok(_) => Ok(out),
+        Err(e) => Err(e.to_string()),
     }
-    out
 }
 
 #[derive(Debug, Clone)]
@@ -1698,6 +1743,33 @@ impl Ui {
                     list,
                     err,
                 } => self.fill_models(job, current, list, err),
+                JobDone::Clis {
+                    job,
+                    agent,
+                    clis,
+                    err,
+                } => self.fill_pane_form_clis(job, agent, clis, err),
+                JobDone::ModelSet {
+                    kind,
+                    model,
+                    outcome,
+                } => match outcome {
+                    Ok(()) => toast(self, format!("{} model → {model}", kind.as_str()), false),
+                    Err(e) => toast(self, format!("set model: {e}"), true),
+                },
+                JobDone::KeySet {
+                    kind,
+                    provider,
+                    masked,
+                    outcome,
+                } => match outcome {
+                    Ok(()) => toast(
+                        self,
+                        format!("{} {provider} key → {masked}", kind.as_str()),
+                        false,
+                    ),
+                    Err(e) => toast(self, format!("set key: {e}"), true),
+                },
                 JobDone::Task { job, task } => self.fill_task(job, task),
                 JobDone::Sent {
                     kind,
@@ -2361,6 +2433,45 @@ impl Ui {
     /// Fill the open model picker from its job. The picker that started the
     /// job upgrades; anything else (esc'd, swapped, a NEWER picker) drops the
     /// result.
+    /// The pane form's CLI probe landed (wave 822): patch the OPEN form's
+    /// carried list — identity-guarded on the job id and the agent word, a
+    /// closed or re-aimed form is never resurrected (the invisible-modal
+    /// class, by construction). A failed probe keeps the shell-only
+    /// snapshot and says so once — the form works, shell is always offered.
+    fn fill_pane_form_clis(
+        &mut self,
+        job: u64,
+        agent: String,
+        clis: Vec<usize>,
+        err: Option<String>,
+    ) {
+        let verdict = {
+            let Some(Modal::PaneForm {
+                job: j,
+                agent: form_agent,
+                clis: form_clis,
+                ..
+            }) = &mut self.modal
+            else {
+                return;
+            };
+            if *j != Some(job) || form_agent.as_str() != agent {
+                return;
+            }
+            *j = None; // the probe answered — done, whatever it said
+            match err {
+                Some(e) => Err(e), // keep the [0] snapshot — the probe said "no news"
+                None => {
+                    *form_clis = clis;
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = verdict {
+            toast(self, format!("clis: {e} — shell offered"), true);
+        }
+    }
+
     fn fill_models(
         &mut self,
         job: u64,
@@ -3949,13 +4060,33 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 );
                 return Ok(());
             }
-            // Which CLIs exist on the picked host (shell always offered).
-            let clis = detect_cli_templates(&models::ReqCmd(&ui.req), &agent);
+            // Wave 822: the CLI probe is a wire Exec — it used to ride ON
+            // the ctrl+p keypress (the form opened only after the reply,
+            // up to a full reply bound on a silent host) and again on
+            // EVERY key inside the form. The form opens instantly with
+            // shell offered; the probe lands from the worker and patches
+            // the carried list (the 747 tail: no key waits on the wire).
+            let job = next_job_id();
+            let (tx, req, aid) = (ui.job_tx.clone(), ui.req.clone(), agent.clone());
+            std::thread::spawn(move || {
+                let (clis, err) = match detect_cli_templates(&models::ReqCmd(&req), &aid) {
+                    Ok(v) => (v, None),
+                    Err(e) => (vec![0], Some(e)),
+                };
+                let _ = tx.send(JobDone::Clis {
+                    job,
+                    agent: aid,
+                    clis,
+                    err,
+                });
+            });
             ui.modal = Some(Modal::PaneForm {
                 field: 0,
                 agent: TextEditor::new(agent.as_str(), true),
                 name: TextEditor::new("", true),
-                cli_idx: clis.first().copied().unwrap_or(0),
+                cli_idx: 0,
+                clis: vec![0],
+                job: Some(job),
             });
         }
         KeyCode::Char('k') if ctrl => {
@@ -4925,7 +5056,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             agent,
             name,
             cli_idx,
-        } => crate::forms::pane_form_key(ui, field, agent, name, cli_idx, key),
+            clis,
+            job,
+        } => crate::forms::pane_form_key(ui, field, agent, name, cli_idx, clis, job, key),
         Modal::ArmForm(mut f) => crate::forms::arm_form_key(ui, &mut f, key),
         Modal::SrcPicker(p) => crate::src_picker::picker_key(ui, p, key),
         Modal::HostPicker(p) => crate::host_picker::picker_key(ui, p, key),
@@ -5492,6 +5625,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             agent,
             name,
             cli_idx,
+            ..
         } => {
             let (_, rows, _) = crate::forms::pane_form_rows(*field, agent, name, *cli_idx);
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
@@ -5683,6 +5817,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             agent,
             name,
             cli_idx,
+            ..
         } => {
             let (t, l, f) = crate::forms::pane_form_rows(*field, agent, name, *cli_idx);
             (t, l, Some(f))
@@ -8451,6 +8586,8 @@ mod key_close_tests {
             agent: TextEditor::from("local"),
             name: TextEditor::new("", true),
             cli_idx: 0,
+            clis: vec![0],
+            job: None,
         });
         let frame = form_frame(&mut ui);
         assert!(
@@ -8801,6 +8938,8 @@ mod key_close_tests {
                     agent: TextEditor::from("local"),
                     name: TextEditor::new("", true),
                     cli_idx: 0,
+                    clis: vec![0],
+                    job: None,
                 },
             ),
             (
@@ -11430,6 +11569,8 @@ mod detached_verb_tests {
             agent: crate::text_editor::TextEditor::new("local", true),
             name: crate::text_editor::TextEditor::new("", true),
             cli_idx: 0,
+            clis: vec![0],
+            job: None,
         });
         let t0 = std::time::Instant::now();
         handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
@@ -11709,6 +11850,216 @@ mod detached_verb_tests {
             !ui.toasts.iter().any(|t| t.text.contains("no tasks")),
             "no words for an answer that had nowhere to land"
         );
+    }
+
+    // === wave 822: the last keys that waited on the wire ====================
+
+    /// The ctrl+p form opens INSTANTLY with shell offered — the CLI probe
+    /// is a worker's job now; the old code ran the probe ON the keypress
+    /// (a full reply bound on a silent host before the form appeared), and
+    /// again on every key inside the form.
+    #[test]
+    fn the_pane_form_opens_instantly_and_the_cli_list_lands_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.view = View::Screen;
+        let board = ui.board.blocking_read().clone();
+        let mut k = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        k.kind = KeyEventKind::Press;
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, k).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "ctrl+p must not park on the CLI probe"
+        );
+        let (job_id, form_agent) = match &ui.modal {
+            Some(Modal::PaneForm {
+                clis, job, agent, ..
+            }) => {
+                assert_eq!(clis, &[0], "shell offered while the probe flies");
+                (
+                    job.expect("the probe job is in flight"),
+                    agent.as_str().to_string(),
+                )
+            }
+            other => panic!("the form opened, got {other:?}"),
+        };
+        // The probe lands: the open form's carried list patches (identity:
+        // the job id + the agent word). Echo the form's own word — the
+        // patch matches what the form carries.
+        ui.job_tx
+            .send(JobDone::Clis {
+                job: job_id,
+                agent: form_agent.clone(),
+                clis: vec![0, 2],
+                err: None,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        match &ui.modal {
+            Some(Modal::PaneForm { clis, job, .. }) => {
+                assert_eq!(clis, &[0, 2], "the probe patched the carried list");
+                assert!(job.is_none(), "the probe is done");
+            }
+            other => panic!("the form survives the patch, got {other:?}"),
+        }
+        // Identity: a foreign job (or a foreign agent word) never patches.
+        ui.job_tx
+            .send(JobDone::Clis {
+                job: job_id + 100,
+                agent: form_agent.clone(),
+                clis: vec![0, 1, 2, 3],
+                err: None,
+            })
+            .unwrap();
+        ui.job_tx
+            .send(JobDone::Clis {
+                job: job_id,
+                agent: format!("{form_agent}x"),
+                clis: vec![0, 1],
+                err: None,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        match &ui.modal {
+            Some(Modal::PaneForm { clis, .. }) => {
+                assert_eq!(clis, &[0, 2], "foreign jobs/agents are dropped");
+            }
+            other => panic!("still open, got {other:?}"),
+        }
+    }
+
+    /// A failed probe keeps the shell-only snapshot and says so once —
+    /// the form works (shell is always offered), the words are honest.
+    #[test]
+    fn a_failed_cli_probe_keeps_shell_and_speaks_once() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.modal = Some(Modal::PaneForm {
+            field: 0,
+            agent: TextEditor::from("local"),
+            name: TextEditor::new("", true),
+            cli_idx: 0,
+            clis: vec![0],
+            job: Some(7),
+        });
+        ui.job_tx
+            .send(JobDone::Clis {
+                job: 7,
+                agent: "local".into(),
+                clis: vec![0],
+                err: Some("no reply within the bound".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("clis: no reply within the bound — shell offered");
+        match &ui.modal {
+            Some(Modal::PaneForm { clis, job, .. }) => {
+                assert_eq!(clis, &[0], "the snapshot kept");
+                assert!(job.is_none(), "the probe is spent");
+            }
+            other => panic!("the form survives, got {other:?}"),
+        }
+    }
+
+    /// The form's keys cycle the CARRIED list — the old code re-probed the
+    /// host ON EVERY KEYPRESS (a reply bound each). The carried [0, 2]
+    /// against the fake's wire answer discriminates: cycling to 2 is
+    /// possible only from the carried list.
+    #[test]
+    fn the_pane_form_keys_cycle_the_carried_list_without_wire() {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::PaneForm {
+            field: 2,
+            agent: TextEditor::from("local"),
+            name: TextEditor::new("", true),
+            cli_idx: 0,
+            clis: vec![0, 2],
+            job: None,
+        });
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, press(KeyCode::Char(' '))).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "a keypress in the form must not probe the host"
+        );
+        match &ui.modal {
+            Some(Modal::PaneForm { cli_idx, .. }) => {
+                assert_eq!(*cli_idx, 2, "cycled from the CARRIED list");
+            }
+            other => panic!("the form stays, got {other:?}"),
+        }
+    }
+
+    /// The model set is a wire read+write — the ⏎ used to park the console
+    /// up to two reply bounds before its toast. Now: the form closes at
+    /// once, NO words at press (the sync code toasted within the key when
+    /// the wire answered fast — this pin discriminates), the drain speaks
+    /// the verb's words.
+    #[test]
+    fn model_set_enter_returns_at_once_and_the_words_land_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::ModelForm {
+            agent: "local".into(),
+            kind: drover_core::models::AgentKind::Opencode,
+            value: TextEditor::new("gpt-x", true),
+        });
+        let t0 = std::time::Instant::now();
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(300),
+            "the model write must not park the console"
+        );
+        assert!(ui.modal.is_none(), "the form closes at submit");
+        assert!(
+            ui.toasts.is_empty(),
+            "the write is in flight — no words invented at press"
+        );
+        // The fake engine answers → the drain speaks the verb's words.
+        ui.drain_until_toast("opencode model → gpt-x");
+    }
+
+    /// A failed model write speaks verbatim from the drain.
+    #[test]
+    fn a_failed_model_set_speaks_verbatim_from_the_drain() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.job_tx
+            .send(JobDone::ModelSet {
+                kind: drover_core::models::AgentKind::Opencode,
+                model: "gpt-x".into(),
+                outcome: Err("no reply within the bound".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("set model: no reply within the bound");
+    }
+
+    /// The key set speaks the MASKED key — the secret never leaves the
+    /// worker, it rides neither the job payload nor any surface.
+    #[test]
+    fn the_key_set_speaks_the_mask_and_never_the_secret() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.job_tx
+            .send(JobDone::KeySet {
+                kind: drover_core::models::AgentKind::Claude,
+                provider: "openrouter".into(),
+                masked: "sk-…abc4".into(),
+                outcome: Ok(()),
+            })
+            .unwrap();
+        ui.drain_until_toast("claude openrouter key → sk-…abc4");
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("verysecret")),
+            "the secret rides no surface"
+        );
+        // A failed write speaks verbatim.
+        ui.job_tx
+            .send(JobDone::KeySet {
+                kind: drover_core::models::AgentKind::Claude,
+                provider: "openrouter".into(),
+                masked: "sk-…abc4".into(),
+                outcome: Err("no reply within the bound".into()),
+            })
+            .unwrap();
+        ui.drain_until_toast("set key: no reply within the bound");
     }
 }
 

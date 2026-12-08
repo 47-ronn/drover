@@ -152,6 +152,8 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             mut agent,
             mut name,
             cli_idx,
+            clis,
+            job,
         }) => {
             let ed = match field {
                 0 => &mut agent,
@@ -163,6 +165,8 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                         agent,
                         name,
                         cli_idx,
+                        clis,
+                        job,
                     });
                     return Ok(());
                 }
@@ -173,6 +177,8 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 agent,
                 name,
                 cli_idx,
+                clis,
+                job,
             });
         }
         Some(Modal::KeyForm {

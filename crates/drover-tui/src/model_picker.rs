@@ -5,7 +5,7 @@
 //! refuse to move over an empty list and the render shows ONE honest
 //! loading row — not an empty list pretending to be the host's answer.
 
-use crate::ui::{toast, Modal, Ui, PAL};
+use crate::ui::{toast, JobDone, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::models::{self, AgentKind};
@@ -115,17 +115,39 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
                 let Some(pick) = pick else {
                     return Ok(());
                 };
-                let det = models::detect(&models::ReqCmd(&ui.req), &agent)
-                    .ok()
-                    .and_then(|l| l.into_iter().find(|d| d.kind == kind))
-                    .unwrap_or(models::Detected {
-                        kind,
-                        home: String::new(),
-                    });
-                match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, &pick) {
-                    Ok(()) => toast(ui, format!("{} model → {}", kind.as_str(), pick), false),
-                    Err(e) => toast(ui, format!("set model: {e}"), true),
+                // Wave 822: the write is a wire read+write — it used to
+                // ride ON the ⏎ (the console parked up to two reply bounds
+                // after the picker closed). The press re-guards send-only
+                // instantly, spawns the job, and the drain speaks the
+                // verb's words (the 747 tail).
+                if let Err(e) = ui.send_only_check(&agent) {
+                    toast(ui, format!("models: {e}"), true);
+                    return Ok(());
                 }
+                let (tx, req, aid, k, model) = (
+                    ui.job_tx.clone(),
+                    ui.req.clone(),
+                    agent.clone(),
+                    kind,
+                    pick.clone(),
+                );
+                std::thread::spawn(move || {
+                    let cmd = models::ReqCmd(&req);
+                    let det = models::detect(&cmd, &aid)
+                        .ok()
+                        .and_then(|l| l.into_iter().find(|d| d.kind == kind))
+                        .unwrap_or(models::Detected {
+                            kind,
+                            home: String::new(),
+                        });
+                    let outcome =
+                        models::set_model(&cmd, &aid, &det, &model).map_err(|e| e.to_string());
+                    let _ = tx.send(JobDone::ModelSet {
+                        kind: k,
+                        model,
+                        outcome,
+                    });
+                });
             }
         }
         _ if typing => {

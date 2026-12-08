@@ -135,6 +135,8 @@ fn sample_modal(name: &str) -> Modal {
             agent: TextEditor::from("local"),
             name: TextEditor::new("", true),
             cli_idx: 0,
+            clis: vec![0],
+            job: None,
         },
         "ArmForm" => Modal::ArmForm(crate::ui::ArmFormData {
             verify_on: TextEditor::new("", true),
