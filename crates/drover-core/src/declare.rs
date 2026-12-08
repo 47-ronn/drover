@@ -23,7 +23,8 @@ pub const AGENTS_MD: &str = r#"# Drover — workflows as files
 every file on start; a file whose `name` already exists in the store is
 skipped (idempotent — restart re-arms nothing that is already armed, and
 never re-runs a finished name unless you rename it). A file that fails to
-parse or violates the contract (an empty name/dst/prompt) is skipped too —
+parse or violates the contract (an empty name/dst/prompt or an empty
+verify command) is skipped too —
 a warning lands in the log and the console boots without it.
 
 ## Schema
@@ -472,6 +473,51 @@ mod loader_tests {
         assert!(
             store.get("loader-broken").unwrap().is_none(),
             "the zombie never reached the store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_declared_skips_an_empty_verify_command() {
+        // `verify = ""` is a present-but-empty verify step: it would run an
+        // empty shell line, exit 0, "verified" — having verified nothing.
+        // The boundary refuses (validate_spine), the loader reports the
+        // file BROKEN with that reason and arms the good file next to it.
+        let dir = std::env::temp_dir().join(format!(
+            "drover-declare-v{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.toml");
+        std::fs::write(
+            &good,
+            "name = \"loader-vgood\"\ndst = \"local\"\nprompt = \"p\"\n",
+        )
+        .unwrap();
+        let bad = dir.join("noverify.toml");
+        std::fs::write(
+            &bad,
+            "name = \"loader-vbroken\"\ndst = \"local\"\nprompt = \"p\"\nverify = \"\"\n",
+        )
+        .unwrap();
+        let db = dir.join("w.db");
+        let store = crate::store::Store::load(db);
+        let (armed, _skipped, broken) = load_declared(&store, &dir).expect("the boot survives");
+        assert_eq!(armed, 1, "the good file armed");
+        assert_eq!(
+            broken,
+            vec![
+                "noverify.toml: verify command is empty — say what to run or drop the verify step"
+                    .to_string()
+            ],
+            "the operator-facing reason is returned"
+        );
+        assert!(
+            store.get("loader-vbroken").unwrap().is_none(),
+            "the empty-verify zombie never reached the store"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

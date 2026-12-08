@@ -420,12 +420,63 @@ pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
             );
         }
     }
+    // The verify step is optional, but a PRESENT one must carry a command:
+    // an empty command runs an empty shell line — exit 0, "verified:
+    // exit 0" — having verified nothing. The form drops an empty verify
+    // earlier (UX), the loader skips the file with a warning, the boundary
+    // refuses ALWAYS (the spine class: waves 143/146/158).
+    if let Some(v) = &wf.verify {
+        if v.command.trim().is_empty() {
+            anyhow::bail!("verify command is empty — say what to run or drop the verify step");
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_empty_verify_command_refuses_at_the_border() {
+        // A present verify step must carry a command: an empty one would
+        // run an empty shell line — exit 0, "verified: exit 0" — having
+        // verified nothing. Whitespace is empty too.
+        let mk = |command: &str| Workflow {
+            id: "w1".into(),
+            name: "release-checks".into(),
+            sources: vec![],
+            join: Join::All,
+            dst_agent: "web-1".into(),
+            prompt: "bump the version".into(),
+            verify: Some(VerifyStep {
+                agent: "web-1".into(),
+                command: command.into(),
+            }),
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 42,
+            state_changed_at: 42,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        for command in ["", "   ", "\n\t"] {
+            let err = validate_spine(&mk(command)).expect_err("empty verify refuses");
+            assert!(
+                err.to_string().contains("verify command is empty"),
+                "the why travels: {err}"
+            );
+        }
+        validate_spine(&mk("cargo test --workspace")).expect("a real command passes");
+        // No verify step at all is still the normal contract.
+        let mut none = mk("x");
+        none.verify = None;
+        validate_spine(&none).expect("no verify step passes");
+    }
 
     #[test]
     fn wake_deadline_saturates_never_wraps() {
