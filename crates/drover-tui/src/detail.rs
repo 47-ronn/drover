@@ -13,28 +13,126 @@ use drover_core::workflow::Workflow;
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 
-pub(crate) fn render_detail(f: &mut Frame, board: &Board, area: Rect, detail: &Detail) {
+pub(crate) fn render_detail(
+    f: &mut Frame,
+    board: &Board,
+    area: Rect,
+    detail: &Detail,
+    scroll: &mut usize,
+    hx: &mut usize,
+    h: &mut u16,
+) {
     let text: ratatui::text::Text = match detail {
         Detail::Workflow(id) => match board.workflows.iter().find(|w| w.id == *id) {
             Some(w) => wf_detail(w, board),
             None => ratatui::text::Text::raw(format!("workflow {id} is gone")),
         },
     };
+    // Exact-line rendering (the transcript family's decision, BACKLOG #4:
+    // "re-wrap не делаем — точный скролл требует слайса"): the window is
+    // `skip(scroll) · take(inner_h)` over LOGICAL lines, long lines slice
+    // horizontally at `hx` (styles ride — the gate's red is information).
+    // The last reading surface without scroll clipped its tail below the
+    // fold: a failure note is the marker + the runner's output, a prompt
+    // may be dozens of lines — the contract must read WHOLE.
+    let total = text.lines.len();
+    let inner_h = area.height.saturating_sub(2);
+    let inner_w = area.width.saturating_sub(2);
+    let widest = text
+        .lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.chars().count())
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(0);
+    *scroll = crate::transcript::clamp_scroll(*scroll, total, inner_h as usize);
+    *hx = crate::hscroll::clamp_h(*hx, widest, inner_w as usize);
+    // The keys read the window they'll page (the screen_h/tree_h pattern):
+    // the renderer publishes its inner height, detail_key pages by it.
+    *h = inner_h;
     f.render_widget(Clear, area);
+    let overflow_v = total > inner_h as usize;
+    let overflow_h = widest > inner_w as usize;
     let title = match detail {
-        Detail::Workflow(_) => {
-            " workflow · y approve · x cancel · t transcript · R re-arm · esc back "
-        }
+        Detail::Workflow(_) => detail_title(overflow_v, overflow_h, *scroll, total, *hx),
     };
-    f.render_widget(
-        Paragraph::new(text)
-            .wrap(Wrap { trim: false })
-            .block(simple_block(title)),
-        area,
-    );
+    let rows: Vec<Line<'static>> = text
+        .lines
+        .iter()
+        .skip(*scroll)
+        .take(inner_h as usize)
+        .map(|l| hslice_line(l, *hx, inner_w as usize))
+        .collect();
+    f.render_widget(Paragraph::new(rows).block(simple_block(&title)), area);
+}
+
+/// The contract's title words (the 773 rule — a hint only where it acts):
+/// the verb set always; the reading place only where it acts — a vertical
+/// overflow names the position (`↑↓ scroll 5/42`), a horizontal cut names
+/// the window (`x3+`, the transcript's own words; `x0+` = at the head,
+/// more to the right — ← reaches it). A fitting contract keeps the quiet
+/// verb line: a `1/9` on a fitting page is a lie about needing to scroll.
+/// The position sits FIRST after the name — the verbs trail, so a narrow
+/// terminal clips the verbs and keeps the place (the 741 priority).
+pub(crate) fn detail_title(
+    overflow_v: bool,
+    overflow_h: bool,
+    scroll: usize,
+    total: usize,
+    hx: usize,
+) -> String {
+    let base = " workflow · y approve · x cancel · t transcript · R re-arm · esc back ";
+    if !overflow_v && !overflow_h {
+        return base.into();
+    }
+    let mut pos = Vec::new();
+    if overflow_v {
+        pos.push(format!("↑↓ scroll {}/{}", scroll + 1, total.max(1)));
+    }
+    if overflow_h {
+        pos.push(format!("x{hx}+"));
+    }
+    format!(
+        " workflow · {} · y approve · x cancel · t transcript · R re-arm · esc back ",
+        pos.join(" · ")
+    )
+}
+
+/// The visible window of a STYLED line at horizontal offset `x`, `w` wide:
+/// spans are sliced with their running char offset, empty ones dropped.
+/// The styles ride (the gate's red, the name's accent) — flattening the
+/// contract to plain strings would mute the loud state. Multibyte-safe
+/// (char-based, like `hscroll::window`).
+pub(crate) fn hslice_line(line: &Line<'_>, x: usize, w: usize) -> Line<'static> {
+    if w == 0 {
+        return Line::default();
+    }
+    let mut out: Vec<Span<'static>> = Vec::new();
+    let mut consumed = 0usize; // chars of the ORIGINAL line consumed so far
+    for span in &line.spans {
+        let chars = span.content.chars().count();
+        // The span's visible window in original-line coordinates.
+        let start = x.saturating_sub(consumed);
+        let end = (x + w).saturating_sub(consumed).min(chars);
+        if start < end {
+            let text: String = span.content.chars().skip(start).take(end - start).collect();
+            if !text.is_empty() {
+                out.push(Span::styled(text, span.style));
+            }
+        }
+        consumed += chars;
+        if consumed >= x + w {
+            break;
+        }
+    }
+    Line::from(out)
 }
 
 pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'static> {
@@ -266,12 +364,73 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
 /// The detail overlay's verbs (the wave-47 contract): `y` approves the
 /// gate, `t` opens the fired task's transcript, `R` re-arms an ended
 /// run, `x` hands over to the cancel confirm; Esc/Enter back out.
+/// The contract READS whole (the transcript family): j/k/↑↓ move one row,
+/// PgUp/PgDn a page, g/G the ends, ←/→ slice long lines — the same axes
+/// the transcript and the envelope detail already answer.
 pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
     // The workflow detail answers its verbs (wave 47's live trap: `y`
     // with the detail open died silently — the operator reads the full
     // contract, then approves/cancels right there).
     if let Some(crate::ui::Detail::Workflow(id)) = ui.detail.clone() {
+        // The scroll bounds come from the SAME lines the renderer draws —
+        // the board may have flipped the contract under the reader (the
+        // 860 live fact: the detail re-renders ended states live), so the
+        // max is recomputed per key, never cached.
+        let total = {
+            let b = ui.board.blocking_read();
+            b.workflows
+                .iter()
+                .find(|w| w.id == *id)
+                .map(|w| wf_detail(w, &b).lines.len())
+                .unwrap_or(0)
+        };
+        // The window is the renderer's own (the screen_h/tree_h pattern):
+        // render_detail writes its inner height every frame, the keys read
+        // it — a page is what you SEE, not a constant.
+        let visible = usize::from(ui.detail_h.max(1));
         match code {
+            KeyCode::Esc | KeyCode::Enter => {
+                ui.detail = None;
+                ui.detail_scroll = 0;
+                ui.detail_hx = 0;
+                return Ok(());
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                ui.detail_scroll =
+                    crate::transcript::clamp_scroll(ui.detail_scroll + 1, total, visible);
+                return Ok(());
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                ui.detail_scroll = ui.detail_scroll.saturating_sub(1);
+                return Ok(());
+            }
+            KeyCode::PageDown => {
+                ui.detail_scroll =
+                    crate::transcript::clamp_scroll(ui.detail_scroll + visible, total, visible);
+                return Ok(());
+            }
+            KeyCode::PageUp => {
+                ui.detail_scroll = ui.detail_scroll.saturating_sub(visible);
+                return Ok(());
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                ui.detail_scroll = 0;
+                ui.detail_hx = 0;
+                return Ok(());
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                ui.detail_scroll = crate::transcript::clamp_scroll(usize::MAX, total, visible);
+                ui.detail_hx = 0;
+                return Ok(());
+            }
+            KeyCode::Left => {
+                ui.detail_hx = ui.detail_hx.saturating_sub(1);
+                return Ok(());
+            }
+            KeyCode::Right => {
+                ui.detail_hx += 1;
+                return Ok(());
+            }
             KeyCode::Char('y') => match ui.store.approve(&id) {
                 Ok(true) => {
                     toast(ui, "approved".into(), false);
@@ -339,6 +498,75 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
 #[cfg(test)]
 mod detail_tests {
     use super::*;
+
+    /// Wave 862: the horizontal slice of a STYLED line keeps the styles
+    /// (the gate's red is information — flattening the contract to plain
+    /// strings would mute the loud state), is char-safe (multibyte never
+    /// panics), and never cuts a line shorter than the view (the hscroll
+    /// rule).
+    #[test]
+    fn hslice_keeps_styles_multibyte_and_short_lines_whole() {
+        let line = Line::from(vec![
+            Span::styled("gate    ", Style::new()),
+            Span::styled("human approval required", Style::new().fg(PAL.red)),
+        ]);
+        // At x=0 the whole line rides, both spans, styles intact.
+        let full = hslice_line(&line, 0, 100);
+        assert_eq!(full.spans.len(), 2, "both spans survive at x=0");
+        assert_eq!(
+            full.spans[1].style,
+            Style::new().fg(PAL.red),
+            "the red rides"
+        );
+        // A slice mid-line keeps ITS span's style (x=10 falls mid-"human").
+        let mid = hslice_line(&line, 10, 6);
+        let joined: String = mid.spans.iter().map(|s| s.content.to_string()).collect();
+        assert_eq!(joined, "man ap");
+        // Multibyte: the window is char-based, no torn glyph, no panic.
+        let cyr = Line::from("проверка-длины-строки");
+        let s: String = hslice_line(&cyr, 3, 5)
+            .spans
+            .iter()
+            .map(|c| c.content.to_string())
+            .collect();
+        assert_eq!(s, "верка");
+    }
+
+    /// The title words (the 773 rule): the scroll position only where it
+    /// acts — a fitting contract keeps the quiet verb line; an overflowing
+    /// one names the place FIRST (narrow terminals clip the verbs and keep
+    /// the place, the 741 priority), and the horizontal marker borrows the
+    /// transcript's own words (`x12+`).
+    #[test]
+    fn the_title_names_the_place_only_when_it_overflows() {
+        let quiet = detail_title(false, false, 0, 10, 0);
+        assert_eq!(
+            quiet,
+            " workflow · y approve · x cancel · t transcript · R re-arm · esc back "
+        );
+        let tall = detail_title(true, false, 4, 42, 0);
+        assert!(tall.contains("↑↓ scroll 5/42"), "the place: {tall}");
+        assert!(tall.contains("y approve"), "the verbs stay: {tall}");
+        let wide = detail_title(true, true, 0, 10, 12);
+        assert!(
+            wide.contains("x12+"),
+            "the hscroll marker speaks the transcript's words: {wide}"
+        );
+        let h_only = detail_title(false, true, 0, 10, 0);
+        assert!(
+            h_only.contains("x0+"),
+            "the cut is named even at the head (← reaches it): {h_only}"
+        );
+        assert!(
+            !h_only.contains("↑↓ scroll"),
+            "a vertical place on a fitting page is a lie about needing to scroll: {h_only}"
+        );
+        let h_moved = detail_title(false, true, 0, 10, 7);
+        assert!(
+            h_moved.contains("x7+"),
+            "the window rides the marker: {h_moved}"
+        );
+    }
 
     fn wf() -> Workflow {
         Workflow {

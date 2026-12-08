@@ -1336,6 +1336,13 @@ pub(crate) struct Ui {
     pub(crate) mouse_gest: crate::mouse_sel::Gestures,
     pub(crate) modal: Option<Modal>,
     pub(crate) detail: Option<Detail>,
+    /// The full-screen contract's reading window (the transcript family):
+    /// vertical scroll, horizontal slice offset, and the renderer's inner
+    /// height (the screen_h/tree_h pattern — the keys page by what you SEE).
+    /// Reset whenever the contract opens; clamped by the render each frame.
+    pub(crate) detail_scroll: usize,
+    pub(crate) detail_hx: usize,
+    pub(crate) detail_h: u16,
     pub(crate) toasts: Vec<Toast>,
 
     /// P1.3 terminal notifications on NEEDS YOU transitions.
@@ -3708,6 +3715,9 @@ fn app(
         mouse_gest: Default::default(),
         modal: None,
         detail: None,
+        detail_scroll: 0,
+        detail_hx: 0,
+        detail_h: 0,
         // Boot notes (workflows.d skips, wave 146) surface as the FIRST
         // toasts — the operator sees why a declared file did not arm.
         toasts: boot
@@ -5614,8 +5624,16 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     // historic "invisible modal eats keys" class, by paint order). The
     // layering is views → detail → modal → toasts: whatever holds the
     // keyboard is what you see (toasts stay last, wave 134).
-    if let Some(detail) = &ui.detail {
-        crate::detail::render_detail(f, board, body, detail);
+    if let Some(detail) = ui.detail.clone() {
+        crate::detail::render_detail(
+            f,
+            board,
+            body,
+            &detail,
+            &mut ui.detail_scroll,
+            &mut ui.detail_hx,
+            &mut ui.detail_h,
+        );
     }
     if ui.modal.is_some() {
         // render needs &mut to write back a clamped scroll offset.
@@ -6700,6 +6718,9 @@ mod freeze_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -7260,6 +7281,9 @@ mod job_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -8394,6 +8418,9 @@ mod key_close_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -10182,6 +10209,191 @@ mod key_close_tests {
         assert!(ui.detail.is_none(), "the second Esc closes the detail");
     }
 
+    /// Wave 862: the contract READS WHOLE (the transcript family's last
+    /// missing surface) — j/k/↑↓/PgUp/PgDn/g/G move the reading window,
+    /// ←/→ slice long lines, and the OVERLAY'S OWN verbs keep their
+    /// meaning while scrolled: `y` approves from the tail as from the head,
+    /// esc leaves (and resets the window — a next contract opens at its
+    /// head). detail_h is the renderer's own window (the screen_h pattern):
+    /// a page is what you SEE, not a constant.
+    #[test]
+    fn the_contract_reads_whole_and_the_verbs_keep_meaning_while_scrolled() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        // A PERSONAL board (the 799 lesson): detail_key bounds the scroll
+        // against ui.board's own lines.
+        ui.board = std::sync::Arc::new(tokio::sync::RwLock::new(Board::default()));
+        let wf = drover_core::workflow::Workflow {
+            id: "w-tall".into(),
+            name: "tall".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            // 60 prompt lines: the contract cannot fit the body — the tail
+            // must be REACHABLE, not clipped.
+            prompt: (0..60)
+                .map(|i| format!("prompt line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:done".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf.clone()];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        ui.detail = Some(Detail::Workflow("w-tall".into()));
+        ui.detail_h = 10; // the renderer's window (the screen_h pattern)
+        let total = crate::detail::wf_detail(&wf, &board).lines.len();
+        assert!(total > 20, "the fixture is tall: {total}");
+        let max = total - 10;
+        // PgDn pages by the SEEN window.
+        handle_key(&mut ui, &board, key(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.detail_scroll, 10, "a page is what you see");
+        // G reaches the end (clamped to the last full page).
+        handle_key(&mut ui, &board, key(KeyCode::Char('G'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.detail_scroll, max, "G lands on the last full page");
+        // The verbs keep their meaning while scrolled: y answers (the row
+        // is ended:done — the honest refusal, not silence), esc leaves.
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("not parked at a gate")),
+            "y works from the tail: {:?}",
+            ui.toasts
+        );
+        assert!(ui.detail.is_some(), "y does not close the contract");
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.detail.is_none(), "esc leaves the contract");
+        assert_eq!(ui.detail_scroll, 0, "the window resets on exit");
+        // A NEXT contract opens at its head — the walk-out reset, through
+        // the REAL open path (⏎ on the board row after esc; a stale window
+        // from a previous read must not leak into the fresh contract).
+        ui.detail_scroll = max;
+        ui.detail_hx = 5;
+        handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(ui.detail.is_some(), "⏎ opens the contract");
+        assert_eq!(ui.detail_scroll, 0, "a contract opens at its head");
+        assert_eq!(ui.detail_hx, 0, "a contract opens at its left edge");
+        handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &board, key(KeyCode::Char('k'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.detail_scroll, 0, "j/k walk from the head");
+        // ←/→ slice long lines (the hscroll family).
+        handle_key(&mut ui, &board, key(KeyCode::Right, KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.detail_hx, 1);
+        handle_key(&mut ui, &board, key(KeyCode::Left, KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.detail_hx, 0);
+    }
+
+    /// The render side (TestBackend): at the head the tail is BELOW the
+    /// fold and the title names the place; at G the tail renders; a
+    /// fitting contract keeps the quiet title (the 773 rule — a hint only
+    /// where it acts).
+    #[test]
+    fn the_tall_contract_scrolls_to_its_tail_and_the_title_names_the_place() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.board = std::sync::Arc::new(tokio::sync::RwLock::new(Board::default()));
+        let tall = drover_core::workflow::Workflow {
+            id: "w-tall".into(),
+            name: "tall".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: (0..60)
+                .map(|i| format!("prompt line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:done".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let short = drover_core::workflow::Workflow {
+            id: "w-short".into(),
+            name: "short".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "bump and commit".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "ended:done".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![tall, short];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.view = View::Workflows;
+        ui.detail = Some(Detail::Workflow("w-tall".into()));
+        let frame_of = |ui: &mut Ui| -> String {
+            let mut term =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+            term.draw(|f| render(f, &board, ui)).unwrap();
+            let buf = term.backend().buffer();
+            (0..44)
+                .flat_map(|y| (0..150).map(move |x| buf[(x, y)].symbol()))
+                .collect()
+        };
+        let frame = frame_of(&mut ui);
+        assert!(
+            frame.contains("↑↓ scroll 1/"),
+            "the title names the place at the head: {frame}"
+        );
+        assert!(
+            !frame.contains("prompt line 59"),
+            "the tail is below the fold at scroll 0"
+        );
+        // G through the REAL key path → the tail renders, the place says
+        // the end.
+        handle_key(&mut ui, &board, key(KeyCode::Char('G'), KeyModifiers::NONE)).unwrap();
+        let frame = frame_of(&mut ui);
+        assert!(
+            frame.contains("prompt line 59"),
+            "the tail is reachable: {frame}"
+        );
+        assert!(frame.contains("/"), "the place rides the scrolled title");
+        // The fitting contract keeps the quiet verb line (no fake place).
+        ui.detail = Some(Detail::Workflow("w-short".into()));
+        ui.detail_scroll = 0;
+        ui.detail_hx = 0;
+        let frame = frame_of(&mut ui);
+        assert!(
+            !frame.contains("↑↓ scroll"),
+            "a hint that does not act is a lie (773): {frame}"
+        );
+        assert!(
+            frame.contains("y approve"),
+            "the quiet title still carries the verbs: {frame}"
+        );
+    }
+
     /// Wave 648 (the 647 tier lesson reaches the bottom footers): at the
     /// stand's real ~92×42 the FULL key lists clipped their tails — the
     /// exit contracts (`ctrl+q quit`, `esc screen`) were invisible. Every
@@ -10363,6 +10575,9 @@ mod key_close_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -10500,6 +10715,9 @@ mod key_close_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -10869,6 +11087,9 @@ mod key_close_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -11424,6 +11645,9 @@ pub(crate) mod direct_mode_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13146,6 +13370,9 @@ mod workflow_filter_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13562,6 +13789,9 @@ mod journal_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13711,6 +13941,9 @@ mod journal_tests {
             mouse_gest: Default::default(),
             modal: None,
             detail: None,
+            detail_scroll: 0,
+            detail_hx: 0,
+            detail_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),

@@ -282,6 +282,11 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         KeyCode::Enter => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 ui.detail = Some(Detail::Workflow(wf.id.clone()));
+                // The contract opens at its head (the transcript's fill
+                // semantics): a previous read's scroll must not leak into
+                // another workflow's contract.
+                ui.detail_scroll = 0;
+                ui.detail_hx = 0;
             } else {
                 toast(ui, row_missing_words(board), true);
             }
