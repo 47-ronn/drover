@@ -115,13 +115,14 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         ])
         .areas(main);
 
-        // Panes strip (of the selected agent).
+        // Panes strip (of the selected agent). The capability fact is ONE
+        // truth shared with the input line's target cell below (wave 841).
+        let send_only = board
+            .agents
+            .get(ui.agent_idx)
+            .is_some_and(|a| !a.accepts_commands);
         let pane_spans: Vec<Span> = if ui.panes.is_empty() {
             // Say why there is nothing: a send-only peer is not a broken one.
-            let send_only = board
-                .agents
-                .get(ui.agent_idx)
-                .is_some_and(|a| !a.accepts_commands);
             vec![Span::styled(
                 if send_only {
                     " send-only host — it dispatches work but runs nothing (pick another ↑↓)"
@@ -294,9 +295,17 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         // Record the screen rect for wheel/click handling.
         ui.hit.screen = screen_area;
 
-        // The input line (what ⏎ will send). Says WHERE it goes.
+        // The input line (what ⏎ will send). Says WHERE it goes. The cell
+        // names a key only where the key acts (wave 841, the 839 rule in
+        // the render layer): on a send-only host ctrl+p refuses — the pane
+        // can never exist — so the cell speaks the situation (the strip's
+        // own words) instead of advertising the dead key.
         let to = if pane_target.is_empty() {
-            "no pane — ctrl+p".to_string()
+            if send_only {
+                "send-only — it runs nothing".to_string()
+            } else {
+                "no pane — ctrl+p".to_string()
+            }
         } else {
             format!("→ {pane_target}")
         };
@@ -761,6 +770,64 @@ mod render_tests {
         assert!(
             s.contains("y yank · esc exit"),
             "the copy footer carries its exit at 100 cols:\n{s}"
+        );
+    }
+
+    /// Wave 841 (the 839 rule in the render layer): the input line's
+    /// target cell names `ctrl+p` only where the key acts. On a send-only
+    /// host the pane can never exist — the cell speaks the situation (the
+    /// strip's own words) instead of advertising the dead key; a capable
+    /// host keeps the `no pane — ctrl+p` advice.
+    #[test]
+    fn the_input_line_names_ctrl_p_only_where_it_acts() {
+        let (mut ui, _cap) = ui_with_engine();
+        let mut so = crate::ui::direct_mode_tests::agent("drover");
+        so.autonomous = false;
+        so.accepts_commands = false;
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![so];
+        }
+        ui.panes.clear();
+        ui.agent_idx = 0;
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(92, 42)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 92, 42);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..42)
+            .map(|y| (0..92).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("send-only — it runs nothing"),
+            "the cell speaks the situation: {s}"
+        );
+        assert!(
+            !s.contains("no pane — ctrl+p"),
+            "the dead advice is gone on send-only: {s}"
+        );
+
+        // A command-capable host keeps the advice: ctrl+p acts there.
+        {
+            let mut b = ui.board.blocking_write();
+            if let Some(a) = b.agents.get_mut(0) {
+                a.accepts_commands = true;
+            }
+        }
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(92, 42)).unwrap();
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..42)
+            .map(|y| (0..92).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("no pane — ctrl+p"),
+            "the advice names a key that acts on a capable host: {s}"
         );
     }
 

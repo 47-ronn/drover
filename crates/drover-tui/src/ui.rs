@@ -4234,6 +4234,25 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                     then_do: Box::new(Action::KillPane { agent, target }),
                     restore: None, // nothing under the question on [1]
                 });
+            } else {
+                // Wave 841 (the 839 class): the footer advertises
+                // `ctrl+k kill`, and a no-pane press used to swallow
+                // silently — an advertised verb has only two honest
+                // states, action or words. The words are the situation's
+                // own: on a send-only host the pane can never exist (the
+                // ctrl+p guard's words, never advice a key that refuses
+                // back), otherwise the compose-send refusal names the key
+                // that acts.
+                let name = ui.agent_name();
+                if ui.send_only_check(&name).is_err() {
+                    toast(
+                        ui,
+                        format!("{name} is send-only — pick a host that runs things"),
+                        true,
+                    );
+                } else {
+                    toast(ui, "no pane to kill — ctrl+p starts one".into(), true);
+                }
             }
         }
         _ => {}
@@ -11287,6 +11306,67 @@ pub(crate) mod direct_mode_tests {
                 .iter()
                 .any(|t| t.text.contains("ctrl+p starts one")),
             "no dead advice from the direct door: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// Wave 841: `ctrl+k` without a pane aimed swallowed silently — the
+    /// footer advertises `ctrl+k kill`, and an advertised verb has only
+    /// two honest states: action or words (the 839 rule). The refusal
+    /// forks by capability: a capable host names the key that acts, a
+    /// send-only host never advises the ctrl+p that would refuse back.
+    #[test]
+    fn ctrl_k_without_a_pane_speaks_the_situations_words() {
+        let (mut ui, cap) = ui_with_engine();
+        ui.panes.clear();
+        ui.view = View::Screen;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('k')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "no pane — no kill question: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("no pane to kill — ctrl+p starts one")),
+            "the refusal names the key that acts: {:?}",
+            ui.toasts
+        );
+        assert!(
+            cap.try_recv().is_err(),
+            "nothing went out on the wire: {:?}",
+            ui.toasts
+        );
+
+        // The send-only host: the pane can never exist — the words are the
+        // ctrl+p guard's, never advice pointing at a pane it cannot have.
+        ui.toasts.clear();
+        let mut so = agent("drover");
+        so.autonomous = false;
+        so.accepts_commands = false;
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![so];
+        }
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('k')).unwrap();
+        assert!(
+            ui.modal.is_none(),
+            "a refusal never opens the question: {:?}",
+            ui.modal
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("drover is send-only — pick a host that runs things")),
+            "the refusal names the send-only host: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("no pane to kill")),
+            "no advice that points at a pane this host can never have: {:?}",
             ui.toasts
         );
     }
