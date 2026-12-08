@@ -121,15 +121,20 @@ impl Store {
                 Connection::open_in_memory().expect("in-memory sqlite")
             }
         };
+        // Cross-process robustness (audit): the CLI and the console SHARE
+        // this file. The busy timeout is installed BEFORE the schema is
+        // created: boot-time CREATE TABLE IF NOT EXISTS is a WRITE — on a
+        // fresh store it raced the console's scan/publish writes un-guarded
+        // and could fail outright (the wave-830 CLI-arm transient), while
+        // every later write would have waited (the wave-831 find: the
+        // timeout used to come after init_schema). With it installed first,
+        // a colliding writer WAITS (up to 5 s) instead of erroring
+        // "database is locked". WAL lets readers proceed while a writer
+        // commits. Best-effort: exotic filesystems may refuse WAL — the
+        // default journal + the timeout still apply.
         if let Err(e) = init_schema(&conn) {
             tracing::warn!("workflow schema init: {e}");
         }
-        // Cross-process robustness (audit): the CLI and the console SHARE
-        // this file. WAL lets readers proceed while a writer commits; the
-        // busy timeout makes a colliding writer WAIT (up to 5 s) instead of
-        // erroring "database is locked" on every race with the console's
-        // 5-second publish writes. Best-effort: exotic filesystems may
-        // refuse WAL — the default journal + the timeout still apply.
         let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         Self {
@@ -1458,6 +1463,51 @@ mod tests {
                 .map_or(0, |d| d.as_nanos())
         ));
         Store::load(dir.join("w.db"))
+    }
+
+    #[test]
+    fn the_busy_timeout_guards_the_schema_boot_too() {
+        // Wave 831: the CLI and the console share one db file, and a fresh
+        // store's CREATE TABLE IF NOT EXISTS is a WRITE — with the busy
+        // timeout installed only AFTER init_schema, a boot colliding with
+        // the console's writes failed outright and left a table-less store
+        // behind (the wave-830 CLI-arm transient's class). The timeout now
+        // guards the schema boot: a concurrent writer is waited out, not
+        // raced.
+        let dir = std::env::temp_dir().join(format!(
+            "drover-bootrace-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.db");
+        // A foreign connection holds the write lock for a moment — the
+        // console's boot-time scan/publish write, seen from the CLI.
+        let holder = Connection::open(&path).unwrap();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let releaser = std::thread::spawn(move || {
+            holder
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS probe(x); \
+                     BEGIN IMMEDIATE; \
+                     INSERT INTO probe VALUES (1);",
+                )
+                .unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            holder.execute_batch("COMMIT").unwrap();
+        });
+        locked_rx.recv().unwrap(); // the write lock is held NOW
+        let store = Store::load(path);
+        // The schema boot waited its turn: the tables exist, the store works.
+        assert!(
+            store.list().is_ok(),
+            "the schema boot survived a concurrent writer"
+        );
+        releaser.join().unwrap();
     }
 
     #[test]
