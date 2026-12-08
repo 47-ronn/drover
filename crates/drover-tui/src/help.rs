@@ -128,7 +128,9 @@ F3 event journal (from any view): what the engine/peer observed — the
               forgot the resume) · esc close.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
-             (in [1] screen digits type into the pane — it's a keyboard)
+             (in [1] screen digits type into the pane — it's a keyboard);
+             esc from the management views ([2]/[3]) returns to the
+             agent's screen — the wrapper is home
 mouse:       click a host / a workflow / needs-you · wheel scrolls,
              on [3] the wheel walks the tree (focus follows)
              (copy mode: the wheel moves the cursor) · drag
@@ -316,6 +318,22 @@ mod info_tests {
         assert!(
             HELP.contains("private tmux"),
             "the local companion's isolation is stated"
+        );
+    }
+
+    #[test]
+    fn help_states_the_esc_home_affordance() {
+        // Wave 832 live find: bare esc on [2]/[3] returns to the agent's
+        // screen — the footer says "esc screen", the closing line said
+        // only "backs out of anything". The affordance is named where
+        // the views are.
+        assert!(
+            HELP.contains("esc from the management views"),
+            "the esc-home affordance is stated in HELP"
+        );
+        assert!(
+            HELP.contains("returns to the\n             agent's screen"),
+            "the home view is named"
         );
     }
 
