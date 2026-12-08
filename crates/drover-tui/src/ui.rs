@@ -17549,4 +17549,41 @@ mod compose_line_tests {
             "Home: the bar lands right after the prefix: {text}"
         );
     }
+
+    /// The same budget honesty on a CYRILLIC line (wave 846, found live):
+    /// bytes paint double on cyrillic — the 813 class — and the only pin
+    /// of this compositer rode an ASCII line, so a half-cut tail or an
+    /// overflowing budget would have passed it. The painted spans must
+    /// hold the line's width in COLUMNS (prefix + window + caret + target
+    /// + hints), with the caret and the target visible.
+    #[test]
+    fn a_long_cyrillic_line_holds_the_budget_in_columns() {
+        let long = "кириллический-промпт-".repeat(12); // 252 chars, 504 bytes
+        let editor = crate::text_editor::TextEditor::new(&long, false);
+        let hint = "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll";
+        let width: u16 = 150;
+        let spans = crate::screen::compose_input_spans(&editor, "→ ra:one.0", hint, width);
+        let used: usize = spans.iter().map(|s| s.width()).sum();
+        assert!(
+            usize::from(width) >= used,
+            "the painted line holds the width budget: {used} > {width}"
+        );
+        let text: String = spans.iter().map(|s| s.content.clone()).collect();
+        assert!(text.contains('…'), "the window says it is a window: {text}");
+        assert!(text.contains("▍"), "the caret is painted: {text}");
+        assert!(
+            text.contains("→ ra:one.0"),
+            "the target survives a long cyrillic line: {text}"
+        );
+        // The tail to the caret is the REAL text tail (the window follows
+        // the caret): the last chars before the caret are the prompt's
+        // last chars, not a byte-cut half-glyph.
+        let caret = text.find('▍').expect("caret present");
+        let tail = text[..caret].chars().rev().take(3).collect::<String>();
+        assert_eq!(
+            tail.chars().rev().collect::<String>(),
+            "пт-",
+            "the visible tail ends on the true text (char-boundary cut): …{tail}"
+        );
+    }
 }

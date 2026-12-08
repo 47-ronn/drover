@@ -544,6 +544,43 @@ mod tests {
         k
     }
 
+    /// The word vocabulary on CYRILLIC text (found live on the compose
+    /// line, wave 846: the word class had zero multibyte pins —
+    /// `is_alphanumeric` covers cyrillic, but nothing pinned it, so the
+    /// product's main keyboard had an unpinned editing word). Kill-word
+    /// takes exactly the trailing word run; ctrl-arrows step whole runs;
+    /// a hyphen is a boundary (the same word rule as ASCII).
+    #[test]
+    fn cyrillic_words_kill_and_step_like_ascii_words() {
+        let mut e = TextEditor::new("проверка-строки ввода", false);
+        e.set_cursor(e.len());
+        // ctrl+w kills ONE trailing word run («ввода»), the space stays.
+        assert!(e.handle_key(&ctrl(KeyCode::Char('w'))).unwrap());
+        assert_eq!(e.as_str(), "проверка-строки ");
+        // The next kill crosses the space, takes the run «строки» and the
+        // space, and stops at the hyphen — a boundary, it stays (the same
+        // word rule as ASCII `foo-bar`).
+        assert!(e.handle_key(&ctrl(KeyCode::Char('w'))).unwrap());
+        assert_eq!(e.as_str(), "проверка-");
+        // ctrl+Left steps to a word's FIRST char (vim `b`: from inside
+        // «три» the caret lands on «т», not past the space).
+        let mut e = TextEditor::new("раз два три", false);
+        e.set_cursor(e.len());
+        assert!(e.handle_key(&ctrl(KeyCode::Left)).unwrap());
+        assert_eq!(
+            e.as_str(),
+            "раз два три",
+            "stepping moves the caret, not the text"
+        );
+        assert_eq!(&e.as_str()[e.cursor()..], "три");
+        assert!(e.handle_key(&ctrl(KeyCode::Left)).unwrap());
+        assert_eq!(&e.as_str()[e.cursor()..], "два три");
+        // ctrl+Right steps to a word's END (vim `e`-like: it lands before
+        // the following space).
+        assert!(e.handle_key(&ctrl(KeyCode::Right)).unwrap());
+        assert_eq!(&e.as_str()[e.cursor()..], " три");
+    }
+
     #[test]
     fn types_and_edits_at_cursor() {
         let mut e = TextEditor::new("", false);
