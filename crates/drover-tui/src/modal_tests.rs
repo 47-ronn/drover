@@ -48,6 +48,7 @@ fn every_modal_is_esc_closable_and_ctrl_q_reachable() {
         "TranscriptView",
         "TaskTranscript",
         "SrcPicker",
+        "HostPicker",
         "Confirm",
         "Info",
     ];
@@ -307,6 +308,23 @@ fn sample_modal(name: &str) -> Modal {
                 exit_code: None,
             }],
             picked: Vec::new(),
+            cursor: 0,
+        }),
+        "HostPicker" => Modal::HostPicker(crate::ui::HostPickerState {
+            form: crate::ui::ArmFormData {
+                verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
+                join_any: false,
+                wake_in: TextEditor::new("", true),
+                field: 1,
+                name: TextEditor::new("", true),
+                dst: TextEditor::new("", true),
+                prompt: TextEditor::new("", true),
+                verify: TextEditor::new("", true),
+                gate: false,
+                src: TextEditor::new("", true),
+            },
+            hosts: vec!["local".into()],
             cursor: 0,
         }),
         "Confirm" => Modal::Confirm {

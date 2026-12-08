@@ -240,34 +240,53 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
         KeyCode::Char(' ') if fld == 9 => {
             g = !g;
         }
+        // Wave 807: the dst row sees the fleet — `p` picks the host the
+        // workflow runs on (command-capable peers only; a send-only peer
+        // runs nothing and is not a destination).
+        KeyCode::Char('p') if fld == 1 => {
+            crate::host_picker::open_host_picker(
+                ui,
+                ArmFormData {
+                    field: fld,
+                    name: nm,
+                    dst: ds,
+                    prompt: pr,
+                    verify: vf,
+                    verify_on: vo,
+                    max_iter: mi,
+                    wake_in: wk,
+                    join_any: ja,
+                    gate: g,
+                    src: sr,
+                },
+            );
+            return Ok(());
+        }
         // P3 #10/37: the src row opens live tasks; Tab cycles hosts.
+        // Wave 807: no more "set dst first" refusal — sources may live on
+        // ANY command-capable host (Tab cycles them), so with an empty dst
+        // the picker simply starts on the first one (the header names it);
+        // the submit's spine check still refuses an empty contract with
+        // words.
         KeyCode::Char('p') if fld == 8 => {
             let dst = ds.trim().to_string();
-            if dst.is_empty() {
-                toast(
-                    ui,
-                    "set dst first — pick sources from its tasks".into(),
-                    true,
-                );
-            } else {
-                crate::ui::open_src_picker(
-                    ui,
-                    ArmFormData {
-                        field: fld,
-                        name: nm,
-                        dst: ds,
-                        prompt: pr,
-                        verify: vf,
-                        verify_on: vo,
-                        max_iter: mi,
-                        wake_in: wk,
-                        join_any: ja,
-                        gate: g,
-                        src: sr,
-                    },
-                    &dst,
-                );
-            }
+            crate::ui::open_src_picker(
+                ui,
+                ArmFormData {
+                    field: fld,
+                    name: nm,
+                    dst: ds,
+                    prompt: pr,
+                    verify: vf,
+                    verify_on: vo,
+                    max_iter: mi,
+                    wake_in: wk,
+                    join_any: ja,
+                    gate: g,
+                    src: sr,
+                },
+                &dst,
+            );
             return Ok(());
         }
         KeyCode::Esc => {
@@ -702,11 +721,42 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
         cursor_mark(src_focused),
         Span::styled("  (p pick · type agent:task)", Style::new().fg(PAL.subtext)),
     ]);
+    let dst_focused = *field == 1;
+    let (dst_vis, _) = dst.viewport(20);
+    let dst_line = Line::from(vec![
+        Span::styled(
+            "dst     ",
+            if dst_focused {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        Span::styled(
+            if dst.trim().is_empty() {
+                "(none yet)".to_string()
+            } else {
+                dst_vis
+            },
+            if dst_focused {
+                Style::new().fg(PAL.text)
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        cursor_mark(dst_focused),
+        Span::styled(
+            "  (p pick host · type the name)",
+            Style::new().fg(PAL.subtext),
+        ),
+    ]);
     (
         " arm a workflow ",
         vec![
             form_line("name", name, *field == 0),
-            form_line("dst", dst, *field == 1),
+            // Wave 807: the dst row sees the fleet — `p` opens the host
+            // picker over the command-capable peers; freehand typing stays.
+            dst_line,
             form_line("prompt", prompt, *field == 2),
             form_line("verify", verify, *field == 3),
             Line::from(vec![

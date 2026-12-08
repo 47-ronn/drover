@@ -310,6 +310,12 @@ pub(crate) enum Modal {
     /// not eat keys; guard test `esc_on_src_picker_returns_to_the_arm_form`).
     SrcPicker(SrcPickerState),
 
+    /// Wave 807: pick the host the workflow RUNS on — the roster's
+    /// command-capable peers (`p` on the dst row). ⏎ fills dst, Esc
+    /// returns unchanged — the form is carried, never dropped (the same
+    /// contract as the src picker: a closed picker can not eat keys).
+    HostPicker(HostPickerState),
+
     /// Send a message into a WORKING agent's context.
     SendForm {
         field: usize,
@@ -921,6 +927,21 @@ pub(crate) struct SrcPickerState {
     /// walked by the family helpers.
     pub query: TextEditor,
     pub typing: bool,
+}
+
+/// The dst-host picker's state (wave 807): the command-capable hosts of
+/// the roster (send-only peers can't run the workflow's tasks — they are
+/// not destinations), and the arm form it returns to. The arm form had no
+/// way to SEE the fleet: a fresh `a` opens an empty dst row and the
+/// operator typed the host blind (live friction, wave 806, twice).
+#[derive(Debug, Clone)]
+pub(crate) struct HostPickerState {
+    /// The form this picker was opened from — returned to on ⏎/Esc.
+    pub form: ArmFormData,
+    /// Command-capable hosts to pick from (sorted, deduped — the
+    /// `src_picker::src_hosts` rule).
+    pub hosts: Vec<String>,
+    pub cursor: usize,
 }
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
@@ -4902,6 +4923,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
         } => crate::forms::pane_form_key(ui, field, agent, name, cli_idx, key),
         Modal::ArmForm(mut f) => crate::forms::arm_form_key(ui, &mut f, key),
         Modal::SrcPicker(p) => crate::src_picker::picker_key(ui, p, key),
+        Modal::HostPicker(p) => crate::host_picker::picker_key(ui, p, key),
         Modal::SendForm {
             field,
             to,
@@ -5530,6 +5552,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             let (_, rows) = crate::src_picker::picker_rows(p);
             picker_popup(area, &rows)
         }
+        Modal::HostPicker(p) => {
+            let (_, rows) = crate::host_picker::picker_rows(p);
+            picker_popup(area, &rows)
+        }
         Modal::ModelPicker(p) => {
             let (_, rows) = crate::model_picker::picker_rows(
                 &p.kind,
@@ -5648,6 +5674,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         }
         Modal::SrcPicker(p) => {
             let (t, l) = crate::src_picker::picker_rows(p);
+            (t, l, None)
+        }
+        Modal::HostPicker(p) => {
+            let (t, l) = crate::host_picker::picker_rows(p);
             (t, l, None)
         }
         Modal::SendForm {
@@ -13019,16 +13049,28 @@ mod src_picker_tests {
     }
 
     #[test]
-    fn p_without_dst_toasts_and_keeps_the_form() {
+    fn p_on_src_without_dst_opens_on_the_first_command_capable_host() {
+        // Wave 807: sources may live on ANY command-capable host (Tab
+        // cycles them) — an empty dst no longer refuses the picker, it
+        // simply starts on the fleet's first command-capable peer (the
+        // header names it). The submit's spine check still refuses an
+        // empty contract with words.
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![super::direct_mode_tests::agent("local")];
+        }
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(arm_form(""));
         handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
-        assert!(
-            matches!(ui.modal, Some(Modal::ArmForm(_))),
-            "empty dst must keep the form open"
+        // The wire read is detached: the answer lands in the drain.
+        ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
+        let p = picker(&mut ui);
+        assert_eq!(
+            p.agent, "local",
+            "the picker started on the roster's first command-capable host"
         );
-        assert!(!ui.toasts.is_empty(), "missing dst must toast");
+        assert_eq!(p.tasks.len(), 2, "its task list landed");
     }
 
     #[test]

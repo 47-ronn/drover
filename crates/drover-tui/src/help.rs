@@ -69,6 +69,8 @@ drover — the console
               keeps, esc clears) · N of M keeps its place in the header
               a → arm form: ctrl+n jumps to the gate row
               (after R re-arm: one press lands on the gate)
+              dst row (p) = pick the host the workflow runs on —
+              command-capable peers only (send-only runs nothing)
               src row (p) = pick LIVE tasks — starts on dst,
               Tab cycles all command-capable hosts
               / filter (a real editor — prompt/id) ·

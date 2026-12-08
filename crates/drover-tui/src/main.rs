@@ -9,6 +9,7 @@ mod agent_state;
 mod copy_mode;
 mod filter_line;
 mod fleet_search;
+mod host_picker;
 mod hscroll;
 mod inbox;
 mod journal;
