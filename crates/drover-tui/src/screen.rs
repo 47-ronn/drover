@@ -211,9 +211,14 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             });
         let copy_cursor = ui.copy.as_ref().map(|c| c.cursor);
         let in_copy = ui.copy.is_some();
-        let (needle_chars, hits) = match ui.copy_last.as_ref() {
-            Some(q) if !q.is_empty() => (q.chars().count(), copy_mode::all_matches(&all, q)),
-            _ => (0, Vec::new()),
+        // The highlight needle follows the OPEN PROMPT's current text (the
+        // operator sees what they are typing underline live — wave 796);
+        // without a prompt the last committed query keeps its hits.
+        let needle =
+            crate::copy_mode::active_needle(ui.copy_search.as_deref(), ui.copy_last.as_deref());
+        let (needle_chars, hits) = match needle {
+            Some(q) => (q.chars().count(), copy_mode::all_matches(&all, q)),
+            None => (0, Vec::new()),
         };
         // The styled path runs when a selection EXISTS, not only in copy
         // mode: the mouse gesture (mouse_sel) paints through the same
@@ -318,15 +323,25 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             );
         } else if in_copy {
             // Copy mode hides the input line; the hint says the keys. While
-            // the `/` prompt is open it IS the line (query + cursor).
-            if let Some(q) = ui.copy_search.clone() {
+            // the `/` prompt is open it IS the line — the family renderer
+            // (wave 796): the caret rides ITS position, the live `⌕ n`
+            // counts the current query's hits, the hint keeps its columns
+            // however long the query grows (the old render glued the glyph
+            // to the END of a caretless String).
+            if let Some(q) = ui.copy_search.as_ref() {
+                let n = if q.as_str().is_empty() {
+                    0
+                } else {
+                    copy_mode::all_matches(&all, q.as_str()).len()
+                };
                 f.render_widget(
-                    Line::from(vec![
-                        Span::styled("copy ▏ /", Style::new().fg(PAL.accent).bold()),
-                        Span::styled(q, Style::new().fg(PAL.text)),
-                        Span::styled("▍", Style::new().fg(PAL.accent)),
-                        Span::styled("  ⏎ jump · esc cancel", Style::new().fg(PAL.subtext)),
-                    ]),
+                    Line::from(crate::filter_line::filter_line_spans(
+                        "copy ▏ /",
+                        q,
+                        &format!("  ⌕ {n} · ⏎ jump · esc cancel"),
+                        input_area.width,
+                        true,
+                    )),
                     input_area,
                 );
             } else {
@@ -570,6 +585,55 @@ mod render_tests {
 
     /// The load pin: four parked runs at once (the wave-650 stand) — the box
     /// carries every red name and NOT ONE clipped gloss fragment.
+    /// Wave 796: the `/` prompt line renders through the family renderer —
+    /// the caret rides ITS position (the old render glued the glyph to the
+    /// END of a caretless String), the `⌕ n` counter counts the CURRENT
+    /// query's hits live, and the hint keeps its columns on a long query.
+    #[test]
+    fn the_copy_prompt_line_rides_the_caret_and_counts_live() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.screen = (0..30)
+            .map(|i| format!("row {i} padding"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui.screen_h = 5;
+        ui.copy = Some(CopyState::default());
+        let mut q = crate::text_editor::TextEditor::default();
+        q.insert("row 2");
+        q.set_cursor("row".len());
+        ui.copy_search = Some(q);
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(s.contains("row▕ 2"), "the caret sits mid-line: {s}");
+        // "row 2" matches rows 2 and 20..29 = 11 hits, counted LIVE while
+        // the query is still being typed.
+        assert!(s.contains("⌕ 11 ·"), "the live counter: {s}");
+        assert!(s.contains("⏎ jump · esc cancel"), "the hint: {s}");
+        // A long query windows; the hint keeps its columns.
+        let long = crate::text_editor::TextEditor::new("фильтр-экрана-".repeat(10).as_str(), false);
+        ui.copy_search = Some(long);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("⌕ 0 · ⏎ jump · esc cancel"),
+            "the counter is honest and the hint keeps its place: {s}"
+        );
+    }
+
     #[test]
     fn needs_you_box_rows_stay_whole_under_load() {
         let (mut ui, _cap) = ui_with_engine();

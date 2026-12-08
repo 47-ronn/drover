@@ -606,28 +606,26 @@ pub fn osc52_sequence(text: &str) -> String {
 pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
     let Some(cp) = ui.copy else { return Ok(()) };
     // The search prompt swallows keys FIRST (herdr's route_copy_search_prompt_key):
-    // Esc cancels the PROMPT (copy mode stays), Enter commits the jump.
+    // Esc cancels the PROMPT (copy mode stays), Enter commits the jump,
+    // and EVERY other key feeds the query — a REAL editor (wave 796, the
+    // 792/793/794/795 class): ←/→ move the caret, ctrl-chords kill
+    // mid-line. The old push/pop line swallowed the arrows as silent
+    // no-ops: fix one letter meant retype the query.
     if ui.copy_search.is_some() {
         match key.code {
             KeyCode::Esc => ui.copy_search = None,
             KeyCode::Enter => {
                 let q = ui.copy_search.take().unwrap_or_default();
-                if !q.is_empty() {
-                    ui.copy_last = Some(q);
+                if !q.as_str().is_empty() {
+                    ui.copy_last = Some(q.as_str().to_string());
                     copy_search_jump(ui, &cp, true);
                 }
             }
-            KeyCode::Backspace => {
+            _ => {
                 if let Some(q) = ui.copy_search.as_mut() {
-                    q.pop();
+                    q.handle_key(key);
                 }
             }
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if let Some(q) = ui.copy_search.as_mut() {
-                    q.push(c);
-                }
-            }
-            _ => {}
         }
         return Ok(());
     }
@@ -647,7 +645,7 @@ pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
             sync_copy_scroll(ui, lines.len());
         }
         CopyKey::Yank => yank_copy(ui, &cp, &lines),
-        CopyKey::SearchStart => ui.copy_search = Some(String::new()),
+        CopyKey::SearchStart => ui.copy_search = Some(crate::text_editor::TextEditor::default()),
         CopyKey::SearchNext => copy_search_jump(ui, &cp, true),
         CopyKey::SearchPrev => copy_search_jump(ui, &cp, false),
     }
@@ -662,6 +660,18 @@ fn exit_copy(ui: &mut Ui) {
     ui.copy_search = None;
     ui.copy_last = None;
     ui.copy_hit = None;
+}
+
+/// The needle the screen highlights RIGHT NOW (`render_screen`): an open
+/// `/` prompt is the truth — its CURRENT text (the operator is searching;
+/// the previous query's stale hits must not keep glowing under a fresh
+/// one). Without a prompt the last committed query keeps its hits visible
+/// (the `n`/`N` context). An empty needle highlights nothing.
+pub fn active_needle<'a>(prompt: Option<&'a str>, last: Option<&'a str>) -> Option<&'a str> {
+    if let Some(q) = prompt {
+        return (!q.is_empty()).then_some(q);
+    }
+    last.filter(|q| !q.is_empty())
 }
 
 /// Jump to the last query's match (`n`/`N`, or the commit of a fresh one).
@@ -733,6 +743,28 @@ fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // === wave 796: the open `/` prompt owns the screen's highlight ========
+
+    #[test]
+    fn the_open_prompt_owns_the_highlight_not_the_stale_last_query() {
+        // While typing a fresh query the screen must not keep the PREVIOUS
+        // query's hits glowing (the old render read copy_last even under an
+        // open prompt — you type `/foo` and `/bar`'s old matches shine on).
+        assert_eq!(active_needle(Some("new"), Some("old")), Some("new"));
+        assert_eq!(
+            active_needle(Some(""), Some("old")),
+            None,
+            "an empty prompt highlights nothing — no stale glow"
+        );
+        assert_eq!(
+            active_needle(None, Some("old")),
+            Some("old"),
+            "after the commit the hits stay for n/N"
+        );
+        assert_eq!(active_needle(None, Some("")), None);
+        assert_eq!(active_needle(None, None), None);
+    }
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_string()).collect()

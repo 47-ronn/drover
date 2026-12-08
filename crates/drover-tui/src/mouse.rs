@@ -1103,6 +1103,64 @@ mod mouse_sel_tests {
         assert!(ui.copy.is_none(), "y leaves copy mode");
     }
 
+    // === the copy `/` prompt is a REAL editor (wave 796, the 792/793/794/
+    // === 795 class): routing pins through the REAL copy_key ==============
+
+    /// The old push/pop line swallowed the arrows as silent no-ops while
+    /// the prompt was open: fix one letter meant retype the query.
+    #[test]
+    fn the_copy_search_prompt_edits_mid_line_at_the_caret() {
+        let mut ui = tall_ui();
+        let b = board_of(&ui);
+        handle_key(&mut ui, &b, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &b, key(KeyCode::Char('/'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy_search.is_some(), "the prompt is open");
+        for ch in ['r', 'o', 'w'] {
+            handle_key(&mut ui, &b, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        // THE pin: the arrow edits (the old code swallowed it silently).
+        handle_key(&mut ui, &b, key(KeyCode::Left, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &b, key(KeyCode::Char('z'), KeyModifiers::NONE)).unwrap();
+        let q = ui
+            .copy_search
+            .as_ref()
+            .expect("the prompt stays open — the arrow is not a no-op");
+        assert_eq!(q.as_str(), "rozw", "the insert landed AT the caret");
+        // ctrl+a + ctrl+k: the whole line dies (caret-0 → kill-to-end).
+        handle_key(&mut ui, &b, key(KeyCode::Char('a'), KeyModifiers::CONTROL)).unwrap();
+        handle_key(&mut ui, &b, key(KeyCode::Char('k'), KeyModifiers::CONTROL)).unwrap();
+        let q = ui.copy_search.as_ref().expect("still open");
+        assert_eq!(q.as_str(), "", "the whole line is dead");
+        // Esc cancels the PROMPT; copy mode stays (the resurrected-state
+        // guard class, ui.rs esc-guard).
+        handle_key(&mut ui, &b, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy_search.is_none(), "esc closes the prompt");
+        assert!(ui.copy.is_some(), "esc does NOT leave copy mode");
+    }
+
+    /// The commit path survives the editor conversion: ⏎ closes the prompt,
+    /// the query rides as copy_last (n/N keep working), the jump lands.
+    #[test]
+    fn the_prompt_commit_jumps_and_keeps_the_query_for_n_and_n() {
+        let mut ui = tall_ui();
+        let b = board_of(&ui);
+        handle_key(&mut ui, &b, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &b, key(KeyCode::Char('/'), KeyModifiers::NONE)).unwrap();
+        for ch in "row 29".chars() {
+            handle_key(&mut ui, &b, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+        }
+        handle_key(&mut ui, &b, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy_search.is_none(), "⏎ closes the prompt");
+        assert_eq!(
+            ui.copy_last.as_deref(),
+            Some("row 29"),
+            "the committed query rides for n/N"
+        );
+        let st = ui.copy.as_ref().expect("copy mode stays");
+        assert_eq!(st.cursor.row, 29, "the jump landed on the match");
+        assert!(ui.copy_hit.is_some(), "the ⌕ i/n indicator speaks");
+    }
+
     /// The contrast pin: outside copy mode the wheel keeps its own verb.
     #[test]
     fn wheel_outside_copy_mode_still_scrolls_the_viewport() {

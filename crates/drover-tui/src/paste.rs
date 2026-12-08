@@ -48,7 +48,9 @@ pub(crate) fn paste_text(ui: &mut Ui, raw: &str) -> Result<()> {
     // the screen itself is read-only here).
     if ui.copy.is_some() {
         if let Some(q) = ui.copy_search.as_mut() {
-            q.push_str(&normalize_inline(raw));
+            // At the caret (wave 796): the prompt is a real editor; insert
+            // does the same one-line fold the old push_str did.
+            q.insert(raw);
         } else {
             paste_nowhere(ui);
         }

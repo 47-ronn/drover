@@ -47,8 +47,9 @@ drover — the console
                 arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
               ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
                 ends · v select · V whole lines · shift+arrows extend ·
-                PgUp/PgDn · g/G · / search (type, ⏎ jump, n/N repeat, ⌕ i/n
-                in the footer, every match underlined on screen) ·
+                PgUp/PgDn · g/G · / search — a real editor (←/→ caret,
+                ctrl+u/k/w/d mid-line; matches underline live, ⌕ n counts
+                live; ⏎ jump, n/N repeat, ⌕ i/n in the footer) ·
                 y yank (OSC52) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)

@@ -1118,7 +1118,10 @@ pub(crate) struct Ui {
     /// keyboard is routed here while `Some`; screen re-reads are paused.
     pub(crate) copy: Option<CopyState>,
     /// Copy search (P1.1 dobor): the `/` prompt buffer while editing.
-    pub(crate) copy_search: Option<String>,
+    /// The copy-mode `/` prompt's query — a REAL editor (wave 796, the
+    /// 792/793/794/795 class): caret, mid-line kills; Esc cancels the
+    /// prompt, Enter commits the jump.
+    pub(crate) copy_search: Option<crate::text_editor::TextEditor>,
     /// Last committed search query — what `n`/`N` repeat.
     pub(crate) copy_last: Option<String>,
     /// Where the last search jump landed: (0-based index, total matches) for
