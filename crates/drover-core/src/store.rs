@@ -316,12 +316,17 @@ impl Store {
             // A WORKFLOW-fired task (the journal's `→ <id8> on local`
             // fire line and its end line) — its evidence is keyed by the
             // task id, the row lives on the workflow that fired it. The
-            // live probe caught this as the surviving dead door: resume
-            // tasks resolved, fired tasks did not.
+            // book (wave 826) holds EVERY iteration's task — the live
+            // probe of the first verify-loop arc caught the surviving
+            // dead door: `redispatch` overwrites the `fired_task`
+            // column, and iteration 1's handle (printed by the F3 line
+            // and the `fired iteration 1 → task <id8>` log line) answered
+            // "no events recorded".
             let mut stmt = conn.prepare(
-                "SELECT fired_task, name FROM workflows \
-                 WHERE fired_task IS NOT NULL AND substr(fired_task, 1, ?2) = ?1 \
-                 ORDER BY state_changed_at DESC",
+                "SELECT ft.task_id, w.name FROM fired_tasks ft \
+                 JOIN workflows w ON w.id = ft.workflow_id \
+                 WHERE substr(ft.task_id, 1, ?2) = ?1 \
+                 ORDER BY ft.at DESC",
             )?;
             let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
                 Ok(HandleHit {
@@ -431,6 +436,15 @@ impl Store {
             )
             .context("set fired")?;
         if n == 1 {
+            // The handle book (wave 826): the task id becomes a permanent
+            // key — the journal speaks it, `drover log <id8>` must open it,
+            // even after a redispatch overwrites the `fired_task` column.
+            conn.execute(
+                "INSERT INTO fired_tasks (workflow_id, task_id, iteration, at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
+            )
+            .context("record fired task handle")?;
             self.record_locked(
                 &conn,
                 "fired",
@@ -464,6 +478,14 @@ impl Store {
             )
             .context("redispatch workflow")?;
         if n == 1 {
+            // The re-fired task joins the handle book (wave 826): iteration
+            // 2's id must open the evidence as readily as iteration 1's.
+            conn.execute(
+                "INSERT INTO fired_tasks (workflow_id, task_id, iteration, at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
+            )
+            .context("record redispatched task handle")?;
             self.record_locked(
                 &conn,
                 "redispatch",
@@ -637,6 +659,33 @@ impl Store {
         rows.next().transpose().map_err(Into::into)
     }
 
+    /// The owner workflow of ANY task the workflow ever fired (the
+    /// handle book, wave 826): current AND superseded iterations. The
+    /// evidence bridge for a journal-spoken handle the `fired_task`
+    /// column no longer remembers.
+    fn fired_task_owner(&self, task_id: &str) -> Result<Option<String>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT workflow_id FROM fired_tasks WHERE task_id = ?1 LIMIT 1")?;
+        let mut rows = stmt.query_map([task_id], |r| r.get::<_, String>(0))?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
+    /// The owner's NAME, for the log header: `drover log <task-id8>` must
+    /// say whose story it prints — a superseded iteration says the
+    /// workflow's name like the current one does (the live probe caught
+    /// the empty parentheses: `== d3cff282… () ==`).
+    pub fn fired_task_owner_name(&self, task_id: &str) -> Result<Option<String>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT w.name FROM fired_tasks ft \
+             JOIN workflows w ON w.id = ft.workflow_id \
+             WHERE ft.task_id = ?1 LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([task_id], |r| r.get::<_, String>(0))?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
     /// The letter a dispatched task belongs to: the delivery's
     /// `fleet.dispatch` task id rides `envelopes.task_id` only (letters
     /// are not dialog resumes and never enter `resume_tasks`), so this
@@ -664,6 +713,15 @@ impl Store {
         if events.is_empty() {
             if let Some(w) = self.workflow_by_fired_task(reference)? {
                 events = self.events(&w.id)?;
+            }
+        }
+        if events.is_empty() {
+            // A SUPERSEDED fired task (wave 826, live find): the verify
+            // loop re-fires, the column moves to the new id, and the old
+            // iteration's handle — printed by the journal — went dead.
+            // The handle book knows every iteration's owner.
+            if let Some(owner) = self.fired_task_owner(reference)? {
+                events = self.events(&owner)?;
             }
         }
         if events.is_empty() {
@@ -1315,6 +1373,44 @@ fn init_schema(conn: &Connection) -> Result<()> {
     if !has_column(conn, "resume_tasks", "status_word") {
         conn.execute("ALTER TABLE resume_tasks ADD COLUMN status_word TEXT", [])
             .context("migrate resume_tasks.status_word")?;
+    }
+
+    // Every task a workflow EVER fired (wave 826): `redispatch` overwrites
+    // `workflows.fired_task`, so a superseded task's id survived nowhere —
+    // yet the journal SPEAKS it twice (`fired · iter 1/2 → <id8> on local`
+    // in F3, `fired iteration 1 → task <id8>` in `drover log`), and its
+    // handle answered "no events recorded". The live probe of the first
+    // verify-loop arc caught it. One row per dispatch, bounded by the
+    // iteration budget; the evidence stays reachable for the row's life.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS fired_tasks (
+            workflow_id TEXT NOT NULL,
+            task_id     TEXT NOT NULL,
+            iteration   INTEGER NOT NULL,
+            at          INTEGER NOT NULL
+        )",
+        [],
+    )
+    .context("create fired_tasks schema")?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_fired_tasks_task ON fired_tasks(task_id)",
+        [],
+    )
+    .context("create fired_tasks index")?;
+    // The one-shot backfill: stores written before this table keep their
+    // CURRENT fired task working through the new door (superseded ids from
+    // before the migration are gone from the disk — nothing to restore).
+    let backfilled: i64 = conn
+        .query_row("SELECT COUNT(*) FROM fired_tasks", [], |r| r.get(0))
+        .context("count fired_tasks")?;
+    if backfilled == 0 {
+        conn.execute(
+            "INSERT INTO fired_tasks (workflow_id, task_id, iteration, at) \
+             SELECT id, fired_task, iterations, state_changed_at FROM workflows \
+             WHERE fired_task IS NOT NULL",
+            [],
+        )
+        .context("backfill fired_tasks")?;
     }
     Ok(())
 }
@@ -2442,8 +2538,12 @@ mod tests {
         let s = tmp_store("handle-log");
         let mut w = wf("c18aeafb-ef85-4073-942c-2bf9c9ae3f1c");
         w.name = "w816".into();
-        w.fired_task = Some("20f43489-1110-4115-a4b0-fb499568942b".into());
         s.insert(&w).unwrap();
+        // Through the real fire (the handle book fills at set_fired since
+        // wave 826 — a fixture writing the column directly would be a path
+        // no workflow ever takes).
+        s.set_fired(&w.id, "20f43489-1110-4115-a4b0-fb499568942b", 1)
+            .unwrap();
         s.record(
             "ended",
             "20f43489-1110-4115-a4b0-fb499568942b",
@@ -2481,5 +2581,113 @@ mod tests {
         let hits = s.by_handle_prefix(&task8).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].label, "Fleet-chat");
+    }
+
+    #[test]
+    fn a_superseded_fired_task_keeps_its_handle_door_open() {
+        // The live find (wave 826, the first verify-loop arc driven end to
+        // end): the journal speaks BOTH iterations — `fired · iter 1/2 →
+        // 78137452 on local` and `re-fired · iter 2/2 → c06c5e49 on local`
+        // — but `redispatch` overwrote the fired_task column, and
+        // iteration 1's handle answered "no events recorded" while
+        // iteration 2's opened. The book keeps every key working.
+        let s = tmp_store("superseded-fire");
+        let mut w = wf("aaaaaaaa-b050-4b0a-8b05-0e06ce94b050");
+        w.name = "w826-loop".into();
+        s.insert(&w).unwrap();
+        let first = "78137452-d8ca-4d63-9ba4-4a1f2e56c7aa";
+        let second = "c06c5e49-6b0d-4c02-9f10-8e3a7d94b521";
+        s.set_fired(&w.id, first, 1).unwrap();
+        s.redispatch(&w.id, second, 2).unwrap();
+
+        // The SUPERSEDED task's id8: exactly one hit, the owner's name.
+        // The old code (column-only) returned zero — the discriminator.
+        let hits = s.by_handle_prefix(&crate::engine::short_id(first)).unwrap();
+        assert_eq!(
+            hits,
+            vec![super::HandleHit {
+                kind: "task",
+                id: first.into(),
+                label: "w826-loop".into()
+            }],
+            "iteration 1's handle survives the redispatch"
+        );
+        // The CURRENT task's id8: exactly one hit too — the book replaced
+        // the column query, so the current task is not double-listed (a
+        // naive keep-both reads "several rows share the prefix" and
+        // refuses a unique handle).
+        let hits = s
+            .by_handle_prefix(&crate::engine::short_id(second))
+            .unwrap();
+        assert_eq!(
+            hits,
+            vec![super::HandleHit {
+                kind: "task",
+                id: second.into(),
+                label: "w826-loop".into()
+            }],
+            "the re-fired handle resolves once"
+        );
+        // Both handles open the owner's evidence.
+        for task in [first, second] {
+            let events = s.events_for(task).unwrap();
+            assert!(
+                events.iter().any(|e| e.detail.contains(&format!(
+                    "iteration {} → task",
+                    if task == first { 1 } else { 2 }
+                ))),
+                "the handle opens the owner journal: {events:?}"
+            );
+        }
+        // The log header names the owner for BOTH handles — the live
+        // probe caught `== d3cff282… () ==` (empty parentheses) on the
+        // superseded one.
+        for task in [first, second] {
+            assert_eq!(
+                s.fired_task_owner_name(task).unwrap().as_deref(),
+                Some("w826-loop"),
+                "the header names the owner: {task}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_backfill_hands_old_stores_the_current_handle() {
+        // A store written before the book: its CURRENT fired task must
+        // keep opening after the upgrade (the superseded ids from before
+        // the migration are gone from the disk — nothing to restore).
+        let dir = std::env::temp_dir().join(format!(
+            "drover-store-backfill-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let path = dir.join("w.db");
+        {
+            let s = Store::load(path.clone());
+            let mut w = wf("bbbbbbbb-c050-4b0a-8b05-0e06ce94b050");
+            w.name = "pre-book".into();
+            s.insert(&w).unwrap();
+            // The pre-book truth: the column set by an old binary, no
+            // book row (the fresh schema's backfill found an empty
+            // workflows table at first load).
+            let conn = s.db.lock().unwrap();
+            conn.execute(
+                "UPDATE workflows SET fired_task = 'd06c5e49-6b0d-4c02-9f10-8e3a7d94b522' WHERE id = ?1",
+                rusqlite::params![w.id],
+            )
+            .unwrap();
+            conn.execute("DELETE FROM fired_tasks", []).unwrap();
+        }
+        let s = Store::load(path);
+        let hits = s
+            .by_handle_prefix(&crate::engine::short_id(
+                "d06c5e49-6b0d-4c02-9f10-8e3a7d94b522",
+            ))
+            .unwrap();
+        assert_eq!(hits.len(), 1, "the upgrade keeps the handle working");
+        assert_eq!(hits[0].label, "pre-book");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

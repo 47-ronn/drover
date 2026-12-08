@@ -494,6 +494,12 @@ pub(crate) async fn manage(
                         .flatten()
                         .map(|w| w.name)
                 })
+                .or_else(|| {
+                    // A SUPERSEDED fired task (the book, wave 826): the
+                    // column moved to the re-fired id — the name still
+                    // comes, or the header printed empty parentheses.
+                    store.fired_task_owner_name(&reference).ok().flatten()
+                })
                 .unwrap_or_default();
             if events.is_empty() {
                 println!("no events recorded for {id}");
