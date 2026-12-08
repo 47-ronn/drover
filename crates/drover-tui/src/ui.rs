@@ -348,6 +348,10 @@ pub(crate) enum Modal {
         sessions: Vec<drover_core::remote_agents_shared::SessionMeta>,
         active: Vec<String>,
         cursor: usize,
+        /// Type-to-filter (the 792–796 family, here too): `/` starts
+        /// typing, the verbs gate on `!typing`, esc closes ALWAYS.
+        query: crate::text_editor::TextEditor,
+        typing: bool,
     },
     /// Continue one existing dialog on its own host (`SessionResume` — the
     /// agent runs it as an autonomous task with the session's context).
@@ -2331,6 +2335,8 @@ impl Ui {
             job: j,
             agent,
             kind,
+            query,
+            typing,
             ..
         })) = self.modal.clone()
         else {
@@ -2360,6 +2366,11 @@ impl Ui {
                 .as_ref()
                 .and_then(|c| list.iter().position(|m| m == c))
                 .unwrap_or(0);
+            // A query pre-typed while the list loaded applies now; the
+            // cursor reseats onto a shown model (an applied filter that
+            // hides the current model never strands the cursor).
+            let shown = crate::model_picker::shown_models(&list, query.as_str());
+            let cursor = crate::wf_filter::shown_reseat(&shown, cursor);
             self.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
                 agent,
                 kind,
@@ -2367,6 +2378,8 @@ impl Ui {
                 models: list,
                 current,
                 cursor,
+                query,
+                typing,
             }));
         }
     }
@@ -4553,6 +4566,8 @@ pub(crate) fn model_picker_for(
         current: None,
         cursor: 0,
         job: Some(job),
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
     }));
 }
 
@@ -4617,7 +4632,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             sessions,
             active,
             cursor,
-        } => crate::dialogs::picker_key(ui, agent, agent_id, sessions, active, cursor, key),
+            query,
+            typing,
+        } => crate::dialogs::picker_key(
+            ui, agent, agent_id, sessions, active, cursor, query, typing, key,
+        ),
         Modal::ResumeForm {
             agent,
             provider,
@@ -5241,10 +5260,17 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             sessions,
             active,
             cursor,
+            query,
             ..
         } = &mut modal
         {
             crate::dialogs::refresh(board.sessions.get(agent_id), sessions, active, cursor);
+            // The 802 cursor rides its session over the FULL list; under an
+            // active filter the session it named may no longer be shown —
+            // reseat onto a shown row (a cursor on an invisible row is a
+            // lie). A local read, zero wire.
+            let shown = crate::dialogs::shown(sessions, query.as_str());
+            *cursor = crate::wf_filter::shown_reseat(&shown, *cursor);
         }
         // The transcript's verify journal rides the workflow's board
         // heartbeat (wave 799 — the task body went live in 798, the WHY
@@ -5480,9 +5506,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             sessions,
             active,
             cursor,
+            query,
+            typing,
             ..
         } => {
-            let (_, rows) = crate::dialogs::picker_rows(sessions, active, *cursor);
+            let (_, rows) = crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing);
             picker_popup(area, &rows)
         }
         Modal::SrcPicker(p) => {
@@ -5496,6 +5524,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 p.current.as_ref(),
                 p.cursor,
                 p.job,
+                &p.query,
+                p.typing,
             );
             picker_popup(area, &rows)
         }
@@ -5627,6 +5657,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
                 p.current.as_ref(),
                 p.cursor,
                 p.job,
+                &p.query,
+                p.typing,
             );
             (t, l, None)
         }
@@ -5643,9 +5675,11 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             sessions,
             active,
             cursor,
+            query,
+            typing,
             ..
         } => {
-            let (t, l) = crate::dialogs::picker_rows(sessions, active, *cursor);
+            let (t, l) = crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing);
             (t, l, None)
         }
         Modal::ResumeForm { title, prompt, .. } => {
@@ -5803,15 +5837,42 @@ pub(crate) fn dialog_picker_rows(
     sessions: &[drover_core::remote_agents_shared::SessionMeta],
     active: &[String],
     cursor: usize,
+    query: &crate::text_editor::TextEditor,
+    typing: bool,
     now: u64,
 ) -> Vec<Line<'static>> {
-    let height = crate::dialogs::DIALOGS_VISIBLE.min(sessions.len());
-    let start = cursor.saturating_sub(height / 2);
+    let shown = crate::dialogs::shown(sessions, query.as_str());
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        " indexed dialogs — j/k move · PgUp/PgDn page · g/G ends · ⏎ resume · esc cancel ",
+        " indexed dialogs — / filter · j/k move · PgUp/PgDn page · g/G ends · ⏎ resume · esc cancel ",
         Style::new().fg(PAL.subtext),
     ))];
-    for (i, s) in sessions.iter().enumerate().skip(start).take(height) {
+    // The filter line (the 795 family): the caret rides ITS position while
+    // typing; an applied-but-idle filter claims no caret (the 794 rule);
+    // the counter keeps its columns however long the query grows.
+    let suffix = if query.as_str().is_empty() && !typing {
+        "( / filters — title/provider/cwd )".to_string()
+    } else {
+        format!("  ·  {} of {}", shown.len(), sessions.len())
+    };
+    rows.push(Line::from(crate::filter_line::filter_line_spans(
+        "filter ▏ ",
+        query,
+        &suffix,
+        70,
+        typing,
+    )));
+    if shown.is_empty() {
+        rows.push(Line::from(Span::styled(
+            format!("(no dialogs match {:?})", query.as_str()),
+            Style::new().fg(PAL.subtext),
+        )));
+        return rows;
+    }
+    let rank = crate::wf_filter::shown_rank(&shown, cursor).unwrap_or(0);
+    let height = crate::dialogs::DIALOGS_VISIBLE.min(shown.len());
+    let start = rank.saturating_sub(height / 2);
+    for &i in shown.iter().skip(start).take(height) {
+        let s = &sessions[i];
         let sel = i == cursor;
         let live = active.contains(&s.id);
         let style = if sel {
@@ -5835,13 +5896,15 @@ pub(crate) fn dialog_picker_rows(
             Span::styled(shorten(&s.title, 44), style),
         ]));
     }
-    if sessions.len() > height {
+    if shown.len() > height {
         // The tail counts what the window actually covers — clamped to the
         // list (the wave-153 honesty class: at the end `start + height`
-        // overshot and read "… 131 of 125").
-        let seen = (start + height).min(sessions.len());
+        // overshot and read "… 131 of 125"). Under a filter it counts the
+        // SHOWN set; the filter line carries the N-of-M against the full
+        // list.
+        let seen = (start + height).min(shown.len());
         rows.push(Line::from(Span::styled(
-            format!("… {seen} of {}", sessions.len()),
+            format!("… {seen} of {}", shown.len()),
             Style::new().fg(PAL.subtext),
         )));
     }
@@ -6759,6 +6822,8 @@ mod job_tests {
             current: None,
             cursor: 0,
             job: Some(job),
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
         })
     }
 
@@ -8446,6 +8511,8 @@ mod key_close_tests {
         };
         let sessions: Vec<SessionMeta> = (0..40).map(|i| mk(&format!("s{i}"))).collect();
         ui.modal = Some(Modal::DialogPicker {
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
             agent: "local".into(),
             agent_id: "aid".into(),
             sessions,
@@ -8458,6 +8525,8 @@ mod key_close_tests {
             "the dialogs tail renders in the popup:\n{frame}"
         );
         ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: (0..30).map(|i| format!("opencode/model-{i:02}")).collect(),
@@ -8467,7 +8536,7 @@ mod key_close_tests {
         }));
         let frame = form_frame(&mut ui);
         assert!(
-            frame.contains("type a letter to jump to its first match"),
+            frame.contains("a letter jumps to its first match · / filters the list"),
             "the model picker's hint renders:\n{frame}"
         );
         ui.modal = Some(Modal::Confirm {
@@ -8554,6 +8623,8 @@ mod key_close_tests {
             resumable: true,
         };
         ui.modal = Some(Modal::DialogPicker {
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
             agent: "local".into(),
             agent_id: "aid".into(),
             sessions: (0..40).map(|i| mk(&format!("s{i}"))).collect(),
@@ -8567,6 +8638,8 @@ mod key_close_tests {
         );
 
         ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: (0..30).map(|i| format!("opencode/model-{i:02}")).collect(),
@@ -8700,6 +8773,8 @@ mod key_close_tests {
                     current: None,
                     cursor: 0,
                     job: None,
+                    query: crate::text_editor::TextEditor::new("", false),
+                    typing: false,
                 }),
             ),
             (
@@ -8711,6 +8786,8 @@ mod key_close_tests {
                     current: None,
                     cursor: 0,
                     job: Some(9),
+                    query: crate::text_editor::TextEditor::new("", false),
+                    typing: false,
                 }),
             ),
             (
@@ -8745,6 +8822,8 @@ mod key_close_tests {
                     }],
                     active: Vec::new(),
                     cursor: 0,
+                    query: crate::text_editor::TextEditor::new("", false),
+                    typing: false,
                 },
             ),
             (
@@ -9213,6 +9292,8 @@ mod key_close_tests {
         // reported a close. Esc covers the same code path (closed flag).
         let mut ui = bare_ui();
         let modal = Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models: vec!["a/b".into()],
@@ -11150,6 +11231,7 @@ mod detached_verb_tests {
                 sessions,
                 active,
                 cursor,
+                ..
             } => crate::dialogs::picker_key(
                 &mut ui,
                 agent,
@@ -11157,6 +11239,8 @@ mod detached_verb_tests {
                 sessions,
                 active,
                 cursor,
+                crate::text_editor::TextEditor::new("", false),
+                false,
                 &press(KeyCode::Enter),
             )
             .unwrap(),
@@ -13692,14 +13776,21 @@ mod src_picker_tests {
         };
         let sessions = vec![mk("s-fresh", now - 60_000), mk("s-old", now - 3_600_000)];
         let active = vec!["s-fresh".to_string()];
-        let rows = dialog_picker_rows(&sessions, &active, 0, now);
-        assert_eq!(rows.len(), 3, "header + 2 sessions");
-        let fresh = rows[1]
+        let rows = dialog_picker_rows(
+            &sessions,
+            &active,
+            0,
+            &crate::text_editor::TextEditor::new("", false),
+            false,
+            now,
+        );
+        assert_eq!(rows.len(), 4, "header + filter + 2 sessions");
+        let fresh = rows[2]
             .spans
             .iter()
             .map(|s| s.content.as_ref())
             .collect::<String>();
-        let old = rows[2]
+        let old = rows[3]
             .spans
             .iter()
             .map(|s| s.content.as_ref())
@@ -13711,8 +13802,19 @@ mod src_picker_tests {
         assert!(!old.contains(" ● "), "a non-live row is unmarked: {old}");
         // The window: 20 sessions, cursor 10 → rows around the cursor.
         let many: Vec<SessionMeta> = (0..20).map(|i| mk(&format!("s-{i}"), now)).collect();
-        let rows = dialog_picker_rows(&many, &[], 10, now);
-        assert_eq!(rows.len(), 16, "header + the 14-row window + the counter");
+        let rows = dialog_picker_rows(
+            &many,
+            &[],
+            10,
+            &crate::text_editor::TextEditor::new("", false),
+            false,
+            now,
+        );
+        assert_eq!(
+            rows.len(),
+            17,
+            "header + filter + the 14-row window + the counter"
+        );
         assert!(
             rows.last()
                 .unwrap()
@@ -13724,7 +13826,14 @@ mod src_picker_tests {
         // Wave 641 (live find, G exposed it): at the END of the list the
         // unclamped `start + height` overshot — "… 131 of 125". The tail
         // counts what the window actually covers.
-        let rows = dialog_picker_rows(&many, &[], 19, now);
+        let rows = dialog_picker_rows(
+            &many,
+            &[],
+            19,
+            &crate::text_editor::TextEditor::new("", false),
+            false,
+            now,
+        );
         assert!(
             rows.last()
                 .unwrap()
@@ -14098,6 +14207,8 @@ mod dialogs_picker_live_tests {
             },
         );
         ui.modal = Some(Modal::DialogPicker {
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
             agent: "local".into(),
             agent_id: "aid".into(),
             sessions: vec![ses("old")],
@@ -14139,6 +14250,8 @@ mod dialogs_picker_live_tests {
         // snapshot stays; the reading surface never empties itself.
         let (mut ui, _cap) = ui_with_engine();
         ui.modal = Some(Modal::DialogPicker {
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
             agent: "local".into(),
             agent_id: "gone".into(),
             sessions: vec![ses("old")],

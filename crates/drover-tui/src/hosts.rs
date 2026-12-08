@@ -496,6 +496,8 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                             sessions: hs.list.clone(),
                             active: hs.active.clone(),
                             cursor: 0,
+                            query: crate::text_editor::TextEditor::new("", false),
+                            typing: false,
                         });
                     }
                     Some(_) => toast(ui, "no dialogs indexed on this host".into(), true),

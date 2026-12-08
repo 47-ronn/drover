@@ -24,6 +24,11 @@ pub(crate) struct ModelPickerState {
     pub cursor: usize,
     /// The `opencode models` job id while the list is in flight.
     pub job: Option<u64>,
+    /// The type-to-filter query (the 792–796 family, here too): `/`
+    /// starts typing, the verbs gate on `!typing`, the shown rows are
+    /// `model_matches` over the full list.
+    pub query: crate::text_editor::TextEditor,
+    pub typing: bool,
 }
 
 /// How many model rows the window shows (`picker_rows` windows around the
@@ -32,24 +37,44 @@ pub(crate) struct ModelPickerState {
 /// ride paging alone here.
 pub(crate) const MODELS_VISIBLE: usize = 12;
 
-/// The picker's keys: j/k move (never on an empty/loading list), PgUp/PgDn
-/// page (same guards), ⏎ sets the cursor model on the host, a letter
-/// jumps to its first prefix match, esc cancels.
+/// The picker's keys: j/k move over the SHOWN rows (never on an empty/
+/// loading list), PgUp/PgDn page (same guards), ⏎ sets the cursor model on
+/// the host, a letter (NOT typing) jumps to its first prefix match, esc
+/// cancels.
+///
+/// The filter (the 792–796 family, here too): `/` starts typing, every
+/// printable key then feeds the query (the letter-jump gates on `!typing`
+/// — nothing is lost, letters filter once you are typing), ⏎ keeps the
+/// filter and leaves the caret, esc closes the picker ALWAYS — mid-typing
+/// too (the modal invariant). The cursor stays an index into the FULL
+/// model list and names a SHOWN row at every mutation point: an edit that
+/// filtered the current model out reseats onto the first shown one.
+///
+/// The filter matches the model NAME after the provider slash (the
+/// wave-129 honest rule: every model here is `provider/…` — matching the
+/// whole string would make any letter inside the provider match
+/// everything).
 pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Result<()> {
     let ModelPickerState {
         agent,
         kind,
         models: list,
         current,
-        cursor,
+        mut cursor,
         job,
+        mut query,
+        mut typing,
     } = p;
-    let n = list.len();
     // BACKLOG #15: while the list loads (or is somehow empty) there
     // is nothing to move over or pick — j/k must not underflow on
     // n == 0, and Enter must not write an empty model.
     let loading = job.is_some();
-    let mut c = cursor;
+    // The shown set under the query AS IT STANDS — the nav verbs ride it;
+    // the edit arm recomputes it after feeding the editor.
+    let mut shown = shown_models(&list, query.as_str());
+    // The same repair as the dialogs picker: the cursor names a SHOWN row
+    // at every key, whatever brought the state here.
+    cursor = crate::wf_filter::shown_reseat(&shown, cursor);
     // Esc/⏎ close the picker — the re-create at the bottom of this arm
     // must not resurrect it (that made the picker unclosable: it kept
     // swallowing every key while looking like a normal screen).
@@ -59,54 +84,68 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
             ui.modal = None;
             closed = true;
         }
-        KeyCode::Down | KeyCode::Char('j') if !loading && n > 0 => c = (c + 1).min(n - 1),
-        KeyCode::Up | KeyCode::Char('k') if !loading && n > 0 => c = c.saturating_sub(1),
-        // A host can expose dozens of models — page the list (the wave-10
-        // board pattern; the window in `picker_rows` is MODELS_VISIBLE
-        // rows). NO g/G: the letters stay the wave-129 letter-jump.
-        KeyCode::PageDown | KeyCode::PageUp if !loading && n > 0 => {
-            c = crate::wf_filter::page_cursor(c, n, MODELS_VISIBLE, key.code == KeyCode::PageDown);
+        KeyCode::Char('/') if !typing => typing = true,
+        KeyCode::Down | KeyCode::Char('j') if !typing && !loading && !shown.is_empty() => {
+            cursor = crate::wf_filter::shown_step(&shown, cursor, true);
+        }
+        KeyCode::Up | KeyCode::Char('k') if !typing && !loading && !shown.is_empty() => {
+            cursor = crate::wf_filter::shown_step(&shown, cursor, false);
+        }
+        // A host can expose dozens of models — page the SHOWN list (the
+        // wave-10 board pattern; the window in `picker_rows` is
+        // MODELS_VISIBLE rows). NO g/G: the letters stay the wave-129
+        // letter-jump when idle and feed the filter when typing.
+        KeyCode::PageDown | KeyCode::PageUp if !typing && !loading && !shown.is_empty() => {
+            cursor = crate::wf_filter::shown_page(
+                &shown,
+                cursor,
+                MODELS_VISIBLE,
+                key.code == KeyCode::PageDown,
+            );
         }
         KeyCode::Enter => {
-            ui.modal = None;
-            closed = true;
-            let pick = list.get(c).cloned();
-            let Some(pick) = pick else {
-                return Ok(());
-            };
-            let det = models::detect(&models::ReqCmd(&ui.req), &agent)
-                .ok()
-                .and_then(|l| l.into_iter().find(|d| d.kind == kind))
-                .unwrap_or(models::Detected {
-                    kind,
-                    home: String::new(),
-                });
-            match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, &pick) {
-                Ok(()) => toast(ui, format!("{} model → {}", kind.as_str(), pick), false),
-                Err(e) => toast(ui, format!("set model: {e}"), true),
-            }
-        }
-        _ => {
-            // Filter-as-you-type? v0: keep the cursor model simple.
-            // Any char jumps to the first match: prefix first (the
-            // unprefixed case), then SUBSTRING (wave 129's honest note:
-            // every model here is `opencode/…` — a bare letter can never
-            // prefix-match, the hint promised a jump that could not
-            // happen). No match: the cursor stays.
-            if let KeyCode::Char(ch) = key.code {
-                if let Some(pos) = jump_to(&list, ch) {
-                    c = pos;
+            if typing {
+                // Keep the filter applied; the caret leaves it (the 794
+                // rule — an applied filter claims no focus).
+                typing = false;
+            } else {
+                ui.modal = None;
+                closed = true;
+                let pick = list.get(cursor).cloned();
+                let Some(pick) = pick else {
+                    return Ok(());
+                };
+                let det = models::detect(&models::ReqCmd(&ui.req), &agent)
+                    .ok()
+                    .and_then(|l| l.into_iter().find(|d| d.kind == kind))
+                    .unwrap_or(models::Detected {
+                        kind,
+                        home: String::new(),
+                    });
+                match models::set_model(&models::ReqCmd(&ui.req), &agent, &det, &pick) {
+                    Ok(()) => toast(ui, format!("{} model → {}", kind.as_str(), pick), false),
+                    Err(e) => toast(ui, format!("set model: {e}"), true),
                 }
             }
-            ui.modal = Some(Modal::ModelPicker(ModelPickerState {
-                agent,
-                kind,
-                models: list,
-                current,
-                cursor: c,
-                job,
-            }));
-            return Ok(());
+        }
+        _ if typing => {
+            // The editor owns the keyboard while typing (the 795 family):
+            // printable, Backspace/Delete, ←/→ caret, the ctrl-chords. An
+            // edit that filtered the cursor's model out reseats it onto
+            // the first shown row — a cursor on an invisible row is a lie.
+            query.handle_key(key);
+            shown = shown_models(&list, query.as_str());
+            cursor = crate::wf_filter::shown_reseat(&shown, cursor);
+        }
+        _ => {
+            // Idle letters stay the wave-129 letter-jump: any char jumps
+            // to the first match (prefix first, then SUBSTRING). No
+            // match: the cursor stays.
+            if let KeyCode::Char(ch) = key.code {
+                if let Some(pos) = jump_to(&list, ch) {
+                    cursor = pos;
+                }
+            }
         }
     }
     if !closed {
@@ -115,11 +154,30 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
             kind,
             models: list,
             current,
-            cursor: c,
+            cursor,
             job,
+            query,
+            typing,
         }));
     }
     Ok(())
+}
+
+/// The filter matches the model NAME after the provider slash — substring,
+/// case-insensitive, the query trimmed (an empty query shows everything).
+pub(crate) fn model_matches(m: &str, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let name = m.rsplit('/').next().unwrap_or(m);
+    name.to_lowercase().contains(&q)
+}
+
+/// The shown rows under the query — indices into the full list, order
+/// preserved (the family `shown_indices` walker).
+pub(crate) fn shown_models(list: &[String], query: &str) -> Vec<usize> {
+    crate::wf_filter::shown_indices(list, query, |m: &String, q| model_matches(m, q))
 }
 
 /// The picker's rows: the honest loading row while the job is in flight,
@@ -131,26 +189,45 @@ pub(crate) fn picker_rows(
     current: Option<&String>,
     cursor: usize,
     job: Option<u64>,
+    query: &crate::text_editor::TextEditor,
+    typing: bool,
 ) -> (&'static str, Vec<Line<'static>>) {
+    // The filter line (the 795 family renderer) rides EVERY state — even
+    // loading: pre-typing a query is free, and the counter stays honest
+    // (`0 of 0` until the list lands). The caret draws only while typing
+    // (the 794 rule — an applied filter claims no focus).
+    let shown = shown_models(list, query.as_str());
+    let filter_suffix = if query.as_str().is_empty() && !typing {
+        "( / filters — model name )".to_string()
+    } else {
+        format!("  ·  {} of {}", shown.len(), list.len())
+    };
+    let filter_line =
+        crate::filter_line::filter_line_spans("filter ▏ ", query, &filter_suffix, 70, typing);
     if job.is_some() {
-        return (
-            " pick a model ",
-            vec![
-                Line::from(format!(
-                    " {} models — loading from the host…",
-                    kind.as_str()
-                )),
-                Line::from(""),
-                Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
-            ],
-        );
+        let mut rows = vec![
+            Line::from(format!(
+                " {} models — loading from the host…",
+                kind.as_str()
+            )),
+            Line::from(""),
+        ];
+        rows.push(Line::from(filter_line));
+        rows.push(Line::from(Span::styled(
+            "esc cancel",
+            Style::new().fg(PAL.subtext),
+        )));
+        return (" pick a model ", rows);
     }
     // A scrollable list of the host's LIVE models (opencode models),
-    // the cursor row highlighted; the current model marked.
-    let height = MODELS_VISIBLE.min(list.len());
-    let start = cursor.saturating_sub(height / 2);
+    // the cursor row highlighted; the current model marked. The window
+    // and the numbering ride the SHOWN set (a filtered list numbers what
+    // the eye sees).
+    let rank = crate::wf_filter::shown_rank(&shown, cursor).unwrap_or(0);
+    let height = MODELS_VISIBLE.min(shown.len());
+    let start = rank.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(format!(
-        " {} models — j/k move · PgUp/PgDn page · ⏎ set · esc cancel",
+        " {} models — / filter · j/k move · PgUp/PgDn page · ⏎ set · esc cancel",
         kind.as_str()
     ))];
     if let Some(cur) = current {
@@ -160,7 +237,15 @@ pub(crate) fn picker_rows(
         )));
     }
     rows.push(Line::from(""));
-    for (i, m) in list.iter().enumerate().skip(start).take(height) {
+    rows.push(Line::from(filter_line));
+    if shown.is_empty() {
+        rows.push(Line::from(Span::styled(
+            format!("(no models match {:?})", query.as_str()),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    for (r, &i) in shown.iter().skip(start).take(height).enumerate() {
+        let m = &list[i];
         let sel = i == cursor;
         let style = if sel {
             Style::new().fg(PAL.accent).bold()
@@ -169,19 +254,23 @@ pub(crate) fn picker_rows(
         };
         let mark = if Some(m) == current { " ●" } else { "" };
         rows.push(Line::from(vec![
-            Span::styled(format!("{:>4} ", i + 1), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                format!("{:>4} ", r + start + 1),
+                Style::new().fg(PAL.subtext),
+            ),
             Span::styled(format!("{m}{mark}"), style),
         ]));
     }
-    if list.len() > height {
+    if shown.len() > height {
+        let seen = (start + height).min(shown.len());
         rows.push(Line::from(Span::styled(
-            format!("… {} of {}", start + height, list.len()),
+            format!("… {} of {}", seen, shown.len()),
             Style::new().fg(PAL.subtext),
         )));
     }
     rows.push(Line::from(""));
     rows.push(Line::from(Span::styled(
-        "type a letter to jump to its first match",
+        "a letter jumps to its first match · / filters the list",
         Style::new().fg(PAL.subtext),
     )));
     (" pick a model ", rows)
@@ -220,6 +309,8 @@ mod jump_tests {
             current: None,
             cursor,
             job,
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
         }
     }
 
@@ -299,5 +390,156 @@ mod jump_tests {
         ]
         .to_vec();
         assert_eq!(jump_to(&list, 'z'), None);
+    }
+
+    // --- the picker filters as you type (the 792–796 family, here too) --
+
+    fn typed_state(
+        models: Vec<String>,
+        cursor: usize,
+        query: &str,
+        typing: bool,
+    ) -> ModelPickerState {
+        ModelPickerState {
+            query: crate::text_editor::TextEditor::new(query, false),
+            typing,
+            ..state(models, cursor, None)
+        }
+    }
+
+    #[test]
+    fn model_matches_only_the_name_after_the_slash() {
+        // The wave-129 honest rule carries to the filter: the provider
+        // never matches (every letter sits inside "opencode"), the name
+        // does — case-insensitive, trimmed.
+        let m = "opencode/beam-free".to_string();
+        assert!(model_matches(&m, "beam"));
+        assert!(model_matches(&m, "BEAM-F"));
+        assert!(model_matches(&m, " beam "), "the query trims");
+        assert!(!model_matches(&m, "opencode"), "the provider never matches");
+        assert!(model_matches(&m, ""), "empty shows everything");
+    }
+
+    #[test]
+    fn slash_starts_typing_and_letters_feed_instead_of_jumping() {
+        let (mut ui, _cap) = ui_with_engine();
+        let models: Vec<String> = ["opencode/beam-free", "opencode/big-pickle"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        ui.modal = Some(Modal::ModelPicker(state(models.clone(), 0, None)));
+        picker_key(
+            &mut ui,
+            state(models.clone(), 0, None),
+            &key(KeyCode::Char('/')),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => assert!(p.typing, "/ starts typing"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // While typing, 'd' FEEDS the query instead of jumping to the
+        // first d-model (the letter-jump gates on !typing).
+        picker_key(
+            &mut ui,
+            typed_state(models, 0, "b", true),
+            &key(KeyCode::Char('d')),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => {
+                assert_eq!(p.query.as_str(), "bd", "the letter fed the filter");
+                assert!(p.typing, "still typing");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typing_narrows_the_models_and_the_cursor_reseats_honestly() {
+        let (mut ui, _cap) = ui_with_engine();
+        let models: Vec<String> = [
+            "opencode/beam-free",
+            "opencode/big-pickle",
+            "opencode/deepseek-v4",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        // Cursor on deepseek (2); typing "beam" hides it — the cursor
+        // reseats onto the first shown model.
+        picker_key(
+            &mut ui,
+            typed_state(models, 2, "bea", true),
+            &key(KeyCode::Char('m')),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => {
+                assert_eq!(p.query.as_str(), "beam", "the edit landed");
+                assert_eq!(p.cursor, 0, "a filtered-away model never keeps the cursor");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn esc_closes_the_model_picker_even_mid_typing() {
+        // The modal invariant: esc closes EVERY modal ALWAYS.
+        let (mut ui, _cap) = ui_with_engine();
+        let models = vec!["opencode/beam-free".to_string()];
+        picker_key(
+            &mut ui,
+            typed_state(models, 0, "beam", true),
+            &key(KeyCode::Esc),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "esc wins over the typed query");
+    }
+
+    #[test]
+    fn idle_letter_jump_still_works_with_the_filter_present() {
+        // Not typing: the wave-129 letter-jump is untouched.
+        let (mut ui, _cap) = ui_with_engine();
+        let models: Vec<String> = ["opencode/beam-free", "opencode/deepseek-v4"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        picker_key(&mut ui, state(models, 0, None), &key(KeyCode::Char('d'))).unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => assert_eq!(p.cursor, 1, "d jumps to deepseek"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rows_number_and_count_the_shown_set() {
+        let models: Vec<String> = [
+            "opencode/beam-free",
+            "opencode/big-pickle",
+            "opencode/deepseek-v4",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        let q = crate::text_editor::TextEditor::new("big", false);
+        let (_, rows) = picker_rows(&AgentKind::Opencode, &models, None, 1, None, &q, false);
+        let flat: Vec<String> = rows
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect();
+        let joined = flat.join("\n");
+        assert!(
+            joined.contains("  ·  1 of 3"),
+            "the honest counter: {joined}"
+        );
+        assert!(joined.contains("opencode/big-pickle"), "the match shows");
+        assert!(!joined.contains("beam-free"), "the hidden model does not");
+        assert!(joined.contains("1 "), "the row numbers the shown rank");
     }
 }

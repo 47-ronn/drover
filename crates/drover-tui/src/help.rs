@@ -88,7 +88,9 @@ drover — the console
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
               j/k move · PgUp/PgDn page (the page is the tree's height)
               ←/→ (or space) fold/unfold · click opens a branch
-              ⏎ on a host = dialogs (pick → resume) · on a CLI = its model
+              ⏎ on a host = dialogs (pick → resume · / filters the
+              list by title/provider) · on a CLI = its model
+              (the picker filters on / too — letters still jump)
               ⏎ on a pane = jump to it · m model · K key · d re-scan
               / search history · S search the whole fleet (every
               drivable host's index — the merged hits name the host)

@@ -97,6 +97,91 @@ pub fn page_cursor(cursor: usize, n: usize, page: usize, down: bool) -> usize {
     }
 }
 
+// --- shown-set walking (the pickers' filters, waves 805) -------------------
+//
+// The dialogs and model pickers filter as you type (`/`, the family
+// contract). Their lists keep the cursor as an index into the FULL list
+// (the 802 refresh rides session ids over the full list), so everything
+// below walks the SHOWN set — the indices a query lets through — and the
+// invariant "the cursor names a shown row" is maintained by the callers
+// at every mutation point (a step lands on a shown index, an edit reseats).
+
+/// The shown rows of a list under a query: indices into the full list,
+/// order preserved. `matches` is the list's own rule (dialogs match
+/// title/provider/cwd, models the name after the provider slash). An
+/// empty query is the fast path — every index.
+pub fn shown_indices<T>(
+    items: &[T],
+    query: &str,
+    matches: impl Fn(&T, &str) -> bool,
+) -> Vec<usize> {
+    let q = query.trim();
+    if q.is_empty() {
+        return (0..items.len()).collect();
+    }
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| matches(it, q))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The rank of `cursor` within the shown set — its position in the list
+/// the operator actually sees. A stale cursor (the filter just narrowed
+/// past it) has no rank here; callers reseat before walking, and the
+/// walkers land on the first shown row for one.
+pub fn shown_rank(shown: &[usize], cursor: usize) -> Option<usize> {
+    shown.iter().position(|&i| i == cursor)
+}
+
+/// Step the cursor one SHOWN row (`down=false` = up), clamped at the ends.
+/// An empty shown set (a query matching nothing) never moves; a stale
+/// cursor (not in the shown set) lands on the first shown row.
+pub fn shown_step(shown: &[usize], cursor: usize, down: bool) -> usize {
+    if shown.is_empty() {
+        return 0;
+    }
+    match shown_rank(shown, cursor) {
+        Some(rank) => {
+            let next = if down {
+                (rank + 1).min(shown.len() - 1)
+            } else {
+                rank.saturating_sub(1)
+            };
+            shown[next]
+        }
+        None => shown[0],
+    }
+}
+
+/// Page the cursor a whole page of SHOWN rows (the wave-10 board pattern
+/// over the filtered set).
+pub fn shown_page(shown: &[usize], cursor: usize, page: usize, down: bool) -> usize {
+    if shown.is_empty() {
+        return 0;
+    }
+    let rank = page_cursor(
+        shown_rank(shown, cursor).unwrap_or(0),
+        shown.len(),
+        page,
+        down,
+    );
+    shown[rank]
+}
+
+/// Re-seat the cursor on a SHOWN row: keep the row it names when the
+/// filter still shows it, else the first shown row. An edit that filtered
+/// the current row out never strands the cursor on an invisible row —
+/// and an empty shown set lands on 0 (the render says "no match" honestly).
+pub fn shown_reseat(shown: &[usize], cursor: usize) -> usize {
+    if shown.contains(&cursor) {
+        cursor
+    } else {
+        shown.first().copied().unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +302,61 @@ mod tests {
             ..Default::default()
         };
         assert!(!t.is_off());
+    }
+
+    // --- shown-set walking (the pickers' filters) -------------------------
+
+    fn shown_of(names: &[&str], query: &str) -> Vec<usize> {
+        let items: Vec<String> = names.iter().map(|s| (*s).to_string()).collect();
+        shown_indices(&items, query, |it: &String, q: &str| {
+            it.to_lowercase().contains(&q.to_lowercase())
+        })
+    }
+
+    #[test]
+    fn shown_indices_preserve_order_and_empty_query_is_all() {
+        let all = shown_of(&["alpha", "beta", "gamma"], "");
+        assert_eq!(all, vec![0, 1, 2], "empty query shows everything");
+        let some = shown_of(&["alpha", "beta", "gamma"], "ga");
+        assert_eq!(some, vec![2], "only gamma carries 'ga'");
+        assert!(shown_of(&["alpha"], "zzz").is_empty(), "no match = empty");
+    }
+
+    #[test]
+    fn shown_step_walks_only_shown_rows_and_clamps() {
+        // shown under "ta" = beta(1), delta(3) — the hidden rows never
+        // take a step.
+        let shown = shown_of(&["alpha", "beta", "gamma", "delta"], "ta");
+        assert_eq!(shown, vec![1, 3]);
+        assert_eq!(
+            shown_step(&shown, 0, true),
+            1,
+            "down lands on the first shown"
+        );
+        assert_eq!(shown_step(&shown, 1, true), 3, "down skips the hidden row");
+        assert_eq!(shown_step(&shown, 3, true), 3, "clamped at the last shown");
+        assert_eq!(shown_step(&shown, 3, false), 1, "up skips back");
+        assert_eq!(shown_step(&shown, 1, false), 1, "clamped at the top");
+        assert_eq!(shown_step(&[], 5, true), 0, "empty set never moves");
+    }
+
+    #[test]
+    fn shown_page_walks_the_filtered_set() {
+        let shown: Vec<usize> = (0..30).step_by(2).collect(); // 15 shown rows
+        assert_eq!(shown_page(&shown, 0, 10, true), 20, "a page of shown rows");
+        assert_eq!(shown_page(&shown, 28, 10, true), 28, "clamped at the end");
+        assert_eq!(shown_page(&shown, 20, 10, false), 0, "a page up");
+    }
+
+    #[test]
+    fn shown_reseat_keeps_the_named_row_or_moves_to_the_first_shown() {
+        let shown = vec![0, 2, 3];
+        assert_eq!(shown_reseat(&shown, 2), 2, "still shown — nothing moves");
+        assert_eq!(
+            shown_reseat(&shown, 1),
+            0,
+            "filtered away — the first shown"
+        );
+        assert_eq!(shown_reseat(&[], 1), 0, "nothing shown — honest zero");
     }
 }

@@ -17,25 +17,67 @@ use ratatui::text::Line;
 /// one PgUp/PgDn step moves the cursor by exactly this page.
 pub(crate) const DIALOGS_VISIBLE: usize = 14;
 
-/// The dialogs picker's keys: j/k move, PgUp/PgDn page a long list (the
-/// wave-10 board pattern — on a 125-dialog host `j` alone was 100+
-/// presses), g/G jump to the ends, ⏎ opens the `ResumeForm` for the
-/// selected dialog, esc cancels.
+/// Does a dialog match the query? Substring, case-insensitive, across
+/// title / provider / cwd (the board's `row_matches` contract — the query
+/// is trimmed first, a paste's trailing newline must not filter all away).
+/// Empty matches everything.
+pub(crate) fn dialog_matches(s: &SessionMeta, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    s.title.to_lowercase().contains(&q)
+        || s.provider.to_lowercase().contains(&q)
+        || s.cwd
+            .as_deref()
+            .map(|c| c.to_lowercase().contains(&q))
+            .unwrap_or(false)
+}
+
+/// The shown rows under the query — indices into the full list, order
+/// preserved (the family `shown_indices` walker).
+pub(crate) fn shown(sessions: &[SessionMeta], query: &str) -> Vec<usize> {
+    crate::wf_filter::shown_indices(sessions, query, dialog_matches)
+}
+
+/// The picker's keys: j/k move over the SHOWN rows, PgUp/PgDn page a long
+/// (filtered) list (the wave-10 board pattern — on a 125-dialog host `j`
+/// alone was 100+ presses), g/G jump to the ends, ⏎ opens the `ResumeForm`
+/// for the selected dialog, esc cancels.
+///
+/// The filter (the 792–796 family, here too): `/` starts typing, every
+/// printable key then feeds the query (the verbs gate on `!typing` —
+/// nothing is lost, `g` filters once you are typing), ⏎ keeps the filter
+/// and leaves the caret, esc closes the picker ALWAYS — mid-typing too
+/// (the modal invariant). The cursor stays an index into the FULL list
+/// (the 802 refresh rides session ids over it) and names a SHOWN row at
+/// every mutation point: an edit that filtered the current row out reseats
+/// onto the first shown one.
 ///
 /// The handler RECEIVES the picker's fields (the key dispatcher destructures
 /// the modal) and re-puts the modal below — the guard contract: a modal is
 /// never re-created after it closed itself (`left`).
+#[allow(clippy::too_many_arguments)] // the modal's full state
 pub(crate) fn picker_key(
     ui: &mut Ui,
     agent: String,
     agent_id: String,
     sessions: Vec<SessionMeta>,
     active: Vec<String>,
-    cursor: usize,
+    mut cursor: usize,
+    mut query: TextEditor,
+    mut typing: bool,
     key: &KeyEvent,
 ) -> Result<()> {
-    let n = sessions.len();
-    let mut c = cursor;
+    // The shown set under the query AS IT STANDS — the nav verbs ride it;
+    // the edit arm recomputes it after feeding the editor (the inbox
+    // lesson: the clamp reads the CURRENT query, not the stale one).
+    let mut shown_idx = shown(&sessions, query.as_str());
+    // Repair any stale state BEFORE the key runs: the invariant "the
+    // cursor names a shown row" holds at every key, not only after the
+    // mutations below (a pre-applied query with a cursor past it must
+    // never let ⏎ resume a hidden row).
+    cursor = crate::wf_filter::shown_reseat(&shown_idx, cursor);
     // Whether the modal was REPLACED (resume form) or closed — in
     // both cases the picker must not be re-created below.
     let mut left = false;
@@ -44,37 +86,66 @@ pub(crate) fn picker_key(
             ui.modal = None;
             left = true;
         }
-        // saturating_sub: a scan can legitimately empty the open picker's
-        // list (wave 802 made the open modal follow the board) — n-1 would
-        // wrap and `j` would strand the cursor past every row.
-        KeyCode::Down | KeyCode::Char('j') => c = (c + 1).min(n.saturating_sub(1)),
-        KeyCode::Up | KeyCode::Char('k') => c = c.saturating_sub(1),
-        KeyCode::PageDown | KeyCode::PageUp => {
-            c = crate::wf_filter::page_cursor(c, n, DIALOGS_VISIBLE, key.code == KeyCode::PageDown);
+        KeyCode::Char('/') if !typing => typing = true,
+        // The walks go over the SHOWN set: a filtered list stops hiding
+        // rows from the cursor (and an emptied list — a scan may legitimately
+        // produce none, wave 802 — clamps to 0 instead of wrapping).
+        KeyCode::Down | KeyCode::Char('j') if !typing => {
+            cursor = crate::wf_filter::shown_step(&shown_idx, cursor, true);
         }
-        KeyCode::Char('g') => c = 0,
-        KeyCode::Char('G') => c = n.saturating_sub(1),
+        KeyCode::Up | KeyCode::Char('k') if !typing => {
+            cursor = crate::wf_filter::shown_step(&shown_idx, cursor, false);
+        }
+        KeyCode::PageDown | KeyCode::PageUp if !typing => {
+            cursor = crate::wf_filter::shown_page(
+                &shown_idx,
+                cursor,
+                DIALOGS_VISIBLE,
+                key.code == KeyCode::PageDown,
+            );
+        }
+        KeyCode::Home | KeyCode::Char('g') if !typing => {
+            cursor = shown_idx.first().copied().unwrap_or(0);
+        }
+        KeyCode::End | KeyCode::Char('G') if !typing => {
+            cursor = shown_idx.last().copied().unwrap_or(0);
+        }
         KeyCode::Enter => {
-            left = true;
-            let Some(s) = sessions.get(c) else {
-                ui.modal = None;
-                return Ok(());
-            };
-            if s.resumable {
-                ui.modal = Some(Modal::ResumeForm {
-                    agent: agent.clone(),
-                    provider: s.provider.clone(),
-                    id: s.id.clone(),
-                    title: s.title.clone(),
-                    prompt: TextEditor::new("", true),
-                });
+            if typing {
+                // Keep the filter applied; the caret leaves it (the 794
+                // rule — an applied filter claims no focus).
+                typing = false;
             } else {
-                toast(
-                    ui,
-                    format!("{} history is view-only on this host", s.provider),
-                    true,
-                );
+                left = true;
+                let Some(s) = sessions.get(cursor) else {
+                    ui.modal = None;
+                    return Ok(());
+                };
+                if s.resumable {
+                    ui.modal = Some(Modal::ResumeForm {
+                        agent: agent.clone(),
+                        provider: s.provider.clone(),
+                        id: s.id.clone(),
+                        title: s.title.clone(),
+                        prompt: TextEditor::new("", true),
+                    });
+                } else {
+                    toast(
+                        ui,
+                        format!("{} history is view-only on this host", s.provider),
+                        true,
+                    );
+                }
             }
+        }
+        _ if typing => {
+            // The editor owns the keyboard while typing (the 795 family):
+            // printable, Backspace/Delete, ←/→ caret, the ctrl-chords. An
+            // edit that filtered the cursor's row out reseats it onto the
+            // first shown row — a cursor on an invisible row is a lie.
+            query.handle_key(key);
+            shown_idx = shown(&sessions, query.as_str());
+            cursor = crate::wf_filter::shown_reseat(&shown_idx, cursor);
         }
         _ => {}
     }
@@ -84,7 +155,9 @@ pub(crate) fn picker_key(
             agent_id,
             sessions,
             active,
-            cursor: c,
+            cursor,
+            query,
+            typing,
         });
     }
     Ok(())
@@ -126,10 +199,19 @@ pub(crate) fn picker_rows(
     sessions: &[SessionMeta],
     active: &[String],
     cursor: usize,
+    query: &TextEditor,
+    typing: bool,
 ) -> (&'static str, Vec<Line<'static>>) {
     (
         " dialogs on this host ",
-        crate::ui::dialog_picker_rows(sessions, active, cursor, drover_core::now_ms()),
+        crate::ui::dialog_picker_rows(
+            sessions,
+            active,
+            cursor,
+            query,
+            typing,
+            drover_core::now_ms(),
+        ),
     )
 }
 
@@ -167,6 +249,8 @@ mod behavior_tests {
             vec![ses("s1", true), ses("s2", true)],
             vec![],
             3,
+            TextEditor::new("", false),
+            false,
             &KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         )
         .unwrap();
@@ -183,6 +267,8 @@ mod behavior_tests {
             vec![ses("vs", false)],
             vec![],
             0,
+            TextEditor::new("", false),
+            false,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .unwrap();
@@ -209,6 +295,8 @@ mod behavior_tests {
             vec![ses("s-resume", true)],
             vec![],
             0,
+            TextEditor::new("", false),
+            false,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .unwrap();
@@ -232,6 +320,8 @@ mod behavior_tests {
             vec![ses("s1", true)],
             vec![],
             0,
+            TextEditor::new("", false),
+            false,
             &key('j'),
         )
         .unwrap();
@@ -242,6 +332,8 @@ mod behavior_tests {
             vec![ses("s1", true)],
             vec![],
             0,
+            TextEditor::new("", false),
+            false,
             &key('k'),
         )
         .unwrap();
@@ -273,6 +365,8 @@ mod behavior_tests {
             sessions.clone(),
             vec![],
             0,
+            TextEditor::new("", false),
+            false,
             &page(KeyCode::PageDown),
         )
         .unwrap();
@@ -295,6 +389,8 @@ mod behavior_tests {
                 sessions.clone(),
                 vec![],
                 cur,
+                TextEditor::new("", false),
+                false,
                 &page(KeyCode::PageDown),
             )
             .unwrap();
@@ -312,6 +408,8 @@ mod behavior_tests {
             sessions,
             vec![],
             124,
+            TextEditor::new("", false),
+            false,
             &page(KeyCode::PageUp),
         )
         .unwrap();
@@ -334,6 +432,8 @@ mod behavior_tests {
             sessions.clone(),
             vec![],
             5,
+            TextEditor::new("", false),
+            false,
             &key('G'),
         )
         .unwrap();
@@ -348,6 +448,8 @@ mod behavior_tests {
             sessions,
             vec![],
             29,
+            TextEditor::new("", false),
+            false,
             &key('g'),
         )
         .unwrap();
@@ -369,6 +471,8 @@ mod behavior_tests {
             sessions.clone(),
             vec![],
             0,
+            TextEditor::new("", false),
+            false,
             &page(KeyCode::PageDown),
         )
         .unwrap();
@@ -379,6 +483,8 @@ mod behavior_tests {
             sessions,
             vec![],
             14,
+            TextEditor::new("", false),
+            false,
             &page(KeyCode::Enter),
         )
         .unwrap();
@@ -392,6 +498,8 @@ mod behavior_tests {
             sessions: many(5),
             active: vec![],
             cursor: 0,
+            query: TextEditor::new("", false),
+            typing: false,
         });
         picker_key(
             &mut ui,
@@ -400,6 +508,8 @@ mod behavior_tests {
             Vec::new(),
             vec![],
             0,
+            TextEditor::new("", false),
+            false,
             &page(KeyCode::Esc),
         )
         .unwrap();
@@ -441,6 +551,8 @@ mod behavior_tests {
             sessions,
             active,
             cursor,
+            TextEditor::new("", false),
+            false,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .unwrap();
@@ -492,6 +604,8 @@ mod behavior_tests {
                 Vec::new(),
                 vec![],
                 0,
+                TextEditor::new("", false),
+                false,
                 &k,
             )
             .unwrap();
@@ -502,5 +616,200 @@ mod behavior_tests {
                 other => panic!("the picker stays, got {other:?}"),
             }
         }
+    }
+
+    // --- the picker filters as you type (the 792–796 family, here too) --
+
+    fn titled(id: &str, title: &str, resumable: bool) -> SessionMeta {
+        SessionMeta {
+            provider: "opencode".into(),
+            id: id.into(),
+            title: title.into(),
+            updated: 0,
+            cwd: None,
+            resumable,
+        }
+    }
+
+    #[test]
+    fn slash_starts_typing_and_letters_feed_the_query_gated_verbs_still_work() {
+        let (mut ui, _cap) = ui_with_engine();
+        let sessions = vec![
+            titled("s1", "Fix the fleet tree", true),
+            titled("s2", "Review the diff", true),
+            titled("s3", "fleet heartbeat", true),
+        ];
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            sessions.clone(),
+            vec![],
+            0,
+            TextEditor::new("", false),
+            false,
+            &key('/'),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { typing, .. }) => assert!(*typing, "/ starts typing"),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // While typing, a letter is a LETTER, not the g-jump verb.
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            sessions.clone(),
+            vec![],
+            0,
+            TextEditor::new("fleet", false),
+            true,
+            &key('f'),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { query, .. }) => {
+                assert_eq!(query.as_str(), "fleetf", "the letter fed the filter");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // Not typing: `g` jumps to the ends like before (no breakage).
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            sessions,
+            vec![],
+            1,
+            TextEditor::new("", false),
+            false,
+            &key('g'),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { cursor, .. }) => {
+                assert_eq!(*cursor, 0, "g = first, unchanged")
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typing_narrows_the_shown_rows_and_the_cursor_reseats_honestly() {
+        let (mut ui, _cap) = ui_with_engine();
+        let sessions = vec![
+            titled("s1", "Fix the fleet tree", true),
+            titled("s2", "Review the diff", true),
+            titled("s3", "fleet heartbeat", true),
+        ];
+        // Cursor on s2 ("Review the diff"); typing "fleet " hides it —
+        // the cursor must NOT stay on an invisible row: it reseats onto
+        // the first shown row.
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            sessions,
+            vec![],
+            1,
+            TextEditor::new("fleet", false),
+            true,
+            &key(' '),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { cursor, query, .. }) => {
+                assert_eq!(query.as_str(), "fleet ", "the edit landed");
+                assert_eq!(*cursor, 0, "a filtered-away row never keeps the cursor");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn enter_while_typing_keeps_the_filter_and_caret_leaves() {
+        let (mut ui, _cap) = ui_with_engine();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            vec![titled("s1", "Fix the fleet tree", true)],
+            vec![],
+            0,
+            TextEditor::new("fleet", false),
+            true,
+            &page(KeyCode::Enter),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::DialogPicker { query, typing, .. }) => {
+                assert!(!*typing, "⏎ leaves the caret");
+                assert_eq!(query.as_str(), "fleet", "the filter STAYS applied");
+            }
+            other => panic!("the picker stays on ⏎-while-typing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn esc_closes_the_picker_even_mid_typing() {
+        // The modal invariant: esc closes EVERY modal ALWAYS — a typed
+        // filter does not make the picker unclosable.
+        let (mut ui, _cap) = ui_with_engine();
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            vec![titled("s1", "Fix the fleet tree", true)],
+            vec![],
+            0,
+            TextEditor::new("fleet", false),
+            true,
+            &page(KeyCode::Esc),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "esc wins over the typed query");
+    }
+
+    #[test]
+    fn enter_after_a_filter_resumes_the_shown_dialog() {
+        // ⏎ resumes what the SHOWN list names — the filter narrowed to one
+        // row and the cursor reseated onto it; the resume form carries that
+        // dialog, not a hidden one.
+        let (mut ui, _cap) = ui_with_engine();
+        let sessions = vec![
+            titled("s1", "Fix the fleet tree", true),
+            titled("s2", "Review the diff", true),
+            titled("s3", "fleet heartbeat", true),
+        ];
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            sessions,
+            vec![],
+            1,
+            TextEditor::new("heartbeat", false),
+            false,
+            &page(KeyCode::Enter),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::ResumeForm { id, .. }) => assert_eq!(id, "s3", "the shown row resumes"),
+            other => panic!("⏎ opens the resume form, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dialog_matches_covers_title_provider_and_cwd_case_insensitively() {
+        let mut s = titled("s1", "Workflow w805 heartbeat", true);
+        assert!(dialog_matches(&s, "HEART"));
+        assert!(dialog_matches(&s, "w805"));
+        assert!(!dialog_matches(&s, "zzz"));
+        s.provider = "claude".into();
+        assert!(dialog_matches(&s, "claud"));
+        s.cwd = Some("/home/kkk/dev/drover".into());
+        assert!(dialog_matches(&s, "dev/drover"));
+        assert!(dialog_matches(&s, "  heartbeat\n "), "the query trims");
     }
 }

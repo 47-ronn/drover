@@ -161,6 +161,8 @@ fn sample_modal(name: &str) -> Modal {
             current: None,
             cursor: 0,
             job: None,
+            query: TextEditor::new("", false),
+            typing: false,
         }),
         "KeyForm" => Modal::KeyForm {
             agent: "local".into(),
@@ -186,6 +188,8 @@ fn sample_modal(name: &str) -> Modal {
             }],
             active: Vec::new(),
             cursor: 0,
+            query: TextEditor::new("", false),
+            typing: false,
         },
         "ResumeForm" => Modal::ResumeForm {
             agent: "local".into(),
