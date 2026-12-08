@@ -25,7 +25,7 @@
   - **stalled**: a workflow waiting with no progress for 6 h (dead source/dst host) ends `stalled` — a parked `needs_human` waits forever, a human holds it,
   - **named endings**: every workflow ends in exactly one of `done`, `blocked`, `failed`, `exhausted`, `stalled`, `cancelled` (`no-op` is reserved — the parser and the store accept it for external rows, but no engine path ends a workflow with it today) — no zombie states.
 - **Fleet messages** — `drover send --to <agent> --topic <t> --payload '…'` delivers an envelope *into the working context of a running agent* (it lands in the host AI's input mid-flight, Herdr-style); the agent's answer is collected back and shown in `drover inbox`. Two agents exchanging intermediate results — not just follow-ups after a task finishes. The stop half: `x` in the inbox withdraws a queued envelope (the delivery stops) and a delivered one's running task is cancelled on the host.
-- **Recorded runs** — every arm, park, approve, fire, wake, verify, ending, delivery, reply, cancel, and withdraw lands in a run journal: `drover log <id|name>` prints the evidence. A resumed dialog's task is its own reference: `drover log <task-id>` prints what the work actually said (the full output the F3 end-line gist clips).
+- **Recorded runs** — every arm, park, approve, fire, wake, verify, ending, delivery, reply, cancel, and withdraw lands in a run journal: `drover log <id|name|task-id>` prints the evidence — the full uuid, the workflow's name, **or the 8-char handle the board cards and the F3 journal speak** (`task 6ed42fbf …` → `drover log 6ed42fbf`; an ambiguous prefix refuses naming the rows, it never guesses). A resumed dialog's task is its own reference: `drover log <task-id>` prints what the work actually said (the full output the F3 end-line gist clips).
 - **Workflows as files** — `~/.config/drover/workflows.d/*.toml` declares workflows (auto-armed on start and re-scanned live every ~10 s — a dropped file arms without a restart; idempotent per name), and `~/.config/drover/AGENTS.md` self-describes the DSL to any agent — the same files `sync_dir` can distribute fleet-wide.
 - **The board** — one screen showing every host, every workflow, and *who holds the next step* (a source, the destination runner, the verify command, or you). `⏎` opens the full contract of a workflow or the card of a host; `t` opens the **transcript of the fired task** (`TaskGet`: status, exit code, full output + error, **plus the verify journal** — every verify pass with its command, exit code and output tail).
 - **Persistence** — workflows live in SQLite (`~/.local/share/drover/workflows.db`); restart drover and running workflows continue, parked ones stay parked. The console's own log (`drover.log`, shown in F4) is trimmed at boot to a 256 KB tail past 1 MB, with the whole pre-trim file kept one generation deep as `drover.log.1`.
@@ -217,7 +217,8 @@ drover arm \
 
 drover list          # workflows + states
 drover log <id|name> # the recorded run: every fire, verify, ending — the evidence
-drover approve <id|name>  # release a parked (gated) workflow
+                     # (the 8-char id8 handle the journal/cards speak resolves too)
+drover approve <id|name>  # release a parked (gated) workflow — its id8 works as well
 drover cancel <id|name>   # end a workflow
 drover dump          # everything as JSON (for scripts)
 

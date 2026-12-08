@@ -30,6 +30,19 @@ pub struct Event {
     pub detail: String,
 }
 
+/// One candidate a short id-handle could name: what kind opens with it,
+/// the full id (the key the verbs take), and the row's human words
+/// (name / dialog / topic).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HandleHit {
+    /// "workflow" | "task" | "message"
+    pub kind: &'static str,
+    /// The full id — what the verbs resolve to and print back.
+    pub id: String,
+    /// The row's human words (workflow name / dialog / topic).
+    pub label: String,
+}
+
 /// Column list shared by every SELECT — positional order for `row_to_wf`.
 const WF_COLS: &str = "id, name, sources, join_mode, dst_agent, prompt, verify, \
                        max_iterations, require_gate, state, iterations, fired_task, note, created_at, \
@@ -250,6 +263,94 @@ impl Store {
             Some(w) => Ok(Some(w?)),
             None => Ok(None),
         }
+    }
+
+    /// Everything whose id starts with `prefix` — workflows, tracked
+    /// resume tasks, envelopes: the three references the journal keys its
+    /// events by. The human surfaces speak the 8-char handle
+    /// (`engine::short_id` — the journal's `task <id8>` lines since wave
+    /// 767, the board and host cards since wave 814), but the CLI verbs
+    /// only took the full uuid or the exact name — every handle a human
+    /// surface printed was a dead key on the headless side. This is the
+    /// one resolution step behind `log`/`approve`/`cancel`: it never
+    /// guesses — one match resolves, several come back and the verb
+    /// refuses naming them. `substr` compares literally: `%`/`_` in the
+    /// operator's text never widen the match (no LIKE).
+    pub fn by_handle_prefix(&self, prefix: &str) -> Result<Vec<HandleHit>> {
+        let conn = self.db.lock().unwrap();
+        let n = prefix.chars().count() as i64;
+        let mut out = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, name FROM workflows \
+                 WHERE substr(id, 1, ?2) = ?1 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
+                Ok(HandleHit {
+                    kind: "workflow",
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        {
+            let mut stmt = conn.prepare(
+                "SELECT task_id, dialog FROM resume_tasks \
+                 WHERE substr(task_id, 1, ?2) = ?1 ORDER BY id DESC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
+                Ok(HandleHit {
+                    kind: "task",
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        {
+            // A WORKFLOW-fired task (the journal's `→ <id8> on local`
+            // fire line and its end line) — its evidence is keyed by the
+            // task id, the row lives on the workflow that fired it. The
+            // live probe caught this as the surviving dead door: resume
+            // tasks resolved, fired tasks did not.
+            let mut stmt = conn.prepare(
+                "SELECT fired_task, name FROM workflows \
+                 WHERE fired_task IS NOT NULL AND substr(fired_task, 1, ?2) = ?1 \
+                 ORDER BY state_changed_at DESC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
+                Ok(HandleHit {
+                    kind: "task",
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, topic FROM envelopes \
+                 WHERE substr(id, 1, ?2) = ?1 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
+                Ok(HandleHit {
+                    kind: "message",
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
     }
 
     /// Ended:cancelled workflows whose `fired_task` is set — the engine's
@@ -488,6 +589,34 @@ impl Store {
             out.push(e?);
         }
         Ok(out)
+    }
+
+    /// The workflow whose fired task this is (the journal's `task <id8>`
+    /// handle resolves through it; the log header names the owner).
+    pub fn workflow_by_fired_task(&self, task_id: &str) -> Result<Option<Workflow>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {WF_COLS} FROM workflows WHERE fired_task = ?1 LIMIT 1"
+        ))?;
+        let mut rows = stmt.query_map([task_id], row_to_wf)?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
+    /// The evidence behind `drover log <reference>` — and for a
+    /// WORKFLOW-fired task id, the owning workflow's journal (the task's
+    /// story IS the workflow's: `fired → task 20f43489 … → ended`). Found
+    /// live: a fired task's rows are keyed by the WORKFLOW id, so `drover
+    /// log <task-id>` answered "no events recorded" at ANY length — the
+    /// README's own contract, dead until this fallback. A resume task
+    /// keeps its own rows (waves 767–769) and is never touched here.
+    pub fn events_for(&self, reference: &str) -> Result<Vec<Event>> {
+        let mut events = self.events(reference)?;
+        if events.is_empty() {
+            if let Some(w) = self.workflow_by_fired_task(reference)? {
+                events = self.events(&w.id)?;
+            }
+        }
+        Ok(events)
     }
 
     // === Resume-task tracking (BACKLOG #29) ===============================
@@ -2012,5 +2141,146 @@ mod tests {
                 <= super::RESUME_TASK_CAP,
             "the ended window holds the cap"
         );
+    }
+
+    #[test]
+    fn the_id8_handle_finds_workflow_task_and_message() {
+        // The pin of the wave: every handle a human surface prints — the
+        // board card's `w815 — aedd2bf8`, the journal's `task <id8>`, a
+        // letter's id — is a WORKING key on `by_handle_prefix`, via the
+        // same `engine::short_id` the surfaces speak.
+        let s = tmp_store("handle-kinds");
+        let mut w = wf("aedd2bf8-027c-4f1c-8604-cb2363cea5e5");
+        w.name = "w815".into();
+        s.insert(&w).unwrap();
+        s.track_resume_task(
+            "local",
+            "Fleet-chat",
+            "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7",
+        )
+        .unwrap();
+        let env = s.queue_envelope("local", "review", "look", "me").unwrap();
+
+        let hits = s.by_handle_prefix(&crate::engine::short_id(&w.id)).unwrap();
+        assert_eq!(
+            hits,
+            vec![super::HandleHit {
+                kind: "workflow",
+                id: w.id.clone(),
+                label: "w815".into()
+            }],
+            "the card's handle names the workflow"
+        );
+        let hits = s
+            .by_handle_prefix(&crate::engine::short_id(
+                "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7",
+            ))
+            .unwrap();
+        assert_eq!(
+            hits,
+            vec![super::HandleHit {
+                kind: "task",
+                id: "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7".into(),
+                label: "Fleet-chat".into()
+            }],
+            "the journal's task handle names the tracked task"
+        );
+        let hits = s
+            .by_handle_prefix(&crate::engine::short_id(&env.id))
+            .unwrap();
+        assert_eq!(hits.len(), 1, "the letter's handle names the envelope");
+        assert_eq!(hits[0].kind, "message");
+        assert_eq!(hits[0].label, "review");
+        assert!(
+            s.by_handle_prefix("zzzzzzzz").unwrap().is_empty(),
+            "no match is empty — the verb's exact words apply"
+        );
+    }
+
+    #[test]
+    fn a_shared_prefix_comes_back_whole_and_newest_first() {
+        // The store never guesses: several rows sharing a prefix ALL come
+        // back (newest first) so the verb can refuse naming them.
+        let s = tmp_store("handle-ambiguous");
+        for (id, name, created) in [
+            ("aaaaaaaa-1111-0000-0000-000000000001", "w-a", 1),
+            ("aaaaaaaa-2222-0000-0000-000000000002", "w-b", 2),
+        ] {
+            let mut w = wf(id);
+            w.name = name.into();
+            w.created_at = created;
+            s.insert(&w).unwrap();
+        }
+        let hits = s.by_handle_prefix("aaaaaaaa").unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].label, "w-b", "newest first");
+        assert_eq!(hits[1].label, "w-a");
+    }
+
+    #[test]
+    fn the_handle_prefix_compares_literally() {
+        // substr, not LIKE: the operator's `%`/`_` never widen the match
+        // into a silent multi-hit.
+        let s = tmp_store("handle-literal");
+        let mut w = wf("w-lit");
+        w.id = "aedd2bf8-027c-4f1c-8604-cb2363cea5e5".into();
+        s.insert(&w).unwrap();
+        assert!(s.by_handle_prefix("ae%").unwrap().is_empty());
+        assert!(s.by_handle_prefix("aed_2b").unwrap().is_empty());
+        assert_eq!(s.by_handle_prefix("aedd2bf8").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_journal_s_task_handle_opens_the_log() {
+        // The dead door found live: F3 says `task 6ed42fbf ended failed —
+        // gist` and README says `drover log <task-id>` — but log only took
+        // the FULL id, so the handle the journal handed out opened
+        // nothing ("no events recorded for 6ed42fbf"). The resolution
+        // chain: handle → full id → events. The first fix resolved RESUME
+        // tasks only; the live probe caught the surviving door: a
+        // WORKFLOW-fired task lives on `workflows.fired_task`, not in
+        // resume_tasks. Both resolve now.
+        let s = tmp_store("handle-log");
+        let mut w = wf("c18aeafb-ef85-4073-942c-2bf9c9ae3f1c");
+        w.name = "w816".into();
+        w.fired_task = Some("20f43489-1110-4115-a4b0-fb499568942b".into());
+        s.insert(&w).unwrap();
+        s.record(
+            "ended",
+            "20f43489-1110-4115-a4b0-fb499568942b",
+            "failed — runner exited with code 1",
+        )
+        .unwrap();
+        s.track_resume_task(
+            "local",
+            "Fleet-chat",
+            "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7",
+        )
+        .unwrap();
+        // The fired task's handle: resolves THROUGH the workflow that
+        // fired it, the workflow's name rides as the label.
+        let fire8 = crate::engine::short_id("20f43489-1110-4115-a4b0-fb499568942b");
+        let hits = s.by_handle_prefix(&fire8).unwrap();
+        assert_eq!(hits.len(), 1, "the fire line's handle resolves");
+        assert_eq!(hits[0].kind, "task");
+        assert_eq!(hits[0].label, "w816", "the owning workflow names it");
+        // The evidence rides the OWNER's journal (events are keyed by the
+        // workflow id) — events_for bridges the task id to it, and the
+        // workflow name labels the log header through workflow_by_fired_task.
+        let events = s.events_for(&hits[0].id).unwrap();
+        assert!(!events.is_empty(), "the handle opens the evidence");
+        assert!(events.iter().any(|e| e.detail.contains("runner exited")));
+        assert_eq!(
+            s.workflow_by_fired_task(&hits[0].id)
+                .unwrap()
+                .expect("owner")
+                .name,
+            "w816"
+        );
+        // The resumed dialog's handle: the same currency, its own row.
+        let task8 = crate::engine::short_id("6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7");
+        let hits = s.by_handle_prefix(&task8).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "Fleet-chat");
     }
 }

@@ -43,8 +43,56 @@ fn list_row(w: &Workflow) -> String {
 }
 
 use drover_core::config::Config;
-use drover_core::store::Store;
+use drover_core::store::{HandleHit, Store};
 use drover_core::workflow::Workflow;
+
+/// What a short handle (the id8 the journal's `task <id8>` lines and the
+/// board/host cards speak) resolved to in the store.
+pub(crate) enum HandleResolution {
+    /// Nothing (or the token is too short to be a key) — the caller's
+    /// existing exact-word honesty applies.
+    None,
+    /// One row — its full id is the key.
+    One(HandleHit),
+    /// Several rows share the prefix — the verb refuses, naming them.
+    Many(Vec<HandleHit>),
+}
+
+/// Resolve a short handle against everything in the store. Fewer than 4
+/// chars is not a key: a machine handle cut that short is noise, and the
+/// verbs' "no workflow / no events" words are the honest answer for it.
+pub(crate) fn resolve_short_handle(store: &Store, tok: &str) -> Result<HandleResolution> {
+    if tok.chars().count() < 4 {
+        return Ok(HandleResolution::None);
+    }
+    let hits = store.by_handle_prefix(tok)?;
+    Ok(match hits.len() {
+        0 => HandleResolution::None,
+        1 => HandleResolution::One(hits.into_iter().next().expect("len 1")),
+        _ => HandleResolution::Many(hits),
+    })
+}
+
+/// The honest refusal when a short handle names more than one row: the
+/// candidates with their full ids (pass one of those, or type longer).
+fn print_handle_refusal(tok: &str, hits: &[HandleHit]) {
+    println!(
+        "  '{tok}' names {} records — type a longer prefix or pass the full id:",
+        hits.len()
+    );
+    for h in hits.iter().take(8) {
+        println!(
+            "    {:<9} {} ({})",
+            h.kind,
+            h.id,
+            crate::ui::shorten(&h.label, 40)
+        );
+    }
+    let rest = hits.len().saturating_sub(8);
+    if rest > 0 {
+        println!("    … +{rest} more");
+    }
+}
 
 /// The send payload: an explicit string is taken as-is EXCEPT `-`, which
 /// reads stdin (the README's `git diff | drover send … -`); a MISSING
@@ -73,19 +121,41 @@ fn resolve_send_payload(payload: &Option<String>) -> Result<String> {
 /// same contract `drover log` has). The operator's natural key is the name
 /// they typed at arm time; the wave-82 live find: `approve gate82` failed
 /// on the name while `log gate82` resolved it — the verbs must agree.
-/// Resolve by id first, then by name; the second element is HOW MANY
-/// workflows carry that name (0 when resolved by id — ids are unique).
-/// The newest wins, but a silent choice between same-named runs is the
-/// operator's blind spot: the count lets the verbs SAY so.
+/// Resolve by id first, then by name, then by the SHORT HANDLE (the id8
+/// the board cards and the journal speak — wave 814's currency; a task's
+/// or a message's id must never open or end a workflow, so only workflow
+/// hits count here). The second element is HOW MANY workflows carry that
+/// name (0 when resolved by id or handle — those are unique). The newest
+/// wins, but a silent choice between same-named runs is the operator's
+/// blind spot: the count lets the verbs SAY so. The third element carries
+/// an ambiguous handle's candidates — the verb refuses naming them (never
+/// silently picking).
 pub(crate) fn resolve_wf(
     store: &Store,
     id_or_name: &str,
-) -> Result<(Option<drover_core::workflow::Workflow>, usize)> {
+) -> Result<(
+    Option<drover_core::workflow::Workflow>,
+    usize,
+    Option<Vec<HandleHit>>,
+)> {
     if let Some(w) = store.get(id_or_name)? {
-        return Ok((Some(w), 0));
+        return Ok((Some(w), 0, None));
     }
     let named = store.count_by_name(id_or_name)?;
-    Ok((store.find_by_name(id_or_name)?, named))
+    if let Some(w) = store.find_by_name(id_or_name)? {
+        return Ok((Some(w), named, None));
+    }
+    let hits = match resolve_short_handle(store, id_or_name)? {
+        HandleResolution::None => return Ok((None, 0, None)),
+        HandleResolution::One(h) => vec![h],
+        HandleResolution::Many(hs) => hs,
+    };
+    let wf_hits: Vec<HandleHit> = hits.into_iter().filter(|h| h.kind == "workflow").collect();
+    match wf_hits.len() {
+        0 => Ok((None, 0, None)),
+        1 => Ok((store.get(&wf_hits[0].id)?, 0, None)),
+        _ => Ok((None, 0, Some(wf_hits))),
+    }
 }
 
 /// What the `drover inbox` row's tail says: the reply when it exists (the
@@ -202,10 +272,16 @@ pub(crate) async fn manage(
                     drover_core::engine::fmt_age_until(t)
                 );
             }
+            // The hints speak the SHORT HANDLE (the id8 currency the board
+            // cards and the journal use — wave 814): the verbs resolve it,
+            // and 8 chars beat 36 for a gate release typed from a phone.
+            // The full id stays on the machine line above and `drover
+            // list` — the disambiguator of last resort.
+            let handle = drover_core::engine::short_id(&id);
             if *gate {
-                println!("  gated: run `drover approve {id}` when the board shows NEEDS YOU");
+                println!("  gated: run `drover approve {handle}` when the board shows NEEDS YOU");
             }
-            println!("  watch: drover list  ·  evidence: drover log {id}");
+            println!("  watch: drover list  ·  evidence: drover log {handle}");
             Ok(())
         }
         Cmd::Send {
@@ -275,15 +351,27 @@ pub(crate) async fn manage(
             Ok(())
         }
         Cmd::Log { id } => {
-            // Workflow id, workflow name, or envelope id.
+            // Workflow id, workflow name, envelope id — plus the SHORT
+            // HANDLE (id8) the journal's `task <id8>` lines and the board
+            // cards speak: one unique match resolves, several refuse
+            // naming the rows, none falls through to the raw reference
+            // (the full task/envelope id path, unchanged).
             let mut named_count = 0usize;
+            let mut ambiguous: Option<Vec<HandleHit>> = None;
             let reference = if store.get(id)?.is_some() {
                 id.clone()
             } else {
                 named_count = store.count_by_name(id)?;
                 match store.find_by_name(id)? {
                     Some(wf) => wf.id,
-                    None => id.clone(), // envelope ids live in the same journal
+                    None => match resolve_short_handle(store, id)? {
+                        HandleResolution::One(hit) => hit.id,
+                        HandleResolution::Many(hits) => {
+                            ambiguous = Some(hits);
+                            id.clone()
+                        }
+                        HandleResolution::None => id.clone(), // envelope ids live in the same journal
+                    },
                 }
             };
             if named_count > 1 {
@@ -291,7 +379,11 @@ pub(crate) async fn manage(
                     "  ({named_count} workflows named '{id}' — the newest chosen; pass the id to disambiguate)"
                 );
             }
-            let events = store.events(&reference)?;
+            if let Some(hits) = ambiguous {
+                print_handle_refusal(id, &hits);
+                return Ok(());
+            }
+            let events = store.events_for(&reference)?;
             let wf_name = store
                 .get(&reference)?
                 .map(|w| w.name)
@@ -308,6 +400,16 @@ pub(crate) async fn manage(
                         .ok()
                         .and_then(|e| e.into_iter().find(|e| e.id == reference))
                         .map(|e| format!("message {}", e.id))
+                })
+                .or_else(|| {
+                    // A fired task reads its owner's name (the handle and
+                    // the full id resolve to the task; the story is the
+                    // workflow's).
+                    store
+                        .workflow_by_fired_task(&reference)
+                        .ok()
+                        .flatten()
+                        .map(|w| w.name)
                 })
                 .unwrap_or_default();
             if events.is_empty() {
@@ -337,8 +439,12 @@ pub(crate) async fn manage(
             Ok(())
         }
         Cmd::Approve { id } => {
-            let (Some(wf), named) = resolve_wf(store, id)? else {
-                println!("no workflow '{id}' (drover list to see what exists)");
+            let (wf, named, ambiguous) = resolve_wf(store, id)?;
+            let Some(wf) = wf else {
+                match ambiguous {
+                    Some(hits) => print_handle_refusal(id, &hits),
+                    None => println!("no workflow '{id}' (drover list to see what exists)"),
+                }
                 return Ok(());
             };
             ambiguity_note(id, named);
@@ -353,8 +459,12 @@ pub(crate) async fn manage(
             Ok(())
         }
         Cmd::Cancel { id } => {
-            let (Some(wf), named) = resolve_wf(store, id)? else {
-                println!("no workflow '{id}' (drover list to see what exists)");
+            let (wf, named, ambiguous) = resolve_wf(store, id)?;
+            let Some(wf) = wf else {
+                match ambiguous {
+                    Some(hits) => print_handle_refusal(id, &hits),
+                    None => println!("no workflow '{id}' (drover list to see what exists)"),
+                }
                 return Ok(());
             };
             ambiguity_note(id, named);
@@ -531,13 +641,13 @@ mod cli_tests {
         };
         assert!(store.insert(&wf).unwrap());
         // By NAME: resolved to the id, approved.
-        let (found, named) = resolve_wf(&store, "gate82").unwrap();
+        let (found, named, _) = resolve_wf(&store, "gate82").unwrap();
         assert_eq!(named, 1, "one gate82 exists — no ambiguity note");
         let found = found.expect("name resolves");
         assert_eq!(found.id, "w-verbs");
         assert!(store.approve(&found.id).unwrap(), "the gate releases");
         // By ID: the same workflow.
-        let (by_id, named) = resolve_wf(&store, "w-verbs").unwrap();
+        let (by_id, named, _) = resolve_wf(&store, "w-verbs").unwrap();
         assert_eq!(
             by_id.map(|w| w.id).as_deref(),
             Some("w-verbs"),
@@ -551,7 +661,7 @@ mod cli_tests {
         dup.id = "w-verbs-2".into();
         dup.created_at = 2; // the newest
         assert!(store.insert(&dup).unwrap());
-        let (found2, named2) = resolve_wf(&store, "gate82").unwrap();
+        let (found2, named2, _) = resolve_wf(&store, "gate82").unwrap();
         assert_eq!(named2, 2, "the ambiguity is counted");
         assert_eq!(
             found2.map(|w| w.id).as_deref(),
@@ -566,12 +676,112 @@ mod cli_tests {
         store
             .set_ended(&w.id, drover_core::workflow::Ending::Cancelled, None)
             .unwrap();
-        let (found, _) = resolve_wf(&store, "gate82").unwrap();
+        let (found, _, _) = resolve_wf(&store, "gate82").unwrap();
         let found = found.expect("name still resolves");
         assert!(
             store.cancel(&found.id).unwrap() || found.state.starts_with("ended"),
             "cancel on an ended row is an honest no-op"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The card's handle opens the gate: the id8 the board card speaks
+    /// (`w815 — aedd2bf8`, wave 814's currency) resolves on the CLI verbs.
+    /// A task's id8 must never resolve here — a transcript handle must not
+    /// be able to release a human gate.
+    #[test]
+    fn approve_resolves_the_card_s_id8_handle_and_never_a_task_s() {
+        let dir = std::env::temp_dir().join(format!("drover-id8-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("id8.db"));
+        let wf = drover_core::workflow::Workflow {
+            id: "aedd2bf8-027c-4f1c-8604-cb2363cea5e5".into(),
+            name: "w815".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:no sources — the join is vacuously met: approve to dispatch".into(),
+            iterations: 0,
+            fired_task: Some("6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7".into()),
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        assert!(store.insert(&wf).unwrap());
+        store
+            .track_resume_task(
+                "local",
+                "Fleet-chat",
+                "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7",
+            )
+            .unwrap();
+        // The card's id8 resolves to the workflow — and only to it.
+        let tok = drover_core::engine::short_id(&wf.id);
+        let (found, named, ambiguous) = resolve_wf(&store, &tok).unwrap();
+        assert_eq!(
+            found.map(|w| w.id).as_deref(),
+            Some(wf.id.as_str()),
+            "the card's id8 handle opens the verb"
+        );
+        assert_eq!(named, 0, "a handle match has no name ambiguity");
+        assert!(ambiguous.is_none());
+        assert!(store.approve(wf.id.as_str()).unwrap(), "the gate releases");
+        // The journal task's id8 is NOT a workflow key: no gate opens with it.
+        let task8 = drover_core::engine::short_id("6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7");
+        let (none, _, amb) = resolve_wf(&store, &task8).unwrap();
+        assert!(none.is_none(), "a task id never approves");
+        assert!(amb.is_none(), "and it is not called ambiguous either");
+        // Too short to be a key: falls through to the exact-word honesty.
+        assert!(resolve_wf(&store, "aed").unwrap().0.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An ambiguous handle refuses instead of guessing: the candidates
+    /// come back so the verb can name the rows (never a silent pick —
+    /// the ambiguity_note rule, for handles).
+    #[test]
+    fn an_ambiguous_handle_comes_back_whole_for_the_refusal() {
+        let dir = std::env::temp_dir().join(format!("drover-id8x-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("id8x.db"));
+        for (id, name, created) in [
+            ("aaaaaaaa-1111-0000-0000-000000000001", "w-a", 1),
+            ("aaaaaaaa-2222-0000-0000-000000000002", "w-b", 2),
+        ] {
+            let wf = drover_core::workflow::Workflow {
+                id: id.into(),
+                name: name.into(),
+                sources: Vec::new(),
+                join: drover_core::workflow::Join::All,
+                dst_agent: "local".into(),
+                prompt: "p".into(),
+                verify: None,
+                max_iterations: 1,
+                require_gate: true,
+                state: "armed".into(),
+                iterations: 0,
+                fired_task: None,
+                note: None,
+                created_at: created,
+                state_changed_at: created,
+                wake_at: None,
+                fired_task_status: None,
+            };
+            assert!(store.insert(&wf).unwrap());
+        }
+        let (none, named, ambiguous) = resolve_wf(&store, "aaaaaaaa").unwrap();
+        assert!(none.is_none(), "no silent pick between two rows");
+        assert_eq!(named, 0);
+        let hits = ambiguous.expect("the candidates ride back");
+        assert_eq!(hits.len(), 2, "both candidates, newest first");
+        assert_eq!(hits[0].label, "w-b");
+        assert_eq!(hits[1].label, "w-a");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
