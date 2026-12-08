@@ -1140,6 +1140,11 @@ impl Store {
 
     /// Record the destination AI's answer (the task finished).
     pub fn set_envelope_replied(&self, id: &str, reply: &str) -> Result<()> {
+        // The reply is task output — ANSI escapes ride it (colored error
+        // text). Strip AT THE BORDER so every consumer (render, yank,
+        // evidence) sees the same clean text — the board-note rule
+        // (engine's note paths map strip_ansi at their border too).
+        let reply = crate::workflow::strip_ansi(reply);
         let conn = self.db.lock().unwrap();
         conn.execute(
             "UPDATE envelopes SET state = 'replied', reply = ?2 WHERE id = ?1",
@@ -1157,6 +1162,9 @@ impl Store {
 
     /// Mark failed (the task failed, or the reply could not be collected).
     pub fn set_envelope_failed(&self, id: &str, why: &str) -> Result<()> {
+        // Same border as the replied path: the failure's output text is
+        // task output too and rides the reply column.
+        let why = crate::workflow::strip_ansi(why);
         let conn = self.db.lock().unwrap();
         conn.execute(
             "UPDATE envelopes SET state = 'failed', reply = COALESCE(?2, reply) WHERE id = ?1",
@@ -1869,6 +1877,42 @@ mod tests {
     /// is never pruned however old — even OUTSIDE the window — and once a
     /// thing ends, its evidence decays oldest-first. `drover log <id>`
     /// keeps working throughout.
+    #[test]
+    fn envelope_text_strips_ansi_at_the_border() {
+        // The reply/failure columns carry task output, and task output
+        // rides ANSI (colored error text). Both setters strip at the
+        // border — the yank door copies what the render shows, not the
+        // raw stream (the board-note rule; found live, wave 856).
+        let s = tmp_store("envansi");
+        let env = s
+            .queue_envelope("local", "w856", "say the word", "me")
+            .unwrap();
+        s.set_envelope_replied(
+            &env.id,
+            "\x1b[0m\n> build\x1b[91m\x1b[1mError: \x1b[0mquota",
+        )
+        .unwrap();
+        let stored = s.envelopes().unwrap().remove(0);
+        let reply = stored.reply.as_deref().unwrap();
+        assert!(!reply.contains('\x1b'), "no ESC in stored reply: {reply:?}");
+        assert!(reply.contains("Error: quota"), "words kept: {reply:?}");
+        // The failed branch rides the same column with the same rule.
+        let env2 = s
+            .queue_envelope("local", "w856b", "say it again", "me")
+            .unwrap();
+        s.set_envelope_failed(&env2.id, "\x1b[1;31mboom\x1b[0m")
+            .unwrap();
+        let stored2 = s
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == env2.id)
+            .unwrap();
+        let why = stored2.reply.as_deref().unwrap();
+        assert!(!why.contains('\x1b'), "no ESC in stored why: {why:?}");
+        assert_eq!(why, "boom");
+    }
+
     #[test]
     fn events_prune_caps_rows_and_spares_live_references() {
         let s = tmp_store("evprune");
