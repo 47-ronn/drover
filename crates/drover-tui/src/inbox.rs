@@ -281,7 +281,12 @@ pub(crate) fn withdraw_outcome(
         Ok(_) => (
             format!("withdrawn — task {short} cancelled on {host}"),
             false,
-            format!("task {task} cancelled on {host}"),
+            // The journal speaks the id8 like every other line (811's
+            // currency; the delivered line rides the same rule since
+            // 817, and `drover log <task-id8>` opens this very
+            // evidence — the full uuid here was the 744 pin, reversed:
+            // the machine truth stays in the envelope row's task_id).
+            format!("task {short} cancelled on {host}"),
         ),
         Err(err) => (
             format!("withdrawn — the cancel did not land ({err})"),
@@ -817,8 +822,14 @@ mod tests {
         );
         assert!(toast.contains("cancelled on local"), "{toast}");
         assert_eq!(
-            journal, "task be8d405f-9999 cancelled on local",
-            "full id as evidence"
+            journal, "task be8d405f cancelled on local",
+            "the journal speaks the id8 like every line (the 744 pin \
+             reversed: the handle opens the evidence via `drover log \
+             <task-id8>`, the full id stays on the envelope row)"
+        );
+        assert!(
+            !journal.contains("be8d405f-9999"),
+            "no full uuid in the journal line: {journal}"
         );
         let dead: Result<drover_core::remote_agents_shared::CommandResult> =
             Err(anyhow::anyhow!("drover engine is gone (no reply)"));

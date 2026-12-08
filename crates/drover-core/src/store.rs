@@ -350,6 +350,29 @@ impl Store {
                 out.push(r?);
             }
         }
+        {
+            // A LETTER's dispatched task (the journal's `delivered →
+            // task <id8>` line, wave 817): its handle is a WORKING key
+            // like every task handle — the evidence rides with the owner
+            // envelope (events_for bridges), and the log header names the
+            // message. Letters never enter resume_tasks, so a collision
+            // with the tracked-task query above cannot happen.
+            let mut stmt = conn.prepare(
+                "SELECT task_id, topic FROM envelopes \
+                 WHERE task_id IS NOT NULL AND substr(task_id, 1, ?2) = ?1 \
+                 ORDER BY created_at DESC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
+                Ok(HandleHit {
+                    kind: "task",
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
         Ok(out)
     }
 
@@ -602,6 +625,21 @@ impl Store {
         rows.next().transpose().map_err(Into::into)
     }
 
+    /// The letter a dispatched task belongs to: the delivery's
+    /// `fleet.dispatch` task id rides `envelopes.task_id` only (letters
+    /// are not dialog resumes and never enter `resume_tasks`), so this
+    /// is the one door from a task back to its owner envelope — the
+    /// evidence bridge for `drover log <task-id>` and the human slot of
+    /// its header.
+    pub fn envelope_by_task_id(&self, task_id: &str) -> Result<Option<crate::envelope::Envelope>> {
+        let conn = self.db.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {ENV_COLS} FROM envelopes WHERE task_id = ?1 LIMIT 1"
+        ))?;
+        let mut rows = stmt.query_map([task_id], row_to_env)?;
+        rows.next().transpose().map_err(Into::into)
+    }
+
     /// The evidence behind `drover log <reference>` — and for a
     /// WORKFLOW-fired task id, the owning workflow's journal (the task's
     /// story IS the workflow's: `fired → task 20f43489 … → ended`). Found
@@ -614,6 +652,17 @@ impl Store {
         if events.is_empty() {
             if let Some(w) = self.workflow_by_fired_task(reference)? {
                 events = self.events(&w.id)?;
+            }
+        }
+        if events.is_empty() {
+            // A LETTER's dispatched task: its arc lives under the
+            // envelope's id (queued → delivered → reply/failed/withdraw),
+            // never under the task id — `drover log <task-id>` said "no
+            // events recorded" for a handle the journal itself prints
+            // (`delivered → task <id8>`, wave 817). The evidence rides
+            // with the owner, same as the fired-task bridge above.
+            if let Some(e) = self.envelope_by_task_id(reference)? {
+                events = self.events(&e.id)?;
             }
         }
         Ok(events)
@@ -2264,6 +2313,65 @@ mod tests {
         assert!(
             !detail.contains(task),
             "no full uuid in the journal line: {detail}"
+        );
+    }
+
+    #[test]
+    fn the_letter_task_s_handle_opens_its_owner_s_evidence() {
+        // The delivery line prints `delivered → task <id8>` (wave 817) —
+        // that handle must OPEN doors, not just read nicely: a letter's
+        // dispatched task never enters resume_tasks or workflows, so its
+        // evidence bridge is the owner envelope (queued → delivered →
+        // reply/failed/withdraw, one journal).
+        let s = tmp_store("letter-task");
+        let env = s.queue_envelope("local", "review", "look", "me").unwrap();
+        let task = "10809ef7-ad81-413e-b011-03536a7191a6";
+        s.set_envelope_delivered(&env.id, task).unwrap();
+        s.set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+
+        // The handle resolves: kind "task", the topic as the human words.
+        let hits = s.by_handle_prefix(&crate::engine::short_id(task)).unwrap();
+        assert_eq!(
+            hits,
+            vec![super::HandleHit {
+                kind: "task",
+                id: task.into(),
+                label: "review".into()
+            }],
+            "the delivery line's handle is a working key"
+        );
+        // The evidence bridge: the task's log is the envelope's arc.
+        let events = s.events_for(task).unwrap();
+        assert!(
+            events.len() >= 2,
+            "the whole arc rides with the owner: {:?}",
+            events.iter().map(|e| e.detail.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            events.iter().any(|e| e.detail.contains(&format!(
+                "delivered → task {}",
+                crate::engine::short_id(task)
+            ))),
+            "the delivery line is in the evidence"
+        );
+        assert!(
+            events.iter().any(|e| e.detail.contains("withdrawn")),
+            "the withdraw lands in the same evidence"
+        );
+        // The owner lookup for the log header.
+        let owner = s.envelope_by_task_id(task).unwrap().expect("owner found");
+        assert_eq!(owner.id, env.id);
+        assert!(
+            s.envelope_by_task_id("00000000-0000-0000-0000-000000000000")
+                .unwrap()
+                .is_none(),
+            "no task — no owner"
+        );
+        // The full task id takes the same road (exact-word resolution).
+        assert_eq!(
+            s.events_for(task).unwrap().len(),
+            s.events_for(&env.id).unwrap().len()
         );
     }
 

@@ -469,6 +469,17 @@ pub(crate) async fn manage(
                         .map(|e| message_owner_name(&e))
                 })
                 .or_else(|| {
+                    // The reference is a LETTER's dispatched task: its
+                    // story is the envelope's (events_for bridges the
+                    // same way — the handle the delivery line prints
+                    // opens its evidence).
+                    store
+                        .envelope_by_task_id(&reference)
+                        .ok()
+                        .flatten()
+                        .map(|e| message_owner_name(&e))
+                })
+                .or_else(|| {
                     // A fired task reads its owner's name (the handle and
                     // the full id resolve to the task; the story is the
                     // workflow's).
