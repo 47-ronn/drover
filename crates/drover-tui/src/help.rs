@@ -73,7 +73,9 @@ drover — the console
               that refused (empty name/dst/prompt, bad max-iter/wake-in)
               dst row (p) = pick the host the workflow runs on —
               command-capable peers only (send-only runs nothing);
-              / filters by name — a real editor, esc returns the form
+              / filters by name — a real editor, esc returns the form;
+              the list follows the fleet live (a join/leave under the
+              open picker lands in it, the cursor rides its host)
               src row (p) = pick LIVE tasks — starts on dst,
               Tab cycles all command-capable hosts
               / filter (a real editor — prompt/id) ·

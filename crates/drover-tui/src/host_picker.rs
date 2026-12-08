@@ -18,6 +18,13 @@
 //! the caret, and the render speaks the filter honestly (the family
 //! `filter_line`, the `N of M` against the full list, words on an empty
 //! set). A fleet of many hosts is navigated by name, not by j-k count.
+//!
+//! Wave 810: the picker LIVES (the 802 class's last member — it was born
+//! a snapshot in 807): the roster churns under an open arm form (a peer
+//! reconnects, the companion dies), and the picker follows the board each
+//! frame — a host that joined shows up, a host that left stops lying on
+//! the list, the cursor rides its host's NAME, the query survives the
+//! churn. A board-local read, zero wire.
 
 use crate::ui::{toast, ArmFormData, HostPickerState, Modal, Ui, PAL};
 use anyhow::Result;
@@ -61,6 +68,32 @@ pub(crate) fn host_matches(host: &str, query: &str) -> bool {
 /// ride this set — a filtered list never hides a row from the cursor).
 pub(crate) fn shown(hosts: &[String], query: &str) -> Vec<usize> {
     crate::wf_filter::shown_indices(hosts, query, |h: &String, q: &str| host_matches(h, q))
+}
+
+/// The open picker follows the fleet (wave 810): `live` is the board's
+/// roster AS IT STANDS. A roster that did not change is no news — the
+/// cursor and everything else stay put (this runs every frame). A change
+/// lands in the still-open picker and the cursor rides its host's NAME,
+/// not its row: a join above it must not move the selection onto a
+/// stranger (the 802 rule). A host that left stops lying on the list;
+/// the cursor on the leaver falls back to its clamped place. An empty
+/// command-capable roster is the honest truth — the render says so in
+/// words; the reading surface never closes itself.
+pub(crate) fn refresh(
+    live: &[drover_core::AgentInfo],
+    hosts: &mut Vec<String>,
+    cursor: &mut usize,
+) {
+    let fresh = crate::src_picker::src_hosts(live);
+    if *hosts == fresh {
+        return;
+    }
+    let under = hosts.get(*cursor).cloned();
+    *hosts = fresh;
+    let fell_back = (*cursor).min(hosts.len().saturating_sub(1));
+    *cursor = under
+        .and_then(|h| hosts.iter().position(|x| x == &h))
+        .unwrap_or(fell_back);
 }
 
 /// The picker's keys — the interactive layer: Esc returns to the arm form
@@ -569,5 +602,104 @@ mod tests {
             !joined.iter().any(|l| l.contains("local")),
             "no host rows under an empty shown set: {joined:?}"
         );
+    }
+
+    // --- wave 810: the open picker follows the fleet (the 802 class) ----
+
+    /// A host that JOINS lands in the still-open picker and the cursor
+    /// rides its host's NAME: a join above it must not move the
+    /// selection onto a stranger (the 802 rule).
+    #[test]
+    fn a_joining_host_lands_and_the_cursor_rides_its_name() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let kkk = agent("k1", "kkk", true);
+        let local = agent("l1", "local", true);
+        ui.modal = Some(Modal::HostPicker(HostPickerState {
+            form: arm_form(),
+            hosts: crate::src_picker::src_hosts(&[kkk.clone(), local.clone()]),
+            cursor: 1, // "local"
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+        }));
+        // "aaa" sorts ABOVE the cursor's host — a row cursor would land
+        // the selection on the stranger.
+        let aaa = agent("a1", "aaa", true);
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![aaa, kkk.clone(), local.clone()];
+        }
+        let live = ui.board.blocking_read().agents.clone();
+        let Some(Modal::HostPicker(mut p)) = ui.modal.take() else {
+            panic!("the picker stays open")
+        };
+        crate::host_picker::refresh(&live, &mut p.hosts, &mut p.cursor);
+        assert_eq!(
+            p.hosts,
+            vec!["aaa", "kkk", "local"],
+            "the joined host landed in the open picker"
+        );
+        assert_eq!(p.cursor, 2, "the cursor rode `local` past the join");
+        assert_eq!(p.hosts[p.cursor], "local");
+    }
+
+    /// A host that LEFT stops lying on the list; the cursor riding the
+    /// leaver falls back to its clamped place (never out of bounds).
+    #[test]
+    fn a_leaving_host_stops_lying_and_the_cursor_follows() {
+        let kkk = agent("k1", "kkk", true);
+        let local = agent("l1", "local", true);
+        // The cursor rides a SURVIVOR: it follows the survivor's new row.
+        let mut p = HostPickerState {
+            form: arm_form(),
+            hosts: vec!["kkk".into(), "local".into()],
+            cursor: 1, // "local"
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+        };
+        crate::host_picker::refresh(std::slice::from_ref(&kkk), &mut p.hosts, &mut p.cursor);
+        assert_eq!(p.hosts, vec!["kkk"], "the leaver is gone");
+        assert_eq!(p.cursor, 0, "the cursor followed its host to the new row");
+        // The cursor rides the LEAVER itself: clamped in bounds.
+        let mut p = HostPickerState {
+            form: arm_form(),
+            hosts: vec!["kkk".into(), "local".into()],
+            cursor: 0, // "kkk" — about to leave
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+        };
+        crate::host_picker::refresh(std::slice::from_ref(&local), &mut p.hosts, &mut p.cursor);
+        assert_eq!(p.hosts, vec!["local"]);
+        assert_eq!(p.cursor, 0, "the clamped fall-back stays in bounds");
+        // An EMPTY command-capable roster is the honest truth, not a crash.
+        crate::host_picker::refresh(&[], &mut p.hosts, &mut p.cursor);
+        assert!(p.hosts.is_empty(), "the honest empty roster lands");
+        assert_eq!(p.cursor, 0);
+        let (_t, rows) = picker_rows(&p);
+        let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
+        assert!(
+            joined
+                .iter()
+                .any(|l| l.contains("(no command-capable hosts)")),
+            "the empty roster speaks in words: {joined:?}"
+        );
+    }
+
+    /// No news touches nothing: the same roster (every frame, the hot
+    /// path) leaves the cursor, the list and the typing state alone.
+    #[test]
+    fn no_news_touches_nothing() {
+        let kkk = agent("k1", "kkk", true);
+        let local = agent("l1", "local", true);
+        let mut p = HostPickerState {
+            form: arm_form(),
+            hosts: vec!["kkk".into(), "local".into()],
+            cursor: 1,
+            query: crate::text_editor::TextEditor::new("loc", true),
+            typing: true,
+        };
+        crate::host_picker::refresh(&[kkk.clone(), local.clone()], &mut p.hosts, &mut p.cursor);
+        assert_eq!(p.hosts, vec!["kkk", "local"], "the list untouched");
+        assert_eq!(p.cursor, 1, "the cursor untouched");
+        assert!(p.typing && p.query.as_str() == "loc", "typing untouched");
     }
 }

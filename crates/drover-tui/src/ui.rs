@@ -5312,6 +5312,20 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             let shown = crate::dialogs::shown(sessions, query.as_str());
             *cursor = crate::wf_filter::shown_reseat(&shown, *cursor);
         }
+        // The dst HOST picker lives too (wave 810 — the 802 class's last
+        // member, born a snapshot in 807): the roster churns under an open
+        // arm form (a peer reconnects, the companion dies) and the picker
+        // follows the board each frame — a joined host shows up, a left
+        // host stops lying on the list, the cursor rides its host's NAME.
+        // A board-local read, zero wire; the query survives the churn.
+        if let Modal::HostPicker(p) = &mut modal {
+            crate::host_picker::refresh(&board.agents, &mut p.hosts, &mut p.cursor);
+            // The churn may have moved (or hidden) the row the cursor
+            // rode to — reseat onto a SHOWN host (a cursor on an
+            // invisible row is a lie; the 802 rule, the 809 shape).
+            let shown = crate::host_picker::shown(&p.hosts, p.query.as_str());
+            p.cursor = crate::wf_filter::shown_reseat(&shown, p.cursor);
+        }
         // The transcript's verify journal rides the workflow's board
         // heartbeat (wave 799 — the task body went live in 798, the WHY
         // behind the verdict follows): the engine records the verify pass
@@ -14365,6 +14379,74 @@ mod dialogs_picker_live_tests {
             }) => {
                 assert_eq!(sessions[*cursor].id, "old", "the cursor rides its session");
                 assert_eq!(sessions.len(), 2, "the refreshed list is held by the modal");
+            }
+            other => panic!("the picker stays open, got {other:?}"),
+        }
+    }
+
+    /// The dst HOST picker follows the fleet in ONE frame, no keys
+    /// (wave 810 — the 802 class's last member): a host joining under
+    /// the open picker lands in it and the cursor rides its host's
+    /// NAME past the join.
+    #[test]
+    fn the_host_picker_follows_the_board_in_one_frame_and_the_cursor_rides() {
+        let (mut ui, _cap) = ui_with_engine();
+        let agent = |id: &str, name: &str| drover_core::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: false,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("k1", "kkk"), agent("l1", "local")];
+        }
+        let form = crate::ui::ArmFormData {
+            field: 1,
+            name: TextEditor::new("", true),
+            dst: TextEditor::new("", true),
+            prompt: TextEditor::new("", true),
+            verify: TextEditor::new("", true),
+            verify_on: TextEditor::new("", true),
+            max_iter: TextEditor::new("", true),
+            wake_in: TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: TextEditor::new("", true),
+        };
+        ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
+            form,
+            hosts: vec!["kkk".into(), "local".into()],
+            cursor: 1, // "local"
+            query: TextEditor::new("", true),
+            typing: false,
+        }));
+        // "aaa" sorts ABOVE the cursor's host and joins while you browse.
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("a1", "aaa"), agent("k1", "kkk"), agent("l1", "local")];
+        }
+        // ONE frame, NO keys: the joined host is IN the still-open
+        // picker…
+        let f = frame(&mut ui);
+        assert!(f.contains(" aaa "), "the joined host lands:\n{f}");
+        // …and the cursor RODE its host (the modal holds the re-aimed
+        // index; ⏎ would pick `local`, not what row 1 became).
+        match &ui.modal {
+            Some(Modal::HostPicker(p)) => {
+                assert_eq!(p.hosts[p.cursor], "local", "the cursor rides its host");
+                assert_eq!(p.hosts.len(), 3, "the refreshed list is held by the modal");
             }
             other => panic!("the picker stays open, got {other:?}"),
         }
