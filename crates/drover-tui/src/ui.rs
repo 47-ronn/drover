@@ -4121,15 +4121,21 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     match code {
-        // Agent / pane selection.
-        KeyCode::Up => {
+        // Agent / pane selection — the ←/→ twin's vertical half: the verbs
+        // belong to the EMPTY line. With text IN the line it is being
+        // edited; a single line has no vertical motion, so ↑/↓ are a no-op
+        // — never a silent fleet switch under an unsent draft (live find,
+        // wave 852: a draft on `local` aimed itself at a send-only host on
+        // a stray ↓, the line still showing the words it would never send
+        // there).
+        KeyCode::Up if ui.input.as_str().is_empty() => {
             let n = ui.agents().len();
             if n > 0 {
                 ui.agent_idx = ui.agent_idx.saturating_sub(1).min(n - 1);
                 ui.select_agent(ui.agent_idx);
             }
         }
-        KeyCode::Down => {
+        KeyCode::Down if ui.input.as_str().is_empty() => {
             let n = ui.agents().len();
             if n > 0 && ui.agent_idx + 1 < n {
                 ui.select_agent(ui.agent_idx + 1);
@@ -17486,6 +17492,57 @@ mod compose_line_tests {
         assert!(ui.input.as_str().is_empty(), "esc clears the line");
         handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
         assert_eq!(ui.pane_idx, 1, "empty again: → browses panes");
+    }
+
+    #[test]
+    fn up_down_switch_agents_only_on_an_empty_line() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![
+                direct_mode_tests::agent("kkk"),
+                direct_mode_tests::agent("drover"),
+                direct_mode_tests::agent("local"),
+            ];
+        }
+        let board = board_of(&ui);
+        // Aimed at the middle agent: both directions have room.
+        ui.select_agent(1);
+        // Empty line: ↓ moves the agent (the documented verb).
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+        assert_eq!(ui.agent_idx, 2, "empty line: ↓ picks the next agent");
+        // Type: the line is being edited — ↑/↓ (shifted or not) belong to
+        // it, not to the fleet. ONE arrow per assert: the old unguarded
+        // code moved the agent on every single one of them.
+        for ch in "draft852".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+        assert_eq!(
+            ui.agent_idx, 2,
+            "a line with text: ↓ never switches the agent"
+        );
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(
+            ui.agent_idx, 2,
+            "a line with text: ↑ never switches the agent"
+        );
+        let mut shifted = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
+        shifted.kind = KeyEventKind::Press;
+        handle_key(&mut ui, &board, shifted).unwrap();
+        assert_eq!(
+            ui.agent_idx, 2,
+            "a shifted ↓ is the same no-op, not a fleet switch"
+        );
+        assert_eq!(
+            ui.input.as_str(),
+            "draft852",
+            "the draft survives the vertical arrows"
+        );
+        // esc clears; the verbs return.
+        handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.agent_idx, 1, "empty again: ↑ moves the agent");
     }
 
     #[test]
