@@ -22,11 +22,11 @@ drover — the console
                 capability, not state: ● ◐ ✓ ✝ are per-pane glyphs
               agent state per pane (read off its screen, 1 Hz):
                 ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
-              a pane you are NOT watching announces its question: on the
-                working→waiting transition a toast + the terminal
-                notification (osc9/bell — the same [ui] notify as NEEDS
-                YOU); the pane on your screen stays silent — it is in
-                front of you
+              a pane you are NOT watching announces itself: a question
+                (working→waiting) quiet, a DEATH loud (✝ … died) — a
+                toast + the terminal notification (osc9/bell — the same
+                [ui] notify as NEEDS YOU); the pane on your screen stays
+                silent — it is in front of you
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled returns
               ctrl+t DIRECT: every key goes to the agent — Tab completion,

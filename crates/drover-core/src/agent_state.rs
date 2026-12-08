@@ -209,21 +209,39 @@ fn shell_at_prompt(screen: &str) -> bool {
         || last.is_empty()
 }
 
-/// Should the console ANNOUNCE this pane's transition? (wave 787) The
-/// waiting state is on the strip and the tree, but an operator deep in a
-/// workflow or watching another pane never looks there — the pane that
-/// holds a question for them must speak, the same compozy rule as the
-/// needs-you transition (P1.3), pane edition. Pure policy:
+/// Should the console ANNOUNCE this pane's transition — and if so, which
+/// state took over? (waves 787/789) The waiting state is on the strip and
+/// the tree, but an operator deep in a workflow or watching another pane
+/// never looks there — the pane that holds a question for them must
+/// speak, the same compozy rule as the needs-you transition (P1.3), pane
+/// edition. And the pane that DIED speaks louder: a workflow waiting on
+/// it would otherwise stall silently for hours before anyone looks.
+/// Pure policy:
 ///  * `watching` panes never announce — the operator is looking at that
-///    very screen, the question is already in front of them;
+///    very screen, the question/the frozen screen is already in front of
+///    them;
 ///  * a FIRST sighting is never news (the same seed rule as `seen_wf`:
-///    a pane that was already waiting before we ever peeked it shows its
-///    ◐ from the first frame — announcing on boot would re-tell history);
-///  * only the *transition* into `waiting` speaks once — waiting→waiting
-///    (even with fresh text) is the same transition, and a new question
-///    after an answered one (`waiting→idle→waiting`) is news again.
-pub fn announce_waiting(prev: Option<AgentState>, now: AgentState, watching: bool) -> bool {
-    !watching && prev.is_some() && prev != Some(AgentState::Waiting) && now == AgentState::Waiting
+///    a pane that was already waiting — or already gone — before we ever
+///    peeked it shows its glyph from the first frame; announcing on boot
+///    would re-tell history);
+///  * only the *transition* speaks once — waiting→waiting (even with
+///    fresh text) is the same transition, dead→dead never repeats, and a
+///    new question after an answered one (`waiting→idle→waiting`) is
+///    news again;
+///  * only two states speak: `Some(Waiting)` (quiet) and `Some(Dead)`
+///    (loud) — working/idle churn is the background of the product.
+pub fn announce_transition(
+    prev: Option<AgentState>,
+    now: AgentState,
+    watching: bool,
+) -> Option<AgentState> {
+    if watching || prev.is_none() || prev == Some(now) {
+        return None;
+    }
+    match now {
+        AgentState::Waiting | AgentState::Dead => Some(now),
+        _ => None,
+    }
 }
 
 // ── tests ──────────────────────────────────────────────────────────────────
@@ -468,53 +486,75 @@ Continue? [y/n]";
     #[test]
     fn the_waiting_transition_announces_once_per_transition() {
         // working → waiting: the pane just took the question — announce.
-        assert!(announce_waiting(
-            Some(AgentState::Working),
-            AgentState::Waiting,
-            false
-        ));
+        assert_eq!(
+            announce_transition(Some(AgentState::Working), AgentState::Waiting, false),
+            Some(AgentState::Waiting)
+        );
         // idle → waiting: same news, announce.
-        assert!(announce_waiting(
-            Some(AgentState::Idle),
-            AgentState::Waiting,
-            false
-        ));
+        assert_eq!(
+            announce_transition(Some(AgentState::Idle), AgentState::Waiting, false),
+            Some(AgentState::Waiting)
+        );
         // waiting → waiting (fresh text, same transition): silence.
-        assert!(!announce_waiting(
-            Some(AgentState::Waiting),
-            AgentState::Waiting,
-            false
-        ));
+        assert_eq!(
+            announce_transition(Some(AgentState::Waiting), AgentState::Waiting, false),
+            None
+        );
         // answered, then a new question: news again.
-        assert!(announce_waiting(
-            Some(AgentState::Idle),
-            AgentState::Waiting,
-            false
-        ));
+        assert_eq!(
+            announce_transition(Some(AgentState::Idle), AgentState::Waiting, false),
+            Some(AgentState::Waiting)
+        );
         // not waiting at all: nothing to say.
-        assert!(!announce_waiting(
-            Some(AgentState::Working),
-            AgentState::Working,
-            false
-        ));
-        assert!(!announce_waiting(
-            Some(AgentState::Waiting),
-            AgentState::Dead,
-            false
-        ));
+        assert_eq!(
+            announce_transition(Some(AgentState::Working), AgentState::Working, false),
+            None
+        );
+    }
+
+    #[test]
+    fn the_death_transition_announces_loud_and_never_repeats() {
+        // working → dead: the pane just died under a live workflow — the
+        // loudest news the strip has.
+        assert_eq!(
+            announce_transition(Some(AgentState::Working), AgentState::Dead, false),
+            Some(AgentState::Dead)
+        );
+        // waiting → dead: the question died with the pane — still news.
+        assert_eq!(
+            announce_transition(Some(AgentState::Waiting), AgentState::Dead, false),
+            Some(AgentState::Dead)
+        );
+        // dead → dead: the same death, silence.
+        assert_eq!(
+            announce_transition(Some(AgentState::Dead), AgentState::Dead, false),
+            None
+        );
+        // dead → working (a new pane reusing the target after the prune):
+        // working churn never speaks.
+        assert_eq!(
+            announce_transition(Some(AgentState::Dead), AgentState::Working, false),
+            None
+        );
     }
 
     #[test]
     fn the_first_sighting_and_the_watched_pane_never_announce() {
-        // First sighting (no previous state): the ◐ on the strip already
-        // speaks from the first frame — boot history is not news.
-        assert!(!announce_waiting(None, AgentState::Waiting, false));
-        // The pane the screen view aims at: the question is already in
-        // front of the operator — announcing it would be noise.
-        assert!(!announce_waiting(
-            Some(AgentState::Working),
-            AgentState::Waiting,
-            true
-        ));
+        // First sighting (no previous state): the glyph on the strip
+        // already speaks from the first frame — boot history is not news,
+        // waiting or dead alike.
+        assert_eq!(announce_transition(None, AgentState::Waiting, false), None);
+        assert_eq!(announce_transition(None, AgentState::Dead, false), None);
+        // The pane the screen view aims at: the question (or the frozen
+        // screen) is already in front of the operator — announcing would
+        // be noise.
+        assert_eq!(
+            announce_transition(Some(AgentState::Working), AgentState::Waiting, true),
+            None
+        );
+        assert_eq!(
+            announce_transition(Some(AgentState::Working), AgentState::Dead, true),
+            None
+        );
     }
 }

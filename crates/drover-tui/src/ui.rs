@@ -261,13 +261,14 @@ pub(crate) enum View {
     Hosts,
 }
 
-/// The views where the strip's activity peeks run. The screen view polls
-/// its aimed pane separately and peeks the siblings; the tree needs the
-/// states for its pane rows; the board too (wave 787): a pane that takes
-/// its question while the operator reads the board is exactly the one the
-/// waiting-announce is for — without the peeks there the state never
-/// moves and nothing speaks. (The same bounded read queue as the tree's
-/// view; no new wire surface.)
+/// The views where the strip's pane writers run — the activity peeks AND
+/// the ~10 s pane-list poll (the same predicate gates both). The screen
+/// view polls its aimed pane separately and peeks the siblings; the tree
+/// needs the states for its pane rows; the board too (waves 787/789): a
+/// pane that takes its question — or dies — while the operator reads the
+/// board is exactly the one the announce is for. A stale list starves the
+/// prune: the pane neither flips dead nor vanishes, and nothing speaks.
+/// (The same bounded read queue as the tree's view; no new wire surface.)
 pub(crate) fn peek_covers(v: View) -> bool {
     matches!(v, View::Screen | View::Hosts | View::Workflows)
 }
@@ -1318,11 +1319,8 @@ impl Ui {
             .map(|a| a.state)
     }
     /// Record a freshly read screen for a pane and re-detect its state.
-    /// Wave 787: the transition INTO waiting announces itself — a quiet
-    /// toast plus the same terminal notification NEEDS YOU uses, so the
-    /// pane that took a question speaks even when the operator is deep in
-    /// the board or watching a sibling pane (`announce_waiting` holds the
-    /// policy: transition-only, seed never, watched pane never).
+    /// Waves 787/789: the transition INTO waiting announces itself quiet,
+    /// the transition INTO dead announces LOUD — see `announce_pane_state`.
     fn note_pane_text(&mut self, agent: &str, target: &str, command: &str, text: &str, dead: bool) {
         let key = pane_key(agent, target);
         let prev = self.pane_activity.get(&key).map(|a| a.state);
@@ -1338,19 +1336,41 @@ impl Ui {
                 last_text: text.to_string(),
             },
         );
+        self.announce_pane_state(agent, target, prev, state);
+    }
+
+    /// The single announcer behind the pane states (waves 787/789): the
+    /// transition into waiting speaks QUIET (a question is worth knowing,
+    /// not alarming — the loud red stays NEEDS YOU); the transition into
+    /// dead speaks LOUD (a workflow waiting on a dead pane would
+    /// otherwise stall silently for hours). Both state writers feed it —
+    /// the peek's `note_pane_text` AND the pane-list's dead pins in
+    /// `prune_pane_activity` — so a death reported by the list first is
+    /// never missed: the old silent pin set `prev` to Dead and swallowed
+    /// the peek's announce forever.
+    fn announce_pane_state(
+        &mut self,
+        agent: &str,
+        target: &str,
+        prev: Option<AgentState>,
+        state: AgentState,
+    ) {
         let watching = self.view == View::Screen
             && self.agent_name() == agent
             && self.pane().is_some_and(|p| p.target == target);
-        if agent_state::announce_waiting(prev, state, watching) {
-            // Quiet (not the red loud): an agent holding a question is
-            // worth knowing, not alarming — the loud red stays NEEDS YOU.
-            toast(self, format!("◐ {target} ({agent}) waits for you"), false);
-            emit_terminal_notification(
-                self.notify_mode,
-                self.term_caps,
-                &format!("drover: {target} ({agent}) waits for you"),
-            );
-        }
+        let Some(spoke) = agent_state::announce_transition(prev, state, watching) else {
+            return;
+        };
+        let (mark, word, loud) = match spoke {
+            AgentState::Waiting => ("◐", "waits for you", false),
+            _ => ("✝", "died", true),
+        };
+        toast(self, format!("{mark} {target} ({agent}) {word}"), loud);
+        emit_terminal_notification(
+            self.notify_mode,
+            self.term_caps,
+            &format!("drover: {target} ({agent}) {word}"),
+        );
     }
     /// 1 Hz peek at every pane of the selected agent (not just the visible
     /// one), so `● working / ◐ waiting / ✓ idle` is honest across the strip
@@ -2816,18 +2836,45 @@ impl Ui {
         let prefix = format!("{name}\u{0}");
         let live: std::collections::HashSet<&str> =
             self.panes.iter().map(|p| p.target.as_str()).collect();
+        // A target that LEFT the list while we still held its state is a
+        // VANISHED pane — the common real death (`kill-window`/`exit`
+        // destroy the window outright, so tmux never reports dead=true;
+        // found live: the kill announced nothing). The vanish speaks
+        // through the same announcer as every other death; a pane whose
+        // state was already Dead speaks once, here or in the peek — never
+        // twice.
+        let vanished: Vec<(String, AgentState)> = self
+            .pane_activity
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix) && !live.contains(&k[prefix.len()..]))
+            .map(|(k, v)| (k[prefix.len()..].to_string(), v.state))
+            .collect();
         self.pane_activity
             .retain(|k, _| !k.starts_with(&prefix) || live.contains(&k[prefix.len()..]));
-        for p in &self.panes {
-            if p.dead {
-                self.pane_activity.insert(
-                    pane_key(name, &p.target),
-                    PaneActivity {
-                        state: AgentState::Dead,
-                        last_text: String::new(),
-                    },
-                );
-            }
+        for (target, prev) in vanished {
+            self.announce_pane_state(name, &target, Some(prev), AgentState::Dead);
+        }
+        let dead_targets: Vec<String> = self
+            .panes
+            .iter()
+            .filter(|p| p.dead)
+            .map(|p| p.target.clone())
+            .collect();
+        for target in dead_targets {
+            let key = pane_key(name, &target);
+            let prev = self.pane_activity.get(&key).map(|a| a.state);
+            self.pane_activity.insert(
+                key,
+                PaneActivity {
+                    state: AgentState::Dead,
+                    last_text: String::new(),
+                },
+            );
+            // The list can be the first to know the pane is gone —
+            // the death announces through the SAME announcer as the
+            // peek's (wave 789); a repeat pin (prev already Dead) is
+            // silence by policy.
+            self.announce_pane_state(name, &target, prev, AgentState::Dead);
         }
         // An agent with no panes must not keep showing the previous agent's
         // screen (found live: the title said `local` over `kkk`'s output).
@@ -3349,12 +3396,14 @@ fn app(
             ui.step_drag_autoscroll();
             // BACKLOG #20: the strip's pane LIST gets a cheap PaneList every
             // ~10 s — a pane killed outside drops without an agent switch, a
-            // pane started elsewhere appears. Screen/Hosts views, nothing
-            // modal open: the same honesty guards as the peeks.
+            // pane started elsewhere appears. The same views as the peeks
+            // (wave 789: on the board the list MUST keep running too — the
+            // vanish announce reads it; a stale list starves the prune and
+            // the death never arrives), nothing modal open.
             if ui.ticks % Ui::PANE_LIST_TICKS == 0
                 && ui.modal.is_none()
                 && ui.detail.is_none()
-                && matches!(ui.view, View::Screen | View::Hosts)
+                && peek_covers(ui.view)
             {
                 ui.poll_panes();
             }
@@ -7630,6 +7679,113 @@ mod key_close_tests {
             "the second question speaks — the answer re-armed the announce: {:?}",
             ui.toasts
         );
+    }
+
+    #[test]
+    fn a_death_announces_loud_and_never_repeats() {
+        // Wave 789: the transition into dead speaks LOUD — a workflow
+        // waiting on that pane would otherwise stall silently for hours.
+        let mut ui = bare_ui();
+        ui.note_pane_text("kkk", "ra:x.0", "bash", "kkk@host$ sleep 5", false);
+        assert!(ui.toasts.is_empty(), "the working seed is not news");
+        ui.note_pane_text("kkk", "ra:x.0", "bash", "whatever", true);
+        assert_eq!(ui.toasts.len(), 1, "the death speaks");
+        let t = &ui.toasts[0];
+        assert!(t.err, "death is the loud red");
+        assert!(
+            t.text.contains("ra:x.0") && t.text.contains("died"),
+            "the toast names the pane: {:?}",
+            t.text
+        );
+        // The same death peeked again: dead→dead is the same transition.
+        ui.note_pane_text("kkk", "ra:x.0", "bash", "whatever", true);
+        assert_eq!(ui.toasts.len(), 1, "dead→dead never repeats");
+    }
+
+    #[test]
+    fn a_death_reported_by_the_list_first_announces_the_same_way() {
+        // The pane-list's dead pins used to set prev=Dead SILENTLY, which
+        // swallowed the death forever — the peek would then see dead→dead
+        // and say nothing. Wave 789: both writers feed the one announcer.
+        let mut ui = bare_ui();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents.push(crate::ui::direct_mode_tests::agent("kkk"));
+        }
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:gone.0".into(),
+            pane_id: "ra:gone.0".into(),
+            session: "ra".into(),
+            window: "0".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.agent_idx = 0;
+        ui.note_pane_text("kkk", "ra:gone.0", "bash", "kkk@host$ sleep 5", false);
+        assert!(ui.toasts.is_empty(), "the alive seed is not news");
+        // The LIST comes back with the pane dead — before any peek did.
+        ui.drain_panes(
+            "kkk".into(),
+            Ok(vec![drover_core::remote_agents_shared::PaneInfo {
+                target: "ra:gone.0".into(),
+                pane_id: "ra:gone.0".into(),
+                session: "ra".into(),
+                window: "0".into(),
+                command: "bash".into(),
+                dead: true,
+            }]),
+        );
+        assert_eq!(ui.toasts.len(), 1, "the list-first death speaks");
+        assert!(ui.toasts[0].err, "loud, like every death");
+        // The next list still carries the dead pane: the pin repeats — silence.
+        ui.drain_panes(
+            "kkk".into(),
+            Ok(vec![drover_core::remote_agents_shared::PaneInfo {
+                target: "ra:gone.0".into(),
+                pane_id: "ra:gone.0".into(),
+                session: "ra".into(),
+                window: "0".into(),
+                command: "bash".into(),
+                dead: true,
+            }]),
+        );
+        assert_eq!(ui.toasts.len(), 1, "the same death never repeats");
+    }
+
+    #[test]
+    fn a_vanish_from_the_list_announces_the_death() {
+        // kill-window/exit destroy the tmux window outright — the pane
+        // never reports dead=true, it just LEAVES the list. The prune used
+        // to drop its state silently (found live: the kill announced
+        // nothing); wave 789: the vanish IS a death and speaks.
+        let mut ui = bare_ui();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents.push(crate::ui::direct_mode_tests::agent("kkk"));
+        }
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:gone.0".into(),
+            pane_id: "ra:gone.0".into(),
+            session: "ra".into(),
+            window: "0".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.agent_idx = 0;
+        ui.note_pane_text("kkk", "ra:gone.0", "bash", "kkk@host$ sleep 5", false);
+        assert!(ui.toasts.is_empty(), "the alive seed is not news");
+        // The next list no longer carries the pane at all:
+        ui.drain_panes("kkk".into(), Ok(vec![]));
+        assert_eq!(ui.toasts.len(), 1, "the vanish speaks");
+        assert!(ui.toasts[0].err, "loud, like every death");
+        assert!(
+            ui.toasts[0].text.contains("ra:gone.0") && ui.toasts[0].text.contains("died"),
+            "{:?}",
+            ui.toasts[0].text
+        );
+        // The state left with the pane: further lists have nothing to speak of.
+        ui.drain_panes("kkk".into(), Ok(vec![]));
+        assert_eq!(ui.toasts.len(), 1, "a vanished pane does not die twice");
     }
 
     fn esc() -> KeyEvent {
