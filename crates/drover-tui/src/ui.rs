@@ -1973,6 +1973,23 @@ impl Ui {
                     target,
                 } => {
                     toast(self, format!("killed {target} on {kill_agent}"), false);
+                    // OUR action's direct effect (wave 857, live find): the
+                    // ack is the fact — drop the pane locally NOW and let
+                    // the wire's pane-list that follows merely confirm.
+                    // The refresh alone raced a real corner: the last
+                    // pane's kill exits the host's tmux server, every
+                    // later pane-list errs, and the poll's keep-on-error
+                    // rule (725) kept the ghost and its aim alive forever
+                    // — the strip advertised a pane that was gone.
+                    if self.agent_name() == kill_agent {
+                        self.panes.retain(|p| p.target != target);
+                        self.pane_sel = None;
+                        self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1));
+                        if self.panes.is_empty() {
+                            self.screen.clear();
+                        }
+                        self.prune_pane_activity(&kill_agent);
+                    }
                     // The strip (and the screen that follows it) learn about
                     // the kill from the read worker (wave 748): the old
                     // inline refresh parked the drain — and the whole
@@ -12813,6 +12830,52 @@ mod detached_read_tests {
         assert_eq!(ui.panes[0].target, "ra:rest.0", "the killed pane dropped");
         assert_eq!(ui.pane_idx, 0, "the selection clamped into the fresh list");
         assert_eq!(ui.screen, "rest's screen", "the screen followed the strip");
+    }
+
+    /// Wave 857, live find: the kill ack drops the pane LOCALLY. The last
+    /// pane's kill exits the host's tmux server — every later pane-list
+    /// errs — and the poll's keep-on-error rule (725) would keep the ghost
+    /// and its aim alive forever. The ack is our own action's fact; the
+    /// wire's list that follows merely confirms and cannot resurrect.
+    #[test]
+    fn the_kill_ack_drops_the_pane_locally_a_dead_pane_list_cannot_keep_the_ghost() {
+        let (mut ui, _cap) = ui_with_engine();
+        // The fixture GUARD, not just the statics: the wire answers are
+        // process-global and parallel tests bleed into each other. An
+        // empty fixture = the dead-tmux answer (plain Ok = "no list") for
+        // every PaneList, faithfully, and the neighbours are locked out.
+        let _wire = FakePaneAnswers::panes(vec![]);
+        ui.apply_pane_list(vec![pane("ra:shell.0", "shell")]);
+        assert_eq!(ui.panes.len(), 1);
+        ui.screen = "dead pane's last words".to_string();
+        ui.job_tx
+            .send(JobDone::Sent {
+                kind: SendKind::KillPane {
+                    agent: "local".into(),
+                    target: "ra:shell.0".into(),
+                },
+                agent: "local".into(),
+                result: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+                screen: None,
+            })
+            .unwrap();
+        ui.drain_until_toast("killed ra:shell.0 on local");
+        assert!(
+            ui.panes.is_empty(),
+            "the ghost must drop at ack, not on the wire"
+        );
+        assert!(ui.pane_sel.is_none(), "the aim let go of the dead pane");
+        assert!(
+            ui.screen.is_empty(),
+            "the dead pane's text may not hang under the header"
+        );
+        // The failing refresh lands — and cannot resurrect the ghost.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        ui.drain_jobs();
+        assert!(
+            ui.panes.is_empty(),
+            "the keep-on-error rule must not bring the killed pane back"
+        );
     }
 
     /// The tick's pane-list poll on a stalled host: enqueue and return.
