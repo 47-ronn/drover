@@ -83,9 +83,27 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
 
 /// Who holds the next step — the question the board exists to answer.
 fn holder(w: &Workflow) -> String {
+    let now = drover_core::now_ms();
     match w.state_of() {
         Some(WfState::NeedsHuman { .. }) => "you".into(),
-        Some(WfState::Armed | WfState::Approved) => {
+        Some(WfState::Armed) => {
+            if w.sources.is_empty() {
+                // The pure timer: an ungated arm with a FUTURE wake
+                // deadline has dispatched nothing yet — the deadline
+                // holds the next step, the host holds nothing. The
+                // vacuous truth below (firing and retrying at dst) is
+                // for arms WITHOUT a pending timer (the 153/154 family;
+                // wave 830: a timer mid-wait read `→ dst`).
+                if w.wake_at.is_some_and(|t| t > now) {
+                    "wake".into()
+                } else {
+                    w.dst_agent.clone()
+                }
+            } else {
+                "sources".into()
+            }
+        }
+        Some(WfState::Approved) => {
             if w.sources.is_empty() {
                 // Nothing to wait for: the workflow is firing (and
                 // retrying) at dst — the HOST holds the next step, not
@@ -422,6 +440,30 @@ mod tests {
         }];
         assert_eq!(holder(&w), "sources");
         // The park (gate) is always the human's.
+        w.state = "needs_human:no sources — the join is vacuously met".into();
+        assert_eq!(holder(&w), "you");
+    }
+
+    #[test]
+    fn a_timer_mid_wait_holds_the_next_step_the_host_does_not() {
+        // Wave 830 live find: an ungated arm with NO sources and a FUTURE
+        // wake deadline read `→ dst` while nothing had been dispatched —
+        // the deadline holds the next step until it passes (the timer IS
+        // the contract); the host holds nothing. Past the deadline (and
+        // with no timer at all) the vacuous truth returns: dst.
+        let mut w = test_wf("w830t");
+        w.dst_agent = "kkk".into();
+        w.wake_at = Some(drover_core::now_ms() + 120_000);
+        assert_eq!(holder(&w), "wake", "the timer holds the wait");
+        // The deadline passed — the next tick fires at dst.
+        w.wake_at = Some(drover_core::now_ms() - 500);
+        assert_eq!(holder(&w), "kkk", "past the deadline the host holds it");
+        // No timer at all: the vacuous case (743) is untouched.
+        w.wake_at = None;
+        assert_eq!(holder(&w), "kkk");
+        // The gated park keeps the human, timer or not.
+        w.wake_at = Some(drover_core::now_ms() + 120_000);
+        w.require_gate = true;
         w.state = "needs_human:no sources — the join is vacuously met".into();
         assert_eq!(holder(&w), "you");
     }

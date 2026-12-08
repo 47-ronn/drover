@@ -484,8 +484,33 @@ async fn step_armed<F: Fleet>(
         // "a pure timer when no sources are set" (arm now, dispatch AT
         // the deadline), not a dispatch-now that silently ignores the
         // timer it was armed with.
-        if wf.wake_at.is_some_and(|t| now < t) && !wf.require_gate {
-            return Ok(());
+        if let Some(t) = wf.wake_at {
+            if !wf.require_gate {
+                if now < t {
+                    // Waiting: say so, with the countdown — the timer is
+                    // the holder of the next step and the row must carry
+                    // it (the sources branch below keeps the same
+                    // promise; the silent wait read as a stuck vacuous
+                    // fire, wave 830).
+                    let _ = store.set_note(
+                        &wf.id,
+                        &format!(
+                            "waiting for the wake deadline — fires in {}",
+                            fmt_age(t - now)
+                        ),
+                    );
+                    return Ok(());
+                }
+                // The deadline is the event — speak it. The two woken
+                // paths with sources record the same word; the third
+                // wake path (armed, no sources, no gate) stayed silent,
+                // and the log showed an ordinary fire (wave 830).
+                let _ = store.record(
+                    "wake",
+                    &wf.id,
+                    "the wake deadline passed — the timer fires (no sources)",
+                );
+            }
         }
         return join_met(store, fleet, wf, &[], false, initiator, events).await;
     }
@@ -3030,6 +3055,78 @@ mod tests {
             .map(|e| e.kind.clone())
             .collect();
         assert!(kinds.iter().any(|k| k == "wake"));
+    }
+
+    #[tokio::test]
+    async fn the_pure_timer_waits_verbosely_and_speaks_the_wake_when_it_fires() {
+        // Wave 830: an UNGATED arm with NO sources is a pure timer — the
+        // wake IS the contract. While it waited the workflow sat silent
+        // (no note), and when the deadline fired it the journal showed an
+        // ordinary fire: the third wake path never said its word (the two
+        // woken paths with sources record the same line). The timer now
+        // carries a countdown note while it waits and records the wake
+        // when it fires.
+        let s = tmp_store("wake-timer");
+        let mut wf = wf_all(&[]); // no sources, ungated
+        let now = crate::now_ms();
+        wf.wake_at = Some(now + 120_000); // two minutes out
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::default();
+
+        // Before the deadline: still armed, waiting out loud, nothing
+        // dispatched — the host holds nothing.
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now,
+            6 * 60 * 60 * 1000,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+        assert!(
+            fleet.dispatched.lock().unwrap().is_empty(),
+            "a waiting timer dispatches nothing"
+        );
+        let note = s.get("w1").unwrap().unwrap().note.unwrap_or_default();
+        assert!(
+            note.starts_with("waiting for the wake deadline — fires in "),
+            "the wait is spoken: {note}"
+        );
+        assert!(note.ends_with("2m"), "the countdown rides the note: {note}");
+
+        // At the deadline: the timer fires, and the journal says WHY.
+        tick_at(
+            &s,
+            &fleet,
+            "drover",
+            now + 121_000,
+            6 * 60 * 60 * 1000,
+            &mut DeliveryCooldown::default(),
+        )
+        .await;
+        assert_eq!(state(&s, "w1").await, WfState::Fired);
+        assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+        let kinds: Vec<String> = s
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind.clone())
+            .collect();
+        let wakes: Vec<&String> = kinds.iter().filter(|k| **k == "wake").collect();
+        assert_eq!(
+            wakes.len(),
+            1,
+            "the wake is spoken exactly once for the pure timer: {kinds:?}"
+        );
+        let lines = s.events("w1").unwrap();
+        let wake = lines.iter().find(|e| e.kind == "wake").unwrap();
+        assert!(
+            wake.detail.contains("deadline passed"),
+            "the wake line speaks the deadline: {}",
+            wake.detail
+        );
     }
 
     #[tokio::test]
