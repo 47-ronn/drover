@@ -32,4 +32,8 @@ crossterm.workspace = true
 # pane closed from outside). libc is already in the tree via
 # crossterm/tokio; declared here because we call it directly.
 libc = "0.2"
+# Width-honest crops (wave 868): a glyph is 1 OR 2 cells — a char-counted
+# slice can still overpaint the pane edge and wrap. Already in the tree
+# via ratatui; declared here because hslice_line measures cells directly.
+unicode-width = "0.2"
 toml.workspace = true

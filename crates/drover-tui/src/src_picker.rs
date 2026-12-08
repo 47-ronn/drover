@@ -222,14 +222,20 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
         KeyCode::Up | KeyCode::Char('k') if !p.typing => {
             p.cursor = crate::wf_filter::shown_step(&shown_idx, p.cursor, false);
         }
-        // A host can run dozens of tasks — page the SHOWN list (the wave-10
-        // board pattern); `g` is taken by merge, so the ends stay on
-        // PgUp/PgDn and Home/End.
+        // The page rides what the renderer LAST painted (wave 868): the
+        // popup shrinks on a short terminal and the const page would
+        // walk the cursor through rows nobody sees. Unpainted (0) → the
+        // const applies.
         KeyCode::PageDown | KeyCode::PageUp if !p.typing => {
+            let page = if p.win > 0 {
+                usize::from(p.win)
+            } else {
+                TASKS_VISIBLE
+            };
             p.cursor = crate::wf_filter::shown_page(
                 &shown_idx,
                 p.cursor,
-                TASKS_VISIBLE,
+                page,
                 key.code == KeyCode::PageDown,
             );
         }
@@ -357,7 +363,30 @@ fn dispatch_header_parts(prompt: &str) -> Option<(String, String)> {
 /// slice) — one PgUp/PgDn step moves the cursor by exactly this page.
 pub(crate) const TASKS_VISIBLE: usize = 18;
 
-pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static>>) {
+/// How many task rows fit the popup on THIS terminal (wave 868): the
+/// popup is content-sized, but a short terminal CLAMPS it — and the
+/// chrome wraps at a narrow width (the header alone is ~90 chars). The
+/// budget subtracts that overhead WRAPPED at the narrowest plausible
+/// popup (the elastic floor), never as a row constant: an uncounted wrap
+/// is a clipped tail and a cursor walking rows nobody painted.
+pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
+    let iw = usize::from(area_w * 60 / 100).max(20);
+    let header = 90usize.div_ceil(iw); // `pick sources from <host> (n/m) — …`
+    let keys = 64usize.div_ceil(iw); // the ⏎/g/PgUp/esc footer line
+    let filter = 2; // the query line (grows while typing)
+    let picked = 1; // `picked: …`
+    let blanks = 2; // separators
+    let counter = 1; // `… N of M`, when it appears
+    let overhead = header + keys + filter + picked + blanks + counter;
+    (usize::from(area_h).saturating_sub(2))
+        .saturating_sub(overhead)
+        .clamp(1, TASKS_VISIBLE)
+}
+
+pub(crate) fn picker_rows_in(
+    p: &SrcPickerState,
+    budget: usize,
+) -> (&'static str, Vec<Line<'static>>) {
     // The shown set under the query — every row, the counter and the tail
     // speak THIS set (the 792–806 family: the filter line carries the
     // N-of-M against the full list).
@@ -410,8 +439,11 @@ pub(crate) fn picker_rows(p: &SrcPickerState) -> (&'static str, Vec<Line<'static
         )));
     } else {
         let rank = crate::wf_filter::shown_rank(&shown_idx, p.cursor).unwrap_or(0);
-        let height = TASKS_VISIBLE.min(n);
-        let start = rank.saturating_sub(8);
+        let height = budget.min(n);
+        // The cursor rides mid-window when the window is tall (8 rows of
+        // head); a short terminal's window keeps it IN frame instead —
+        // the margin shrinks with the budget, never past the window end.
+        let start = rank.saturating_sub(8.min(budget.saturating_sub(1)));
         for (off, &i) in shown_idx.iter().skip(start).take(height).enumerate() {
             let t = &p.tasks[i];
             let sel = i == p.cursor;
@@ -506,6 +538,7 @@ mod tests {
             cursor: 0,
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
         };
         ui.modal = Some(Modal::SrcPicker(p.clone()));
         if let Some(Modal::SrcPicker(p)) = ui.modal.take() {
@@ -571,9 +604,10 @@ mod tests {
             picked: vec![],
             cursor: 0,
             query: crate::text_editor::TextEditor::new("", true),
+            win: 0,
             typing: false,
         };
-        let (title, rows) = picker_rows(&p);
+        let (title, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         assert_eq!(title, " pick sources ");
         assert!(
             rows[0].to_string().contains("(0/0)"),
@@ -582,7 +616,7 @@ mod tests {
         );
         p.hosts = vec!["local".into(), "web-1".into()];
         p.host_idx = 1;
-        let (title, rows) = picker_rows(&p);
+        let (title, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         assert_eq!(title, " pick sources ");
         assert!(
             rows[0].to_string().contains("(2/2)"),
@@ -684,8 +718,8 @@ mod tests {
             "fixture honesty: byte 40 is mid-char, the old slice panicked"
         );
         let p = picker_state(vec![task("t-кир", &prompt, TaskStatus::Done)]);
-        let (_title, rows) = picker_rows(&p); // pre-fix: panics right here
-                                              // rows: header, filter line, picked, blank, then the task rows.
+        let (_title, rows) = picker_rows_in(&p, TASKS_VISIBLE); // pre-fix: panics right here
+                                                                // rows: header, filter line, picked, blank, then the task rows.
         let row = rows[4].to_string();
         assert!(
             row.contains(&prompt),
@@ -698,7 +732,7 @@ mod tests {
         let long = "и".repeat(45);
         assert_eq!(long.len(), 90, "fixture: 90 bytes");
         let p = picker_state(vec![task("t-long", &long, TaskStatus::Running)]);
-        let (_title, rows) = picker_rows(&p);
+        let (_title, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         let row = rows[4].to_string();
         assert!(row.ends_with(" …"), "the clip marks itself: {row}");
         assert!(
@@ -812,6 +846,7 @@ mod tests {
             tasks,
             picked: vec![],
             cursor: 0,
+            win: 0,
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
         }
@@ -1092,7 +1127,7 @@ mod tests {
         let mut p = picker_state(three_tasks());
         p.typing = true;
         p.query = TextEditor::new("beta", true);
-        let (_t, rows) = picker_rows(&p);
+        let (_t, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         let filter = rows[1].to_string();
         assert!(filter.contains("filter ▏ "), "the filter line: {filter}");
         assert!(
@@ -1107,13 +1142,13 @@ mod tests {
         );
         // Applied: no caret claims the line, the counter stays.
         p.typing = false;
-        let (_t, rows) = picker_rows(&p);
+        let (_t, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         let filter = rows[1].to_string();
         assert!(!filter.contains('▕'), "an applied filter claims no caret");
         assert!(filter.contains("1 of 3"), "the counter stays: {filter}");
         // Nothing matches: words, not rows (the 153 honesty class).
         p.query = TextEditor::new("zzz", true);
-        let (_t, rows) = picker_rows(&p);
+        let (_t, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
         assert!(
             joined.iter().any(|l| l.contains("(no tasks match")),
@@ -1133,7 +1168,7 @@ mod tests {
     fn an_empty_set_on_an_idle_filter_blames_the_host_not_a_filter() {
         // A fresh host: no tasks at all, no filter typed.
         let p = picker_state(vec![]);
-        let (_t, rows) = picker_rows(&p);
+        let (_t, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
         assert!(
             joined
@@ -1148,7 +1183,7 @@ mod tests {
         // A typed query that matches nothing keeps the match words.
         let mut p = picker_state(vec![task("t1", "build backend", TaskStatus::Done)]);
         p.query = TextEditor::new("zzz", true);
-        let (_t, rows) = picker_rows(&p);
+        let (_t, rows) = picker_rows_in(&p, TASKS_VISIBLE);
         let joined: Vec<String> = rows.iter().map(|l| l.to_string()).collect();
         assert!(
             joined

@@ -106,30 +106,42 @@ pub(crate) fn detail_title(
 }
 
 /// The visible window of a STYLED line at horizontal offset `x`, `w` wide:
-/// spans are sliced with their running char offset, empty ones dropped.
-/// The styles ride (the gate's red, the name's accent) — flattening the
-/// contract to plain strings would mute the loud state. Multibyte-safe
-/// (char-based, like `hscroll::window`).
+/// spans are sliced with their running DISPLAY-column offset, empty ones
+/// dropped. The styles ride (the gate's red, the name's accent) —
+/// flattening the contract to plain strings would mute the loud state.
+/// The columns are DISPLAY cells (wave 868), not chars: a glyph is 1 or 2
+/// cells (emoji, box-drawing) and a char-counted slice could still
+/// overpaint the pane edge and wrap the tail into the next row. A glyph
+/// straddling either edge is dropped — the window stays exact.
 pub(crate) fn hslice_line(line: &Line<'_>, x: usize, w: usize) -> Line<'static> {
+    use unicode_width::UnicodeWidthChar;
     if w == 0 {
         return Line::default();
     }
     let mut out: Vec<Span<'static>> = Vec::new();
-    let mut consumed = 0usize; // chars of the ORIGINAL line consumed so far
+    let mut consumed = 0usize; // display columns of the ORIGINAL line consumed
     for span in &line.spans {
-        let chars = span.content.chars().count();
-        // The span's visible window in original-line coordinates.
-        let start = x.saturating_sub(consumed);
-        let end = (x + w).saturating_sub(consumed).min(chars);
-        if start < end {
-            let text: String = span.content.chars().skip(start).take(end - start).collect();
-            if !text.is_empty() {
-                out.push(Span::styled(text, span.style));
+        let mut text = String::new();
+        let mut crossed = false; // the window's right edge lands mid-span
+        for ch in span.content.chars() {
+            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if consumed + cw > x + w {
+                crossed = true; // the glyph would cross the RIGHT edge
+                break;
             }
+            if consumed >= x {
+                text.push(ch); // starts at/after the LEFT edge — in frame
+            }
+            consumed += cw;
         }
-        consumed += chars;
+        if !text.is_empty() {
+            out.push(Span::styled(text, span.style));
+        }
+        if crossed {
+            return Line::from(out);
+        }
         if consumed >= x + w {
-            break;
+            return Line::from(out);
         }
     }
     Line::from(out)

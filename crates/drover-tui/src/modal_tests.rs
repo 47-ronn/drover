@@ -284,6 +284,7 @@ fn sample_modal(name: &str) -> Modal {
             host_idx: 0,
             query: crate::text_editor::TextEditor::new("", true),
             typing: false,
+            win: 0,
             form: crate::ui::ArmFormData {
                 verify_on: TextEditor::new("", true),
                 max_iter: TextEditor::new("", true),

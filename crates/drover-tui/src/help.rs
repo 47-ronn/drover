@@ -183,8 +183,14 @@ pub(crate) fn info_key(
     body: String,
     mut scroll: usize,
     key: &KeyEvent,
+    visible: usize,
 ) -> Result<()> {
-    let max = body.lines().count().saturating_sub(INFO_VISIBLE);
+    // The window is what the POPUP actually shows (wave 868): on a short
+    // terminal the popup shrinks below the INFO_VISIBLE const, and a max
+    // computed from the constant left the help's tail painted off-view —
+    // unreachable forever at exactly the geometry with the least space.
+    let vis = INFO_VISIBLE.min(visible.max(1));
+    let max = body.lines().count().saturating_sub(vis);
     match key.code {
         KeyCode::Esc => {
             *modal_slot = None;
@@ -209,20 +215,20 @@ pub(crate) fn info_key(
     Ok(())
 }
 
-/// The Info modal's visible rows: the body windowed to `INFO_VISIBLE`
-/// logical lines at the scroll offset (the hand-wrapped text needs no
-/// display re-wrap — the popup is sized for its lines).
+/// The Info modal's visible rows: the body windowed to what the popup
+/// actually fits (`visible`, at most `INFO_VISIBLE`) logical lines at the
+/// scroll offset (the hand-wrapped text needs no display re-wrap — the
+/// popup is sized for its lines).
 pub(crate) fn info_rows<'a>(
     title: &'a str,
     body: &'a str,
     scroll: usize,
+    visible: usize,
 ) -> (&'a str, Vec<Line<'a>>) {
     let lines: Vec<Line> = body.lines().map(Line::from).collect();
-    let s = scroll.min(lines.len().saturating_sub(INFO_VISIBLE));
-    (
-        title,
-        lines.into_iter().skip(s).take(INFO_VISIBLE).collect(),
-    )
+    let vis = INFO_VISIBLE.min(visible.max(1));
+    let s = scroll.min(lines.len().saturating_sub(vis));
+    (title, lines.into_iter().skip(s).take(vis).collect())
 }
 
 #[cfg(test)]
@@ -239,7 +245,7 @@ mod info_tests {
     #[test]
     fn info_rows_window_the_body_to_info_visible_lines() {
         let b = body();
-        let (title, lines) = info_rows(" help ", &b, 0);
+        let (title, lines) = info_rows(" help ", &b, 0, INFO_VISIBLE);
         assert_eq!(title, " help ");
         assert_eq!(lines.len(), INFO_VISIBLE, "the window is INFO_VISIBLE");
         assert!(
@@ -247,7 +253,7 @@ mod info_tests {
             "the top starts at 0"
         );
         // Scroll 5: the window slides, the count stays.
-        let (_, lines) = info_rows(" help ", &b, 5);
+        let (_, lines) = info_rows(" help ", &b, 5, INFO_VISIBLE);
         assert_eq!(lines.len(), INFO_VISIBLE);
         assert!(
             lines[0].to_string().contains("line 5"),
@@ -262,7 +268,7 @@ mod info_tests {
         let max = body.lines().count().saturating_sub(INFO_VISIBLE);
         assert_eq!(max, 22);
         // A scroll past the end clamps to the last full window.
-        let (_, lines) = info_rows(" help ", &body, 999);
+        let (_, lines) = info_rows(" help ", &body, 999, INFO_VISIBLE);
         assert!(
             lines.last().unwrap().to_string().contains("line 39"),
             "the tail visible"
@@ -280,6 +286,7 @@ mod info_tests {
             body.clone(),
             0,
             &key(KeyCode::PageDown),
+            INFO_VISIBLE,
         )
         .unwrap();
         let scroll = match &slot {
@@ -293,6 +300,7 @@ mod info_tests {
             body.clone(),
             scroll,
             &key(KeyCode::Home),
+            INFO_VISIBLE,
         )
         .unwrap();
         let scroll = match &slot {
@@ -306,6 +314,7 @@ mod info_tests {
             body.clone(),
             0,
             &key(KeyCode::Char('x')),
+            INFO_VISIBLE,
         )
         .unwrap();
         assert!(slot.is_none(), "any other key closes the info");

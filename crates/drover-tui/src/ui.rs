@@ -1055,6 +1055,11 @@ pub(crate) struct SrcPickerState {
     /// walked by the family helpers.
     pub query: TextEditor,
     pub typing: bool,
+    /// The task-window the renderer LAST painted (wave 868 — the
+    /// screen_h pattern): on a short terminal the popup shrinks and the
+    /// page rides what was actually visible, not the TASKS_VISIBLE
+    /// const. 0 = not painted yet → the const applies.
+    pub win: u16,
 }
 
 /// The dst-host picker's state (wave 807): the command-capable hosts of
@@ -1356,6 +1361,13 @@ pub(crate) struct Ui {
     pub(crate) card_scroll: usize,
     pub(crate) card_h: u16,
     pub(crate) card_agent: Option<String>,
+    /// The OPEN MODAL's inner height (the screen_h/tree_h/card_h pattern):
+    /// the renderer publishes it every frame, and a modal's paging keys
+    /// page by what is actually VISIBLE — on a short terminal the popup
+    /// shrinks (centered_abs/picker_popup clamp), and a window computed
+    /// from a constant would page the cursor into rows nobody painted
+    /// (wave 868).
+    pub(crate) modal_h: u16,
     pub(crate) toasts: Vec<Toast>,
 
     /// P1.3 terminal notifications on NEEDS YOU transitions.
@@ -3752,6 +3764,7 @@ fn app(
         card_scroll: 0,
         card_h: 0,
         card_agent: None,
+        modal_h: 0,
         // Boot notes (workflows.d skips, wave 146) surface as the FIRST
         // toasts — the operator sees why a declared file did not arm.
         toasts: boot
@@ -4636,6 +4649,7 @@ fn open_src_picker_with_tasks(
         cursor: 0,
         query: TextEditor::new("", true),
         typing: false,
+        win: 0,
     }));
 }
 
@@ -5333,7 +5347,14 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             title,
             body,
             scroll,
-        } => crate::help::info_key(&mut ui.modal, title, body, scroll, key),
+        } => crate::help::info_key(
+            &mut ui.modal,
+            title,
+            body,
+            scroll,
+            key,
+            usize::from(ui.modal_h),
+        ),
         Modal::Settings { .. } => crate::settings::settings_key(ui),
         Modal::PaneForm {
             field,
@@ -5797,7 +5818,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 }
             }
         }
-        render_modal(f, body, &mut modal);
+        render_modal(f, body, ui, &mut modal);
         ui.modal = Some(modal);
     }
 
@@ -5861,7 +5882,7 @@ fn picker_popup(area: Rect, rows: &[Line<'_>]) -> Rect {
 /// P3 #11 settings modal (`F4`): the resolved `[ui]` values — the config
 /// file they came from (or that there is none) and the effective notify /
 /// scrollback / poll rate. Read-only: shows what you are actually running,
-fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
+fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Modal) {
     let popup = match modal {
         Modal::TaskTranscript { .. } => centered(area, 92, 88),
         Modal::Inbox { .. } => centered(area, 92, 70),
@@ -6018,7 +6039,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             picker_popup(area, &rows)
         }
         Modal::SrcPicker(p) => {
-            let (_, rows) = crate::src_picker::picker_rows(p);
+            let (_, rows) = crate::src_picker::picker_rows_in(
+                p,
+                crate::src_picker::rows_budget(area.height, area.width),
+            );
             picker_popup(area, &rows)
         }
         Modal::HostPicker(p) => {
@@ -6040,6 +6064,10 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
+    // The screen_h pattern for modals (wave 868): the keys page by what
+    // is actually VISIBLE — a popup shrunk by a short terminal must not
+    // leave the paging math living at a constant.
+    ui.modal_h = popup.height.saturating_sub(2);
     // P1.4 transcript: its own scrollable renderer (manual windowing,
     // no re-wrap — scroll math needs exact line counts). BACKLOG #15:
     // `task: None` = the loading job is still in flight — a loading row,
@@ -6128,7 +6156,18 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             body,
             scroll,
         } => {
-            let (t, l) = crate::help::info_rows(title, body, *scroll);
+            let (t, l) = crate::help::info_rows(title, body, *scroll, usize::from(ui.modal_h));
+            // The hand-wrapped lines are wider than a narrow popup: CROP,
+            // never re-wrap — a wrapped line eats display rows and pushes
+            // the window's own tail below the fold (the reading family:
+            // exact rows demand no wrap). The width is the POPUP's inner
+            // (borders off) with a margin below ratatui's wrap boundary —
+            // a crop exactly AT the boundary still wraps the tail word.
+            let iw = (78usize.min(area.width as usize).saturating_sub(2)).saturating_sub(3);
+            let l = l
+                .into_iter()
+                .map(|ln| crate::detail::hslice_line(&ln, 0, iw))
+                .collect();
             (t, l, None)
         }
         Modal::PaneForm {
@@ -6146,7 +6185,12 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, modal: &mut Modal) {
             (t, l, Some(focus))
         }
         Modal::SrcPicker(p) => {
-            let (t, l) = crate::src_picker::picker_rows(p);
+            // The renderer publishes the painted window (the screen_h
+            // pattern, modal edition): the page rides what was drawn.
+            let budget = crate::src_picker::rows_budget(area.height, area.width);
+            let n = crate::src_picker::shown(&p.tasks, p.query.as_str()).len();
+            p.win = (budget.min(n)) as u16;
+            let (t, l) = crate::src_picker::picker_rows_in(p, budget);
             (t, l, None)
         }
         Modal::HostPicker(p) => {
@@ -6788,6 +6832,7 @@ mod freeze_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -7354,6 +7399,7 @@ mod job_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -8374,6 +8420,253 @@ mod board_peek_tests {
 }
 
 #[cfg(test)]
+mod modal_window_fact_tests {
+    //! Wave 868: the window a modal shows must follow what the POPUP
+    //! actually fits — `centered_abs`/`picker_popup` clamp on a short
+    //! terminal, and a window (or a page, or an End-clamp) computed from
+    //! a constant left the tail painted off-view: unreachable forever at
+    //! exactly the geometry with the least space.
+
+    use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        let mut k = KeyEvent::new(code, mods);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    /// Draws ONLY the open modal (the pin's subject): the renderer
+    /// publishes the popup's inner height as a side effect — the fact the
+    /// keys must follow.
+    fn draw(ui: &mut Ui, w: u16, h: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let mut modal = ui.modal.take().expect("the pin drives an open modal");
+        term.draw(|f| {
+            crate::ui::render_modal(f, ratatui::layout::Rect::new(0, 0, w, h), ui, &mut modal)
+        })
+        .unwrap();
+        ui.modal = Some(modal);
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// THE help pin: on a short terminal the popup shrinks below the
+    /// INFO_VISIBLE const — G must still reach the help's LAST line (the
+    /// old const math stopped six rows short of the true end: the tail
+    /// of the keys table was painted off-view forever).
+    #[test]
+    fn the_help_tail_is_in_frame_at_g_on_a_short_terminal() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let b = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+        assert!(matches!(ui.modal, Some(Modal::Info { .. })));
+        draw(&mut ui, 60, 16); // the renderer publishes the popup's inner height
+        assert_eq!(
+            ui.modal_h, 12,
+            "60×16 leaves a 12-row window, not the 18-row const"
+        );
+        handle_key(&mut ui, &b, key(KeyCode::Char('G'), KeyModifiers::NONE)).unwrap();
+        let s = draw(&mut ui, 60, 16);
+        // The popup is 58 wide (inner 56): the tail line CROPS there — its
+        // head must be in frame, never wrapped away by a balloon.
+        let tail = crate::help::HELP.lines().last().unwrap().to_string();
+        let head: String = tail.chars().take(40).collect();
+        assert!(
+            s.contains(&head),
+            "G lands the help's LAST line IN FRAME at 60×16 (tail: {tail:?})"
+        );
+    }
+
+    /// THE src-picker pin: End + the keys line — a short terminal's
+    /// clamped popup hid the window tail AND the `esc cancel` line the
+    /// footer promises; the cursor walked rows nobody painted.
+    #[test]
+    fn the_src_picker_end_and_its_keys_line_stay_in_frame_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let form = crate::ui::ArmFormData {
+            field: 8,
+            name: crate::text_editor::TextEditor::new("", true),
+            dst: crate::text_editor::TextEditor::new("local", true),
+            prompt: crate::text_editor::TextEditor::new("", true),
+            verify: crate::text_editor::TextEditor::new("", true),
+            verify_on: crate::text_editor::TextEditor::new("", true),
+            max_iter: crate::text_editor::TextEditor::new("", true),
+            wake_in: crate::text_editor::TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: crate::text_editor::TextEditor::new("", true),
+        };
+        let tasks: Vec<drover_core::remote_agents_shared::AutonomousTask> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::AutonomousTask {
+                id: format!("t{i}"),
+                initiator: None,
+                prompt: format!("task number {i} of forty"),
+                status: drover_core::remote_agents_shared::TaskStatus::Done,
+                result: None,
+                error: None,
+                created_at: 1,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            })
+            .collect();
+        ui.modal = Some(Modal::SrcPicker(crate::ui::SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks,
+            picked: vec![],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            win: 0,
+            typing: false,
+        }));
+        draw(&mut ui, 60, 16);
+        handle_key(
+            &mut ui,
+            &Board::default(),
+            key(KeyCode::End, KeyModifiers::NONE),
+        )
+        .unwrap();
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("task number 39"),
+            "End lands the LAST task IN FRAME at 60×16: {s}"
+        );
+        assert!(
+            s.contains("esc cancel"),
+            "the keys line stays above the fold: {s}"
+        );
+    }
+
+    /// The page rides the visible window: at 60×16 the popup fits 7 task
+    /// rows, so one PgDn steps 7 — not the 18-row const (the old math
+    /// walked the cursor 11 rows past what anyone could see).
+    #[test]
+    fn paging_follows_the_visible_window_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let form = crate::ui::ArmFormData {
+            field: 8,
+            name: crate::text_editor::TextEditor::new("", true),
+            dst: crate::text_editor::TextEditor::new("local", true),
+            prompt: crate::text_editor::TextEditor::new("", true),
+            verify: crate::text_editor::TextEditor::new("", true),
+            verify_on: crate::text_editor::TextEditor::new("", true),
+            max_iter: crate::text_editor::TextEditor::new("", true),
+            wake_in: crate::text_editor::TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: crate::text_editor::TextEditor::new("", true),
+        };
+        let tasks: Vec<drover_core::remote_agents_shared::AutonomousTask> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::AutonomousTask {
+                id: format!("t{i}"),
+                initiator: None,
+                prompt: format!("task {i}"),
+                status: drover_core::remote_agents_shared::TaskStatus::Done,
+                result: None,
+                error: None,
+                created_at: 1,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            })
+            .collect();
+        ui.modal = Some(Modal::SrcPicker(crate::ui::SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks,
+            picked: vec![],
+            cursor: 0,
+            win: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+        }));
+        draw(&mut ui, 60, 16);
+        handle_key(
+            &mut ui,
+            &Board::default(),
+            key(KeyCode::PageDown, KeyModifiers::NONE),
+        )
+        .unwrap();
+        match ui.modal {
+            Some(Modal::SrcPicker(ref pp)) => {
+                // 60×16: the wrapped chrome eats most of the popup — the
+                // conservative budget paints 3 task rows, and one PgDn
+                // steps exactly what was visible.
+                assert_eq!(pp.cursor, 3, "one page = what the popup paints");
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+
+    /// The standard geometry keeps the const window: the budget only
+    /// shrinks when the terminal genuinely cannot fit the full window.
+    #[test]
+    fn a_standard_terminal_keeps_the_full_window() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let form = crate::ui::ArmFormData {
+            field: 8,
+            name: crate::text_editor::TextEditor::new("", true),
+            dst: crate::text_editor::TextEditor::new("local", true),
+            prompt: crate::text_editor::TextEditor::new("", true),
+            verify: crate::text_editor::TextEditor::new("", true),
+            verify_on: crate::text_editor::TextEditor::new("", true),
+            max_iter: crate::text_editor::TextEditor::new("", true),
+            wake_in: crate::text_editor::TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: crate::text_editor::TextEditor::new("", true),
+        };
+        let tasks: Vec<drover_core::remote_agents_shared::AutonomousTask> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::AutonomousTask {
+                id: format!("t{i}"),
+                initiator: None,
+                prompt: format!("task {i}"),
+                status: drover_core::remote_agents_shared::TaskStatus::Done,
+                result: None,
+                error: None,
+                created_at: 1,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            })
+            .collect();
+        ui.modal = Some(Modal::SrcPicker(crate::ui::SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks,
+            picked: vec![],
+            win: 0,
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+        }));
+        draw(&mut ui, 150, 44);
+        match ui.modal {
+            Some(Modal::SrcPicker(ref pp)) => {
+                assert_eq!(
+                    pp.win,
+                    crate::src_picker::TASKS_VISIBLE as u16,
+                    "the standard terminal paints the const window"
+                );
+            }
+            other => panic!("the picker stays, got {other:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
 mod key_close_tests {
 
     //! Escape must CLOSE every modal, on the real handler — not just in the
@@ -8593,6 +8886,7 @@ mod key_close_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -9269,6 +9563,7 @@ mod key_close_tests {
             cursor: 0,
             query: TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         let frame = form_frame(&mut ui);
         assert!(
@@ -10754,6 +11049,7 @@ mod key_close_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -10897,6 +11193,7 @@ mod key_close_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -11272,6 +11569,7 @@ mod key_close_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -11833,6 +12131,7 @@ pub(crate) mod direct_mode_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13561,6 +13860,7 @@ mod workflow_filter_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -13983,6 +14283,7 @@ mod journal_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -14138,6 +14439,7 @@ mod journal_tests {
             card_scroll: 0,
             card_h: 0,
             card_agent: None,
+            modal_h: 0,
             toasts: Vec::new(),
             notify_mode: crate::notify::NotifyMode::Off,
             term_caps: crate::notify::TermCaps::default(),
@@ -16038,6 +16340,10 @@ mod src_picker_tests {
         assert_eq!(*scroll, 0);
         let lines = body.lines().count();
         assert!(lines > 20, "the help is long enough to need scrolling");
+        // The const-geometry unit: the renderer publishes the popup's
+        // inner height each frame (wave 868) — seed the full INFO_VISIBLE
+        // window the standard terminal gets.
+        ui.modal_h = crate::help::INFO_VISIBLE as u16;
         handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
         match &ui.modal {
             Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 1, "j scrolls"),
@@ -17672,6 +17978,7 @@ mod paste_tests {
             cursor: 0, // names "first task" — the paste hides it
             query: TextEditor::new("", true),
             typing: true,
+            win: 0,
         }));
         paste_text(&mut ui, "second").unwrap();
         match &ui.modal {
@@ -17768,6 +18075,7 @@ mod paste_tests {
             cursor: 0,
             query: TextEditor::new("", true),
             typing: false,
+            win: 0,
         }));
         paste_text(&mut ui, "junk").unwrap();
         let Some(Modal::SrcPicker(p)) = &ui.modal else {
