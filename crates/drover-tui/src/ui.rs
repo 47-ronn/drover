@@ -481,8 +481,9 @@ pub(crate) enum Modal {
         /// The most recent snapshot (newest first) as rendered last frame;
         /// replaced live from `board.journal` each redraw.
         entries: Vec<drover_core::board::JournalLine>,
-        /// The filter the user types (against host + line).
-        query: String,
+        /// The filter the user types (against host + line) — a REAL
+        /// editor (wave 793): caret, mid-line kills, honest viewport.
+        query: crate::text_editor::TextEditor,
         /// Index into the FILTERED (visible) list.
         cursor: usize,
         /// The SELECTED row's verb truth (wave 773): `X` stops a live
@@ -3513,7 +3514,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             };
             ui.modal = Some(Modal::Journal {
                 entries: board.journal.clone(),
-                query: String::new(),
+                query: crate::text_editor::TextEditor::default(),
                 cursor: 0,
                 can_stop,
                 can_read,
@@ -5069,7 +5070,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             crate::journal::refresh(entries, &board.journal, cursor);
             // Wave 773: the row under the cursor may have changed (new
             // events push rows) — the footer's X/T hints re-ask the store.
-            let sel = crate::journal::visible(entries, query)
+            let sel = crate::journal::visible(entries, query.as_str())
                 .get(*cursor)
                 .copied();
             let (s, r) = crate::journal::row_verbs(&ui.store, sel);
@@ -8670,7 +8671,7 @@ mod key_close_tests {
                             line: "connected · session ab12".into(),
                         },
                     ],
-                    query: String::new(),
+                    query: crate::text_editor::TextEditor::default(),
                     cursor: 0,
                     hx: 0,
                 },
@@ -11759,7 +11760,7 @@ mod journal_tests {
                 ..
             }) => {
                 assert_eq!(entries.len(), 4, "the board tail is snapshotted");
-                assert_eq!(*query, "", "fresh filter");
+                assert_eq!(query.as_str(), "", "fresh filter");
                 assert_eq!(*cursor, 0);
                 assert_eq!(*hx, 0, "fresh journal starts un-scrolled");
             }
@@ -11776,7 +11777,7 @@ mod journal_tests {
         handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
         match &ui.modal {
             Some(Modal::Journal { query, cursor, .. }) => {
-                assert_eq!(query, "e");
+                assert_eq!(query.as_str(), "e");
                 assert_eq!(*cursor, 0);
             }
             _ => panic!("modal stays open"),
@@ -11786,7 +11787,7 @@ mod journal_tests {
         handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
         match &ui.modal {
             Some(Modal::Journal { query, cursor, .. }) => {
-                assert_eq!(query, "e", "j does not type");
+                assert_eq!(query.as_str(), "e", "j does not type");
                 assert_eq!(*cursor, 1);
             }
             _ => panic!("modal stays open"),
@@ -11797,7 +11798,7 @@ mod journal_tests {
         handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
         match &ui.modal {
             Some(Modal::Journal { query, cursor, .. }) => {
-                assert_eq!(query, "");
+                assert_eq!(query.as_str(), "");
                 assert_eq!(*cursor, 2, "j walks the visible rows");
             }
             _ => panic!("modal stays open"),
@@ -11814,7 +11815,7 @@ mod journal_tests {
         handle_key(&mut ui, &board, press(KeyCode::Char('z'))).unwrap();
         match &ui.modal {
             Some(Modal::Journal { query, cursor, .. }) => {
-                assert_eq!(query, "zz");
+                assert_eq!(query.as_str(), "zz");
                 assert_eq!(*cursor, 0, "clamped when nothing matches");
             }
             _ => panic!("modal stays open"),

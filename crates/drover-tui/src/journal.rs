@@ -12,6 +12,7 @@
 //! case-insensitive across the host and the line, so `kkk` narrows to one
 //! host and `fail` to failed transitions. Empty query = everything.
 
+use crate::text_editor::TextEditor;
 use crate::ui::{toast, Action, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -171,34 +172,38 @@ pub(crate) fn row_verbs(
 
 /// The journal modal's keys — the interactive layer over the pure
 /// filtering: j/k move, PgUp/PgDn page, g/G ends, ←/→ hscroll long
-/// lines, type-to-filter (letters feed, Enter keeps), esc closes.
+/// lines (when the query is empty — a typed query turns them into the
+/// filter editor's caret moves, the compose line's rule), type-to-filter
+/// as a REAL editor (wave 793: ←/→ caret, ctrl+a/e ends, ctrl+u/k/w/d
+/// kill/delete mid-line — not append-only), esc closes.
 pub(crate) fn journal_key(
     ui: &mut Ui,
     entries: Vec<drover_core::board::JournalLine>,
-    mut query: String,
+    mut query: TextEditor,
     mut cursor: usize,
     hx: usize,
     key: &KeyEvent,
 ) -> Result<()> {
-    let n = visible(&entries, &query).len();
+    let n = visible(&entries, query.as_str()).len();
     cursor = clamp_cursor(cursor, n);
 
-    let n = crate::journal::visible(&entries, &query).len();
-    cursor = crate::journal::clamp_cursor(cursor, n);
+    let n = visible(&entries, query.as_str()).len();
+    cursor = clamp_cursor(cursor, n);
     // Write the mutated state back after every edit; the Esc/Enter
     // arms close outright and never re-create the modal. Navigation
-    // (j/k, PgUp/PgDn, g/G) is dispatched BEFORE the printable arm —
+    // (j/k, PgUp/PgDn, g/G) is dispatched BEFORE the editor arm —
     // same order as the workflows-board filter, so j/k stay moves
     // while a query is being typed. ←/→ scroll long lines
-    // horizontally (P2 #9 dobór).
+    // horizontally (P2 #9 dobór) while the query is empty; once it
+    // has text they move the CARET (the editor owns them, wave 793).
     let reopen = |ui: &mut Ui,
                   entries: Vec<drover_core::board::JournalLine>,
-                  query: String,
+                  query: TextEditor,
                   cursor: usize,
                   hx: usize| {
         // Wave 773: every re-open recomputes the row's verb truth — the
         // footer hints follow the cursor and the filter.
-        let sel = crate::journal::visible(&entries, &query)
+        let sel = crate::journal::visible(&entries, query.as_str())
             .get(cursor)
             .copied();
         let (can_stop, can_read) = crate::journal::row_verbs(&ui.store, sel);
@@ -212,11 +217,11 @@ pub(crate) fn journal_key(
         });
     };
     match key.code {
-        KeyCode::Left => {
+        KeyCode::Left if query.as_str().is_empty() => {
             reopen(ui, entries, query, cursor, hx.saturating_sub(1));
             Ok(())
         }
-        KeyCode::Right => {
+        KeyCode::Right if query.as_str().is_empty() => {
             reopen(ui, entries, query, cursor, hx.saturating_add(1));
             Ok(())
         }
@@ -275,10 +280,16 @@ pub(crate) fn journal_key(
             // else refuses honestly and the journal STAYS OPEN (no
             // resurrecting, no lost filter). Lowercase x keeps feeding
             // the filter: matching is case-insensitive, nothing is lost.
-            let Some(selected) = crate::journal::visible(&entries, &query)
+            let Some(selected) = crate::journal::visible(&entries, query.as_str())
                 .get(cursor)
                 .copied()
             else {
+                // The dispatcher already took the modal — an early return
+                // here would CLOSE the journal silently (the invisible-
+                // modal class, found by the wave-793 pins: press X with a
+                // typed filter matching nothing). Reopen unchanged instead:
+                // the modal stays, the key honestly refuses.
+                reopen(ui, entries, query, cursor, hx);
                 return Ok(());
             };
             let live = ui.store.live_resume_tasks().unwrap_or_default();
@@ -321,10 +332,13 @@ pub(crate) fn journal_key(
             // watches the work in the journal, the evidence should live
             // there too. Ended rows match too (ALL resume rows): a host
             // that forgot the task falls back to the store's receipt.
-            let Some(selected) = crate::journal::visible(&entries, &query)
+            let Some(selected) = crate::journal::visible(&entries, query.as_str())
                 .get(cursor)
                 .copied()
             else {
+                // Same as X: an early return would silently close the
+                // journal (the modal is already taken) — reopen unchanged.
+                reopen(ui, entries, query, cursor, hx);
                 return Ok(());
             };
             let rows = ui.store.all_resume_tasks().unwrap_or_default();
@@ -349,28 +363,10 @@ pub(crate) fn journal_key(
             }
             Ok(())
         }
-        KeyCode::Backspace => {
-            query.pop();
-            let n = crate::journal::visible(&entries, &query).len();
-            reopen(
-                ui,
-                entries,
-                query,
-                crate::journal::clamp_cursor(cursor, n),
-                hx,
-            );
-            Ok(())
-        }
-        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            query.push(c);
-            let n = crate::journal::visible(&entries, &query).len();
-            reopen(
-                ui,
-                entries,
-                query,
-                crate::journal::clamp_cursor(cursor, n),
-                hx,
-            );
+        KeyCode::Backspace | KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            query.handle_key(key);
+            let n = visible(&entries, query.as_str()).len();
+            reopen(ui, entries, query, clamp_cursor(cursor, n), hx);
             Ok(())
         }
         KeyCode::Enter => {
@@ -383,14 +379,55 @@ pub(crate) fn journal_key(
             Ok(())
         }
         _ => {
-            // Unknown key: modal stays open (unchanged).
-            reopen(ui, entries, query, cursor, hx);
+            // The filter is a REAL editor (wave 793): ←/→ with a typed
+            // query move the caret (the empty line browses — the hscroll
+            // arms above), Delete and the ctrl-chords (a/e/u/k/w/d/y)
+            // edit mid-line. `handle_key` answers None for nothing it
+            // knows; either way the modal stays open, unchanged or
+            // re-clamped — never re-created out from under the operator.
+            if query.handle_key(key).is_some() {
+                let n = visible(&entries, query.as_str()).len();
+                reopen(ui, entries, query, clamp_cursor(cursor, n), hx);
+            } else {
+                reopen(ui, entries, query, cursor, hx);
+            }
             Ok(())
         }
     }
 }
 
 // === the modal's own renderer (the wave-147 mirror) =======================
+
+/// The filter line's spans — the query's editor VIEWPORT (the caret rides
+/// its position however long the query grows; mid-line edits are visible,
+/// not silent) and the honest suffix (`N of M`) that KEEPS its columns
+/// instead of being pushed off the modal edge by a long query. The old
+/// render printed the whole query plus a glyph glued to its END — a lie
+/// once the caret can sit mid-line, and a long Cyrillic query pushed the
+/// counter off the 92-column modal entirely (the compose line's rule,
+/// wave 792 — the filter family joins). Pure — pinned by tests.
+pub(crate) fn filter_line_spans(
+    query: &TextEditor,
+    suffix: &str,
+    width: u16,
+) -> Vec<Span<'static>> {
+    let prefix = " ";
+    let budget = (width as usize)
+        .saturating_sub(prefix.chars().count())
+        .saturating_sub(suffix.chars().count())
+        .max(3);
+    let (vis, off) = query.viewport(budget as u16);
+    let off = off as usize;
+    let mut spans = vec![
+        Span::styled(prefix, Style::new().fg(PAL.accent).bold()),
+        Span::raw(vis[..off].to_string()),
+        Span::styled("▕", Style::new().fg(PAL.accent).bold()),
+        Span::raw(vis[off..].to_string()),
+        Span::styled(suffix.to_string(), Style::new().fg(PAL.subtext)),
+    ];
+    spans.retain(|s| !s.content.is_empty());
+    spans
+}
 
 /// Render the event journal (P2 #9): a query line, then the windowed event
 /// rows with the selected one highlighted. Newest on top (the board reports
@@ -401,7 +438,7 @@ pub(crate) fn render_journal(
     f: &mut ratatui::Frame,
     area: Rect,
     entries: &[drover_core::board::JournalLine],
-    query: &str,
+    query: &TextEditor,
     cursor: &mut usize,
     hx: &mut usize,
     // The selected row's verb truth (wave 773): the footer advertises
@@ -409,7 +446,7 @@ pub(crate) fn render_journal(
     can_stop: bool,
     can_read: bool,
 ) {
-    let filtered = crate::journal::visible(entries, query);
+    let filtered = crate::journal::visible(entries, query.as_str());
     let n = filtered.len();
     *cursor = crate::journal::clamp_cursor(*cursor, n);
 
@@ -430,9 +467,11 @@ pub(crate) fn render_journal(
         .unwrap_or(0);
     *hx = crate::hscroll::clamp_h(*hx, widest, line_w);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
-    rows.push(Line::from(Span::styled(
-        format!(" {query}▕  {n} of {}", entries.len()),
-        Style::new().fg(PAL.accent).bold(),
+    let suffix = format!("  {n} of {}", entries.len());
+    rows.push(Line::from(filter_line_spans(
+        query,
+        &suffix,
+        inner_w as u16,
     )));
     for (i, e) in filtered.iter().enumerate().skip(start).take(body_h) {
         let host = e.agent.as_deref().unwrap_or("relay");
@@ -492,10 +531,10 @@ pub(crate) fn render_journal(
         },
         Style::new().fg(PAL.subtext),
     )));
-    let title = if query.is_empty() {
+    let title = if query.as_str().is_empty() {
         " event journal · live ".to_string()
     } else {
-        format!(" event journal · {query} ")
+        format!(" event journal · {} ", query.as_str())
     };
     let p = Paragraph::new(rows)
         .block(
@@ -533,7 +572,16 @@ mod render_smoke_tests {
         let mut cursor = 0usize;
         let mut hx = 0usize;
         let s = frame_string(80, 12, |f, a| {
-            render_journal(f, a, &entries, "", &mut cursor, &mut hx, false, false);
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+            );
         });
         assert!(s.contains(" event journal · live "), "title: {s}");
         assert!(s.contains("workflow wf-1 fired"), "the entry renders: {s}");
@@ -551,12 +599,30 @@ mod render_smoke_tests {
         let mut cursor = 0usize;
         let mut hx = 0usize;
         let s = frame_string(92, 12, |f, a| {
-            render_journal(f, a, &entries, "", &mut cursor, &mut hx, true, true);
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                true,
+                true,
+            );
         });
         assert!(s.contains("X stop"), "can_stop speaks: {s}");
         assert!(s.contains("T read"), "can_read speaks: {s}");
         let s = frame_string(92, 12, |f, a| {
-            render_journal(f, a, &entries, "", &mut cursor, &mut hx, false, false);
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+            );
         });
         assert!(!s.contains("X stop"), "no X where it cannot act: {s}");
         assert!(!s.contains("T read"), "no T where it cannot act: {s}");
@@ -575,7 +641,16 @@ mod render_smoke_tests {
         let mut cursor = 0usize;
         let mut hx = 0usize;
         let s = frame_string(34, 12, |f, a| {
-            render_journal(f, a, &entries, "", &mut cursor, &mut hx, true, true);
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                true,
+                true,
+            );
         });
         assert!(s.contains("esc close"), "the kept segment stays: {s}");
         assert!(
@@ -618,13 +693,21 @@ mod tests {
         let entries = vec![ev(Some("local"), &format!("task {short} running on local"))];
         ui.modal = Some(Modal::Journal {
             entries: entries.clone(),
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             cursor: 0,
             can_stop: false,
             can_read: false,
             hx: 0,
         });
-        journal_key(&mut ui, entries, String::new(), 0, 0, &key('T')).unwrap();
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('T'),
+        )
+        .unwrap();
         let Some(Modal::TaskTranscript {
             wf_name,
             job,
@@ -649,13 +732,21 @@ mod tests {
         let entries = vec![ev(Some("local"), "host joined")];
         ui.modal = Some(Modal::Journal {
             entries: entries.clone(),
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             cursor: 0,
             can_stop: false,
             can_read: false,
             hx: 0,
         });
-        journal_key(&mut ui, entries, String::new(), 0, 0, &key('T')).unwrap();
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('T'),
+        )
+        .unwrap();
         assert!(
             matches!(ui.modal, Some(Modal::Journal { .. })),
             "a refusal keeps the journal open"
@@ -732,13 +823,21 @@ mod tests {
         )];
         ui.modal = Some(Modal::Journal {
             entries: entries.clone(),
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             cursor: 0,
             can_stop: false,
             can_read: false,
             hx: 0,
         });
-        journal_key(&mut ui, entries, String::new(), 0, 0, &key('T')).unwrap();
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('T'),
+        )
+        .unwrap();
         let Some(Modal::TaskTranscript {
             wf_name,
             agent,
@@ -934,6 +1033,171 @@ mod tests {
         assert!(
             resume_row_target(&all, &ended).is_some(),
             "T reaches an ended task's transcript"
+        );
+    }
+}
+
+// === wave 793: the journal filter is a real editor =========================
+
+#[cfg(test)]
+mod filter_editor_tests {
+    use super::*;
+    use crate::text_editor::TextEditor;
+
+    fn plain(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn ev_line(agent: &str, line: &str) -> JournalLine {
+        JournalLine {
+            t: drover_core::now_ms(),
+            agent: Some(agent.into()),
+            line: line.into(),
+        }
+    }
+
+    /// One key through the REAL handler; answers the modal's (query,
+    /// cursor, hx) after the reopen — the modal stays open or the helper
+    /// panics (the invisible-modal class must not creep back in).
+    fn press(
+        ui: &mut Ui,
+        entries: &[JournalLine],
+        e: TextEditor,
+        cursor: usize,
+        hx: usize,
+        key: &KeyEvent,
+    ) -> (TextEditor, usize, usize) {
+        journal_key(ui, entries.to_vec(), e, cursor, hx, key).unwrap();
+        let Some(Modal::Journal {
+            query, cursor, hx, ..
+        }) = std::mem::take(&mut ui.modal)
+        else {
+            panic!("the journal must stay open through an editing key");
+        };
+        // Put the modal back: the helper's caller may keep pressing or
+        // assert on it — the journal SURVIVES an editing key.
+        ui.modal = Some(Modal::Journal {
+            entries: entries.to_vec(),
+            query: query.clone(),
+            cursor,
+            can_stop: false,
+            can_read: false,
+            hx,
+        });
+        (query, cursor, hx)
+    }
+
+    #[test]
+    fn typed_query_arrows_move_the_caret_and_the_insert_lands_mid_line() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let entries = vec![ev_line("local", "host joined")];
+        let (q, _c, _h) = press(
+            &mut ui,
+            &entries,
+            TextEditor::new("task running", false),
+            0,
+            0,
+            &plain(KeyCode::Left),
+        );
+        assert_eq!(
+            q.cursor(),
+            "task running".len() - 1,
+            "← steps the caret back"
+        );
+        let (q, _c, _h) = press(&mut ui, &entries, q, 0, 0, &key('b'));
+        assert_eq!(q.as_str(), "task runninbg", "the insert lands AT the caret");
+    }
+
+    #[test]
+    fn ctrl_u_kills_the_query_back_to_its_start() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let entries = vec![ev_line("local", "host joined")];
+        let (q, _c, _h) = press(
+            &mut ui,
+            &entries,
+            TextEditor::new("running", false),
+            0,
+            0,
+            &ctrl('u'),
+        );
+        assert_eq!(q.as_str(), "", "ctrl+u kills the line back from the caret");
+    }
+
+    #[test]
+    fn empty_query_arrows_still_scroll_the_lines() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let entries = vec![ev_line("local", "x".repeat(80).as_str())];
+        let (q, _c, hx) = press(
+            &mut ui,
+            &entries,
+            TextEditor::default(),
+            0,
+            0,
+            &plain(KeyCode::Right),
+        );
+        assert_eq!(hx, 1, "the empty line browses: ←/→ hscroll the lines");
+        assert!(q.as_str().is_empty());
+        // Once the query has text the arrows are the caret's, hx holds.
+        let mut q2 = TextEditor::new("abc", false);
+        q2.set_cursor(1);
+        let (q2, _c, hx2) = press(&mut ui, &entries, q2, 0, 1, &plain(KeyCode::Right));
+        assert_eq!(q2.cursor(), 2, "→ steps the caret");
+        assert_eq!(hx2, 1, "hscroll does not drift while the caret moves");
+    }
+
+    #[test]
+    fn x_on_a_typed_but_empty_filter_keeps_the_journal_open() {
+        // Found by the pins (wave 793): the dispatcher already TOOK the
+        // modal, so the verbs' early return on an empty filtered list
+        // silently CLOSED the journal — the invisible-modal class. The
+        // reopen keeps it open and the key honestly refuses.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let entries = vec![ev_line("local", "host joined")];
+        let (q, c, h) = press(
+            &mut ui,
+            &entries,
+            TextEditor::new("zzz-no-match", false),
+            0,
+            0,
+            &key('X'),
+        );
+        assert_eq!(q.as_str(), "zzz-no-match", "the filter survives untouched");
+        assert_eq!((c, h), (0, 0));
+        let Some(Modal::Journal { .. }) = std::mem::take(&mut ui.modal) else {
+            panic!("X on an empty filtered list must keep the journal open");
+        };
+    }
+
+    #[test]
+    fn the_filter_line_keeps_the_suffix_columns_on_a_long_query() {
+        let q = TextEditor::new("фильтр-журнала-".repeat(10).as_str(), false);
+        let spans = filter_line_spans(&q, "  9 of 51", 90);
+        let joined: String = spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(
+            joined.ends_with("  9 of 51"),
+            "the counter keeps its columns — the old render pushed it off the modal edge"
+        );
+        let total: usize = spans.iter().map(|s| s.width()).sum();
+        assert!(total <= 90, "the line fits the modal: {total}");
+    }
+
+    #[test]
+    fn the_caret_rides_its_position_and_multibyte_text_does_not_panic() {
+        let mut q = TextEditor::new("поиск-в-журнале", false);
+        q.set_cursor("поиск-".len());
+        let spans = filter_line_spans(&q, "  2 of 9", 60);
+        let joined: String = spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(
+            joined.contains("поиск-▕в-журнале"),
+            "the caret sits between the halves, not glued to the end: {joined}"
         );
     }
 }

@@ -99,8 +99,10 @@ F3 event journal (from any view): what the engine/peer observed — the
               <ending>, stalled), and each resumed dialog's autonomous task
               (resumed → task on the host, ended <status> — its end lands
               here). Live: follows events while the modal is open.
-              Type to filter by host or text · j/k move · ←/→ hscroll ·
-              PgUp/PgDn page · g/G top/end · X stops the live resumed task
+              Type to filter — a real editor: ←/→ move the caret (they
+              hscroll only while the query is empty), ctrl+a/e ends,
+              ctrl+u/k/w/d kill/delete · j/k move · PgUp/PgDn page ·
+              g/G top/end · X stops the live resumed task
               the row speaks about (a confirm; the journal speaks its end) ·
               T reads a task in full — a resumed dialog's task or a fired
               workflow's task (the store's receipt answers when the host

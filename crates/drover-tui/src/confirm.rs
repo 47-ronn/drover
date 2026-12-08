@@ -243,7 +243,7 @@ mod behavior_tests {
         let open_journal = |ui: &mut Ui| {
             ui.modal = Some(Modal::Journal {
                 entries: entries.clone(),
-                query: String::new(),
+                query: crate::text_editor::TextEditor::default(),
                 cursor: 0,
                 can_stop: false,
                 can_read: false,
@@ -251,8 +251,15 @@ mod behavior_tests {
             });
         };
         open_journal(&mut ui);
-        crate::journal::journal_key(&mut ui, entries.clone(), String::new(), 0, 0, &key('X'))
-            .unwrap();
+        crate::journal::journal_key(
+            &mut ui,
+            entries.clone(),
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('X'),
+        )
+        .unwrap();
         let Some(Modal::Confirm { question, then_do }) = std::mem::take(&mut ui.modal) else {
             panic!("X on a live resume row must open the stop confirm");
         };
@@ -271,7 +278,15 @@ mod behavior_tests {
         assert!(ui.modal.is_none(), "esc closes and stays closed");
         // X again → y: the stop rides the wire detached (wave 745).
         open_journal(&mut ui);
-        crate::journal::journal_key(&mut ui, entries, String::new(), 0, 0, &key('X')).unwrap();
+        crate::journal::journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('X'),
+        )
+        .unwrap();
         let Some(Modal::Confirm { then_do, .. }) = std::mem::take(&mut ui.modal) else {
             panic!("the second X must open the stop confirm again");
         };
@@ -312,13 +327,21 @@ mod behavior_tests {
         }];
         ui.modal = Some(Modal::Journal {
             entries: entries.clone(),
-            query: String::new(),
+            query: crate::text_editor::TextEditor::default(),
             cursor: 0,
             can_stop: false,
             can_read: false,
             hx: 0,
         });
-        crate::journal::journal_key(&mut ui, entries, String::new(), 0, 0, &key('X')).unwrap();
+        crate::journal::journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('X'),
+        )
+        .unwrap();
         assert!(
             matches!(ui.modal, Some(Modal::Journal { .. })),
             "a refusal keeps the journal open"

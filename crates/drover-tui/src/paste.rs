@@ -239,10 +239,11 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             can_read: _,
             hx,
         }) => {
-            query.push_str(&line);
+            query.insert(&line);
             // Wave 773: the paste changed the filter — the row under the
-            // cursor (and its verb truth) moves with it.
-            let sel = crate::journal::visible(&entries, &query)
+            // cursor (and its verb truth) moves with it. The paste lands
+            // AT THE CARET now (wave 793): the filter is a real editor.
+            let sel = crate::journal::visible(&entries, query.as_str())
                 .get(cursor)
                 .copied();
             let (s, r) = crate::journal::row_verbs(&ui.store, sel);
