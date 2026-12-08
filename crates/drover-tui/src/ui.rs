@@ -425,6 +425,16 @@ pub(crate) enum Modal {
         /// The workflow's recorded verify passes (P1.4 dobór): the run
         /// journal's `verify` events — the WHY behind the verdict.
         verify: Vec<String>,
+        /// The workflow this transcript belongs to (`None` on the resume
+        /// path — a resumed dialog has no workflow to verify). Wave 799:
+        /// the id that lets the verify journal follow the workflow's
+        /// board heartbeat while you read.
+        wf_id: Option<String>,
+        /// The workflow's `state_changed_at` when the verify journal was
+        /// last read (wave 799): a board change past it re-reads the
+        /// journal — the pass recorded while the modal is open lands
+        /// (the engine records the verify BEFORE the board sees ended).
+        verify_ts: u64,
         /// The store's resume-ended receipt (wave 771, resume rows only):
         /// shown when the host no longer keeps the task — the evidence
         /// survives where the work's record lives.
@@ -2367,6 +2377,8 @@ impl Ui {
             scroll,
             hx,
             verify,
+            wf_id,
+            verify_ts,
             receipt,
             task: held,
             ..
@@ -2386,6 +2398,8 @@ impl Ui {
                     scroll,
                     hx,
                     verify,
+                    wf_id,
+                    verify_ts,
                     receipt,
                     job: None,
                 });
@@ -2404,6 +2418,8 @@ impl Ui {
                         scroll,
                         hx,
                         verify,
+                        wf_id,
+                        verify_ts,
                         receipt,
                         job: None,
                     });
@@ -2431,6 +2447,8 @@ impl Ui {
                         scroll,
                         hx,
                         verify,
+                        wf_id,
+                        verify_ts,
                         receipt,
                         job: None,
                     });
@@ -3940,6 +3958,8 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow) {
         scroll: 0,
         hx: 0,
         verify,
+        wf_id: Some(wf.id.clone()),
+        verify_ts: wf.state_changed_at,
         receipt: None,
         job: Some(job),
     });
@@ -4002,6 +4022,8 @@ pub(crate) fn open_resume_transcript(ui: &mut Ui, rt: &drover_core::store::Resum
         scroll: 0,
         hx: 0,
         verify: Vec::new(),
+        wf_id: None,
+        verify_ts: 0,
         receipt,
         job: Some(job),
     });
@@ -4805,10 +4827,12 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             scroll,
             hx,
             verify,
+            wf_id,
+            verify_ts,
             receipt,
             job,
         } => crate::transcript::transcript_key(
-            ui, wf_name, agent, task, scroll, hx, verify, receipt, job, key,
+            ui, wf_name, agent, task, scroll, hx, verify, wf_id, verify_ts, receipt, job, key,
         ),
 
         Modal::Info {
@@ -5182,6 +5206,27 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         // snapshot stays (a reading surface never closes itself).
         if let Modal::EnvelopeDetail { env, .. } = &mut modal {
             crate::inbox::refresh_detail(env, &board.envelopes);
+        }
+        // The transcript's verify journal rides the workflow's board
+        // heartbeat (wave 799 — the task body went live in 798, the WHY
+        // behind the verdict follows): the engine records the verify pass
+        // BEFORE the board sees the workflow ended, so a row newer than
+        // our timestamp guarantees fresh evidence. A local store read,
+        // no wire; the resume path (wf_id: None) never re-reads.
+        if let Modal::TaskTranscript {
+            wf_id: Some(id),
+            verify_ts,
+            verify,
+            ..
+        } = &mut modal
+        {
+            let wf = board.workflows.iter().find(|w| &w.id == id);
+            if crate::transcript::verify_stale(wf, *verify_ts) {
+                if let Some(w) = wf {
+                    *verify = drover_core::tasks::verify_journal(&ui.store, &w.id);
+                    *verify_ts = w.state_changed_at;
+                }
+            }
         }
         render_modal(f, body, &mut modal);
         ui.modal = Some(modal);
@@ -6679,6 +6724,8 @@ mod job_tests {
     fn loading_transcript(job: u64) -> Modal {
         Modal::TaskTranscript {
             verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
             wf_name: "w".into(),
             agent: "a1".into(),
             task: None,
@@ -6878,6 +6925,8 @@ mod job_tests {
         let mut ui = bare();
         ui.modal = Some(Modal::TaskTranscript {
             verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
             wf_name: "w".into(),
             agent: "a1".into(),
             task: None,
@@ -6922,6 +6971,8 @@ mod job_tests {
         let mut ui = bare();
         ui.modal = Some(Modal::TaskTranscript {
             verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
             wf_name: "Echo w771".into(),
             agent: "a1".into(),
             task: None,
@@ -8682,6 +8733,8 @@ mod key_close_tests {
                 "TaskTranscript",
                 Modal::TaskTranscript {
                     verify: Vec::new(),
+                    wf_id: None,
+                    verify_ts: 0,
                     wf_name: "w".into(),
                     agent: "local".into(),
                     task: Some(sample_task()),
@@ -8695,6 +8748,8 @@ mod key_close_tests {
                 "TaskTranscript (loading)",
                 Modal::TaskTranscript {
                     verify: Vec::new(),
+                    wf_id: None,
+                    verify_ts: 0,
                     wf_name: "w".into(),
                     agent: "local".into(),
                     task: None,
@@ -9264,6 +9319,8 @@ mod key_close_tests {
             scroll: 0,
             hx: 0,
             verify: vec![],
+            wf_id: None,
+            verify_ts: 0,
             receipt: None,
             job: None,
         });
@@ -9295,6 +9352,8 @@ mod key_close_tests {
             scroll: 0,
             hx: 0,
             verify: vec![],
+            wf_id: None,
+            verify_ts: 0,
             receipt: None,
             job: None,
         });
@@ -9751,6 +9810,8 @@ mod key_close_tests {
             scroll: 3,
             hx: 1,
             verify: vec!["── verify journal ──".into()],
+            wf_id: None,
+            verify_ts: 0,
             receipt: None,
             job: Some(7),
         });
@@ -9790,6 +9851,8 @@ mod key_close_tests {
             scroll: 0,
             hx: 0,
             verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
             receipt: None,
             job: Some(7),
         });
@@ -9811,12 +9874,107 @@ mod key_close_tests {
             scroll: 0,
             hx: 0,
             verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
             receipt: None,
             job: Some(9),
         });
         ui.fill_task(9, Err("wire down".into()));
         assert!(ui.modal.is_none(), "the initial fill answers hard");
         assert!(!ui.toasts.is_empty(), "the error is spoken");
+    }
+
+    /// Wave 799: the verify journal follows the workflow's BOARD heartbeat
+    /// while the transcript is open. 798 made the task body live; the pass
+    /// recorded AFTER the open (the engine records verify before the board
+    /// sees ended) used to stay invisible for the whole read.
+    #[test]
+    fn verify_journal_lands_in_the_open_transcript_when_the_board_moves() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let id = "w799-verify-heartbeat";
+        // The store holds the pass (as the engine records it: command,
+        // exit, output); the board row is NEWER than the modal's stamp —
+        // the workflow ended while we read. A PRIVATE board (not the
+        // global singleton) keeps the pin deterministic against parallel
+        // tests that rewrite the shared board.
+        ui.store
+            .record(
+                "verify",
+                id,
+                "$ echo verify-pass-799\nexit 0\nverify-pass-799",
+            )
+            .unwrap();
+        let board: drover_core::SharedBoard =
+            std::sync::Arc::new(tokio::sync::RwLock::new(drover_core::Board::default()));
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(Some("t-1".into()))];
+            b.workflows[0].id = id.into();
+            b.workflows[0].state = "ended:done".into();
+            b.workflows[0].state_changed_at = 200;
+        }
+        ui.board = board.clone();
+        let mut held = sample_task();
+        held.status = drover_core::remote_agents_shared::TaskStatus::Done;
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w799".into(),
+            agent: "local".into(),
+            task: Some(held),
+            scroll: 0,
+            hx: 0,
+            verify: Vec::new(),
+            wf_id: Some(id.into()),
+            verify_ts: 100,
+            receipt: None,
+            job: None,
+        });
+        // ONE frame: the journal is read from the store and painted.
+        let frame = form_frame_at(&mut ui, 92, 42);
+        assert!(
+            frame.contains("── verify journal ──"),
+            "the WHY lands in the open modal:\n{frame}"
+        );
+        assert!(
+            frame.contains("verify-pass-799"),
+            "the pass's evidence is in the frame:\n{frame}"
+        );
+        // The stamp advanced with the read — the next quiet frame does not
+        // re-read (and the modal keeps the journal).
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                verify_ts, verify, ..
+            }) => {
+                assert_eq!(*verify_ts, 200, "the heartbeat stamp moved");
+                assert!(
+                    verify.iter().any(|l| l == "── verify journal ──"),
+                    "the journal stays in the modal"
+                );
+            }
+            other => panic!("the transcript survives the refresh: {other:?}"),
+        }
+        // Quiet board → nothing re-reads, nothing changes.
+        let frame = form_frame_at(&mut ui, 92, 42);
+        assert!(frame.contains("── verify journal ──"));
+        // A stale stamp on a RESUME transcript (wf_id: None) never reads,
+        // even with the freshest possible row.
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "echo".into(),
+            agent: "local".into(),
+            task: None,
+            scroll: 0,
+            hx: 0,
+            verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
+            receipt: Some("receipt".into()),
+            job: None,
+        });
+        let frame = form_frame_at(&mut ui, 92, 42);
+        assert!(
+            !frame.contains("── verify journal ──"),
+            "the resume path has no workflow to follow:\n{frame}"
+        );
     }
 
     #[test]

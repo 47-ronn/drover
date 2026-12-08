@@ -249,6 +249,8 @@ fn sample_modal(name: &str) -> Modal {
         },
         "TaskTranscript" => Modal::TaskTranscript {
             verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
             wf_name: "w".into(),
             agent: "local".into(),
             receipt: None,

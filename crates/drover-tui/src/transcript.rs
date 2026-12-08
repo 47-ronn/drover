@@ -150,6 +150,16 @@ pub fn refresh_due(
     ticks % REFRESH_TICKS == 0 && needs_refresh(task, job_in_flight, has_receipt)
 }
 
+/// Wave 799: the verify journal rides the workflow's BOARD heartbeat, not
+/// the task's wire poll. The engine records the verify pass BEFORE the
+/// board sees the workflow ended — so a board row newer than the
+/// timestamp we last read the journal at guarantees fresh evidence (a
+/// local store read, no wire). `None` board row (workflow dropped) or an
+/// unchanged row stays quiet.
+pub fn verify_stale(board_wf: Option<&drover_core::Workflow>, verify_ts: u64) -> bool {
+    matches!(board_wf, Some(w) if w.state_changed_at > verify_ts)
+}
+
 /// The transcript modal's keys: the vertical scroll (j/k, PgUp/PgDn,
 /// g/G with the render-side clamp), the horizontal scroll (←/→), and
 /// esc. Everything else is the pure `transcript` layer's data.
@@ -162,6 +172,8 @@ pub(crate) fn transcript_key(
     scroll: usize,
     hx: usize,
     verify: Vec<String>,
+    wf_id: Option<String>,
+    verify_ts: u64,
     receipt: Option<String>,
     job: Option<u64>,
     key: &KeyEvent,
@@ -195,6 +207,8 @@ pub(crate) fn transcript_key(
             scroll: sc,
             hx: hh,
             verify,
+            wf_id,
+            verify_ts,
             receipt,
             job,
         });
@@ -733,5 +747,40 @@ mod tests {
         );
         t.status = TaskStatus::Done;
         assert!(!refresh_due(REFRESH_TICKS, Some(&t), false, false));
+    }
+
+    /// Wave 799's heartbeat truth table: a board row newer than the last
+    /// journal read means fresh evidence; the same row and a dropped row
+    /// stay quiet.
+    #[test]
+    fn verify_journal_follows_the_board_heartbeat() {
+        let mut w = drover_core::Workflow {
+            id: "w".into(),
+            name: "w".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "fired".into(),
+            iterations: 1,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 200,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        assert!(verify_stale(Some(&w), 100), "a newer row re-reads");
+        assert!(!verify_stale(Some(&w), 200), "unchanged row is quiet");
+        assert!(!verify_stale(Some(&w), 500), "a future stamp is quiet too");
+        w.state_changed_at = 300;
+        assert!(verify_stale(Some(&w), 200), "each bump re-reads once");
+        assert!(
+            !verify_stale(None, 0),
+            "a dropped workflow (resume path) never re-reads"
+        );
     }
 }

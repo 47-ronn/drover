@@ -62,7 +62,8 @@ drover — the console
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc) — a running task's
                 transcript refetches itself every ~2 s: the
-                completion lands in the open modal
+                completion lands in the open modal, and the
+                verify journal follows the workflow live
               / live filter — a real editor (type to narrow by name/agent/
               note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line, Enter
               keeps, esc clears) · N of M keeps its place in the header
