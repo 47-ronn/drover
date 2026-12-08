@@ -284,7 +284,7 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
                 let name = wf.name.clone();
                 ui.modal = Some(Modal::Confirm {
                     question: format!("cancel workflow '{name}'?"),
-                    then_do: Box::new(Action::CancelWorkflow { id }),
+                    then_do: Box::new(Action::CancelWorkflow { id, name }),
                     restore: None,
                 });
             }

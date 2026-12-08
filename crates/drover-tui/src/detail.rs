@@ -318,7 +318,7 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                 ui.detail = None;
                 ui.modal = Some(Modal::Confirm {
                     question: format!("cancel workflow '{name}'?"),
-                    then_do: Box::new(Action::CancelWorkflow { id }),
+                    then_do: Box::new(Action::CancelWorkflow { id, name }),
                     restore: None,
                 });
                 return Ok(());

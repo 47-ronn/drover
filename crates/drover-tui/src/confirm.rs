@@ -50,10 +50,30 @@ fn do_action(ui: &mut Ui, action: Action) {
                 },
             );
         }
-        Action::CancelWorkflow { id } => {
-            if ui.store.cancel(&id).unwrap_or(false) {
-                toast(ui, format!("cancelled {id}"), false);
-                let _ = ui.wake.try_send(());
+        Action::CancelWorkflow { id, name } => {
+            // The no-op cases must SPEAK (the wave-839 rule: the confirm's
+            // yes never dies in silence). `Ok(false)` is either the row
+            // already `ended:cancelled` — or the row pruned from the
+            // history cap between the ask and the yes (ended rows are
+            // deleted past WORKFLOW_HISTORY_CAP, the evidence survives in
+            // `drover log`). One store read tells the two apart.
+            let gone = matches!(ui.store.get(&id), Ok(None));
+            match ui.store.cancel(&id) {
+                Ok(true) => {
+                    toast(ui, format!("cancelled {name}"), false);
+                    let _ = ui.wake.try_send(());
+                }
+                Ok(false) if gone => toast(
+                    ui,
+                    format!("{name} is gone from the store — nothing to cancel"),
+                    true,
+                ),
+                Ok(false) => toast(
+                    ui,
+                    format!("{name} is already cancelled — nothing changed"),
+                    true,
+                ),
+                Err(e) => toast(ui, format!("cancel failed: {e}"), true),
             }
         }
         Action::StopResumeTask { task, host } => {
@@ -131,6 +151,7 @@ mod behavior_tests {
             &mut ui,
             Action::CancelWorkflow {
                 id: "confirm-wf".into(),
+                name: "confirm proof".into(),
             },
             None,
             &key('n'),
@@ -142,11 +163,14 @@ mod behavior_tests {
             "armed",
             "n does not fire the action"
         );
-        // `y`: the modal closes AND the action fires — the row flips.
+        // `y`: the modal closes AND the action fires — the row flips, and
+        // the toast speaks the NAME the question spoke (the approve toast's
+        // currency; the raw id used to ride the success line, wave 840).
         confirm_key(
             &mut ui,
             Action::CancelWorkflow {
                 id: "confirm-wf".into(),
+                name: "confirm proof".into(),
             },
             None,
             &key('y'),
@@ -158,6 +182,51 @@ mod behavior_tests {
             "ended:cancelled",
             "y fired the CancelWorkflow"
         );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text() == "cancelled confirm proof"),
+            "the yes speaks the workflow's name: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !ui.toasts.iter().any(|t| t.text().contains("confirm-wf")),
+            "the raw id never rides the toast: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// Wave 840: the confirm ADVERTISES `y yes` — and the yes used to die
+    /// in silence when the store's cancel was a no-op (`Ok(false)`, a row
+    /// already `ended:cancelled`) or failed (`Err` swallowed by
+    /// `unwrap_or(false)`). The yes answers in words, every time.
+    #[test]
+    fn the_yes_never_dies_in_silence_on_an_already_cancelled_row() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.store.insert(&wf()).unwrap();
+        let action = Action::CancelWorkflow {
+            id: "confirm-wf".into(),
+            name: "confirm proof".into(),
+        };
+        confirm_key(&mut ui, action.clone(), None, &key('y')).unwrap();
+        assert_eq!(
+            ui.store.get("confirm-wf").unwrap().unwrap().state,
+            "ended:cancelled",
+            "the first cancel takes"
+        );
+        // The SECOND yes on the same row: the cancel is a no-op now — the
+        // old code answered with NOTHING (the silent-swallow class, wave
+        // 839). The words name the workflow and say what did not change.
+        ui.toasts.clear();
+        confirm_key(&mut ui, action, None, &key('y')).unwrap();
+        assert!(ui.modal.is_none(), "y closes too");
+        assert!(
+            ui.toasts.iter().any(|t| {
+                t.text().contains("confirm proof") && t.text().contains("already cancelled")
+            }),
+            "the repeated yes speaks: {:?}",
+            ui.toasts
+        );
     }
 
     #[test]
@@ -168,6 +237,7 @@ mod behavior_tests {
             &mut ui,
             Action::CancelWorkflow {
                 id: "confirm-wf".into(),
+                name: "confirm proof".into(),
             },
             None,
             &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),

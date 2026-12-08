@@ -333,7 +333,10 @@ fn sample_modal(name: &str) -> Modal {
         }),
         "Confirm" => Modal::Confirm {
             question: "sure?".into(),
-            then_do: Box::new(crate::ui::Action::CancelWorkflow { id: "x".into() }),
+            then_do: Box::new(crate::ui::Action::CancelWorkflow {
+                id: "x".into(),
+                name: "x".into(),
+            }),
             restore: None,
         },
         _ => Modal::Info {

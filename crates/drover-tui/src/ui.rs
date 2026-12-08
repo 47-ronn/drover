@@ -1120,8 +1120,12 @@ pub(crate) enum Action {
         agent: String,
         target: String,
     },
+    /// The confirm's `y`: cancel the workflow. `name` rides along — the
+    /// confirm's question spoke it ("cancel workflow '{name}'?"), so the
+    /// outcome speaks the same word, not the raw id.
     CancelWorkflow {
         id: String,
+        name: String,
     },
     /// The journal's `X` on a live resumed task (wave 770): cancel it on
     /// the host — the waves-767/769 pain (a hanging resume was stopped
@@ -8874,7 +8878,10 @@ mod key_close_tests {
         );
         ui.modal = Some(Modal::Confirm {
             question: "cancel workflow 'w642'?".into(),
-            then_do: Box::new(Action::CancelWorkflow { id: "w642".into() }),
+            then_do: Box::new(Action::CancelWorkflow {
+                id: "w642".into(),
+                name: "w642".into(),
+            }),
             restore: None,
         });
         let frame = form_frame(&mut ui);
@@ -9210,7 +9217,10 @@ mod key_close_tests {
                 "Confirm",
                 Modal::Confirm {
                     question: "sure?".into(),
-                    then_do: Box::new(Action::CancelWorkflow { id: "x".into() }),
+                    then_do: Box::new(Action::CancelWorkflow {
+                        id: "x".into(),
+                        name: "x".into(),
+                    }),
                     restore: None,
                 },
             ),
@@ -15850,7 +15860,10 @@ mod paste_tests {
         let (mut ui, _cap) = ui_with_engine();
         ui.modal = Some(Modal::Confirm {
             question: "kill pane?".into(),
-            then_do: Box::new(Action::CancelWorkflow { id: "x".into() }),
+            then_do: Box::new(Action::CancelWorkflow {
+                id: "x".into(),
+                name: "x".into(),
+            }),
             restore: None,
         });
         paste_text(&mut ui, "y").unwrap();
