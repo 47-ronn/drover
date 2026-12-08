@@ -26,7 +26,9 @@ drover — the console
                 (working→waiting) quiet, a DEATH loud (✝ … died) — a
                 toast + the terminal notification (osc9/bell — the same
                 [ui] notify as NEEDS YOU); the pane on your screen stays
-                silent — it is in front of you
+                silent — it is in front of you; the question is the
+                program's word — the shell's echo of your typing never
+                counts as one
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled returns
               ctrl+t DIRECT: every key goes to the agent — Tab completion,

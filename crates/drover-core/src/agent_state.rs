@@ -169,28 +169,84 @@ pub fn detect(screen: &str, dead: bool) -> AgentState {
     AgentState::Idle
 }
 
+/// Agent CLIs whose dialogs are their own output: their hay is never
+/// filtered. Everything else — a plain shell AND a shell pane running a
+/// program — filters its typed lines.
+fn is_agent_cli(command: &str) -> bool {
+    matches!(command.trim(), "opencode" | "claude" | "codex")
+}
+
+/// Lines a shell prefixed with its prompt: the operator's TYPING, not the
+/// program's output. A line carrying a prompt char ($ # % > ❯) on the END
+/// of one of its first tokens is echoed input — dropped before marker
+/// matching (wave 790, found live: typing `grep 'approve' …` made the
+/// strip hold ◐ and even ANNOUNCE a question for the whole silent run of
+/// the command — the question lived in the command's own echo). Four
+/// tokens is enough for one- and multi-part prompts alike
+/// (`kkk@host:~/dir$ cmd`, `kkk@host ~/dir $ cmd`).
+///
+/// The gate is NOT-a-agent-CLI, not is-shell: tmux's
+/// `pane_current_command` follows the FOREGROUND program — a shell pane
+/// running `grep`/`sleep` reports command="sleep", and an is-shell gate
+/// silently turned the filter off mid-run (the second live repro of the
+/// same hour). Agent CLIs are named exactly because their own menus
+/// ("❯ 1. Yes") must keep their hay.
+fn is_typed_line(line: &str) -> bool {
+    // split_whitespace already skips leading whitespace (clippy
+    // trim_split_whitespace).
+    line.split_whitespace().take(4).any(|tok| {
+        tok.chars()
+            .last()
+            .is_some_and(|c| matches!(c, '$' | '#' | '%' | '>' | '❯'))
+    })
+}
+
 /// `detect` + activity tracking. Pure, tested. `command` is tmux's
 /// `pane_current_command`. `changed` = screen text differs from last sample.
 ///  * screen changed since last sample → working (output streaming);
 ///  * a plain shell NOT sitting at its prompt (and showing no marker) →
 ///    working (`sleep 5`, `make`, `htop`… run silently);
 ///  * dead and waiting always win.
+///
+/// For anything that is NOT an agent CLI the marker scan runs on the
+/// screen WITHOUT its typed lines (the echo of your commands): the
+/// question must be the program's word, not the operator's.
+/// `shell_at_prompt` still reads the RAW screen — the fresh prompt is
+/// the decisive word (wave 788), and the prompt line itself is typed
+/// text. Agent CLIs keep the full hay: their dialogs are their own
+/// output.
 pub fn detect_active(screen: &str, command: &str, dead: bool, changed: bool) -> AgentState {
-    match detect(screen, dead) {
-        // a shell sitting at its prompt is idle — even when an OLD question
-        // is still visible above it (wave 788, found live: after `y` the
-        // strip held ◐ forever, because the answered question stayed in
-        // the screen history and the hay-wide waiting markers kept
-        // matching). A fresh prompt is the decisive word for a shell: the
-        // answer was taken. Agent CLIs keep the hay-wide markers — their
-        // dialogs sit mid-screen with their own chrome below.
-        AgentState::Waiting | AgentState::Idle if is_shell(command) && shell_at_prompt(screen) => {
+    let spoken = if is_agent_cli(command) {
+        screen.to_string()
+    } else {
+        let filtered: Vec<&str> = screen.lines().filter(|l| !is_typed_line(l)).collect();
+        if filtered.is_empty() {
+            String::new()
+        } else {
+            filtered.join("\n")
+        }
+    };
+    match detect(&spoken, dead) {
+        // anything that is not an agent CLI and sits at a fresh prompt is
+        // idle — even when an OLD question is still visible above it
+        // (wave 788, found live: after `y` the strip held ◐ forever,
+        // because the answered question stayed in the screen history and
+        // the hay-wide waiting markers kept matching). The fresh prompt is
+        // the decisive word: the answer was taken. Agent CLIs keep the
+        // hay-wide markers — their dialogs sit mid-screen with their own
+        // chrome below. Wave 790: the gate is not-is-shell because tmux's
+        // pane_current_command follows the foreground program — a pane
+        // running `sleep` reports command="sleep" the very moment the
+        // prompt is back.
+        AgentState::Waiting | AgentState::Idle
+            if !is_agent_cli(command) && shell_at_prompt(screen) =>
+        {
             AgentState::Idle
         }
         // …otherwise output streaming (`changed`) or a silently running
         // command (not at a prompt) means working.
         AgentState::Idle if changed => AgentState::Working,
-        AgentState::Idle if is_shell(command) && !shell_at_prompt(screen) => AgentState::Working,
+        AgentState::Idle if !is_agent_cli(command) => AgentState::Working,
         other => other,
     }
 }
@@ -471,6 +527,68 @@ kkk@host ~/dev/drover $ ./release-checks
 Continue? [y/n]";
         assert_eq!(
             detect_active(live, "bash", false, false),
+            AgentState::Waiting
+        );
+    }
+
+    #[test]
+    fn the_typed_command_line_does_not_make_a_question() {
+        // Wave 790, the live shape: the operator's own echo carries the
+        // marker — the command is RUNNING, not asking. The typed line (and
+        // the prompt line itself) leave the hay; the shell is working.
+        let running = "\
+kkk@host ~/dev/drover $ grep 'approve' todo.txt";
+        let typed = "\
+kkk@host ~/dev/drover $ grep 'approve' todo.txt
+kkk@host ~/dev/drover $";
+        // running (not at a prompt, no program output): working — the
+        // announce policy sees Working, never a false question.
+        assert_eq!(
+            detect_active(running, "bash", false, false),
+            AgentState::Working
+        );
+        // the typed line is gone, the prompt came back: idle — not ◐.
+        assert_eq!(detect_active(typed, "bash", false, false), AgentState::Idle);
+        // an agent CLI keeps its full hay: the marker still counts there.
+        assert_eq!(
+            detect_active(running, "opencode", false, false),
+            AgentState::Waiting
+        );
+    }
+
+    #[test]
+    fn the_running_program_does_not_ungate_the_typed_echo() {
+        // Found live (wave 790, second repro of the same hour): tmux's
+        // pane_current_command follows the FOREGROUND program — a shell
+        // pane running `grep`/`sleep` reports command="sleep", and an
+        // is_shell gate silently turned the typed-line filter OFF: the
+        // operator's own echo held ◐ and announced a question mid-run.
+        // The filter gates on not-an-agent-CLI instead.
+        let typed = "kkk@kkk:~/dev/drover$ grep 'approve' /etc/hostname; sleep 8; echo second-run";
+        assert_eq!(
+            detect_active(typed, "sleep", false, false),
+            AgentState::Working
+        );
+        assert_eq!(
+            detect_active(typed, "grep", false, false),
+            AgentState::Working
+        );
+        // an agent CLI's own screen keeps its full hay.
+        assert_eq!(
+            detect_active(typed, "opencode", false, false),
+            AgentState::Waiting
+        );
+    }
+
+    #[test]
+    fn the_programs_own_question_still_waits() {
+        // The filter drops the OPERATOR's lines — a question the program
+        // PRINTED (no prompt prefix) waits as before.
+        let asked = "\
+kkk@host ~/dev/drover $ ./release-checks
+1 of 3 checks failed. Approve the retry?";
+        assert_eq!(
+            detect_active(asked, "bash", false, false),
             AgentState::Waiting
         );
     }

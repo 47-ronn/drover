@@ -7788,6 +7788,38 @@ mod key_close_tests {
         assert_eq!(ui.toasts.len(), 1, "a vanished pane does not die twice");
     }
 
+    #[test]
+    fn a_typed_marker_never_announces_a_question() {
+        // Wave 790: the shell ECHOES the operator's typing — a marker
+        // inside the typed line is not a question, and the announce never
+        // speaks for it (found live: `grep 'approve' …` held ◐ and
+        // announced while the command ran silently).
+        let mut ui = bare_ui();
+        ui.note_pane_text(
+            "kkk",
+            "ra:sh.0",
+            "bash",
+            "kkk@host$ grep 'approve' todo.txt",
+            false,
+        );
+        assert_eq!(ui.pane_state("kkk", "ra:sh.0"), Some(AgentState::Working));
+        assert!(
+            ui.toasts.is_empty(),
+            "the typed marker is not a question: {:?}",
+            ui.toasts
+        );
+        // the program's OWN printed question still announces.
+        ui.note_pane_text(
+            "kkk",
+            "ra:sh.0",
+            "bash",
+            "kkk@host$ grep 'approve' todo.txt\napprove the retry?",
+            false,
+        );
+        assert_eq!(ui.pane_state("kkk", "ra:sh.0"), Some(AgentState::Waiting));
+        assert_eq!(ui.toasts.len(), 1, "the printed question speaks");
+    }
+
     fn esc() -> KeyEvent {
         let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         k.kind = KeyEventKind::Press;
