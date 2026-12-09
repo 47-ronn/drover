@@ -78,6 +78,15 @@ pub fn normalize_inline(text: &str) -> String {
     normalized
 }
 
+/// The display width of a string in terminal cells: a cyrillic letter is
+/// one cell, a CJK glyph two (the window's currency — wave 938). A char
+/// without width (a control) carries zero: it never spends the budget.
+fn str_cells(s: &str) -> usize {
+    s.chars()
+        .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
+        .sum()
+}
+
 /// The herdr viewport, one source of truth: the visible slice of ONE
 /// line of text with the cursor kept IN the window — the reference's
 /// two passes (the #38 port): the backward pass takes pre-caret
@@ -91,12 +100,15 @@ pub fn normalize_inline(text: &str) -> String {
 /// ride it line-locally (the letter's cursor line windows, the rest
 /// ride whole and let the wrap math carry them).
 ///
-/// The window is measured in COLUMNS (chars — cyrillic doubles the byte
-/// count, not the width). The old byte math painted ~half the budget on
-/// cyrillic text and cut the visible tail ~2x early; the fast path sent
-/// fitting queries down the scrolled path the same way. The returned
-/// cursor offset stays a BYTE offset into the returned string — every
-/// consumer (`filter_line_spans`, the `\[1]` input line) slices `vis[..off]`,
+/// The window is measured in DISPLAY COLUMNS (cells — a cyrillic letter
+/// is one cell, a CJK glyph one char but TWO cells). The old char-count
+/// pass painted ~2x the budget on wide text and clipped the row's right
+/// neighbours (the hints after the input line); herdr's invariant —
+/// `visible.width() <= width`, their `viewport` walks glyphs with
+/// unicode_width — is the port's contract now (wave 938). Glyphs never
+/// split: a glyph that does not fit whole stays out (their rule). The
+/// returned cursor offset stays a BYTE offset into the returned string —
+/// every consumer (`filter_line_spans`, the `\[1]` input line) slices `vis[..off]`,
 /// and the editor keeps the cursor on a char boundary, so the painted
 /// caret lands between the right glyphs.
 #[must_use]
@@ -109,34 +121,46 @@ pub fn viewport_slice(text: &str, cursor: usize, width: u16) -> (String, u16) {
     while caret > 0 && !text.is_char_boundary(caret) {
         caret -= 1;
     }
-    let cols = text.chars().count();
-    if cols <= w {
+    let total_cells = str_cells(text);
+    if total_cells <= w {
         return (text.to_owned(), caret as u16);
     }
-    let caret_col = text[..caret].chars().count();
+    let caret_cells = str_cells(&text[..caret]);
     // The leading … rides INSIDE the painted budget (wave 114/813), so
     // a cut head costs one column: the passes run on w-1 then. A cut
     // head exists iff the pre-caret content cannot fit the budget
     // (herdr's backward pass just runs out there).
-    let head_cut = caret_col >= w;
+    let head_cut = caret_cells >= w;
     let budget = if head_cut { w - 1 } else { w };
-    // The caret's column in the text part: the backward pass leaves at
+    // The caret's columns in the text part: the backward pass leaves at
     // least one budget column for the forward pass.
-    let cells = caret_col.min(budget - 1);
-    let start_col = caret_col - cells;
-    let end_col = (caret_col + (budget - cells)).min(cols);
-    let mut start_byte = text.len();
-    let mut end_byte = text.len();
-    for (cnt, (i, _)) in text.char_indices().enumerate() {
-        if cnt == start_col {
-            start_byte = i;
-        }
-        if cnt == end_col {
-            end_byte = i;
+    let back_cells = caret_cells.min(budget - 1);
+    let fwd_budget = budget - back_cells;
+    // herdr's backward pass: the maximal run of trailing glyphs whose
+    // cells fit the budget — a wide glyph that straddles the cut stays
+    // out WHOLE (their `next >= width` break).
+    let mut start_byte = caret;
+    let mut acc = 0usize;
+    for (i, c) in text[..caret].char_indices().rev() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if acc + cw > back_cells {
             break;
         }
+        acc += cw;
+        start_byte = i;
     }
-    let end_byte = end_byte.max(start_byte);
+    // herdr's forward pass: glyphs ride while they fit WHOLE (a glyph
+    // fitting exactly is included, their `used > width` breaks after it).
+    let mut end_byte = caret;
+    let mut fwd = 0usize;
+    for (i, c) in text[caret..].char_indices() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if fwd + cw > fwd_budget {
+            break;
+        }
+        fwd += cw;
+        end_byte = caret + i + c.len_utf8();
+    }
     let mut s = String::new();
     if start_byte > 0 {
         s.push('…');
@@ -584,6 +608,73 @@ mod tests {
         assert_eq!(left.chars().count(), 15, "left run: {vis}");
         assert_eq!(right.chars().count(), 5, "right run: {vis}");
         assert_eq!(format!("{left}{right}"), vis, "reconstructs the window");
+    }
+
+    /// The window speaks DISPLAY COLUMNS (the herdr invariant, wave 938):
+    /// on a CJK line (one char = two cells) the old char-count window
+    /// painted ~2x the budget and clipped the row's right neighbours.
+    /// Pinned: the painted window never exceeds the budget, glyphs stay
+    /// whole, and the caret rides its true spot.
+    #[test]
+    fn wide_line_window_holds_cells_not_chars() {
+        let line = "日".repeat(100); // 100 chars = 200 cells
+        let (vis, off) = viewport_slice(&line, line.len(), 34);
+        let painted = unicode_width::UnicodeWidthStr::width(vis.as_str());
+        assert!(painted <= 34, "the window fits its budget: {vis}");
+        // The 33-cell budget (head cut): the backward pass takes 16
+        // glyphs (32 cells), and the one leftover column cannot hold a
+        // 2-cell glyph — the window is honestly one column short (the
+        // cyrillic line-end pin's shape), every glyph whole.
+        assert_eq!(painted, 33, "… + 16 whole glyphs: {vis}");
+        assert!(vis.starts_with('…'), "the head is cut: {vis}");
+        assert!(
+            vis.chars().skip(1).all(|c| c == '日'),
+            "glyphs are never split: {vis}"
+        );
+        assert_eq!(off as usize, vis.len(), "caret at the edge: {vis}");
+
+        // A mid-line caret before an ASCII tail: the 1-cell tail char
+        // rides RIGHT of the caret (the 846 contract in cells); the next
+        // wide glyph would not fit and stays out WHOLE.
+        let line = format!("{}SEND", "日".repeat(100));
+        let caret = 100 * "日".len(); // before `SEND`
+        let (vis, off) = viewport_slice(&line, caret, 34);
+        let painted = unicode_width::UnicodeWidthStr::width(vis.as_str());
+        assert_eq!(
+            painted, 34,
+            "… + 16 glyphs + the S = the full budget: {vis}"
+        );
+        assert_eq!(
+            &vis[off as usize..],
+            "S",
+            "one tail column rides right of the caret: {vis}"
+        );
+    }
+
+    /// herdr's own sweep (their `viewport_and_render_are_pure_and_
+    /// grapheme_safe`): every width x every caret on a mixed narrow/wide
+    /// line — the painted window fits the budget, the offset stays on a
+    /// char boundary, left+right reconstruct the window.
+    #[test]
+    fn the_window_fits_its_budget_at_every_width_and_caret() {
+        let line = format!("ab{}tail", "日".repeat(30)); // 2 + 60 + 4 cells
+        let len = line.len();
+        let mid = 2 + "日".len() * 15; // inside the wide run
+        for w in [3u16, 8, 20, 34, 80] {
+            for caret in [0usize, 2, mid, len - 4, len] {
+                let (vis, off) = viewport_slice(&line, caret, w);
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(vis.as_str()) <= usize::from(w),
+                    "window {w} holds the paint: {vis}"
+                );
+                assert!(vis.is_char_boundary(off as usize), "{vis} @ {off}");
+                assert_eq!(
+                    format!("{}{}", &vis[..off as usize], &vis[off as usize..]),
+                    vis,
+                    "left + right reconstruct the window"
+                );
+            }
+        }
     }
 
     fn key(code: KeyCode) -> KeyEvent {

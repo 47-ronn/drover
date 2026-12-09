@@ -486,7 +486,12 @@ pub(crate) fn compose_input_spans(
 ) -> Vec<Span<'static>> {
     let prefix = "input ▏ ";
     let to_span = format!(" {to}");
-    let suffixes = to_span.chars().count() + hint.chars().count();
+    // The suffix budget speaks DISPLAY COLUMNS (wave 938): the target is
+    // an operator-typed name — a CJK glyph is one char, two cells, and a
+    // char-counted suffix gave the editor a too-wide window whose paint
+    // clipped these very hints (`→ target` hid WHERE the line goes).
+    let suffixes = unicode_width::UnicodeWidthStr::width(to_span.as_str())
+        + unicode_width::UnicodeWidthStr::width(hint);
     let vis_width = width
         .saturating_sub(prefix.chars().count() as u16)
         .saturating_sub(suffixes.min(usize::from(width)) as u16)
@@ -560,6 +565,27 @@ mod render_tests {
     use super::*;
     use crate::copy_mode::CopyState;
     use crate::ui::direct_mode_tests::{agent, ui_with_engine};
+
+    /// The compose row holds its width ON a wide line (wave 938): a CJK
+    /// target name counts two cells per glyph — the old char-counted
+    /// suffix gave the editor a too-wide window and the painted row
+    /// clipped its own hints (`→ target` hid WHERE the line goes). The
+    /// whole span run fits the width by construction, hint last.
+    #[test]
+    fn the_compose_row_holds_its_width_on_a_wide_target() {
+        let input = crate::text_editor::TextEditor::new(&"日".repeat(40), false); // 80 cells
+        let spans = compose_input_spans(&input, &"日".repeat(4), " · ⏎ send", 60);
+        let painted: usize = spans
+            .iter()
+            .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        assert!(painted <= 60, "the compose row holds its width: {painted}");
+        assert_eq!(
+            spans.last().map(|s| s.content.as_ref()),
+            Some(" · ⏎ send"),
+            "the hint keeps its columns"
+        );
+    }
 
     /// Wave 703 (live find): the strip mark must stay OUTSIDE the wave-2
     /// state alphabet — `●` means working on every pane row, so the agents
