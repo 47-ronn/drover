@@ -209,13 +209,19 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
 
 /// The card's title words (the 773 rule — a hint only where it acts, the
 /// detail_title family): the verbs always; the reading place only where it
-/// acts — a vertical overflow names the position (`↑↓ scroll 5/29`), a
+/// acts — a vertical overflow names the position (`scroll 5/29`), a
 /// horizontal cut names the FACT `x24+` (the 866 screen word: the card has
 /// no ←/→ of its own — the tree's fold owns them — so the word says "this
-/// row is cropped, more to the right", not "press something"). A fitting
-/// card keeps the quiet verb line. The position sits FIRST after the
-/// identity — the verbs trail, so a narrow terminal clips the verbs and
-/// keeps the place (the 741 priority).
+/// row is cropped, more to the right", not "press something"). The place
+/// word is BARE of `↑↓` for the same reason (wave 948, the 866 word's own
+/// sibling): the card has no ↑↓ of its own either — the tree's cursor owns
+/// them, and pressing them re-aims the card (a host change resets the
+/// place to the head — the 862 fresh-open contract). The card's own
+/// movers are `g/G` (the footer's `g/G card`) and the wheel; the word
+/// names the place, the footer names the verb. A fitting card keeps the
+/// quiet verb line. The position sits FIRST after the identity — the
+/// verbs trail, so a narrow terminal clips the verbs and keeps the place
+/// (the 741 priority).
 fn card_title(
     send_only: bool,
     overflow_v: bool,
@@ -231,7 +237,7 @@ fn card_title(
     };
     let mut pos = Vec::new();
     if overflow_v {
-        pos.push(format!("↑↓ scroll {}/{}", scroll + 1, total.max(1)));
+        pos.push(format!("scroll {}/{}", scroll + 1, total.max(1)));
     }
     if overflow_h {
         pos.push(format!("x{inner_w}+"));

@@ -19791,8 +19791,12 @@ mod hosts_card_tests {
             "G brings the dialogs tail IN FRAME: {s}"
         );
         assert!(
-            s.contains("↑↓ scroll 5/18"),
+            s.contains("scroll 5/18"),
             "the overflow names its place: {s}"
+        );
+        assert!(
+            !s.contains("↑↓ scroll"),
+            "the card has no ↑↓ of its own — the tree's cursor owns them (the 948 word, the 866 sibling): {s}"
         );
         assert!(
             !s.contains("Bypass"),
