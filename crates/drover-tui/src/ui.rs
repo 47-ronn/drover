@@ -6532,6 +6532,15 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 width: w,
                 height: h,
             };
+            // The stack CLEARS its rect before painting — every other
+            // overlay does (modal popup, detail, settings), and the toast is
+            // the LAST layer: without the clear its words painted glyph-by-
+            // glyph over whatever sat underneath, and a second toast alive
+            // reached a live board ROW — the frame read `▸ not parked at a
+            // gate/1  → cancelled` (wave 954, live find: x refused an ended
+            // row, y refused too, both toasts alive for 5 s). Feedback must
+            // be readable, not spliced into the row it covers.
+            f.render_widget(Clear, area);
             f.render_widget(Paragraph::new(rows).wrap(Wrap { trim: true }), area);
         }
     }
@@ -12427,6 +12436,63 @@ mod key_close_tests {
         assert!(
             frame.contains("TOAST_LAST_LAYER"),
             "the toast rides ON the popup's rows — its Clear must not eat it:\n{frame}"
+        );
+    }
+
+    /// The toast stack CLEARS its rect (wave 954, live find at 60×16): two
+    /// refusals alive together (x refused an ended row, y refused too — both
+    /// toasts live for 5 s) stack the box to two rows, and the box's top
+    /// line lands ON a live board row. Without the clear the toast's words
+    /// painted glyph-by-glyph over the row and the row's tail survived
+    /// beside them — the frame read `▸ not parked at a gate/1  → cancelled`,
+    /// one line lying twice. With the clear the covered row is gone and the
+    /// feedback stands alone.
+    #[test]
+    fn the_toast_stack_clears_its_rect_over_a_live_board_row() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        ui.view = View::Workflows;
+        let board = ui.board.clone();
+        {
+            let mut b = board.blocking_write();
+            // 11 parked rows: the group header + 11 rows exactly fill the
+            // visible list — the LAST row sits on the toast box's top line.
+            b.workflows = (0..10)
+                .map(|i| {
+                    let mut w = wf(None);
+                    w.id = format!("w954fill{i}");
+                    w.name = format!("w954fill{i}");
+                    w.state = "needs_human".into();
+                    w
+                })
+                .collect();
+            let mut last = wf(None);
+            last.id = "w954bleed".into();
+            last.name = "w954bleed".into();
+            last.state = "needs_human".into();
+            b.workflows.push(last);
+        }
+        toast(&mut ui, "REFUSAL-A the first refusal words".into(), true);
+        toast(&mut ui, "REFUSAL-B the second refusal".into(), true);
+        let frame = form_frame_at(&mut ui, 60, 16);
+        assert!(
+            frame.contains("REFUSAL-A") && frame.contains("REFUSAL-B"),
+            "both toasts paint (§5: feedback is never invisible):\n{frame}"
+        );
+        assert!(
+            frame.contains("w954fill0"),
+            "the rows above the box still paint:\n{frame}"
+        );
+        // The discriminator: the NEWEST toast paints on the box's top line —
+        // the covered row's own line. Without the clear the row's tail
+        // survives beside the toast's words; with it the line carries the
+        // words alone.
+        let line = frame
+            .lines()
+            .find(|l| l.contains("REFUSAL-B"))
+            .expect("the newest toast painted");
+        assert!(
+            !line.contains("you") && !line.contains("0/1"),
+            "the toast box must clear the row it covers — no surviving row tail on the toast's line:\n{frame}"
         );
     }
 
