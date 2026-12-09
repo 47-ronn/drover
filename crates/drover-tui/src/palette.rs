@@ -12,6 +12,8 @@
 //! already means *kill pane* — and the screen view is the agent's own
 //! terminal, not a place for a command menu (the "terminal is the product"
 //! model). The palette serves the management views where the many-letters
+//! problem exists. The opener toggles (wave 892, the 891 family rule):
+//! `ctrl+k` again closes — the plain letters inside stay the editor's.
 //! shortcuts (`a/s/x/t/y`, `d/m/K//S`) are easy to forget — and it must name
 //! EVERY view verb (wave 853: the fleet search `S`, the inbox `M`, the board
 //! filter `/` and the view jumps drifted out of the lists the handlers grew).
@@ -273,6 +275,17 @@ pub(crate) fn palette_key(
             ui.modal = None;
             Ok(())
         }
+        // The opener toggles (the 891 family rule: F3 closes the journal,
+        // F1/F4 close theirs on any key). ctrl+k again closes its own
+        // palette — the `Up | 'k'` arm below was catching the CHORD
+        // unmodified, so the repeat moved the cursor (or no-opped at the
+        // top) while the operator meant "close" (the 890-F3 class, dead
+        // opener). The close arm RETURNS. The plain letter keeps its
+        // verb — only the CHORD toggles.
+        KeyCode::Char('k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            ui.modal = None;
+            Ok(())
+        }
         // Type-to-filter (the palette's point — the typed char filters
         // a list, it is NOT dispatched as a shortcut).
         KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -285,11 +298,15 @@ pub(crate) fn palette_key(
             reopen(ui, items, query, cursor);
             Ok(())
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Down => {
+            // The ARROWS navigate; the letters j/k do not — the type arm
+            // above owns every plain char (the palette's point, wave 6;
+            // the dead letter-parts of these arms were cut in 892 after
+            // the live run showed `k` typing).
             reopen(ui, items, query, (cursor + 1).min(n.saturating_sub(1)));
             Ok(())
         }
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Up => {
             reopen(ui, items, query, cursor.saturating_sub(1));
             Ok(())
         }
@@ -307,7 +324,9 @@ pub(crate) fn palette_key(
         }
         // The editor arm (wave 795): ←/→ move the caret, ctrl+←/→ step
         // words, Home/End jump, Delete deletes forward, ctrl-chords
-        // (a/e/u/k/w/d/y) edit mid-line. The old catch-all CLOSED the
+        // (a/e/u/w/d/y — ctrl+k left this list in wave 892: the chord is
+        // the palette's OPENER and toggles above). The old catch-all
+        // CLOSED the
         // palette on every one of them.
         _ => {
             if query.handle_key(key) == Some(true) {
@@ -559,6 +578,51 @@ mod tests {
             palette_key(ui, board, items, query, cursor, key).unwrap();
         } else {
             panic!("the palette must stay open for the editor pins");
+        }
+    }
+
+    #[test]
+    fn ctrl_k_the_opener_toggles_the_palette_like_its_family() {
+        // Wave 892, the 891 family rule: the opener key closes ITS OWN
+        // modal (F3 closes the journal, F1/F4 close theirs on any key).
+        // The palette's opener is ctrl+k — and the `Up | 'k'` arm was
+        // catching the CHORD unmodified, so the repeat moved the cursor
+        // (or no-opped at the top) while the operator meant "close". The
+        // plain letter keeps its verb: only the CHORD toggles.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::Palette {
+            items: host_cmds(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+        });
+        feed_key(
+            &mut ui,
+            &board,
+            &KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
+        );
+        assert!(ui.modal.is_none(), "ctrl+k again closes its own palette");
+        // And the family is a toggle, not a one-way door: the opener
+        // re-opens from the free keyboard (no invisible-modal residue).
+        ui.modal = Some(Modal::Palette {
+            items: host_cmds(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+        });
+        assert!(
+            matches!(ui.modal, Some(Modal::Palette { .. })),
+            "the palette is back"
+        );
+        // The plain letter keeps its 795 verb: k (no ctrl) TYPES — the
+        // type-to-filter arm owns every plain char (the palette's point,
+        // wave 6); the chord is the only toggle.
+        feed_key(&mut ui, &board, &k(KeyCode::Char('k')));
+        match &ui.modal {
+            Some(Modal::Palette { query, cursor, .. }) => {
+                assert_eq!(query.as_str(), "k", "the plain letter types");
+                assert_eq!(*cursor, 0, "the filter found new rows: top");
+            }
+            other => panic!("the plain letter keeps its verb, got {other:?}"),
         }
     }
 
