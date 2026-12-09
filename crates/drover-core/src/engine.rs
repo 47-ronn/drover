@@ -305,9 +305,45 @@ pub(crate) async fn tick_at<F: Fleet>(
                     });
                 }
                 Ok(Err(e)) => {
-                    tracing::warn!("drover: workflow {}: task cancel: {e}", wf.id);
+                    // The live peer answers a MISSING task with its exact
+                    // not-found words (the 896 shape): the task is already
+                    // gone — finished or vanished — and there is nothing
+                    // to stop. The arc CLOSES (the same kind the dedup
+                    // reads): retrying a stop for a task nobody keeps was
+                    // a knock every tick forever. The journal speaks the
+                    // fact quietly (the row's verdict stands either way).
+                    if crate::models::task_get_not_found(&e.to_string(), &task) {
+                        let _ = store.record(
+                            "task-cancel",
+                            &wf.id,
+                            &format!(
+                                "nothing to stop — task {} was already gone on {}",
+                                short_id(&task),
+                                wf.dst_agent
+                            ),
+                        );
+                    } else {
+                        // A down host keeps the task running and the
+                        // operator must hear that (the 744 honesty): ONE
+                        // line per NEW reason, deduped — the same text
+                        // every tick would flood the journal (the wave-81
+                        // rule). The retry continues: this kind is not the
+                        // `already` marker, the next tick knocks again.
+                        let _ = store.record_new_only(
+                            "task-cancel-failed",
+                            &wf.id,
+                            &format!("the stop did not land on {}: {e} — retrying", wf.dst_agent),
+                        );
+                        tracing::warn!("drover: workflow {}: task cancel: {e}", wf.id);
+                    }
                 }
                 Err(_) => {
+                    // Frozen host: same honesty, same dedup, same retry.
+                    let _ = store.record_new_only(
+                        "task-cancel-failed",
+                        &wf.id,
+                        &format!("the stop on {} timed out (probe) — retrying", wf.dst_agent),
+                    );
                     tracing::warn!(
                         "drover: workflow {}: task cancel on {} timed out",
                         wf.id,
@@ -4234,6 +4270,144 @@ mod tests {
             notes.iter().all(|n| !n.line.contains("fired · iter")),
             "a refused fire never announces itself: {:?}",
             notes.iter().map(|n| n.line.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    /// The cancel sweep's words, held in a script (the 967 wave): each
+    /// task_cancel pops the next result — the sweep's honesty (a failed
+    /// stop SPEAKS) and its arc closure (a gone task never gets a second
+    /// knock) are the fix's whole point.
+    struct CancelScriptFleet {
+        cancels: std::sync::Mutex<VecDeque<Result<(), anyhow::Error>>>,
+        calls: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl CancelScriptFleet {
+        fn new(script: Vec<Result<(), anyhow::Error>>) -> Self {
+            Self {
+                cancels: std::sync::Mutex::new(script.into()),
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Fleet for CancelScriptFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            Ok(Some(task("p", TaskStatus::Running)))
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Err(anyhow::anyhow!("nothing dispatches here"))
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, agent: &str, task_id: &str) -> Result<()> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((agent.to_string(), task_id.to_string()));
+            self.cancels
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(()))
+        }
+    }
+
+    fn cancelled_fired_row(store: &Store, task: &str) {
+        let mut wf = wf_all(&[]);
+        wf.state = "fired".into();
+        wf.fired_task = Some(task.to_string());
+        store.insert(&wf).unwrap();
+        store.cancel("w1").unwrap(); // the verdict stands; the handle stays
+    }
+
+    /// The live peer answers a stop for a MISSING task with its exact
+    /// not-found words (the 896 shape): the task is already gone —
+    /// finished or vanished — and there is nothing to stop. The arc CLOSES
+    /// (the kind the dedup reads): a gone task never gets a second knock.
+    #[tokio::test]
+    async fn a_stop_for_a_gone_task_closes_the_sweeps_arc() {
+        let s = tmp_store("cancel-gone");
+        let task = "8a2f11cc-0000-4000-8000-000000000004";
+        cancelled_fired_row(&s, task);
+        let fleet = CancelScriptFleet::new(vec![Err(anyhow::anyhow!(
+            "a1b2c3d4-session: no autonomous task '{task}'"
+        ))]);
+        tick(&s, &fleet, "drover").await;
+        let closure = s
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "task-cancel")
+            .expect("the closure journals under the dedup's kind");
+        assert!(
+            closure.detail.contains("nothing to stop") && closure.detail.contains("already gone"),
+            "the closure speaks the fact: {:?}",
+            closure.detail
+        );
+        // The arc is closed: the second tick makes no stop attempt at all.
+        tick(&s, &fleet, "drover").await;
+        assert_eq!(
+            fleet.calls.lock().unwrap().len(),
+            1,
+            "a gone task never gets a second knock"
+        );
+    }
+
+    /// A down host keeps the task running and the operator must hear that
+    /// (the 744 honesty): ONE line per NEW reason, deduped — the retry
+    /// continues (the failed kind is not the closure marker), and the
+    /// eventual success closes the trail with the success line.
+    #[tokio::test]
+    async fn a_failed_stop_speaks_once_per_reason_then_the_success_closes() {
+        let s = tmp_store("cancel-retry");
+        cancelled_fired_row(&s, "8a2f11cc-0000-4000-8000-000000000005");
+        let fleet = CancelScriptFleet::new(vec![
+            Err(anyhow::anyhow!("not connected")),
+            Err(anyhow::anyhow!("not connected")), // the same reason → dedup
+            Ok(()),
+        ]);
+        tick(&s, &fleet, "drover").await;
+        tick(&s, &fleet, "drover").await;
+        let failed: Vec<String> = s
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "task-cancel-failed")
+            .map(|e| e.detail)
+            .collect();
+        assert_eq!(
+            failed.len(),
+            1,
+            "the same reason speaks once, got {failed:?}"
+        );
+        assert!(
+            failed[0].contains("the stop did not land on dst") && failed[0].contains("retrying"),
+            "the failed stop speaks its fact: {failed:?}"
+        );
+        // The host heals: the stop lands and closes the trail.
+        tick(&s, &fleet, "drover").await;
+        let events = s.events("w1").unwrap();
+        let ok = events
+            .iter()
+            .find(|e| e.kind == "task-cancel")
+            .expect("the success journals");
+        assert!(
+            ok.detail.contains("cancelled task 8a2f11cc"),
+            "{:?}",
+            ok.detail
+        );
+        assert_eq!(
+            events.last().unwrap().detail,
+            ok.detail,
+            "the trail ends with the success, got {:?}",
+            events.last().unwrap().detail
+        );
+        assert_eq!(
+            fleet.calls.lock().unwrap().len(),
+            3,
+            "every tick knocked while the verdict stood"
         );
     }
 
