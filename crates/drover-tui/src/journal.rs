@@ -288,6 +288,34 @@ pub(crate) fn row_can_open(store: &drover_core::store::Store, row: Option<&Journ
     row_door(&all, &wfs, row).is_some()
 }
 
+/// The workflow's journal door (wave 881, shared in 882): the F3 journal
+/// opened with the filter prefilled to the workflow's NAME — the currency
+/// its lifecycle lines speak (`workflow <name> parked/fired/ended`) — so
+/// the newest line of exactly this run sits under the cursor. The board
+/// row's `J` and the full-screen contract's `J` share this one
+/// construction. The X/T verbs ask the FILTER's first row (the live
+/// refresh's own contract, 773) — a fired run advertises its transcript,
+/// an ended one without an id8 keeps quiet.
+pub(crate) fn open_workflow_journal(
+    ui: &mut Ui,
+    journal: Vec<JournalLine>,
+    wf: &drover_core::workflow::Workflow,
+) {
+    let query = TextEditor::new(wf.name.as_str(), false);
+    let (can_stop, can_read) = {
+        let rows = visible(&journal, query.as_str());
+        row_verbs(&ui.store, rows.first().copied())
+    };
+    ui.modal = Some(Modal::Journal {
+        entries: journal,
+        query,
+        cursor: 0,
+        can_stop,
+        can_read,
+        hx: 0,
+    });
+}
+
 /// The journal modal's keys — the interactive layer over the pure
 /// filtering: j/k move, PgUp/PgDn page, g/G ends, ←/→ hscroll long
 /// lines (when the query is empty — a typed query turns them into the

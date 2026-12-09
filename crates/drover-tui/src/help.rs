@@ -75,7 +75,8 @@ drover — the console
               J journal — the F3 journal narrowed to THIS workflow's
                 life: its parked/fired/ended lines under the cursor's
                 filter (the newest on top); a fired row keeps T one
-                press away; esc returns to your row
+                press away; esc returns to your row. The full-screen
+                contract answers J too — esc returns to the contract
               / live filter — a real editor (type to narrow by name/agent/
               note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line, Enter
               keeps, esc clears) · N of M keeps its place in the header

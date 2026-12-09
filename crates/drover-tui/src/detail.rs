@@ -88,7 +88,7 @@ pub(crate) fn detail_title(
     total: usize,
     hx: usize,
 ) -> String {
-    let base = " workflow · y approve · x cancel · t transcript · R re-arm · esc back ";
+    let base = " workflow · y approve · x cancel · t transcript · J journal · R re-arm · esc back ";
     if !overflow_v && !overflow_h {
         return base.into();
     }
@@ -100,7 +100,7 @@ pub(crate) fn detail_title(
         pos.push(format!("x{hx}+"));
     }
     format!(
-        " workflow · {} · y approve · x cancel · t transcript · R re-arm · esc back ",
+        " workflow · {} · y approve · x cancel · t transcript · J journal · R re-arm · esc back ",
         pos.join(" · ")
     )
 }
@@ -374,7 +374,8 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
 }
 
 /// The detail overlay's verbs (the wave-47 contract): `y` approves the
-/// gate, `t` opens the fired task's transcript, `R` re-arms an ended
+/// gate, `t` opens the fired task's transcript, `J` opens the workflow's
+/// journal (the 882 door from the reading place), `R` re-arms an ended
 /// run, `x` hands over to the cancel confirm; Esc/Enter back out.
 /// The contract READS whole (the transcript family): j/k/↑↓ move one row,
 /// PgUp/PgDn a page, g/G the ends, ←/→ slice long lines — the same axes
@@ -461,6 +462,22 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                     .cloned();
                 if let Some(wf) = wf {
                     open_task_transcript(ui, &wf, None);
+                }
+                return Ok(());
+            }
+            // `J`: the workflow's journal, right from the contract (wave
+            // 882 — the board row's reverse door, from the reading place
+            // too): the F3 journal narrowed to THIS workflow's life.
+            KeyCode::Char('J') => {
+                let (wf, journal) = {
+                    let b = ui.board.blocking_read();
+                    (
+                        b.workflows.iter().find(|w| w.id == *id).cloned(),
+                        b.journal.clone(),
+                    )
+                };
+                if let Some(wf) = wf {
+                    crate::journal::open_workflow_journal(ui, journal, &wf);
                 }
                 return Ok(());
             }
@@ -554,7 +571,11 @@ mod detail_tests {
         let quiet = detail_title(false, false, 0, 10, 0);
         assert_eq!(
             quiet,
-            " workflow · y approve · x cancel · t transcript · R re-arm · esc back "
+            " workflow · y approve · x cancel · t transcript · J journal · R re-arm · esc back "
+        );
+        assert!(
+            quiet.contains("J journal"),
+            "the door's verb rides the contract's title: {quiet}"
         );
         let tall = detail_title(true, false, 4, 42, 0);
         assert!(tall.contains("↑↓ scroll 5/42"), "the place: {tall}");

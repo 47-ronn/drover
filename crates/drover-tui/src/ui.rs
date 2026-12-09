@@ -16984,6 +16984,77 @@ mod src_picker_tests {
         );
     }
 
+    /// The door rides the READING PLACE too (wave 882): `J` in the
+    /// full-screen contract opens the same narrowed journal, and esc
+    /// returns to the CONTRACT (a reading surface never closes itself —
+    /// the detail stays under the journal, the `t` transcript's own
+    /// layering). On the real handler with a real store.
+    #[test]
+    fn j_from_the_full_screen_contract_opens_the_workflows_journal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let alpha = {
+            let w = drover_core::workflow::Workflow {
+                id: "w-alpha".into(),
+                name: "alpha".into(),
+                sources: Vec::new(),
+                join: drover_core::workflow::Join::All,
+                dst_agent: "local".into(),
+                prompt: "p".into(),
+                verify: None,
+                max_iterations: 1,
+                require_gate: false,
+                state: "ended:done".into(),
+                iterations: 1,
+                fired_task: None,
+                note: None,
+                created_at: 0,
+                state_changed_at: 0,
+                wake_at: None,
+                fired_task_status: None,
+            };
+            let _ = ui.store.insert(&w);
+            w
+        };
+        {
+            let mut board = ui.board.blocking_write();
+            board.workflows = vec![alpha.clone()];
+            board.journal = vec![
+                drover_core::board::JournalLine {
+                    t: 6,
+                    agent: Some("local".into()),
+                    line: "workflow alpha ended done".into(),
+                },
+                drover_core::board::JournalLine {
+                    t: 3,
+                    agent: Some("relay".into()),
+                    line: "connected · session 89e265f8".into(),
+                },
+            ];
+        }
+        ui.view = View::Workflows;
+        ui.detail = Some(Detail::Workflow("w-alpha".into()));
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::Char('J'), KeyModifiers::NONE)).unwrap();
+        let Some(Modal::Journal { entries, query, .. }) = ui.modal.as_ref() else {
+            panic!("J from the contract opened the journal");
+        };
+        assert_eq!(
+            query.as_str(),
+            "alpha",
+            "the filter is the contract's workflow"
+        );
+        let vis = crate::journal::visible(entries, query.as_str());
+        assert_eq!(vis.len(), 1, "only this workflow's line shows");
+        // esc peels the journal — the contract REMAINS (a reading surface
+        // never closes itself; the `t` transcript layers the same way).
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "esc closed the journal");
+        assert!(
+            matches!(ui.detail, Some(Detail::Workflow(ref i)) if i == "w-alpha"),
+            "the contract stays under the journal"
+        );
+    }
+
     /// The inbox everywhere: `M` opens it from a HOSTS view (not just the
     /// board), `/` starts the filter, letters narrow it live, Enter keeps,
     /// Esc closes. On the real handler with two seeded envelopes.
