@@ -1126,6 +1126,20 @@ impl Store {
             .collect())
     }
 
+    /// Is THIS envelope still `queued` right now? The delivery loop's
+    /// judge: a bounded dispatch attempt stands in the wire up to
+    /// PROBE_TIMEOUT, and the operator may withdraw the letter meanwhile
+    /// — a stamp onto a withdrawn envelope would resurrect a delivered
+    /// mark under a ✗ verdict (or end its trail with "retrying", a
+    /// promise nothing keeps). An unknown id is simply not queued.
+    pub fn envelope_is_queued(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .envelopes()?
+            .into_iter()
+            .find(|e| e.id == id)
+            .is_some_and(|e| e.is_queued()))
+    }
+
     /// Envelopes delivered, answer not collected yet.
     pub fn delivered_envelopes(&self) -> Result<Vec<crate::envelope::Envelope>> {
         Ok(self
@@ -1837,6 +1851,31 @@ mod tests {
         // A different envelope is unaffected.
         let env2 = s.queue_envelope("local", "t2", "b2", "me").unwrap();
         assert_eq!(s.events(&env2.id).unwrap().len(), 1);
+    }
+
+    /// The delivery loop's judge (wave 898): a bounded dispatch attempt
+    /// stands in the wire up to PROBE_TIMEOUT, and the operator may
+    /// withdraw the letter meanwhile — the outcome stamps must judge the
+    /// envelope's CURRENT state, so the predicate has to flip the moment
+    /// the withdraw lands.
+    #[test]
+    fn envelope_is_queued_judges_the_current_state() {
+        let s = tmp_store("envqueued");
+        let env = s.queue_envelope("local", "race", "body", "me").unwrap();
+        assert!(
+            s.envelope_is_queued(&env.id).unwrap(),
+            "a fresh letter is queued"
+        );
+        s.set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        assert!(
+            !s.envelope_is_queued(&env.id).unwrap(),
+            "the withdraw flips the judge"
+        );
+        assert!(
+            !s.envelope_is_queued("no-such-envelope").unwrap(),
+            "an unknown id is simply not queued"
+        );
     }
 
     /// The why of a stuck letter rides the read model (wave 742 live find:

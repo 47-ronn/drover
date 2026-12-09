@@ -383,6 +383,24 @@ async fn deliver_envelopes<F: Fleet>(
         match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, attempt).await {
             Ok(Ok(task_id)) => {
                 cooldown.remove(&env.id);
+                // The attempt stood in the wire up to PROBE_TIMEOUT — the
+                // operator may have withdrawn the letter meanwhile. Only a
+                // STILL-QUEUED envelope takes the outcome: a delivered
+                // stamp onto a withdrawn one would resurrect the delivery
+                // under a ✗ verdict. The honest word instead: the host
+                // took the letter before the withdraw could stop it.
+                if !store.envelope_is_queued(&env.id).unwrap_or(false) {
+                    let _ = store.record_new_only(
+                        "message",
+                        &env.id,
+                        &format!(
+                            "the withdraw lost the race — the host took the letter as task {} on {}",
+                            crate::engine::short_id(&task_id),
+                            env.to_agent
+                        ),
+                    );
+                    continue;
+                }
                 if let Err(e) = store.set_envelope_delivered(&env.id, &task_id) {
                     tracing::warn!("drover: envelope {}: mark delivered: {e}", env.id);
                 } else {
@@ -397,9 +415,15 @@ async fn deliver_envelopes<F: Fleet>(
             Ok(Err(e)) => {
                 // Destination down / rejects: keep queued, retry after the
                 // cooldown. The retry is recorded ONLY when the reason
-                // differs from the newest event (the wave-81 dedup).
+                // differs from the newest event (the wave-81 dedup) — and
+                // ONLY on a still-queued envelope: a withdrawn letter's
+                // trail must not end with "retrying" (a promise nothing
+                // keeps; the live find in wave 898).
                 cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
-                let _ = store.record_new_only("message", &env.id, &format!("delivery retry: {e}"));
+                if store.envelope_is_queued(&env.id).unwrap_or(false) {
+                    let _ =
+                        store.record_new_only("message", &env.id, &format!("delivery retry: {e}"));
+                }
                 tracing::debug!("drover: envelope {}: {e}", env.id);
             }
             Err(_) => {
@@ -408,13 +432,16 @@ async fn deliver_envelopes<F: Fleet>(
                 // wave-732 live find: a letter sat `queued` for minutes
                 // while its dispatches timed out, and the journal carried
                 // zero words — the operator could not tell "queued" from
-                // "stuck"). ONE honest line, deduped like the Err branch.
+                // "stuck"). ONE honest line, deduped like the Err branch
+                // — and, same 898 rule, only on a still-queued envelope.
                 cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
-                let _ = store.record_new_only(
-                    "message",
-                    &env.id,
-                    "delivery timed out — the host is slow; retrying",
-                );
+                if store.envelope_is_queued(&env.id).unwrap_or(false) {
+                    let _ = store.record_new_only(
+                        "message",
+                        &env.id,
+                        "delivery timed out — the host is slow; retrying",
+                    );
+                }
             }
         }
     }
@@ -1964,6 +1991,48 @@ mod tests {
         }
         async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
             Err(anyhow::anyhow!("nothing dispatches here"))
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("nothing cancels here"))
+        }
+    }
+
+    /// The wave-898 race, held in a hand: the dispatch WAITS on a gate, so
+    /// the test can withdraw the envelope while the attempt stands in the
+    /// wire (live, the window is up to PROBE_TIMEOUT against a slow host).
+    struct GatedDispatchFleet {
+        gate: std::sync::Arc<tokio::sync::Notify>,
+        started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// What the dispatch resolves to when the gate opens.
+        accept: bool,
+    }
+
+    impl GatedDispatchFleet {
+        fn new(accept: bool) -> Self {
+            Self {
+                gate: std::sync::Arc::new(tokio::sync::Notify::new()),
+                started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                accept,
+            }
+        }
+    }
+
+    impl Fleet for GatedDispatchFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            Ok(None)
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            self.started
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.gate.notified().await;
+            if self.accept {
+                Ok("8a2f11cc-0000-4000-8000-000000000001".to_string())
+            } else {
+                Err(anyhow::anyhow!("the host went away"))
+            }
         }
         async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
             Err(anyhow::anyhow!("nothing runs here"))
@@ -3569,6 +3638,109 @@ mod tests {
             .map(|e| e.kind.clone())
             .collect();
         assert_eq!(kinds, vec!["message", "message", "message"]);
+    }
+
+    // === the wave-898 withdraw race ========================================
+
+    /// The live find, pinned: the delivery's bounded attempt stands in the
+    /// wire up to PROBE_TIMEOUT, and the operator withdraws the letter
+    /// meanwhile. A delivered stamp onto the withdrawn envelope would
+    /// RESURRECT the delivery under a ✗ verdict — the envelope's CURRENT
+    /// state judges, and the late acceptance speaks honestly instead.
+    #[tokio::test]
+    async fn a_withdrawn_envelope_takes_no_delivered_stamp() {
+        let s = tmp_store("env-race-d");
+        let env = s
+            .queue_envelope("web-2", "race", "letter", "drover-test")
+            .unwrap();
+        let fleet = GatedDispatchFleet::new(true);
+        let gate = fleet.gate.clone();
+        let started = fleet.started.clone();
+        let store = std::sync::Arc::new(s);
+        let handle = {
+            let store = store.clone();
+            tokio::spawn(async move { tick(&store, &fleet, "drover").await })
+        };
+        while !started.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // The withdraw lands while the attempt is in the wire.
+        store
+            .set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        gate.notify_one();
+        handle.await.unwrap();
+        let e = &store.envelopes().unwrap()[0];
+        assert_eq!(e.state, "failed", "the withdraw verdict stands");
+        assert_eq!(e.reply.as_deref(), Some("withdrawn by operator"));
+        assert_eq!(
+            e.task_id, None,
+            "a withdrawn letter never grows a delivered task id"
+        );
+        let details: Vec<String> = store
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("the withdraw lost the race")),
+            "the late acceptance speaks honestly, got {details:?}"
+        );
+        assert!(
+            !details.iter().any(|d| d.contains("delivered → task")),
+            "the trail never resurrects a delivery, got {details:?}"
+        );
+    }
+
+    /// The other half of the race: the attempt FAILS after the withdraw —
+    /// the trail must not end with "delivery retry: …" (a promise nothing
+    /// keeps); the last word stays the withdraw.
+    #[tokio::test]
+    async fn a_withdrawn_envelope_trail_does_not_end_retrying() {
+        let s = tmp_store("env-race-t");
+        let env = s
+            .queue_envelope("web-2", "race", "letter", "drover-test")
+            .unwrap();
+        let fleet = GatedDispatchFleet::new(false);
+        let gate = fleet.gate.clone();
+        let started = fleet.started.clone();
+        let store = std::sync::Arc::new(s);
+        let handle = {
+            let store = store.clone();
+            tokio::spawn(async move { tick(&store, &fleet, "drover").await })
+        };
+        while !started.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        store
+            .set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        gate.notify_one();
+        handle.await.unwrap();
+        let details: Vec<String> = store
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert!(
+            !details.iter().any(|d| d.contains("delivery retry")),
+            "a withdrawn letter's trail never promises a retry, got {details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|d| d.contains("delivery timed out — the host is slow; retrying")),
+            "the timeout words are for queued letters only, got {details:?}"
+        );
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some("failed: withdrawn by operator"),
+            "the trail ends with the withdraw, got {details:?}"
+        );
     }
 
     #[tokio::test]
