@@ -1902,6 +1902,19 @@ fn rescan_gate(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> Resul
     }
 }
 
+/// The scan's ADDRESS, resolved once (the wave-913 tail of the 909 family):
+/// a UNIQUE name resolves to the host's id — the keyspace every reader
+/// reads (`board.detected/sessions/scan_err` and the store's dialog cache
+/// are keyed by id; a name-keyed write is a corner nobody sees, and two
+/// same-named hosts overwrite each other in it). An exact id passes
+/// through, an unknown string rides (the relay names the miss — the old
+/// honest failure), and an AMBIGUOUS name rides too: the pinned 909 rule,
+/// the wire judges (peer.command refuses it instantly with the resolver's
+/// own words).
+fn scan_target(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> String {
+    crate::peer::resolve_target(roster, agent).unwrap_or_else(|_| agent.to_string())
+}
+
 async fn serve(
     peer: &crate::peer::Peer,
     board: &crate::board::SharedBoard,
@@ -1915,11 +1928,17 @@ async fn serve(
         }
         UiRequest::Rescan { agent, reply } => {
             // Skip the dedup map deliberately: a manual scan is a manual scan.
-            if let Err(text) = rescan_gate(&peer.roster().await, &agent) {
+            let roster = peer.roster().await;
+            if let Err(text) = rescan_gate(&roster, &agent) {
                 let _ = reply.send(Err(text));
                 return;
             }
-            scan_agent(board.clone(), peer.clone(), store.clone(), agent).await;
+            // One roster read serves both the gate and the address: the
+            // scan writes under the host's ID (scan_target), so a
+            // name-carried request (the app's fleet rescan) lands where
+            // the readers read.
+            let target = scan_target(&roster, &agent);
+            scan_agent(board.clone(), peer.clone(), store.clone(), target).await;
             let _ = reply.send(Ok(()));
         }
     }
@@ -1948,8 +1967,12 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
     let events = peer.events(crate::peer::JOURNAL_WINDOW).await;
     let workflows = store.list().unwrap_or_default();
     let envelopes = store.envelopes().unwrap_or_default();
+    // The per-host maps' keyspace is the roster's ids (wave 913): stale
+    // keys — an old name-keyed scan, a host that left — die every publish.
+    let ids: Vec<String> = roster.iter().map(|a| a.id.clone()).collect();
     let mut b = board.write().await;
     b.agents = roster;
+    b.retain_roster_hosts(&ids);
     // P2 #9 dobór: the board ACCUMULATES the journal across reconnects —
     // a fresh peer's empty window no longer wipes the F3 history.
     b.journal = crate::board::merge_journal(&b.journal, &events, crate::board::JOURNAL_BOARD_CAP);
@@ -2764,6 +2787,38 @@ mod tests {
         assert!(
             rescan_gate(&twins, "twin").is_ok(),
             "an ambiguous name rides — the wire judges"
+        );
+    }
+
+    /// The scan's address is the ONE truth (wave 913, the 909 tail): a
+    /// unique name resolves to the id the readers read; an exact id and an
+    /// unknown string pass through; an AMBIGUOUS name rides (the pinned
+    /// 909 rule — the wire judges it instantly with the resolver's words).
+    /// Neutralize scan_target to `agent.to_string()` and the unique-name
+    /// leg fails — the name-keyed scan write is exactly the corner this
+    /// pins shut.
+    #[test]
+    fn a_rescan_address_resolves_to_the_hosts_id() {
+        let roster = vec![
+            silent_roster_agent("t1", "twin"),
+            silent_roster_agent("t2", "twin"),
+            silent_roster_agent("u1", "uniq"),
+        ];
+        assert_eq!(scan_target(&roster, "t1"), "t1", "an exact id passes");
+        assert_eq!(
+            scan_target(&roster, "uniq"),
+            "u1",
+            "a unique name resolves to the id the readers read"
+        );
+        assert_eq!(
+            scan_target(&roster, "ghost"),
+            "ghost",
+            "an unknown string rides — the relay names the miss"
+        );
+        assert_eq!(
+            scan_target(&roster, "twin"),
+            "twin",
+            "an ambiguous name rides — the pinned 909 rule, the wire judges"
         );
     }
 

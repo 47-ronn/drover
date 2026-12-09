@@ -829,12 +829,17 @@ async fn fleet_rescan(fleet: tauri::State<'_, Fleet>) -> Result<String, String> 
 }
 
 async fn fleet_rescan_impl(fleet: &Fleet) -> Result<String, String> {
-    let targets: Vec<String> = {
+    // The wire rides the host's ID (the wave-913 keyspace): the roster's
+    // id is the address the engine's scan lands under — a name-keyed
+    // request wrote a corner nobody read, and two same-named hosts
+    // overwrote each other in it. Names stay in the words (the refused
+    // report).
+    let targets: Vec<(String, String)> = {
         let b = fleet.board.read().await;
         b.agents
             .iter()
             .filter(|a| drover_core::panes::pollable(a.accepts_commands))
-            .map(|a| a.name.clone())
+            .map(|a| (a.id.clone(), a.name.clone()))
             .collect()
     };
     if targets.is_empty() {
@@ -842,10 +847,10 @@ async fn fleet_rescan_impl(fleet: &Fleet) -> Result<String, String> {
     }
     let mut rxs = Vec::new();
     let mut dropped = 0usize;
-    for name in &targets {
+    for (id, name) in &targets {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let msg = drover_core::engine::UiRequest::Rescan {
-            agent: name.clone(),
+            agent: id.clone(),
             reply: tx,
         };
         match drover_core::models::send_bounded(&fleet.req, msg) {
@@ -2081,6 +2086,68 @@ mod boot_tests {
 
         let no = wf_cancel_impl(&fleet, "w-x").expect("the store write must not fail");
         assert!(!no, "cancelling a dead row is an honest false");
+    }
+
+    /// The fleet rescan's ADDRESS (wave 913, the 909 tail): the request
+    /// rides the host's ID — the keyspace the engine's scan lands under
+    /// and every reader reads. The pre-913 name-carried request wrote a
+    /// corner nobody read, and two same-named hosts (twins) overwrote each
+    /// other in it. Send-only peers are skipped BEFORE the wire (the
+    /// console's guard class). Neutralize the send back to `a.name` and
+    /// this pin reads `["local", "local"]` — the shared name, the defect.
+    #[tokio::test]
+    async fn fleet_rescan_rides_the_hosts_ids_not_the_shared_name() {
+        use drover_core::engine::UiRequest;
+
+        let dir = unique_test_dir("drover-app-test-rescan");
+        let store = Arc::new(Store::load(dir.join("wf.db")));
+        let (wake, _wake_rx) = tokio::sync::mpsc::channel(4);
+        let (req, mut req_rx) = tokio::sync::mpsc::channel(8);
+        let fleet = Fleet {
+            board: board::shared(),
+            store: store.clone(),
+            panes: PaneCache::default(),
+            req,
+            wake,
+            catalog: Arc::new(CatalogCache::new()),
+        };
+        // Twins: two command-capable hosts sharing the NAME, distinct ids
+        // — plus a send-only peer the filter must skip.
+        let mut orchestrator = agent_cmd("d1", "drover");
+        orchestrator.accepts_commands = false;
+        {
+            let mut b = fleet.board.write().await;
+            b.agents = vec![
+                agent_cmd("t-a", "local"),
+                agent_cmd("t-b", "local"),
+                orchestrator,
+            ];
+        }
+        // The fake engine answers every request and records its address.
+        let scanned: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen = scanned.clone();
+        let answer = tokio::spawn(async move {
+            while let Some(msg) = req_rx.recv().await {
+                if let UiRequest::Rescan { agent, reply } = msg {
+                    let _ = reply.send(Ok(()));
+                    seen.lock().unwrap().push(agent);
+                }
+            }
+        });
+        let summary = fleet_rescan_impl(&fleet)
+            .await
+            .expect("the rescan rides the ids");
+        assert_eq!(
+            *scanned.lock().unwrap(),
+            vec!["t-a".to_string(), "t-b".to_string()],
+            "the wire rides the hosts' ids — never the shared name"
+        );
+        assert!(
+            summary.contains("re-scanned 2 of 2 command-capable host(s)"),
+            "the summary counts the twins as two hosts: {summary}"
+        );
+        drop(fleet);
+        answer.abort();
     }
 
     // --- the t door's reply (0.4): task truth + the verify journal ---------

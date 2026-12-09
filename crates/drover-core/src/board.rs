@@ -80,6 +80,19 @@ impl Board {
         };
         format!("room {}{}", self.room, session)
     }
+
+    /// The per-host maps speak the room's keyspace (wave 913): every scan
+    /// write lands under the host's ID, so a key the roster doesn't carry
+    /// is a stale write — an old app-era scan keyed by NAME (two same-named
+    /// hosts overwrote each other in it) or a host that left mid-session.
+    /// It dies here, on every publish. Twins keep their distinct id-keyed
+    /// rows: the shared NAME was never the key.
+    pub fn retain_roster_hosts(&mut self, ids: &[String]) {
+        let live = |k: &String| ids.contains(k);
+        self.detected.retain(|k, _| live(k));
+        self.sessions.retain(|k, _| live(k));
+        self.scan_err.retain(|k, _| live(k));
+    }
 }
 
 pub type SharedBoard = Arc<RwLock<Board>>;
@@ -211,5 +224,42 @@ mod tests {
         assert_eq!(merged2.len(), 400);
         assert_eq!(merged2[0].t, 499);
         assert_eq!(merged2[399].t, 100);
+    }
+
+    /// The per-host maps speak the room's keyspace (wave 913): a key the
+    /// roster doesn't carry is a stale write — an old app-era scan keyed
+    /// by NAME (two same-named hosts overwrote each other in it, and no
+    /// reader ever read it: readers read ids) — it dies on every publish.
+    /// Twins keep BOTH their id-keyed rows: the shared name was never the
+    /// key. Neutralize `retain_roster_hosts` to a no-op and the stale
+    /// keys survive — this pin fails.
+    #[test]
+    fn retain_roster_hosts_dies_the_stale_keys_and_keeps_the_room() {
+        let mut b = Board::default();
+        let dialogs = HostSessions {
+            list: vec![],
+            active: vec![],
+        };
+        // An old name-keyed write (the app's pre-913 rescan)…
+        b.sessions.insert("local".into(), dialogs.clone());
+        b.detected.insert("local".into(), Vec::new());
+        b.scan_err.insert("local".into(), "stale".into());
+        // …and the room's truth: two twins (same NAME, distinct ids).
+        b.sessions.insert("id-a".into(), dialogs.clone());
+        b.sessions.insert("id-b".into(), dialogs);
+        b.detected.insert("id-a".into(), Vec::new());
+        b.retain_roster_hosts(&["id-a".into(), "id-b".into()]);
+        assert!(
+            !b.sessions.contains_key("local")
+                && !b.detected.contains_key("local")
+                && !b.scan_err.contains_key("local"),
+            "a stale name key is nobody's address — it dies"
+        );
+        assert!(
+            b.sessions.contains_key("id-a")
+                && b.sessions.contains_key("id-b")
+                && b.detected.contains_key("id-a"),
+            "the room's hosts keep their id-keyed rows — twins included"
+        );
     }
 }

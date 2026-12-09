@@ -4778,11 +4778,11 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Char('t') if ctrl => ui.enter_direct(),
         // Pane lifecycle.
         KeyCode::Char('p') if ctrl => {
-            let agent = ui.agent_name();
+            let name = ui.agent_name();
             if ui.agent().is_some_and(|a| !a.accepts_commands) {
                 toast(
                     ui,
-                    format!("{agent} is send-only — pick a host that runs things"),
+                    format!("{name} is send-only — pick a host that runs things"),
                     true,
                 );
                 return Ok(());
@@ -4793,8 +4793,13 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             // EVERY key inside the form. The form opens instantly with
             // shell offered; the probe lands from the worker and patches
             // the carried list (the 747 tail: no key waits on the wire).
+            // The probe and the form's prefill speak the host's ID (the
+            // wave-913 keyspace): on twins the prefill aims THIS host —
+            // the shared name would ride into the resolver's honest
+            // ambiguity refusal. Words keep the name.
+            let id = ui.agent_id();
             let job = next_job_id();
-            let (tx, req, aid) = (ui.job_tx.clone(), ui.req.clone(), agent.clone());
+            let (tx, req, aid) = (ui.job_tx.clone(), ui.req.clone(), id.clone());
             std::thread::spawn(move || {
                 let (clis, err) = match detect_cli_templates(&models::ReqCmd(&req), &aid) {
                     Ok(v) => (v, None),
@@ -4809,7 +4814,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             });
             ui.modal = Some(Modal::PaneForm {
                 field: 0,
-                agent: TextEditor::new(agent.as_str(), true),
+                agent: TextEditor::new(id.as_str(), true),
                 name: TextEditor::new("", true),
                 cli_idx: 0,
                 clis: vec![0],
@@ -4819,10 +4824,15 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Char('k') if ctrl => {
             if let Some(p) = ui.pane() {
                 let target = p.target.clone();
-                let agent = ui.agent_name();
+                // The question speaks the name (the words), the action
+                // rides the id (the wire — wave 913): on twins the kill
+                // lands on the aimed host, never on the first name match
+                // the resolver refuses anyway.
+                let name = ui.agent_name();
+                let id = ui.agent_id();
                 ui.modal = Some(Modal::Confirm {
-                    question: format!("kill pane {target} on {agent}?"),
-                    then_do: Box::new(Action::KillPane { agent, target }),
+                    question: format!("kill pane {target} on {name}?"),
+                    then_do: Box::new(Action::KillPane { agent: id, target }),
                     restore: None, // nothing under the question on [1]
                 });
             } else {
@@ -14896,6 +14906,91 @@ mod detached_verb_tests {
             !ui.toasts.iter().any(|t| t.text.contains("no tasks")),
             "no words for an answer that had nowhere to land"
         );
+    }
+
+    // === wave 913: the strip verbs address the aimed host's id =============
+
+    use super::direct_mode_tests::agent;
+
+    fn press_ctrl(c: char) -> KeyEvent {
+        let mut k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        k.kind = KeyEventKind::Press;
+        k
+    }
+
+    fn twins_ui() -> (
+        Ui,
+        std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
+    ) {
+        // Two command-capable hosts sharing the NAME (`local`), distinct
+        // ids — the roster the whole wave-913 family speaks against.
+        let (mut ui, cap) = ui_with_engine();
+        let mut twin_b = agent("local");
+        twin_b.id = "twin-b".into();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("local"), twin_b];
+        }
+        ui.agent_idx = 1; // the SECOND twin is aimed
+        (ui, cap)
+    }
+
+    /// ctrl+p's prefill is the aimed twin's ID (the wave-913 keyspace): the
+    /// shared name would ride into the resolver's honest ambiguity refusal
+    /// and the pane would never start on either twin. Neutralize the
+    /// prefill back to `agent_name()` and this reads "local" — the defect.
+    #[test]
+    fn ctrl_p_prefills_the_aimed_twins_id_not_the_shared_name() {
+        let (mut ui, _cap) = twins_ui();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
+        match &ui.modal {
+            Some(Modal::PaneForm { agent, .. }) => {
+                assert_eq!(
+                    agent.as_str(),
+                    "twin-b",
+                    "the prefill is the aimed twin's id, not the shared name"
+                );
+            }
+            other => panic!("the form opened, got {other:?}"),
+        }
+    }
+
+    /// ctrl+k's confirm: the question speaks the name (the words), the
+    /// action rides the id (the wire) — on twins the kill lands on the
+    /// aimed host, never on a first name match. Neutralize the action's
+    /// address back to `agent_name()` and this reads "local" — the defect.
+    #[test]
+    fn ctrl_k_confirms_a_kill_that_rides_the_aimed_twins_id() {
+        let (mut ui, _cap) = twins_ui();
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:shell.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "shell".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.pane_idx = 0;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('k')).unwrap();
+        let Some(Modal::Confirm {
+            question, then_do, ..
+        }) = &ui.modal
+        else {
+            panic!("the kill confirm opened");
+        };
+        assert!(
+            question.contains("kill pane ra:shell.0 on local?"),
+            "the words keep the name: {question}"
+        );
+        match then_do.as_ref() {
+            Action::KillPane { agent, target } => {
+                assert_eq!(agent, "twin-b", "the wire rides the aimed twin's id");
+                assert_eq!(target, "ra:shell.0");
+            }
+            other => panic!("the kill action, got {other:?}"),
+        }
     }
 
     // === wave 822: the last keys that waited on the wire ====================
