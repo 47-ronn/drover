@@ -318,7 +318,9 @@ pub(crate) fn open_workflow_journal(
 
 /// The journal modal's keys — the interactive layer over the pure
 /// filtering: on an EMPTY query j/k move, PgUp/PgDn page, g/G ends and
-/// ←/→ hscroll long lines; once the query has text those letters TYPE
+/// ←/→ hscroll long lines (the hint paints only where a line actually
+/// overflows the window — arrows that cannot act are not advertised,
+/// wave 890); once the query has text those letters TYPE
 /// into the filter (the inbox's 795 rule, found live in wave 884 — a
 /// workflow named with a k was unsearchable, "w884-blocked" landed as
 /// "w884-bloced" because k moved the cursor), ↑↓/PgUp/PgDn keep moving,
@@ -808,13 +810,22 @@ pub(crate) fn render_journal(
                     "j/k move".to_string(),
                     "PgUp/PgDn page".to_string(),
                     "g/G top/end".to_string(),
-                    if *hx > 0 {
+                ]);
+                // The arrows are honest no-ops when every line fits the
+                // window (the clamp refuses: widest ≤ line_w keeps x at 0)
+                // — advertising a verb that cannot act is the 773 lie
+                // (wave 890 live find: three → presses at 150 cols moved
+                // nothing and the footer kept promising). The hint yields
+                // with the narrow segments; the xN+ marker rides only on
+                // real scroll.
+                if widest > line_w {
+                    segs.push(if *hx > 0 {
                         format!("←/→ hscroll · x{}+", *hx)
                     } else {
                         "←/→ hscroll".to_string()
-                    },
-                    "esc close".to_string(),
-                ]);
+                    });
+                }
+                segs.push("esc close".to_string());
             }
             crate::ui::verbs_line(area.width.saturating_sub(2) as usize, &segs, 1)
         },
@@ -931,6 +942,92 @@ mod render_smoke_tests {
             );
         });
         assert!(!without.contains("⏎ open"), "no door, no hint: {without}");
+    }
+
+    /// The hscroll hint obeys the same honesty (wave 890 live find): at a
+    /// wide geometry the line window outgrows every line — the arrows are
+    /// honest no-ops (the clamp keeps x at 0) and the footer must not
+    /// advertise a verb that cannot act. Wide frame on purpose: at 80 cols
+    /// the segment YIELDS to the width (the 741 rule) and the pin would
+    /// prove nothing.
+    #[test]
+    fn the_footer_hides_hscroll_when_every_line_fits() {
+        let entries = vec![JournalLine {
+            t: drover_core::now_ms(),
+            agent: Some("local".into()),
+            line: "workflow wf-1 armed".into(),
+        }];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(150, 30, |f, a| {
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+                false,
+            );
+        });
+        assert!(
+            !s.contains("hscroll"),
+            "nothing overflows — no verb to sell: {s}"
+        );
+        assert!(s.contains("esc close"), "the footer still speaks: {s}");
+    }
+
+    /// And where a line DOES overflow the hint returns — with the `xN+`
+    /// marker once the offset is real (the wave-19 machine, 871 columns).
+    /// The pin paints the modal rect full-frame, so the window is 121
+    /// columns of line; the 130-col line overflows, the footer fits.
+    #[test]
+    fn the_footer_advertises_hscroll_where_a_line_overflows() {
+        let entries = vec![JournalLine {
+            t: drover_core::now_ms(),
+            agent: Some("local".into()),
+            line: format!("workflow {} armed", "q".repeat(115)),
+        }];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(150, 30, |f, a| {
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+                false,
+            );
+        });
+        assert!(s.contains("←/→ hscroll"), "a wide line earns the hint: {s}");
+        hx = 5;
+        let scrolled = frame_string(150, 30, |f, a| {
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+                false,
+            );
+        });
+        assert!(
+            scrolled.contains("x5+"),
+            "a real offset carries the marker: {scrolled}"
+        );
+        assert!(
+            !scrolled.contains("workflow"),
+            "the slice starts past the head: {scrolled}"
+        );
     }
 
     /// Wave 884: once the query has text the letters are the filter's —
