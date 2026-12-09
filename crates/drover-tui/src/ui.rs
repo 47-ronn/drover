@@ -1504,6 +1504,12 @@ pub(crate) fn filter_own_panes(
 /// duplicate window name and starts nothing).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingStart {
+    /// The pane's OWN host — the host the ask went to. The verdict
+    /// consumes ONLY this host's lists (the 895 lie: a start made via
+    /// the form's editable `on agent` field — host ≠ the aimed agent —
+    /// was judged by the AIMED host's lists and declared "never
+    /// appeared" while the pane lived on its own host's tmux).
+    pub(crate) agent: String,
     pub(crate) name: String,
     /// Was a pane with this name already listed when the ask went out?
     /// Known only while the strip holds THAT agent's list; from anywhere
@@ -2618,21 +2624,22 @@ impl Ui {
                 let was_listed = self.strip_host.as_deref() == Some(agent.as_str())
                     && self.panes.iter().any(|p| p.window == name);
                 self.pending_pane = Some(PendingStart {
+                    agent: agent.clone(),
                     name: name.clone(),
                     was_listed,
                     polls: 0,
                 });
-                // The strip learns about the pane off-thread: a detached
-                // pane list for THAT host, applied only while the operator
-                // is still there. The console never waits for it (wave 748:
-                // it rides the read worker like every other pane read).
-                if self.agent_name() == agent {
-                    self.read_detached(
-                        &agent,
-                        drover_core::remote_agents_shared::Command::PaneList,
-                        ReadKind::List,
-                    );
-                }
+                // The pane's OWN host refreshes off-thread — ALWAYS, not
+                // only while the operator sits there (the 895 rule: the
+                // verdict rides that host's list, wherever the operator
+                // aims meanwhile). The console never waits for it (wave
+                // 748: it rides the read worker like every other pane
+                // read).
+                self.read_detached(
+                    &agent,
+                    drover_core::remote_agents_shared::Command::PaneList,
+                    ReadKind::List,
+                );
             }
             Err(e) => toast(self, format!("start pane: {e}"), true),
         }
@@ -2647,10 +2654,18 @@ impl Ui {
         agent: String,
         panes: std::result::Result<Vec<drover_core::remote_agents_shared::PaneInfo>, String>,
     ) {
-        if self.agent_name() != agent {
+        // A foreign list still flows when a pending start lives on THAT
+        // host (the 895 rule: the verdict consumes the pane's own host's
+        // lists — the aimed host's lists must not judge a pane that
+        // landed elsewhere).
+        let pending_host = self.pending_pane.as_ref().is_some_and(|p| p.agent == agent);
+        if self.agent_name() != agent && !pending_host {
             return;
         }
-        if let Ok(list) = panes {
+        let Ok(list) = panes else {
+            return;
+        };
+        if self.agent_name() == agent {
             // The fleet cache keeps the aimed agent's list too (wave 876):
             // the moment this agent is no longer aimed, its cached targets
             // are already fresh — the foreign peek never starts blind.
@@ -2702,6 +2717,12 @@ impl Ui {
                     },
                 );
             }
+        } else {
+            // The pending pane's OWN host answered while the operator aims
+            // elsewhere: only the verdict consumes this list — the strip
+            // keeps showing the aimed agent's panes (by design), the aim
+            // arms stay quiet (nothing to aim at from a foreign list).
+            self.resolve_pending_start(&list, false);
         }
     }
 
@@ -3475,35 +3496,18 @@ impl Ui {
             },
             None => self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1)),
         }
-        if let Some(pending) = self.pending_pane.take() {
-            match pending_verdict(pending, &self.panes) {
-                PendingVerdict::AimedNew(i) => self.aim_pending_pane(i),
-                PendingVerdict::AimedExisting(i) => {
-                    // The host answered Ok but listed nothing new: the
-                    // acceptance toast spoke too early — correct it.
-                    let window = self
-                        .panes
-                        .get(i)
-                        .map(|p| p.window.clone())
-                        .unwrap_or_default();
-                    toast(
-                        self,
-                        format!("pane '{window}' was already listed — no new window; aimed at it"),
-                        true,
-                    );
-                    self.aim_pending_pane(i);
-                }
-                PendingVerdict::Still(p) => self.pending_pane = Some(p),
-                PendingVerdict::Never(name) => {
-                    toast(
-                        self,
-                        format!(
-                            "pane '{name}' never appeared ({PENDING_PANE_POLLS} pane lists) — the host may have refused the name"
-                        ),
-                        true,
-                    );
-                }
-            }
+        // The verdict consumes the ask only on the pane's OWN host's list
+        // (strip_host names the list self.panes holds). A pending for
+        // another host rides until THAT host's list arrives (the 895 rule:
+        // the aimed host's lists must not say "never" about a pane that
+        // lives elsewhere).
+        let pending_here = self
+            .pending_pane
+            .as_ref()
+            .is_some_and(|p| Some(p.agent.as_str()) == self.strip_host.as_deref());
+        if pending_here {
+            let panes = self.panes.clone();
+            self.resolve_pending_start(&panes, true);
         }
         // The merge reshaped the tree's pane rows (the focused host's
         // subtree) — the tree cursor follows ITS row, not its place
@@ -3511,6 +3515,53 @@ impl Ui {
         // the card named a neighbor).
         let board = self.board.blocking_read().clone();
         self.retarget_tree(&board);
+    }
+
+    /// The pending-start verdict against a pane list. `aim` = the strip
+    /// holds THIS host's list and the cursor may drop on the appeared
+    /// pane; from a foreign list (the pane's own host answered while the
+    /// operator aims elsewhere) appearing consumes the ask silently —
+    /// the acceptance toast already spoke, the strip shows the aimed
+    /// agent's panes by design.
+    fn resolve_pending_start(
+        &mut self,
+        panes: &[drover_core::remote_agents_shared::PaneInfo],
+        aim: bool,
+    ) {
+        let Some(pending) = self.pending_pane.take() else {
+            return;
+        };
+        match pending_verdict(pending, panes) {
+            PendingVerdict::AimedNew(i) => {
+                if aim {
+                    self.aim_pending_pane(i);
+                }
+            }
+            PendingVerdict::AimedExisting(i) => {
+                // The host answered Ok but listed nothing new: the
+                // acceptance toast spoke too early — correct it.
+                let window = panes.get(i).map(|p| p.window.clone()).unwrap_or_default();
+                let word = if aim {
+                    format!("pane '{window}' was already listed — no new window; aimed at it")
+                } else {
+                    format!("pane '{window}' was already listed — no new window")
+                };
+                toast(self, word, true);
+                if aim {
+                    self.aim_pending_pane(i);
+                }
+            }
+            PendingVerdict::Still(p) => self.pending_pane = Some(p),
+            PendingVerdict::Never(name) => {
+                toast(
+                    self,
+                    format!(
+                        "pane '{name}' never appeared ({PENDING_PANE_POLLS} pane lists) — the host may have refused the name"
+                    ),
+                    true,
+                );
+            }
+        }
     }
 
     /// The verdict's aim: the resolved pane takes the cursor and the pin
@@ -4125,8 +4176,23 @@ fn app(
         let deadline = std::time::Duration::from_millis(250);
         if crossterm::event::poll(deadline)? {
             match crossterm::event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    handle_key(&mut ui, &snapshot, key)?;
+                Event::Key(key) => {
+                    // The ghost's eyes (the 894 sighting: surface keys died
+                    // while the loop read bytes and kept drawing): every key
+                    // event speaks its kind BEFORE the Press guard — if a
+                    // terminal/protocol flip ever delivers non-Press (or the
+                    // bytes stop parsing into events at all), the trace
+                    // names it instead of the operator guessing.
+                    tracing::trace!(
+                        target: "keys",
+                        kind = ?key.kind,
+                        code = ?key.code,
+                        modifiers = ?key.modifiers,
+                        "key event"
+                    );
+                    if key.kind == KeyEventKind::Press {
+                        handle_key(&mut ui, &snapshot, key)?;
+                    }
                 }
                 Event::Mouse(m) => crate::mouse::handle_mouse(&mut ui, &snapshot, m),
                 // Bracketed paste (wave 728): one chunk, routed like a
@@ -4223,20 +4289,24 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
 
     // Copy mode swallows the rest (only its own keys; quit above stays).
     if ui.copy.is_some() {
+        tracing::trace!(target: "keys", "swallow: copy mode");
         return crate::copy_mode::copy_key(ui, &key);
     }
     // A modal swallows the rest.
     if let Some(modal) = ui.modal.clone() {
+        tracing::trace!(target: "keys", "swallow: modal");
         return modal_key(ui, board, modal, &key);
     }
     // A detail screen: Esc/⏎ back (its verbs live in detail.rs).
     if ui.detail.is_some() {
+        tracing::trace!(target: "keys", "swallow: detail");
         return crate::detail::detail_key(ui, code);
     }
 
     // Direct mode: the agent owns the keyboard. Only ctrl+t (out) and ctrl+q
     // (quit, checked above) are drover's.
     if ui.direct && ui.view == View::Screen && ui.copy.is_none() {
+        tracing::trace!(target: "keys", "swallow: direct");
         ui.direct_key(&key);
         return Ok(());
     }
@@ -7176,6 +7246,7 @@ mod freeze_tests {
         shell.window = "shell".into();
         let mut list = vec![pane_of("ra:bash.0"), pane_of("ra:bash.1")];
         let ask = PendingStart {
+            agent: "local".into(),
             name: "shell".into(),
             was_listed: false,
             polls: 0,
@@ -7199,6 +7270,7 @@ mod freeze_tests {
         // the verdict aims at the existing pane and the words correct the
         // acceptance toast (wave 782: the peer answers Ok and starts none).
         let dup = PendingStart {
+            agent: "local".into(),
             name: "shell".into(),
             was_listed: true,
             polls: 0,
@@ -14190,6 +14262,88 @@ mod detached_verb_tests {
         );
     }
 
+    /// THE 895 pin: the pane was started via the form's editable
+    /// `on agent` field — the ask lives on kkk while the operator aims at
+    /// local. The AIMED host's silent lists must NOT judge the ask (the
+    /// old rule declared the pane "never appeared" while it lived on
+    /// kkk's own tmux); only kkk's own list spends it — honestly, and
+    /// without jumping the strip off the aimed host.
+    #[test]
+    fn a_pane_started_on_another_host_is_judged_by_its_own_hosts_lists() {
+        let (mut ui, _cap) = ui_with_engine();
+        let _guard = FakePaneAnswers::panes(vec![]);
+        ui.strip_host = Some("local".into());
+        ui.panes = vec![pane("ra:bash.0", "bash")];
+        ui.job_tx
+            .send(JobDone::PaneStarted {
+                agent: "kkk".into(),
+                name: "shell".into(),
+                cli: 0,
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::Ok),
+            })
+            .unwrap();
+        ui.drain_until_toast("pane 'shell' (shell) on kkk");
+        let ask = ui.pending_pane.clone().expect("the ask rides");
+        assert_eq!(ask.agent, "kkk", "the ask carries the pane's own host");
+        // Two silent lists from the AIMED host: under the old rule these
+        // declared the pane "never appeared". They are not the judge.
+        let silent = Ok(drover_core::remote_agents_shared::CommandResult::PaneList {
+            panes: vec![pane("ra:bash.0", "bash")],
+        });
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::List,
+                agent: "local".into(),
+                outcome: silent.clone(),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::List,
+                agent: "local".into(),
+                outcome: silent,
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert!(
+            ui.pending_pane
+                .as_ref()
+                .is_some_and(|p| p.agent == "kkk" && p.polls == 0),
+            "the aimed host's lists cannot judge a kkk pane: {:?}",
+            ui.pending_pane
+        );
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("never appeared")),
+            "no verdict words from the wrong host's lists"
+        );
+        // The pane's OWN host answers with the pane: the ask is spent,
+        // honestly and silently (the acceptance toast already spoke; the
+        // strip stays on the aimed host).
+        ui.job_tx
+            .send(JobDone::Read {
+                kind: ReadKind::List,
+                agent: "kkk".into(),
+                outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneList {
+                    panes: vec![pane("ra:shell.0", "shell")],
+                }),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        assert_eq!(
+            ui.pending_pane, None,
+            "the pane's own host's list spent the ask"
+        );
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("never appeared")),
+            "the pane appeared — no lie after the fact"
+        );
+        assert!(
+            ui.pane_sel.is_none(),
+            "the strip keeps the aimed host's panes: no cross-host jump"
+        );
+    }
+
     /// The patience branch of the verdict: a start the lists never confirm
     /// speaks after two silent checks instead of riding forever (the
     /// backlog-31 mitigator's "never appeared").
@@ -20268,7 +20422,11 @@ mod pane_reaim_tests {
     #[test]
     fn a_pending_start_resolves_and_records_the_pin() {
         let mut ui = ui_with_panes();
+        // The verdict consumes the ask on the pane's OWN host's list: the
+        // fixture's aimed host is local, the ask lives there too.
+        ui.strip_host = Some("local".into());
         ui.pending_pane = Some(PendingStart {
+            agent: "local".into(),
             name: "3".into(),
             was_listed: false,
             polls: 0,
