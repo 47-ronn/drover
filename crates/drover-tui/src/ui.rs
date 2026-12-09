@@ -1343,6 +1343,17 @@ pub(crate) struct Ui {
     /// TICK). `inbox::refresh` keeps the flip and forgets the id once the
     /// board agrees (or the row is gone).
     pub(crate) locally_failed_mail: Vec<String>,
+    /// The workflows the operator cancelled FROM THIS CONSOLE (the confirm's
+    /// `y`): the board's caught-up `ended:cancelled` transition is the
+    /// operator's own verdict arriving, not news — the toast must not
+    /// re-announce it (the 962 ghost, the envelope's 961 twin: the press
+    /// speaks `cancelled {name}`, then the wake-driven tick stacked a RED
+    /// `{name} ended: cancelled` over it). The SET, not the seen-map, holds
+    /// the knowledge across the stale window: the console reads the live
+    /// board every ~250 ms and a stale frame overwrites the map silently
+    /// (the 961 lesson). Spent when the board row agrees
+    /// (`ended:cancelled`) or the row is gone — the mail set's retain rule.
+    pub(crate) locally_cancelled_wf: Vec<String>,
     /// Wire-command channel into the engine's live peer.
     pub(crate) req: mpsc::Sender<UiRequest>,
     /// Async user-verb jobs (BACKLOG #15): workers spawned for modal-opening
@@ -3598,6 +3609,16 @@ impl Ui {
             if *prev == w.state {
                 continue;
             }
+            // The operator's OWN cancel catching up (the 962 quiet set, the
+            // envelope's 961 rule): the verdict spoke at the press
+            // (`cancelled {name}`), the board's `ended:cancelled` is that
+            // verdict arriving, not news — no RED re-announcement. The map
+            // follows below regardless, so later frames are quiet by
+            // equality; a cancel the console only watched (a CLI twin's
+            // store write) is not in the set and stays loud.
+            if w.state == "ended:cancelled" && self.locally_cancelled_wf.contains(&w.id) {
+                continue;
+            }
             if w.is_needs_human() {
                 events.push((format!("!! {} needs you — [2] then n·y", w.name), true));
             } else if let Some(state) = w.state_of() {
@@ -3613,6 +3634,19 @@ impl Ui {
                 }
             }
         }
+        // Spend the quieted ids the board has CONFIRMED (or whose row is
+        // gone) — after the loop consumed the transition, so the caught-up
+        // frame is quieted BY THE SET first. A stale frame (the row still
+        // `fired`/`running` between the press and the tick) must NOT spend:
+        // the set, not the map, is what survives the staleness window (the
+        // 961 lesson). After the spend, a re-ending (the engine's own
+        // newest-wins race: `ended:cancelled` → `ended:done`) speaks again
+        // — the audit lives past the set.
+        self.locally_cancelled_wf.retain(|id| {
+            b.workflows
+                .iter()
+                .any(|w| &w.id == id && w.state != "ended:cancelled")
+        });
         for (text, err) in events {
             toast(self, text, err);
         }
@@ -4235,6 +4269,7 @@ fn app(
         store,
         wake,
         locally_failed_mail: Vec::new(),
+        locally_cancelled_wf: Vec::new(),
         req,
         job_tx,
         jobs,
@@ -7779,6 +7814,7 @@ mod freeze_tests {
             store: Arc::new(Store::load(store)),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -8350,6 +8386,7 @@ mod job_tests {
             )),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -9112,6 +9149,201 @@ mod job_tests {
                 .iter()
                 .any(|t| t.text.contains("mail → otherhost FAILED")),
             "a failure we did not cause stays loud: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// The workflow factory for the 962 pins: a live `armed` row, the
+    /// shape the board carries (the 845 factory's fields).
+    fn wf962(state: &str) -> drover_core::Workflow {
+        drover_core::Workflow {
+            id: "wf-962".into(),
+            name: "w962".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        }
+    }
+
+    /// The 962 wiring pin (the 961 emitter pin's twin, workflows carrier):
+    /// the REAL cancel press (board `x` → confirm `y`, through
+    /// handle_key) joins `locally_cancelled_wf`; the board's caught-up
+    /// `ended:cancelled` must arrive SILENT in note_changes — while a
+    /// cancel the console only WATCHED (a CLI twin's store write riding
+    /// the same board) stays loud. Dropping the quiet check resurrects
+    /// the red ghost (`{name} ended: cancelled` stacked over the press's
+    /// `cancelled {name}` — the 961 ghost class on this carrier); this
+    /// pin falls exactly there.
+    #[test]
+    fn the_confirm_quiets_the_cancels_board_catchup() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.store.insert(&wf962("armed")).unwrap();
+        let board = drover_core::board::shared();
+        {
+            board.blocking_write().workflows = vec![wf962("armed")];
+        }
+        // First snapshot seeds silently (history is not news).
+        ui.note_changes(&board.blocking_read());
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("ended")),
+            "the seed never toasts: {:?}",
+            ui.toasts
+        );
+        // The REAL press: `x` on the board row opens the confirm, `y`
+        // cancels in the store.
+        ui.view = View::Workflows;
+        let snap = board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        match &ui.modal {
+            Some(Modal::Confirm { question, .. }) => assert!(
+                question.contains("cancel workflow 'w962'?"),
+                "x on an active row asks: {question}"
+            ),
+            other => panic!("x on an active row confirms, got {other:?}"),
+        }
+        let snap = board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("cancelled w962")),
+            "the press speaks its verdict: {:?}",
+            ui.toasts
+        );
+        assert!(
+            ui.locally_cancelled_wf.contains(&"wf-962".to_string()),
+            "the press joined the quiet set"
+        );
+        // The board catches up (the wake made the tick fast): the
+        // emitter must NOT speak the ghost.
+        {
+            board.blocking_write().workflows = vec![wf962("ended:cancelled")];
+        }
+        ui.note_changes(&board.blocking_read());
+        assert!(
+            !ui.toasts
+                .iter()
+                .any(|t| t.text.contains("ended: cancelled")),
+            "our own cancel is not news: {:?}",
+            ui.toasts
+        );
+        // The honest audit lives: a cancel the console only WATCHED (the
+        // CLI twin: its own store, its own hand) is not in the set — the
+        // ending still toasts loudly.
+        let mut watched = wf962("armed");
+        watched.id = "wf-962w".into();
+        watched.name = "w962w".into();
+        ui.store.insert(&watched).unwrap();
+        {
+            board.blocking_write().workflows = vec![wf962("ended:cancelled"), watched.clone()];
+        }
+        ui.note_changes(&board.blocking_read()); // new row seeds silently
+        let mut watched_ended = watched;
+        watched_ended.state = "ended:cancelled".into();
+        {
+            board.blocking_write().workflows = vec![wf962("ended:cancelled"), watched_ended];
+        }
+        ui.note_changes(&board.blocking_read());
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("w962w ended: cancelled")),
+            "a cancel we did not cause stays loud: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// The stale window (the 961 first-fix lesson, workflows carrier):
+    /// between the press and the tick the console keeps reading the
+    /// PRE-cancel board (the row still `armed`) — such frames must NOT
+    /// spend the quiet id; the caught-up frame is quieted BY THE SET,
+    /// and only then is the id spent (no leak).
+    #[test]
+    fn the_quiet_set_survives_the_stale_frames_between_press_and_tick() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.store.insert(&wf962("armed")).unwrap();
+        let board = drover_core::board::shared();
+        {
+            board.blocking_write().workflows = vec![wf962("armed")];
+        }
+        ui.note_changes(&board.blocking_read()); // seed
+        ui.view = View::Workflows;
+        let snap = board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        let snap = board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.locally_cancelled_wf.contains(&"wf-962".to_string()));
+        // The stale frames (the publish has not caught up): no
+        // transition, no spend — the set holds the knowledge.
+        ui.note_changes(&board.blocking_read());
+        assert!(
+            ui.locally_cancelled_wf.contains(&"wf-962".to_string()),
+            "a stale frame must not spend the quiet id"
+        );
+        // The caught-up frame: quieted BY THE SET, then spent.
+        {
+            board.blocking_write().workflows = vec![wf962("ended:cancelled")];
+        }
+        ui.note_changes(&board.blocking_read());
+        assert!(
+            !ui.toasts
+                .iter()
+                .any(|t| t.text.contains("ended: cancelled")),
+            "the catch-up is quiet: {:?}",
+            ui.toasts
+        );
+        assert!(
+            ui.locally_cancelled_wf.is_empty(),
+            "the board agreed — the id is spent (no leak)"
+        );
+    }
+
+    /// The audit lives past the set: after the board agreed (the id
+    /// spent), the engine's own newest-wins re-ending
+    /// (`ended:cancelled` → `ended:done`, its race between engine paths)
+    /// speaks again — the operator must hear a workflow they cancelled
+    /// actually complete.
+    #[test]
+    fn a_reending_after_the_board_agreed_speaks_again() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.store.insert(&wf962("armed")).unwrap();
+        let board = drover_core::board::shared();
+        {
+            board.blocking_write().workflows = vec![wf962("armed")];
+        }
+        ui.note_changes(&board.blocking_read()); // seed
+        ui.view = View::Workflows;
+        let snap = board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        let snap = board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        {
+            board.blocking_write().workflows = vec![wf962("ended:cancelled")];
+        }
+        ui.note_changes(&board.blocking_read()); // quiet + spent
+        assert!(ui.locally_cancelled_wf.is_empty(), "the id is spent");
+        // The re-ending (the engine's own ending wins over the cancel):
+        let mut done = wf962("ended:done");
+        done.note = Some("follow-up done: ok".into());
+        {
+            board.blocking_write().workflows = vec![done];
+        }
+        ui.note_changes(&board.blocking_read());
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("w962 ended: done")),
+            "a re-ending after the board agreed is news again: {:?}",
             ui.toasts
         );
     }
@@ -10517,6 +10749,7 @@ pub(crate) mod key_close_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-keys.db"))),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -13089,6 +13322,7 @@ pub(crate) mod key_close_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-tkey.db"))),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -13237,6 +13471,7 @@ pub(crate) mod key_close_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-tlive.db"))),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -13617,6 +13852,7 @@ pub(crate) mod key_close_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-thx.db"))),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -14205,6 +14441,7 @@ pub(crate) mod direct_mode_tests {
             store: Arc::new(Store::load(store)),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -16431,6 +16668,7 @@ mod workflow_filter_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-wffilter.db"))),
             wake,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req,
             job_tx,
             jobs,
@@ -16991,6 +17229,7 @@ mod journal_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal.db"))),
             wake: mpsc::channel::<()>(1).0,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req: mpsc::channel::<UiRequest>(1).0,
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,
@@ -17199,6 +17438,7 @@ mod journal_tests {
             store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal2.db"))),
             wake: mpsc::channel::<()>(1).0,
             locally_failed_mail: Vec::new(),
+            locally_cancelled_wf: Vec::new(),
             req: mpsc::channel::<UiRequest>(1).0,
             job_tx: std::sync::mpsc::channel::<JobDone>().0,
             jobs: std::sync::mpsc::channel::<JobDone>().1,

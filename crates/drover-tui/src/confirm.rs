@@ -71,6 +71,14 @@ fn do_action(ui: &mut Ui, action: Action) {
             match ui.store.cancel(&id) {
                 Ok(true) => {
                     toast(ui, format!("cancelled {name}"), false);
+                    // The quiet set joins AT THE PRESS (the mail withdraw's
+                    // rule, the 962 twin): the board's caught-up
+                    // `ended:cancelled` rides the wake — faster than a full
+                    // tick — and `note_changes` must not re-announce the
+                    // operator's own verdict as a RED "ended: cancelled".
+                    // The refusals below (already ended / gone) change
+                    // nothing — no transition, no set.
+                    ui.locally_cancelled_wf.push(id.clone());
                     let _ = ui.wake.try_send(());
                 }
                 Ok(false) if gone => toast(
