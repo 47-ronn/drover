@@ -11746,6 +11746,69 @@ mod key_close_tests {
         );
     }
 
+    /// §5: toasts are the LAST layer of render — over the detail overlay
+    /// AND over a modal; feedback is never invisible (wave 134). The pin
+    /// makes both overlaps REAL, not coincidental: the detail Clear-wipes
+    /// the whole body (any toast painted before it is gone entirely), and
+    /// at 60×16 the journal popup (centered 92×70% of the 14-row body =
+    /// rows 3–11) shares rows 9–11 with a wrapping toast — if the popup
+    /// painted after the toast, its Clear would eat the marker's rows.
+    #[test]
+    fn toasts_paint_over_the_detail_and_the_modal() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            b.workflows = vec![wf(None)];
+        }
+        // Leg 1 — the detail overlay covers the whole body; the toast wins.
+        ui.detail = Some(Detail::Workflow("w1".into()));
+        toast(
+            &mut ui,
+            "TOAST_OVER_DETAIL the feedback rides last".into(),
+            false,
+        );
+        let frame = form_frame_at(&mut ui, 60, 16);
+        assert!(
+            frame.contains("TOAST_OVER_DETAIL"),
+            "the toast survives the whole-body detail overlay (§5, wave 134):\n{frame}"
+        );
+        assert!(
+            frame.contains("y approve"),
+            "the detail itself still painted: {frame}"
+        );
+        // Leg 2 — the journal popup at 60×16 shares rows with a wrapping
+        // toast by construction; the marker rides ON the popup's rows.
+        ui.detail = None;
+        ui.modal = Some(Modal::Journal {
+            entries: vec![drover_core::board::JournalLine {
+                t: 1,
+                agent: None,
+                line: "connected".into(),
+            }],
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        });
+        toast(
+            &mut ui,
+            format!("TOAST_LAST_LAYER {}", "feedback stays visible ".repeat(12)),
+            false,
+        );
+        let frame = form_frame_at(&mut ui, 60, 16);
+        assert!(
+            frame.contains("event journal"),
+            "the popup itself painted (the overlap is real, not vacuous):\n{frame}"
+        );
+        assert!(
+            frame.contains("TOAST_LAST_LAYER"),
+            "the toast rides ON the popup's rows — its Clear must not eat it:\n{frame}"
+        );
+    }
+
     /// The walk-out contract the live session proved by accident: Esc with
     /// the transcript over the contract closes the MODAL and keeps the
     /// detail (back to the contract), a second Esc closes the detail. On

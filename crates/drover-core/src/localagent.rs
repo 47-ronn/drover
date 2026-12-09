@@ -124,6 +124,34 @@ fn build_companion_cmd(bin: &std::path::Path, cfg: &Config) -> StdCommand {
     cmd
 }
 
+/// The companion's env ISOLATION from the operator's desktop (the §5
+/// invariant, formerly living only in this spawn's comment):
+///
+/// - `XDG_CONFIG_HOME` → the isolate config root: the companion's identity
+///   (`id = …` in its config.toml) is pinned there, so it never evicts
+///   (nor is evicted by) the user's own agent on this host.
+/// - `XDG_DATA_HOME` deliberately NOT overridden — the runner (opencode)
+///   keeps its login (~/.local/share/opencode/auth.json) so autonomous
+///   tasks authenticate. The agent's own identity lives in the config dir
+///   (stable agent-id); task state in ~/.local/share/remote-agents (shared
+///   machine-wide, same as any other agent on this box). "Not overridden"
+///   means NEITHER set NOR removed: whatever drover's own environment
+///   carries is exactly what the runner sees.
+/// - TMUX isolation: panes (`ra` session) must NOT land on the user's
+///   tmux server — under a tmux-launched drover, `tmux new-session -d`
+///   would attach to THAT server (drover itself shows up as a pane!).
+///   Point the companion at its own socket dir so `tmux` (and the `ra`
+///   session) lives on a private server.
+///
+/// Pure (no spawn): the guard test pins the whole contract on a bare
+/// Command — guard: `the_companion_env_isolation_is_pinned`.
+fn isolate_companion_env(cmd: &mut StdCommand, dir: &std::path::Path) {
+    cmd.env("XDG_CONFIG_HOME", dir.join("config"))
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env("TMUX_TMPDIR", dir.join("tmux").to_str().unwrap_or("/tmp"));
+}
+
 /// Find the `remote-agent` binary: `DROVER_REMOTE_AGENT_BIN` (explicit
 /// override), then PATH, then the cargo bin dir. Every candidate is
 /// verified: `--version` must print `remote-agent <semver>` with a recent
@@ -272,28 +300,14 @@ fn spawn_inner(
         .context("open local-agent log")?;
 
     let mut cmd = build_companion_cmd(&bin, cfg);
-    cmd.env("XDG_CONFIG_HOME", &config_root)
-        // NOTE: XDG_DATA_HOME deliberately NOT overridden — the runner (opencode)
-        // keeps its login (~/.local/share/opencode/auth.json) so autonomous
-        // tasks authenticate. The agent's own identity lives in the config dir
-        // (stable agent-id); task state in ~/.local/share/remote-agents (shared
-        // machine-wide, same as any other agent on this box).
-        //
-        // TMUX isolation: panes (`ra` session) must NOT land on the user's
-        // tmux server — under a tmux-launched drover, `tmux new-session -d`
-        // would attach to THAT server (drover itself shows up as a pane!).
-        // Point the companion at its own socket dir so `tmux` (and the `ra`
-        // session) lives on a private server.
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .env("TMUX_TMPDIR", dir.join("tmux").to_str().unwrap_or("/tmp"))
-        .env(
-            "RUST_LOG",
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()),
-        )
-        .stdout(log.try_clone().context("dup local-agent log")?)
-        .stderr(log)
-        .stdin(Stdio::null());
+    isolate_companion_env(&mut cmd, &dir);
+    cmd.env(
+        "RUST_LOG",
+        std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".into()),
+    )
+    .stdout(log.try_clone().context("dup local-agent log")?)
+    .stderr(log)
+    .stdin(Stdio::null());
     // Own process group: terminal ^C / our group-kill reach the child AND
     // everything it spawned (runners), never drover itself.
     #[cfg(unix)]
@@ -836,6 +850,53 @@ mod tests {
         assert!(
             flag_good("--relay", "wss://relay.example:9000"),
             "argv: {argv:?}"
+        );
+    }
+
+    /// §5's companion isolation, pinned (it lived only in the spawn's
+    /// comment): the companion's panes never land on the operator's tmux
+    /// server (`TMUX`/`TMUX_PANE` removed, `TMUX_TMPDIR` on the private
+    /// socket dir), its identity is pinned under the isolate config root,
+    /// and DATA rides through UNTOUCHED — neither set nor removed — so the
+    /// runner keeps its login. The live classes a regression here produced:
+    /// drover's own pane inside its companion's session (656-era), evicted
+    /// opencode logins.
+    #[test]
+    fn the_companion_env_isolation_is_pinned() {
+        let dir = std::env::temp_dir().join(format!("drover-iso-pin-{}", std::process::id()));
+        let mut cmd = StdCommand::new("remote-agent");
+        isolate_companion_env(&mut cmd, &dir);
+        let env: std::collections::HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        // Panes must not land on the operator's tmux server: the keys are
+        // REMOVED (present-as-None proves the removal rode the command —
+        // an absent key would also pass inheritance but prove nothing).
+        assert_eq!(env.get("TMUX"), Some(&None), "TMUX removed: {env:?}");
+        assert_eq!(env.get("TMUX_PANE"), Some(&None), "TMUX_PANE removed");
+        assert_eq!(
+            env.get("TMUX_TMPDIR").and_then(|v| v.as_deref()),
+            Some(dir.join("tmux").to_str().unwrap()),
+            "the private socket dir: {env:?}"
+        );
+        // Identity pinned under the isolate config root.
+        assert_eq!(
+            env.get("XDG_CONFIG_HOME").and_then(|v| v.as_deref()),
+            Some(dir.join("config").to_str().unwrap()),
+            "the identity config rides the isolate root: {env:?}"
+        );
+        // DATA rides through untouched: the key must be ABSENT from the
+        // command entirely (set → an override steals the login; removed →
+        // the runner loses a legitimate custom data root). Neither.
+        assert!(
+            !env.contains_key("XDG_DATA_HOME"),
+            "XDG_DATA_HOME must be neither set nor removed: {env:?}"
         );
     }
 }

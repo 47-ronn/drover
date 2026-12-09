@@ -157,4 +157,31 @@ mod tests {
         }
         panic!("SIGHUP never flipped the stop flag — the default killer survived");
     }
+
+    /// SIGINT (Ctrl-C) is the THIRD arm of the same select — and the
+    /// original 656 hole was exactly a signal murdering drover mid-flight
+    /// (no teardown, orphaned companion). A refactor that dropped the INT
+    /// arm would reintroduce that class silently: TERM/HUP stay green
+    /// while Ctrl-C kills the console. Same contract, for real: kill -INT
+    /// to OUR OWN pid must flip the flag instead of killing us. No
+    /// pre-assert: sibling signal tests share this one process-wide flag
+    /// (parallel test threads).
+    #[tokio::test]
+    async fn sigint_flips_the_stop_flag_instead_of_killing_us() {
+        let flag = install_stop_flag();
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("kill -INT {}", std::process::id()))
+            .output()
+            .expect("deliver SIGINT to ourselves");
+        // The handler flips the flag within the poll cadence; a hang means
+        // the signal was NOT caught (the old default would have killed us).
+        for _ in 0..50 {
+            if flag.requested() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("SIGINT never flipped the stop flag — the default killer survived");
+    }
 }
