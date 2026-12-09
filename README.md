@@ -200,6 +200,13 @@ chmod +x drover && ./drover --version
 # Connect to the same room your fleet is in and open the console:
 drover --relay wss://relay.example:8080 --room dev --token <secret>
 
+# One console per agent-id: a second console on the same host joins with the
+# SAME identity (default `drover-<host>`), and the two local companions
+# battle for the one roster slot — silent ~20 s rejoin flaps, visible only as
+# repeated "host joined" rows in the journal (F3). Quit the extra console and
+# the survivor reclaims the slot on its own. Give a second instance its own
+# `--id`/`--name` (or a room.toml `[room] id`) if you really need two.
+
 # Headless (just the engine — daemon-style):
 drover --headless --room dev --token <secret>
 
