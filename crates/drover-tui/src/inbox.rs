@@ -1975,6 +1975,11 @@ mod tests {
             .store
             .queue_envelope("local", "answered963", "already answered", "me")
             .unwrap();
+        // The border (964): the seed walks the real arc — the answer took
+        // a DELIVERED letter.
+        ui.store
+            .set_envelope_delivered(&stored.id, "task-answered")
+            .unwrap();
         ui.store
             .set_envelope_replied(&stored.id, "the answer rode home")
             .unwrap();

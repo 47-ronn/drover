@@ -1150,13 +1150,25 @@ impl Store {
     }
 
     /// Mark delivered (the host accepted the dispatch; `task_id` is its task).
-    pub fn set_envelope_delivered(&self, id: &str, task_id: &str) -> Result<()> {
+    /// The verdict border (§5 spine, the failed-side twin): only a QUEUED
+    /// letter takes the stamp. The dispatch attempt can stand in the wire
+    /// up to PROBE_TIMEOUT while the operator withdraws (the wave-898
+    /// race) — a stamp onto a ✗ row would resurrect the delivery under a
+    /// verdict that already stands. `Ok(false)` = the verdict stood,
+    /// nothing stamped — the caller speaks the honest race line (it knows
+    /// the task and the host for it; the method does not).
+    pub fn set_envelope_delivered(&self, id: &str, task_id: &str) -> Result<bool> {
         let conn = self.db.lock().unwrap();
-        conn.execute(
-            "UPDATE envelopes SET state = 'delivered', task_id = ?2, delivered_at = ?3 WHERE id = ?1",
-            rusqlite::params![id, task_id, now_ms() as i64],
-        )
-        .context("mark envelope delivered")?;
+        let n = conn
+            .execute(
+                "UPDATE envelopes SET state = 'delivered', task_id = ?2, delivered_at = ?3
+                 WHERE id = ?1 AND state = 'queued'",
+                rusqlite::params![id, task_id, now_ms() as i64],
+            )
+            .context("mark envelope delivered")?;
+        if n == 0 {
+            return Ok(false);
+        }
         // The journal speaks the task's id8 handle (the 811 currency —
         // every human surface names rows the short way; a full uuid in a
         // journal line was the envelope-delivery survivor, found live).
@@ -1166,10 +1178,22 @@ impl Store {
             id,
             &format!("delivered → task {}", crate::engine::short_id(task_id)),
         )?;
-        Ok(())
+        Ok(true)
     }
 
-    /// Record the destination AI's answer (the task finished).
+    /// Record the destination AI's answer (the task finished). The verdict
+    /// border (§5 spine, the failed-side twin): only a DELIVERED letter
+    /// takes its answer. The probe round trip (up to PROBE_TIMEOUT) can
+    /// outlive the operator's withdraw (the wave-964 race, the dispatch-
+    /// side 898 twin) — a reply onto a ✗ row would erase the WHY and flip
+    /// the verdict to ✓. The 884 rule: the operator's hand stops at the
+    /// first verdict; the engine's newest-wins runs between engine paths,
+    /// never over the operator's. The ANSWER still happened where a task
+    /// existed: on a failed row the journal speaks the EVENT (no
+    /// transition claimed — the 963 rule's other half), so the evidence
+    /// stays readable in F3 / `drover log`. A queued row never dispatched
+    /// a task (a "reply" there is caller noise, nothing to speak); a
+    /// replied one already carries its answer.
     pub fn set_envelope_replied(&self, id: &str, reply: &str) -> Result<()> {
         // The reply is task output — ANSI escapes ride it (colored error
         // text). Strip AT THE BORDER so every consumer (render, yank,
@@ -1177,11 +1201,32 @@ impl Store {
         // (engine's note paths map strip_ansi at their border too).
         let reply = crate::workflow::strip_ansi(reply);
         let conn = self.db.lock().unwrap();
-        conn.execute(
-            "UPDATE envelopes SET state = 'replied', reply = ?2 WHERE id = ?1",
-            rusqlite::params![id, reply],
-        )
-        .context("record envelope reply")?;
+        let n = conn
+            .execute(
+                "UPDATE envelopes SET state = 'replied', reply = ?2
+                 WHERE id = ?1 AND state = 'delivered'",
+                rusqlite::params![id, reply],
+            )
+            .context("record envelope reply")?;
+        if n == 0 {
+            let cur: Option<String> = conn
+                .query_row("SELECT state FROM envelopes WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if cur.as_deref() == Some("failed") {
+                let _ = self.record_locked(
+                    &conn,
+                    "message",
+                    id,
+                    &format!(
+                        "the task answered after its verdict — reply: {}",
+                        crate::workflow::truncate(reply.trim(), 200)
+                    ),
+                );
+            }
+            anyhow::bail!("the letter is not live — only delivered can take a reply");
+        }
         self.record_locked(
             &conn,
             "message",
@@ -1944,6 +1989,124 @@ mod tests {
         assert_eq!(failed_lines, 1, "one verdict, one journal line");
     }
 
+    /// The reply/delivered borders (§5 spine, the 964 wave — the failed-
+    /// side twin): only a DELIVERED letter takes its answer and only a
+    /// QUEUED one takes the stamp. The probe round trip can outlive the
+    /// operator's withdraw (the dispatch-side 898 twin) — a late Done must
+    /// not flip the ✗ to ✓; the answer's FACT speaks in the journal as an
+    /// event (no transition claimed — the 963 rule's other half).
+    #[test]
+    fn the_reply_border_refuses_a_letter_that_already_stands() {
+        let s = tmp_store("envborder964");
+        let env = s
+            .queue_envelope("local", "border964", "body", "me")
+            .unwrap();
+        s.set_envelope_delivered(&env.id, "task-964").unwrap();
+        s.set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        // The answer arrives after the verdict: refused — the ✗ and its
+        // WHY survive, the fact line carries the reply text as evidence.
+        assert!(
+            s.set_envelope_replied(&env.id, "the late answer").is_err(),
+            "a withdrawn letter does not take a reply"
+        );
+        let row = s
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == env.id)
+            .unwrap();
+        assert_eq!(row.state, "failed", "the withdraw verdict stands");
+        assert_eq!(
+            row.reply.as_deref(),
+            Some("withdrawn by operator"),
+            "the WHY survives the late answer"
+        );
+        let details: Vec<String> = s
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("the task answered after its verdict")
+                    && d.contains("the late answer")),
+            "the answer's fact speaks as an event, got {details:?}"
+        );
+        assert!(
+            !details.iter().any(|d| d.starts_with("reply:")),
+            "no transition line about a row we did not touch, got {details:?}"
+        );
+
+        // A QUEUED letter never dispatched a task: a "reply" there is
+        // caller noise — refused with NO fact line (there is no fact).
+        let queued = s
+            .queue_envelope("local", "border964q", "body", "me")
+            .unwrap();
+        assert!(
+            s.set_envelope_replied(&queued.id, "premature").is_err(),
+            "a queued letter has no task to answer"
+        );
+        let qrow = s
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == queued.id)
+            .unwrap();
+        assert_eq!(qrow.state, "queued", "the queued row is untouched");
+        assert!(
+            !s.events(&queued.id)
+                .unwrap()
+                .iter()
+                .any(|ev| ev.detail.contains("the task answered")),
+            "no fact line where no task existed"
+        );
+
+        // The delivered stamp rides its own border: a FAILED letter takes
+        // no stamp, and a DELIVERED one no second — the delivery never
+        // resurrects or rewrites under a verdict that stands.
+        assert!(
+            !s.set_envelope_delivered(&env.id, "task-964b").unwrap(),
+            "a failed letter takes no delivered stamp"
+        );
+        let again = s
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == env.id)
+            .unwrap();
+        assert_eq!(again.state, "failed");
+        assert_eq!(
+            again.task_id.as_deref(),
+            Some("task-964"),
+            "the original delivery's task id survives"
+        );
+        // The live arc stays open: queued → delivered → replied writes as
+        // always; the second stamp on a delivered letter is refused.
+        let live = s
+            .queue_envelope("local", "border964l", "body", "me")
+            .unwrap();
+        assert!(
+            s.set_envelope_delivered(&live.id, "task-l").unwrap(),
+            "the happy arc stamps a queued letter"
+        );
+        assert!(
+            !s.set_envelope_delivered(&live.id, "task-l2").unwrap(),
+            "a delivered letter takes no second stamp"
+        );
+        assert!(s.set_envelope_replied(&live.id, "done").is_ok());
+        let lrow = s
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == live.id)
+            .unwrap();
+        assert_eq!(lrow.state, "replied");
+        assert_eq!(lrow.reply.as_deref(), Some("done"));
+    }
+
     /// The why of a stuck letter rides the read model (wave 742 live find:
     /// a letter queued on a host that refuses autonomous dispatch showed
     /// only "waiting for delivery" — the refusal lived in `drover log`).
@@ -2009,6 +2172,9 @@ mod tests {
         let env = s
             .queue_envelope("local", "w856", "say the word", "me")
             .unwrap();
+        // The border (964): an answer takes a DELIVERED letter — the seed
+        // walks the real arc.
+        s.set_envelope_delivered(&env.id, "task-ansi").unwrap();
         s.set_envelope_replied(
             &env.id,
             "\x1b[0m\n> build\x1b[91m\x1b[1mError: \x1b[0mquota",
@@ -2194,6 +2360,9 @@ mod tests {
                 .queue_envelope("local", &format!("t{i}"), "p", "drover-kkk")
                 .unwrap();
             if i % 2 == 0 {
+                // The border (964): the answer takes a DELIVERED letter.
+                s.set_envelope_delivered(&e.id, &format!("task-{i}"))
+                    .unwrap();
                 s.set_envelope_replied(&e.id, "done").unwrap();
             } else {
                 s.set_envelope_failed(&e.id, "boom").unwrap();

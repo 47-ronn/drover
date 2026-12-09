@@ -376,32 +376,33 @@ async fn deliver_envelopes<F: Fleet>(
             Ok(Ok(task_id)) => {
                 cooldown.remove(&env.id);
                 // The attempt stood in the wire up to PROBE_TIMEOUT — the
-                // operator may have withdrawn the letter meanwhile. Only a
-                // STILL-QUEUED envelope takes the outcome: a delivered
-                // stamp onto a withdrawn one would resurrect the delivery
-                // under a ✗ verdict. The honest word instead: the host
-                // took the letter before the withdraw could stop it.
-                if !store.envelope_is_queued(&env.id).unwrap_or(false) {
-                    let _ = store.record_new_only(
-                        "message",
-                        &env.id,
-                        &format!(
-                            "the withdraw lost the race — the host took the letter as task {} on {}",
-                            crate::engine::short_id(&task_id),
-                            env.to_agent
-                        ),
-                    );
-                    continue;
-                }
-                if let Err(e) = store.set_envelope_delivered(&env.id, &task_id) {
-                    tracing::warn!("drover: envelope {}: mark delivered: {e}", env.id);
-                } else {
-                    tracing::info!(
+                // operator may have withdrawn the letter meanwhile. The
+                // STORE's verdict border judges (only a QUEUED letter
+                // takes the stamp — the wave-964 lattice): `Ok(false)` =
+                // the withdraw won, the delivery stays dead under its ✗,
+                // and the honest word says the host took the letter
+                // before the withdraw could stop it. (The old pre-check
+                // read-then-write left the window BETWEEN the two open —
+                // the same race, one store call narrower.)
+                match store.set_envelope_delivered(&env.id, &task_id) {
+                    Ok(true) => tracing::info!(
                         "drover: message {} → {} (topic '{}') as task {task_id}",
                         env.id,
                         env.to_agent,
                         env.topic
-                    );
+                    ),
+                    Ok(false) => {
+                        let _ = store.record_new_only(
+                            "message",
+                            &env.id,
+                            &format!(
+                                "the withdraw lost the race — the host took the letter as task {} on {}",
+                                crate::engine::short_id(&task_id),
+                                env.to_agent
+                            ),
+                        );
+                    }
+                    Err(e) => tracing::warn!("drover: envelope {}: mark delivered: {e}", env.id),
                 }
             }
             Ok(Err(e)) => {
@@ -2107,6 +2108,43 @@ mod tests {
             } else {
                 Err(anyhow::anyhow!("the host went away"))
             }
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("nothing cancels here"))
+        }
+    }
+
+    /// The reply-side twin of [`GatedDispatchFleet`] (the wave-964 race):
+    /// the dispatch succeeds at once, but the probe WAITS on a gate — the
+    /// collection round trip stands in the wire while the test withdraws
+    /// the letter. When the gate opens, the task is DONE (the answer the
+    /// operator just refused by withdrawing).
+    struct GatedProbeFleet {
+        gate: std::sync::Arc<tokio::sync::Notify>,
+        probing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl GatedProbeFleet {
+        fn new() -> Self {
+            Self {
+                gate: std::sync::Arc::new(tokio::sync::Notify::new()),
+                probing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            }
+        }
+    }
+
+    impl Fleet for GatedProbeFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            self.probing
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.gate.notified().await;
+            Ok(Some(task("the late answer", TaskStatus::Done)))
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Ok("8a2f11cc-0000-4000-8000-000000000002".to_string())
         }
         async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
             Err(anyhow::anyhow!("nothing runs here"))
@@ -3973,6 +4011,68 @@ mod tests {
             details.last().map(String::as_str),
             Some("failed: withdrawn by operator"),
             "the trail ends with the withdraw, got {details:?}"
+        );
+    }
+
+    /// The reply-side race, pinned (the 964 wave, the dispatch-side 898
+    /// twin): the probe stands in the wire (up to PROBE_TIMEOUT against a
+    /// real host) while the operator withdraws the letter; the gate then
+    /// opens with a DONE task. The late answer must not flip the ✗ verdict
+    /// to ✓ — the withdraw verdict stands, and the answer speaks as a
+    /// journal EVENT (the evidence trail), not as a transition.
+    #[tokio::test]
+    async fn an_answer_in_the_wire_never_rewrites_a_withdrawn_verdict() {
+        let s = tmp_store("env-race-r");
+        let env = s
+            .queue_envelope("web-2", "race", "letter", "drover-test")
+            .unwrap();
+        let fleet = GatedProbeFleet::new();
+        let gate = fleet.gate.clone();
+        let probing = fleet.probing.clone();
+        let store = std::sync::Arc::new(s);
+        let handle = {
+            let store = store.clone();
+            tokio::spawn(async move { tick(&store, &fleet, "drover").await })
+        };
+        // The first tick delivers (the dispatch returns at once) and then
+        // stands in the probe's wire call.
+        while !probing.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // The withdraw lands while the answer stands in the wire.
+        store
+            .set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        gate.notify_one();
+        handle.await.unwrap();
+        let e = &store.envelopes().unwrap()[0];
+        assert_eq!(e.state, "failed", "the withdraw verdict stands");
+        assert_eq!(
+            e.reply.as_deref(),
+            Some("withdrawn by operator"),
+            "the WHY survives the late answer"
+        );
+        assert_eq!(
+            e.task_id.as_deref(),
+            Some("8a2f11cc-0000-4000-8000-000000000002"),
+            "the delivery's history stays"
+        );
+        let details: Vec<String> = store
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("the task answered after its verdict")
+                    && d.contains("the late answer")),
+            "the answer speaks as an event, got {details:?}"
+        );
+        assert!(
+            !details.iter().any(|d| d.starts_with("reply:")),
+            "no transition line about a verdict that stood, got {details:?}"
         );
     }
 

@@ -19571,7 +19571,11 @@ mod src_picker_tests {
             .queue_envelope("ghost", "t2", "p2", "me")
             .expect("queued");
         // The reply is REAL (the store row carries it — the board only
-        // mirrors; the 963 press reads the store's verdict).
+        // mirrors; the 963 press reads the store's verdict). The border
+        // (964): the seed walks the real arc — delivered first.
+        ui.store
+            .set_envelope_delivered(&replied.id, "task-answered")
+            .unwrap();
         ui.store
             .set_envelope_replied(&replied.id, "an answer")
             .unwrap();
