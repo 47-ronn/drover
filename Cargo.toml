@@ -9,6 +9,26 @@ license = "MIT"
 repository = "https://github.com/47-ronn/drover"
 rust-version = "1.80"
 
+# The doc gate, spoken at the workspace level so the AUDIT's plain
+# `cargo doc --no-deps` reddens by itself (wave 875): the 165/750 class
+# ([N] view markers parsed as intra-doc links) recurred a THIRD time
+# (867 rode 868–874 unseen) because a plain doc build only PRINTS the
+# warning — exit 0 — and CI's -D warnings gate is a surface nobody
+# watches. Every warn-by-default rustdoc lint is denied here, so plain
+# `cargo doc` fails on any doc warning — exactly what CI's
+# RUSTDOCFLAGS=-D warnings catches, no fewer, no more.
+[workspace.lints.rustdoc]
+bare_urls = "deny"
+broken_footnote = "deny"
+broken_intra_doc_links = "deny"
+invalid_codeblock_attributes = "deny"
+invalid_html_tags = "deny"
+invalid_markdown_table = "deny"
+invalid_rust_codeblocks = "deny"
+private_intra_doc_links = "deny"
+redundant_explicit_links = "deny"
+unused_footnote_definition = "deny"
+
 [workspace.dependencies]
 tokio = { version = "1.40", features = ["full"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }

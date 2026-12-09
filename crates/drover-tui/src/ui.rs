@@ -1417,7 +1417,7 @@ pub(crate) struct Hit {
     /// screen cells onto the buffer through ONE source of truth.
     pub(crate) screen_first_row: usize,
     pub(crate) wf_list: Rect,
-    /// The hosts view' card pane ([3]'s right half): the wheel over it
+    /// The hosts view' card pane (\[3\]'s right half): the wheel over it
     /// scrolls the CARD's own window, not the tree cursor (wave 867 —
     /// the mouse drives the visible thing under the pointer).
     pub(crate) card: Rect,

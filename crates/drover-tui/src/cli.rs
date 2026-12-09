@@ -1180,3 +1180,66 @@ mod cli_tests {
         assert_eq!(inbox_tail(&failed), "failed");
     }
 }
+
+#[cfg(test)]
+mod doc_gate_tests {
+    /// Wave 875: the audit's plain `cargo doc --no-deps` must FAIL on a doc
+    /// warning, not just print one. The 165/750 class recurred a third time
+    /// (867 rode 868–874 unseen) because plain doc builds exit 0 while
+    /// printing, and CI's `-D warnings` gate is a surface nobody watches.
+    /// The gate therefore lives in the workspace Cargo.toml
+    /// (`[workspace.lints.rustdoc]`, every warn-by-default lint denied) and
+    /// each member wires `workspace = true`. This pin keeps the table and
+    /// the wiring from being dropped: deleting either goes red HERE, in the
+    /// gate everybody runs, not only in doc builds.
+    #[test]
+    fn the_workspace_denies_rustdoc_warnings_and_every_member_wires_it() {
+        let ws = include_str!("../../../Cargo.toml");
+        let table_body = ws
+            .split("[workspace.lints.rustdoc]")
+            .nth(1)
+            .expect("the [workspace.lints.rustdoc] table must exist");
+        // The table runs to the next workspace section (or EOF); its keys
+        // are the warn-by-default rustdoc lints — the exact set CI's
+        // RUSTDOCFLAGS=-D warnings catches, no fewer, no more.
+        let table = table_body
+            .split("\n[")
+            .next()
+            .expect("the table body is non-empty");
+        for lint in [
+            "bare_urls",
+            "broken_footnote",
+            "broken_intra_doc_links",
+            "invalid_codeblock_attributes",
+            "invalid_html_tags",
+            "invalid_markdown_table",
+            "invalid_rust_codeblocks",
+            "private_intra_doc_links",
+            "redundant_explicit_links",
+            "unused_footnote_definition",
+        ] {
+            let key_line = table
+                .lines()
+                .any(|l| l.trim().starts_with(lint) && l.contains("\"deny\""));
+            assert!(key_line, "rustdoc lint {lint} must be denied: {table}");
+        }
+        for (member, manifest) in [
+            ("drover-core", include_str!("../../drover-core/Cargo.toml")),
+            ("drover-tui", include_str!("../Cargo.toml")),
+            ("drover-app", include_str!("../../drover-app/Cargo.toml")),
+        ] {
+            let wired = manifest
+                .split("[lints]")
+                .nth(1)
+                .map(|body| {
+                    body.split("\n[")
+                        .next()
+                        .expect("the [lints] body is non-empty")
+                        .lines()
+                        .any(|l| l.trim() == "workspace = true")
+                })
+                .unwrap_or(false);
+            assert!(wired, "{member} must wire the workspace lints");
+        }
+    }
+}

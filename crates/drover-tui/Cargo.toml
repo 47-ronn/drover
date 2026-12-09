@@ -37,3 +37,8 @@ libc = "0.2"
 # via ratatui; declared here because hslice_line measures cells directly.
 unicode-width = "0.2"
 toml.workspace = true
+
+[lints]
+# The workspace rustdoc gate (wave 875): plain `cargo doc` must fail on
+# doc warnings — the 165/750 class rotted unseen while it only printed.
+workspace = true

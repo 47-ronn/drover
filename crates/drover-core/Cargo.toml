@@ -22,3 +22,8 @@ rusqlite.workspace = true
 toml.workspace = true
 [dev-dependencies]
 tokio = { version = "1.40", features = ["test-util"] }
+
+[lints]
+# The workspace rustdoc gate (wave 875): plain `cargo doc` must fail on
+# doc warnings — the 165/750 class rotted unseen while it only printed.
+workspace = true
