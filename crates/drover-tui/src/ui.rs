@@ -11921,6 +11921,85 @@ mod key_close_tests {
         assert!(ui.toasts.iter().any(|t| t.text.contains("no fired task")));
     }
 
+    /// Wave 919 (live find): `x` on an ENDED row ran a full confirm for an
+    /// action that cannot happen — asking a question whose answer is
+    /// predetermined (two doomed confirms answered yes in one session).
+    /// y refuses dead ends directly ("not parked at a gate"); x now
+    /// matches: the verdict words at press time, no confirm. An ACTIVE
+    /// row keeps the question — a real outcome exists there.
+    #[test]
+    fn x_speaks_an_ended_verdict_without_asking_and_an_active_row_still_confirms() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        let board = drover_core::board::shared();
+        {
+            let mut b = board.blocking_write();
+            let mut active = wf(None);
+            active.id = "w-live".into();
+            active.name = "w-live".into();
+            active.state = "armed".into();
+            let mut ended = wf(None);
+            ended.id = "w-done".into();
+            ended.name = "w-done".into();
+            ended.state = "ended:failed".into();
+            b.workflows = vec![active, ended];
+        }
+        let b = board.blocking_read().clone();
+        // The cursor starts on the ACTIVE row: the confirm still asks.
+        handle_key(&mut ui, &b, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        match ui.modal {
+            Some(Modal::Confirm { ref question, .. }) => assert!(
+                question.contains("cancel workflow 'w-live'?"),
+                "an active row has a real outcome — the question stays: {question}"
+            ),
+            other => panic!("x on an active row confirms, got {other:?}"),
+        }
+        handle_key(&mut ui, &b, esc()).unwrap();
+        assert!(ui.modal.is_none(), "esc declines");
+        // ↓ to the ENDED row: the verdict speaks, no question.
+        handle_key(&mut ui, &b, key(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+        handle_key(&mut ui, &b, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "an ended row is not worth a question");
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("w-done already ended:failed — the verdict stands")),
+            "the verdict words at press time: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// The contract's own `x` twin (wave 919): an ended row in the detail
+    /// speaks the verdict without a confirm — and the reading surface
+    /// stays (the 800 rule: a reading surface never closes itself).
+    #[test]
+    fn the_details_x_speaks_an_ended_verdict_without_asking() {
+        let mut ui = bare_ui();
+        ui.view = View::Workflows;
+        ui.detail = Some(Detail::Workflow("w-done".into()));
+        {
+            // The detail's x reads the UI's OWN board (the press-time
+            // truth), not the handler's snapshot.
+            let mut b = ui.board.blocking_write();
+            let mut ended = wf(None);
+            ended.id = "w-done".into();
+            ended.name = "w-done".into();
+            ended.state = "ended:failed".into();
+            b.workflows = vec![ended];
+        }
+        let b = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &b, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "no doomed confirm from the contract");
+        assert!(ui.detail.is_some(), "the reading surface stays");
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("w-done already ended:failed — the verdict stands")),
+            "the verdict words: {:?}",
+            ui.toasts
+        );
+    }
+
     /// Wave 860 (the 800 rule reaches the detail's own `x`): the confirm
     /// rides ON TOP of the reading surface — `x` from an open detail never
     /// closes it, and BOTH answers return to the contract (`y`'s cancelled

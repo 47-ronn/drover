@@ -375,11 +375,24 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 let id = wf.id.clone();
                 let name = wf.name.clone();
-                ui.modal = Some(Modal::Confirm {
-                    question: format!("cancel workflow '{name}'?"),
-                    then_do: Box::new(Action::CancelWorkflow { id, name }),
-                    restore: None,
-                });
+                // An ENDED row's verdict is known at press time: the
+                // confirm would ask a question whose answer is
+                // predetermined (wave 919, live find — two doomed
+                // confirms answered yes in one session). y refuses dead
+                // ends directly ("not parked at a gate"); x matches it.
+                // The confirm stays for ACTIVE rows — a real outcome
+                // exists there (the dispatched task dies with the
+                // cancel), and the store may still refuse between the
+                // ask and the yes (that race keeps its own honest words).
+                if wf.is_active() {
+                    ui.modal = Some(Modal::Confirm {
+                        question: format!("cancel workflow '{name}'?"),
+                        then_do: Box::new(Action::CancelWorkflow { id, name }),
+                        restore: None,
+                    });
+                } else {
+                    toast(ui, crate::confirm::verdict_words(&name, &wf.state), true);
+                }
             } else {
                 toast(ui, row_missing_words(board), true);
             }

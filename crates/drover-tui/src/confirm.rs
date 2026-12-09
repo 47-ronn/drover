@@ -30,6 +30,16 @@ pub(crate) fn confirm_key(
     Ok(())
 }
 
+/// The standing-verdict words, shared by BOTH cancel paths so they can
+/// never drift: the confirm's yes that lost a race (the store refused),
+/// and the press-time guard (wave 919, live find: `x` on an ended row
+/// ran a full confirm for an action that cannot happen — asking a
+/// question whose answer is predetermined). y already refuses dead ends
+/// directly ("not parked at a gate"); x now matches it.
+pub(crate) fn verdict_words(name: &str, verdict: &str) -> String {
+    format!("{name} already {verdict} — the verdict stands")
+}
+
 /// Execute the action the user just confirmed. `KillPane` rides the wire
 /// DETACHED (wave 745, its sibling PaneSend's way): the keypress returns at
 /// once, the single send worker parks on the reply bound, and the ack
@@ -80,11 +90,7 @@ fn do_action(ui: &mut Ui, action: Action) {
                         .flatten()
                         .map(|wf| wf.state)
                         .unwrap_or_else(|| "ended".to_string());
-                    toast(
-                        ui,
-                        format!("{name} already {verdict} — the verdict stands"),
-                        true,
-                    );
+                    toast(ui, verdict_words(&name, &verdict), true);
                 }
                 Err(e) => toast(ui, format!("cancel failed: {e}"), true),
             }

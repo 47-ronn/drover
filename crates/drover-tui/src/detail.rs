@@ -502,21 +502,42 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                 return Ok(());
             }
             KeyCode::Char('x') => {
-                let name = ui
+                // One board read decides BOTH the words and the confirm:
+                // the name rides the question, the state rides the
+                // press-time guard (wave 919, the board's x twin — an
+                // ended row's verdict is known; no doomed confirm). The
+                // detail STAYS either way: the toast speaks over it, the
+                // confirm rides ON TOP of the reading surface (the 800
+                // rule — a reading surface never closes itself).
+                let found = ui
                     .board
                     .blocking_read()
                     .workflows
                     .iter()
                     .find(|w| w.id == *id)
-                    .map_or_else(|| id.clone(), |w| w.name.clone());
-                // The detail STAYS: the confirm rides ON TOP of the reading
-                // surface (the 800 rule — a reading surface never closes
-                // itself, and `t` already layers the transcript the same
-                // way). Either answer returns to the contract — `y`'s
-                // cancelled state re-renders from the board live.
+                    .cloned();
+                let Some(wf) = found else {
+                    // The board no longer carries the row (pruned between
+                    // open and press): the old path stands — the confirm's
+                    // yes consults the STORE, which holds the truth.
+                    let name = id.clone();
+                    ui.modal = Some(Modal::Confirm {
+                        question: format!("cancel workflow '{name}'?"),
+                        then_do: Box::new(Action::CancelWorkflow { id, name }),
+                        restore: None,
+                    });
+                    return Ok(());
+                };
+                if !wf.is_active() {
+                    toast(ui, crate::confirm::verdict_words(&wf.name, &wf.state), true);
+                    return Ok(());
+                }
                 ui.modal = Some(Modal::Confirm {
-                    question: format!("cancel workflow '{name}'?"),
-                    then_do: Box::new(Action::CancelWorkflow { id, name }),
+                    question: format!("cancel workflow '{}'?", wf.name),
+                    then_do: Box::new(Action::CancelWorkflow {
+                        id: wf.id.clone(),
+                        name: wf.name.clone(),
+                    }),
                     restore: None,
                 });
                 return Ok(());
