@@ -5,7 +5,8 @@
 //!
 //! Keys (screen view): ctrl+y / F2 enter · h/j/k/l or arrows move ·
 //! w/b/e/0/$ word & line motions · PgUp/PgDn page · g/G top/bottom ·
-//! v toggle selection · shift+arrows extend · y yank (OSC52) · esc exit.
+//! v toggle selection · shift+arrows extend · y yank (OSC52) ·
+//! o open the link under the cursor · esc exit.
 //! Selection is character-wise, INCLUSIVE of the cursor cell; `selection_range`
 //! returns `(start, end_inclusive)`, ordered.
 //!
@@ -35,17 +36,17 @@ pub struct CopyState {
 }
 
 /// The copy-mode footer's key list, sized to the line it paints on. Wave
-/// 647 (live find): the full list is 125 columns + the `copy ▏` prefix =
-/// 137, while the STANDARD 150×44 input line is 125 — the tail clipped and
+/// 647 (live find): the full list is 139 columns + the `copy ▏` prefix,
+/// while the STANDARD 150×44 input line is 125 — the tail clipped and
 /// the exit contract (`esc exit`) was invisible (`…y yank · e`); wave 75
 /// made the search STATE ride first but the keys still lost their tail.
 /// Three honest tiers — every key stays, the verb glosses go first. The
 /// full keys live in HELP (F1) whatever the tier; every tier ENDS with the
 /// way out.
 pub fn footer_keys(budget: usize) -> &'static str {
-    const FULL: &str = " hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · esc exit";
+    const FULL: &str = " hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · o open link · esc exit";
     const COMPACT: &str =
-        " hjkl/arrows · PgUp/PgDn · g/G · / · n/N · v select · shift+arrows · y yank · esc exit";
+        " hjkl/arrows · PgUp/PgDn · g/G · / · n/N · v select · shift+arrows · y yank · o open · esc exit";
     const MIN: &str = " hjkl · v select · y yank · esc exit";
     if budget >= FULL.chars().count() {
         FULL
@@ -100,6 +101,8 @@ pub enum CopyKey {
     SearchPrev,
     /// `y` — yank (copy) selection or current line, exit copy mode.
     Yank,
+    /// `o` — open the URL under the cursor with the platform opener.
+    Open,
     /// `esc` — exit copy mode.
     Exit,
     /// everything else (incl. ctrl+q, which quits globally) — ignored here.
@@ -122,6 +125,7 @@ pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
         KeyCode::Char('n') => CopyKey::SearchNext,
         KeyCode::Char('N') => CopyKey::SearchPrev,
         KeyCode::Char('y') => CopyKey::Yank,
+        KeyCode::Char('o') => CopyKey::Open,
         KeyCode::Char('h') => CopyKey::Move(Motion::Left),
         KeyCode::Left if shift => CopyKey::Extend(Motion::Left),
         KeyCode::Left => CopyKey::Move(Motion::Left),
@@ -543,6 +547,64 @@ pub fn text_to_copy(state: &CopyState, lines: &[String]) -> String {
     }
 }
 
+/// The URL under the cursor (char indices match `Pos`), or `None`.
+///
+/// Detection is per ROW: a URL the pane wrapped across lines is not seen —
+/// `o` reads the frame the operator sees, not a re-joined buffer (the help
+/// says so; scroll until the link sits on one line). The scheme is explicit
+/// (`https://` / `http://`); the span runs to the first whitespace; prose
+/// punctuation that usually binds to the sentence (`. , ; : ! ? " ' »`) is
+/// trimmed off the tail, and a trailing `)` survives only when the URL
+/// itself opened a paren (Wikipedia-style titles). A bare scheme (nothing
+/// but `https://`) is not a link.
+pub fn link_at(lines: &[String], row: usize, col: usize) -> Option<String> {
+    let line = lines.get(row)?;
+    let chars: Vec<char> = line.chars().collect();
+    const SCHEMES: [&str; 2] = ["https://", "http://"];
+    let mut spans: Vec<(usize, usize, usize)> = Vec::new(); // (start, end, scheme len)
+    for start in 0..chars.len() {
+        for s in SCHEMES {
+            let sl = s.chars().count();
+            if start + sl <= chars.len() && chars[start..start + sl].iter().copied().eq(s.chars()) {
+                let mut end = start + sl;
+                while end < chars.len() && !chars[end].is_whitespace() {
+                    end += 1;
+                }
+                spans.push((start, end, sl));
+            }
+        }
+    }
+    // The span under the cursor — the LAST (innermost of nested schemes)
+    // that holds it, not the row's rightmost scheme.
+    let (start, mut end, sl) = spans
+        .into_iter()
+        .rev()
+        .find(|(s, e, _)| col >= *s && col < *e)?;
+    while end > start + sl {
+        let last = chars[end - 1];
+        if last == ')' {
+            // A `)` stays when the URL itself opened a paren; a bare one is
+            // the sentence's closing bracket, not the link's last char.
+            if chars[start..end].contains(&'(') {
+                break;
+            }
+            end -= 1;
+            continue;
+        }
+        if !".,;:!?\"'»".contains(last) {
+            break;
+        }
+        end -= 1;
+    }
+    if end <= start + sl {
+        return None; // a bare scheme is not a link
+    }
+    if col >= end {
+        return None; // the cursor sat on trimmed prose punctuation
+    }
+    Some(chars[start..end].iter().collect())
+}
+
 /// Adjust `scroll` (lines up from live bottom; see `ui::scroll`) so that
 /// `cursor_row` stays visible in a `total`-line text inside `inner_h` rows.
 /// `max_scroll = total - inner_h`, clamped `0..=max_scroll`.
@@ -645,6 +707,7 @@ pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
             sync_copy_scroll(ui, lines.len());
         }
         CopyKey::Yank => yank_copy(ui, &cp, &lines),
+        CopyKey::Open => open_link(ui, &cp, &lines),
         CopyKey::SearchStart => ui.copy_search = Some(crate::text_editor::TextEditor::default()),
         CopyKey::SearchNext => copy_search_jump(ui, &cp, true),
         CopyKey::SearchPrev => copy_search_jump(ui, &cp, false),
@@ -740,6 +803,34 @@ fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
     toast(ui, format!("copied {n} chars · OSC52"), false);
 }
 
+/// `o`: open the URL under the cursor. Copy mode STAYS — the operator may
+/// open several links in a row, and the cursor is the reading place. A miss
+/// says so in words (the toast layer renders over everything).
+fn open_link(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
+    match link_at(lines, cp.cursor.row, cp.cursor.col) {
+        Some(url) => open_url(ui, &url),
+        None => toast(ui, "no link under the cursor".into(), true),
+    }
+}
+
+/// Hand the URL to the platform opener and DO NOT WAIT: a browser lingers
+/// for minutes and the console thread must never block on a child (the
+/// wave-22/23 freeze class). The child is fire-and-forget — its output is
+/// nothing the operator asked for; a failed hand-off says so.
+fn open_url(ui: &mut Ui, url: &str) {
+    use std::process::Stdio;
+    let spawned = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(_) => toast(ui, format!("open {url}"), false),
+        Err(e) => toast(ui, format!("xdg-open failed: {e}"), true),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,14 +875,15 @@ mod tests {
     // --- hiding `esc exit`) -----------------------------------------------
 
     /// The STANDARD 150×44 input line is 125 wide minus the `copy ▏` prefix
-    /// = 119 for keys: the FULL list (125) does not fit — the tier picker
-    /// must give COMPACT, whose whole line (92) fits WITH the hit indicator
+    /// = 119 for keys: the FULL list (139) does not fit — the tier picker
+    /// must give COMPACT, whose whole line (101) fits WITH the hit indicator
     /// riding first (wave 75).
     #[test]
     fn the_standard_input_gets_the_compact_keys_whole() {
         let keys = footer_keys(125 - 6);
         assert_eq!(keys, footer_keys(119));
         assert!(keys.contains("shift+arrows"), "every key stays: {keys}");
+        assert!(keys.contains("o open"), "the opener rides too: {keys}");
         assert!(!keys.contains("V lines"), "the glosses go first: {keys}");
         // prefix + keys + the widest hit indicator must fit 125
         assert!(
@@ -806,9 +898,13 @@ mod tests {
     /// width, and even a starving budget returns MIN, never a panic).
     #[test]
     fn tiers_by_budget_min_always_fits_and_exit_rides_last() {
-        assert_eq!(footer_keys(200), footer_keys(125), "FULL at wide");
-        let compact = footer_keys(100);
-        assert!(compact.contains("y yank") && compact.ends_with("esc exit"));
+        assert_eq!(footer_keys(200), footer_keys(139), "FULL at wide");
+        let compact = footer_keys(101);
+        assert!(
+            compact.contains("y yank") && compact.contains("o open"),
+            "COMPACT keeps the verbs: {compact}"
+        );
+        assert!(compact.ends_with("esc exit"));
         let min = footer_keys(40);
         assert!(min.ends_with("esc exit"), "MIN keeps the exit: {min}");
         assert_eq!(footer_keys(1), min, "a starving budget never panics");
@@ -824,6 +920,109 @@ mod tests {
             "blank line = nothing to copy"
         );
         assert_eq!(yankable(&st(0, 0), &[]), None, "empty screen = nothing");
+    }
+
+    // --- link_at (o opens the URL under the cursor, never a re-type) -------
+
+    #[test]
+    fn link_at_hands_the_url_the_cursor_sits_on() {
+        let ls = lines(&["see https://example.com/x for details"]);
+        // "see " is 4 chars; the URL spans cols 4..24.
+        assert_eq!(link_at(&ls, 0, 3), None, "before the URL — honest miss");
+        assert_eq!(
+            link_at(&ls, 0, 4),
+            Some("https://example.com/x".into()),
+            "on the scheme's first char"
+        );
+        assert_eq!(
+            link_at(&ls, 0, 12),
+            Some("https://example.com/x".into()),
+            "mid-URL"
+        );
+        assert_eq!(
+            link_at(&ls, 0, 24),
+            Some("https://example.com/x".into()),
+            "on the last URL char"
+        );
+        assert_eq!(link_at(&ls, 0, 25), None, "the space after is not the link");
+    }
+
+    #[test]
+    fn link_at_trims_prose_punctuation_but_keeps_the_urls_own_paren() {
+        // The sentence's dot binds to prose; the URL ends at `/a`.
+        // "docs at " is 8 chars: the URL spans cols 8..28, the dot sits at 29.
+        let ls = lines(&["docs at https://example.com/a. Next"]);
+        assert_eq!(link_at(&ls, 0, 8), Some("https://example.com/a".into()));
+        assert_eq!(
+            link_at(&ls, 0, 28),
+            Some("https://example.com/a".into()),
+            "the char before the dot"
+        );
+        assert_eq!(link_at(&ls, 0, 29), None, "the trimmed dot is not the link");
+        // A wrapping `)` the URL never opened is prose.
+        let ls = lines(&["(see https://example.com/a)"]);
+        assert_eq!(link_at(&ls, 0, 5), Some("https://example.com/a".into()));
+        // A `)` the URL itself opened stays (Wikipedia-style titles).
+        let ls = lines(&["wiki https://en.wikipedia.org/wiki/Rust_(lang) ok"]);
+        assert_eq!(
+            link_at(&ls, 0, 5),
+            Some("https://en.wikipedia.org/wiki/Rust_(lang)".into())
+        );
+    }
+
+    #[test]
+    fn link_at_picks_the_span_under_the_cursor_among_many() {
+        let ls = lines(&["a http://a.io b https://b.io c"]);
+        assert_eq!(link_at(&ls, 0, 2), Some("http://a.io".into()));
+        assert_eq!(link_at(&ls, 0, 16), Some("https://b.io".into()));
+        assert_eq!(link_at(&ls, 0, 14), None, "between the two — no link");
+    }
+
+    #[test]
+    fn link_at_is_char_wise_not_byte_wise() {
+        // 8 wide chars before the scheme: a byte-indexed slice would split
+        // the multibyte text (panic or garbage) — cols are chars (Pos law).
+        let ls = lines(&["проверь https://example.com/я"]);
+        assert_eq!(link_at(&ls, 0, 4), None, "inside the cyrillic word");
+        assert_eq!(
+            link_at(&ls, 0, 8),
+            Some("https://example.com/я".into()),
+            "the scheme starts after the wide prefix"
+        );
+        assert_eq!(
+            link_at(&ls, 0, 28),
+            Some("https://example.com/я".into()),
+            "on the trailing wide char"
+        );
+    }
+
+    #[test]
+    fn link_at_refuses_bare_schemes_and_beyond_the_frame() {
+        assert_eq!(
+            link_at(&lines(&["link https:// stop"]), 0, 7),
+            None,
+            "a bare scheme is not a link"
+        );
+        assert_eq!(
+            link_at(&lines(&["x https://. y"]), 0, 2),
+            None,
+            "scheme + punctuation only = still nothing"
+        );
+        assert_eq!(link_at(&lines(&[""]), 0, 0), None, "empty row");
+        assert_eq!(link_at(&lines(&["no url here"]), 0, 0), None, "plain text");
+        assert_eq!(link_at(&lines(&["a"]), 9, 0), None, "past the last row");
+        assert_eq!(
+            link_at(&lines(&["see https://e.io"]), 0, 900),
+            None,
+            "a cursor far past the URL is an honest miss, not a panic"
+        );
+        // A pane-wrapped URL lives on two rows: `o` reads the row it is on.
+        let ls = lines(&["https://example.com/long", "url-continues"]);
+        assert_eq!(
+            link_at(&ls, 0, 0),
+            Some("https://example.com/long".into()),
+            "the row's own part opens as-is"
+        );
     }
 
     #[test]
@@ -917,6 +1116,7 @@ mod tests {
             CopyKey::ToggleAnchor
         );
         assert_eq!(classify_copy_key(KeyCode::Char('y'), n), CopyKey::Yank);
+        assert_eq!(classify_copy_key(KeyCode::Char('o'), n), CopyKey::Open);
         assert_eq!(classify_copy_key(KeyCode::Esc, n), CopyKey::Exit);
         assert_eq!(classify_copy_key(KeyCode::Char('x'), n), CopyKey::Ignore);
         assert_eq!(classify_copy_key(KeyCode::Enter, n), CopyKey::Ignore);

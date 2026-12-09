@@ -9796,6 +9796,54 @@ mod key_close_tests {
         );
     }
 
+    /// `o` inside copy mode: a miss speaks in words and copy mode STAYS
+    /// (the cursor is the reading place — the operator may walk to the
+    /// next link). The HIT path hands the URL to the platform opener; it
+    /// is proven live in tmux (BROWSER stub), never spawned by tests.
+    #[test]
+    fn o_on_a_linkless_line_says_so_and_copy_mode_stays() {
+        let mut ui = bare_ui();
+        ui.view = View::Screen;
+        ui.screen = "no url on this line".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_some(), "F2 must enter copy mode");
+        handle_key(&mut ui, &board, key(KeyCode::Char('o'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("no link under the cursor")),
+            "the miss speaks: {:?}",
+            ui.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+        assert!(ui.copy.is_some(), "a miss must not leave copy mode");
+        // The walk onto a link is the door's own motion (`w` = next word);
+        // from there the hit path is live-E2E only (it spawns the opener).
+        ui.screen = "see https://example.com/x here".into();
+        handle_key(&mut ui, &board, key(KeyCode::Char('w'), KeyModifiers::NONE)).unwrap();
+        let cp = ui.copy.expect("copy mode held");
+        assert_eq!(
+            crate::copy_mode::link_at(
+                &ui.screen.lines().map(str::to_string).collect::<Vec<_>>(),
+                cp.cursor.row,
+                cp.cursor.col
+            )
+            .as_deref(),
+            Some("https://example.com/x"),
+            "the cursor parked on a URL opens it"
+        );
+    }
+
     /// The NEEDS YOU notification edge rides the REAL tick path: a
     /// workflow that parks while the console watches speaks OSC 9 — into
     /// the test sink, never the harness's stdout. This door had NO

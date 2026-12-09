@@ -55,7 +55,8 @@ drover — the console
                 PgUp/PgDn · g/G · / search — a real editor (←/→ caret,
                 ctrl+u/k/w/d mid-line; matches underline live, ⌕ n counts
                 live; ⏎ jump, n/N repeat, ⌕ i/n in the footer) ·
-                y yank (OSC52) · esc exit
+                y yank (OSC52) · o open the link under the cursor (the
+                row it sits on; xdg-open) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · PgUp/PgDn page · n next NEEDS YOU (wraps; the

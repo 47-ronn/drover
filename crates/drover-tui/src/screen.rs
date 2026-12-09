@@ -886,8 +886,8 @@ mod render_tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            s.contains("copy ▏") && s.contains("y yank · esc exit"),
-            "the copy footer carries its exit at 150 cols:\n{s}"
+            s.contains("copy ▏") && s.contains("o open · esc exit"),
+            "the copy footer carries its opener and exit at 150 cols:\n{s}"
         );
     }
 
