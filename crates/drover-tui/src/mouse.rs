@@ -3,7 +3,7 @@
 //! selections. Live-proven with raw SGR injections (the wave-84 pass).
 
 use crate::board::Board;
-use crate::ui::{board_rows, hosts_tree, toast, tree_key, TreeKind, Ui, View};
+use crate::ui::{board_rows, hosts_tree, toast, tree_key, Modal, TreeKind, Ui, View};
 use crossterm::event::MouseEvent;
 
 /// Mouse: direct manipulation (herdr-style). Click a host to select it, click
@@ -62,6 +62,57 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     ui.card_scroll = ui.card_scroll.saturating_add(3);
                 } else {
                     crate::hosts::step_tree_cursor(ui, board, true);
+                }
+            }
+        }
+        // The mouse's path to the commands (herdr's context_menu, wave 927's
+        // reversal scan): right-click AIMES the row under the pointer — the
+        // same selection the left click makes, minus the left click's side
+        // effects (the tree does not unfold, a pane row does not dive) — and
+        // opens the view's palette: every command the surface has, one
+        // gesture. The agent's screen keeps its keys (the palette is a
+        // list-view verb, the ctrl+k rule); a right click there is nothing.
+        MouseEventKind::Down(MouseButton::Right) => {
+            fn open_palette(ui: &mut Ui, is_workflows: bool) {
+                ui.modal = Some(Modal::Palette {
+                    items: crate::palette::cmds_for(is_workflows),
+                    query: crate::text_editor::TextEditor::default(),
+                    cursor: 0,
+                });
+            }
+            if ui.view == View::Workflows {
+                if ui.hit.has(ui.hit.wf_list, col, row) {
+                    let item = (row.saturating_sub(ui.hit.wf_list.y + 1)) as usize;
+                    if let Some(idx) = ui.wf_item_of.iter().position(|&x| x == item) {
+                        ui.record_wf_sel(board, idx);
+                    }
+                    open_palette(ui, true);
+                }
+            } else if ui.view == View::Hosts && ui.hit.has(ui.hit.agents, col, row) {
+                let line = (row.saturating_sub(ui.hit.agents.y + 1)) as usize;
+                let idx = ui.tree_offset + line;
+                let rows = hosts_tree(board, ui);
+                if idx < rows.len() {
+                    ui.tree_idx = idx;
+                    // The click is an aim (wave 784): the reshapes between
+                    // now and the next keypress follow this row's key.
+                    ui.tree_sel = Some(tree_key(&rows[idx], board));
+                    let r = rows[idx].clone();
+                    if r.agent_idx != ui.agent_idx {
+                        let a = ui.agents();
+                        if let Some(a) = a.get(r.agent_idx) {
+                            if a.accepts_commands {
+                                ui.select_agent(r.agent_idx);
+                            } else {
+                                ui.point_agent(r.agent_idx);
+                                ui.panes.clear();
+                                ui.screen.clear();
+                            }
+                        }
+                    }
+                    // A menu gesture does not RESHAPE the tree: no unfold,
+                    // no pane dive — the commands act on the aimed row.
+                    open_palette(ui, false);
                 }
             }
         }
@@ -643,6 +694,44 @@ mod stale_sidebar_tests {
         handle_mouse(&mut ui, &b, click(5, 38));
         assert_eq!(ui.view, View::Workflows, "the painted box still jumps");
         assert_eq!(ui.wf_idx, 0, "lands on the first parked run");
+    }
+
+    /// The mouse's path to the commands (wave 928, herdr's context_menu
+    /// lesson): a right click AIMES the row under the pointer and opens the
+    /// view's palette — the commands of the aimed surface, one gesture.
+    fn rclick(col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn a_right_click_aims_the_board_row_and_opens_its_palette() {
+        let (mut ui, b) = board_after_tab_from_screen(View::Workflows);
+        ui.wf_idx = 1; // the selection sits on m729b
+        handle_mouse(&mut ui, &b, rclick(10, 3)); // m729's display row
+        assert_eq!(ui.wf_idx, 0, "the right click aims the clicked row");
+        assert!(
+            matches!(ui.modal, Some(Modal::Palette { .. })),
+            "the view's palette opens: {:?}",
+            ui.modal
+        );
+    }
+
+    #[test]
+    fn a_right_click_on_the_screen_is_nothing_the_agent_keeps_its_keys() {
+        let (mut ui, b) = board_after_tab_from_screen(View::Screen);
+        let before = ui.wf_idx;
+        handle_mouse(&mut ui, &b, rclick(10, 3));
+        assert!(
+            ui.modal.is_none(),
+            "no palette on the agent's screen: {:?}",
+            ui.modal
+        );
+        assert_eq!(ui.wf_idx, before, "the selection does not move either");
     }
 }
 
@@ -1255,6 +1344,36 @@ mod hosts_wheel_tests {
         ui.view = View::Hosts;
         let b = ui.board.blocking_read().clone();
         (ui, b)
+    }
+
+    /// The right click aims the tree row and opens the palette WITHOUT
+    /// reshaping the tree (wave 928): no unfold on a host row, no dive on
+    /// a pane row — a menu gesture leaves the tree as it found it.
+    #[test]
+    fn a_right_click_aims_the_tree_row_and_never_unfolds_it() {
+        use crossterm::event::{MouseButton, MouseEvent};
+        use ratatui::layout::Rect;
+        let (mut ui, b) = hosts_ui(&["kkk", "local"]);
+        ui.hit.agents = Rect::new(0, 1, 26, 36);
+        ui.tree_offset = 0;
+        let folded_before = ui.expanded.clone();
+        let ev = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: 10,
+            row: 2, // tree line 0: the first host row
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse(&mut ui, &b, ev);
+        assert_eq!(ui.tree_idx, 0, "the right click aims the clicked row");
+        assert_eq!(
+            ui.expanded, folded_before,
+            "a menu gesture does not unfold the tree"
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::Palette { .. })),
+            "the hosts palette opens: {:?}",
+            ui.modal
+        );
     }
 
     /// The root pin: the wheel moves the VISIBLE cursor, and the focus
