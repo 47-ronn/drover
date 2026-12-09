@@ -139,13 +139,42 @@ pub(crate) fn edge_zone(screen: ratatui::prelude::Rect, row: u16) -> Option<i32>
 /// border/scrollbar one past the text — the routing clamps the result
 /// against the buffer itself (`copy_mode::clamp_to`), so edges always land
 /// ON the text, never outside it.
-pub fn buffer_pos(screen: ratatui::prelude::Rect, col: u16, row: u16, first_row: usize) -> Pos {
-    let inner_col = col.saturating_sub(screen.x.saturating_add(1));
-    let inner_row = row.saturating_sub(screen.y.saturating_add(1));
+pub fn buffer_pos(
+    screen: ratatui::prelude::Rect,
+    col: u16,
+    row: u16,
+    first_row: usize,
+    lines: &[String],
+) -> Pos {
+    let inner_col = col.saturating_sub(screen.x.saturating_add(1)) as usize;
+    let buffer_row = first_row + row.saturating_sub(screen.y.saturating_add(1)) as usize;
+    let line = lines.get(buffer_row).map(String::as_str).unwrap_or("");
     Pos {
-        row: first_row + inner_row as usize,
-        col: inner_col as usize,
+        row: buffer_row,
+        col: char_at_column(line, inner_col),
     }
+}
+
+/// The char whose glyph cell holds display column `col` — the mouse speaks
+/// DISPLAY columns (wave 933, the 871 discipline in the gesture layer; found
+/// beside #41 in wave 932's live pass). The old naive map returned the CHAR
+/// of the same index: on a wide row a glyph is 2 cells, so a click/drag at
+/// column C pointed at char C — a cell painted near twice as far right as
+/// the pointer; the highlight covered cells the drag never touched and the
+/// yank grabbed text outside it. A click inside a wide glyph is that glyph's
+/// char; past the line's width it is the char length (the append position —
+/// callers clamp to the line); on a fitting row char == column (unchanged).
+pub fn char_at_column(line: &str, col: usize) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let mut taken = 0usize;
+    for (i, ch) in line.chars().enumerate() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if taken + cw > col {
+            return i;
+        }
+        taken += cw;
+    }
+    line.chars().count()
 }
 
 #[cfg(test)]
@@ -164,27 +193,75 @@ mod tests {
     fn buffer_pos_maps_the_box_with_borders_and_scroll_offset() {
         // The box sits at (30, 5), 60×20: inner origin is (31, 6).
         let screen = rect(30, 5, 60, 20);
+        // Buffer row 103 carries the line; the viewport starts at row 100.
+        let mut ls = vec![String::new(); 103];
+        ls.push("hello world".to_string());
         // Top-left inner cell with the viewport starting at buffer row 100.
         assert_eq!(
-            buffer_pos(screen, 31, 6, 100),
+            buffer_pos(screen, 31, 6, 100, &ls),
             Pos { row: 100, col: 0 },
             "the first inner cell is the viewport's first buffer row"
         );
         // A cell deeper in the box rides both offsets.
-        assert_eq!(buffer_pos(screen, 35, 9, 100), Pos { row: 103, col: 4 });
+        assert_eq!(
+            buffer_pos(screen, 35, 9, 100, &ls),
+            Pos { row: 103, col: 4 }
+        );
         // Border cells map to the nearest inner edge; the routing clamps
         // the whole Pos against the buffer (clamp_to), so a border click
         // selects ON the text: left border = first column.
         assert_eq!(
-            buffer_pos(screen, 30, 9, 0).col,
+            buffer_pos(screen, 30, 9, 100, &ls).col,
             0,
             "the left border counts as the first column"
         );
         assert_eq!(
-            buffer_pos(screen, 89, 9, 0).col,
-            58,
-            "the scrollbar/border column maps past the text; clamp_to brings it onto the last char"
+            buffer_pos(screen, 89, 9, 100, &ls).col,
+            11,
+            "the scrollbar/border column maps past the text (the append position); clamp_to brings it onto the last char"
         );
+    }
+
+    // --- the mouse speaks display columns (wave 933, beside #41) ----------
+
+    /// THE wave-933 pin: a click maps to the GLYPH under the pointer, not to
+    /// the char of the same index. On a CJK row a glyph is 2 cells — the old
+    /// naive map pointed a click at column 6 onto char 6 (painted at column
+    /// 12): the highlight ran ~twice as far right as the drag and the yank
+    /// grabbed text the pointer never touched.
+    #[test]
+    fn a_click_maps_the_glyph_cell_under_the_pointer() {
+        // Four CJK glyphs = 8 cells, then " end" (ASCII): columns 8+.
+        let wide = format!("{} end", "日".repeat(4));
+        let ls = lines(&[wide.as_str()]);
+        // Column 0 and its right half — both inside glyph 0.
+        assert_eq!(char_at_column(&ls[0], 0), 0);
+        assert_eq!(char_at_column(&ls[0], 1), 0, "the wide glyph's right half");
+        // Column 2 is glyph 1; column 7 is glyph 3's right half.
+        assert_eq!(char_at_column(&ls[0], 2), 1);
+        assert_eq!(char_at_column(&ls[0], 7), 3);
+        // The ASCII tail: column 8 is the space (char 4), column 9 the 'e'.
+        assert_eq!(char_at_column(&ls[0], 8), 4);
+        assert_eq!(char_at_column(&ls[0], 9), 5);
+        // Past the line's width → the append position (callers clamp).
+        assert_eq!(char_at_column(&ls[0], 99), 8, "4 glyphs + ` end` = 8 chars");
+        // A fitting ASCII row keeps char == column (the old contract).
+        assert_eq!(char_at_column("plain", 3), 3);
+        assert_eq!(char_at_column("", 0), 0, "the empty row's floor");
+        // buffer_pos carries the map: a click at inner column 6 of the wide
+        // row lands on glyph 3 (the cell the pointer was on). Row 6 is the
+        // box's first inner row — the wide line is buffer row 0.
+        let screen = rect(30, 5, 60, 20);
+        assert_eq!(
+            buffer_pos(screen, 37, 6, 0, &ls),
+            Pos { row: 0, col: 3 },
+            "inner column 6 = the left half of glyph 3"
+        );
+        // A drag plants anchor and cursor on the cells under its ends: the
+        // release yank reads exactly the glyphs the drag crossed.
+        let a = buffer_pos(screen, 31, 6, 0, &ls); // inner col 0 → glyph 0
+        let b = buffer_pos(screen, 34, 6, 0, &ls); // inner col 3 → glyph 1
+        assert_eq!((a.col, b.col), (0, 1), "columns 0..=3 hold glyphs 0 and 1");
     }
 
     #[test]

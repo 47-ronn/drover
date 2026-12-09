@@ -267,7 +267,13 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
                 let pos = crate::copy_mode::clamp_to(
                     &lines,
-                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                    crate::mouse_sel::buffer_pos(
+                        ui.hit.screen,
+                        col,
+                        row,
+                        ui.hit.screen_first_row,
+                        &lines,
+                    ),
                 );
                 if let Some(st) = ui.copy.as_mut() {
                     // Copy mode owns selection: the mouse drives its
@@ -351,14 +357,26 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
             if let Some(st) = ui.copy.as_mut() {
                 st.cursor = crate::copy_mode::clamp_to(
                     &lines,
-                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                    crate::mouse_sel::buffer_pos(
+                        ui.hit.screen,
+                        col,
+                        row,
+                        ui.hit.screen_first_row,
+                        &lines,
+                    ),
                 );
                 return;
             }
             if let Some(sel) = ui.mouse_sel.as_mut() {
                 let raw = crate::copy_mode::clamp_to(
                     &lines,
-                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                    crate::mouse_sel::buffer_pos(
+                        ui.hit.screen,
+                        col,
+                        row,
+                        ui.hit.screen_first_row,
+                        &lines,
+                    ),
                 );
                 sel.cursor = crate::mouse_sel::drag_cursor(sel, &lines, raw);
                 ui.mouse_gest.drag_edge = crate::mouse_sel::edge_zone(ui.hit.screen, row);
@@ -386,7 +404,13 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 &lines,
                 crate::copy_mode::clamp_to(
                     &lines,
-                    crate::mouse_sel::buffer_pos(ui.hit.screen, col, row, ui.hit.screen_first_row),
+                    crate::mouse_sel::buffer_pos(
+                        ui.hit.screen,
+                        col,
+                        row,
+                        ui.hit.screen_first_row,
+                        &lines,
+                    ),
                 ),
             );
             let Some(text) = sel.yank_text(&lines) else {
@@ -860,6 +884,65 @@ mod mouse_sel_tests {
             "the drag died where it left the pane: nothing copied"
         );
         assert!(ui.mouse_sel.is_none(), "the gesture does not linger");
+    }
+
+    /// THE wave-933 pin (beside #41, found in 932's live pass): a drag over
+    /// a wide-glyph row selects the CELLS under the drag. The old naive map
+    /// returned the char of the same index — a release at display column 7
+    /// of a CJK row landed on char 7 (`n` of " end"), yanking glyphs the
+    /// drag never crossed.
+    #[test]
+    fn a_drag_over_a_wide_row_selects_the_cells_under_the_pointer() {
+        let mut ui = sel_ui();
+        ui.screen = format!("{} end\nsecond row", "日".repeat(4));
+        let b = board_of(&ui);
+        // Inner origin (27, 2): the press at (27, 2) is inner column 0 =
+        // glyph 0; the drag to (34, 2) is inner column 7 = glyph 3's right
+        // half — cells 0..=7 hold glyphs 0..=3.
+        handle_mouse(&mut ui, &b, press(27, 2));
+        handle_mouse(&mut ui, &b, drag(34, 2));
+        let sel = ui.mouse_sel.expect("the drag grows the gesture");
+        assert_eq!(sel.anchor, crate::copy_mode::Pos { row: 0, col: 0 });
+        assert_eq!(
+            sel.cursor,
+            crate::copy_mode::Pos { row: 0, col: 3 },
+            "display columns 0..=7 are exactly glyphs 0..=3"
+        );
+        handle_mouse(&mut ui, &b, release(34, 2));
+        let last = ui
+            .toasts
+            .last()
+            .map(|t| t.text().to_string())
+            .unwrap_or_default();
+        assert!(
+            last.contains("copied 4 chars"),
+            "the yank reads the dragged glyphs: {last}"
+        );
+    }
+
+    /// The same map serves copy mode's mouse-driven cursor (the shared
+    /// buffer_pos): a drag in copy mode parks the cursor on the glyph under
+    /// the pointer, not on the char of the same index.
+    #[test]
+    fn a_copy_mode_drag_lands_on_the_glyph_under_the_pointer() {
+        let mut ui = sel_ui();
+        ui.screen = format!("{} end\nsecond row", "日".repeat(4));
+        let b = board_of(&ui);
+        handle_key(&mut ui, &b, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_some(), "F2 entered copy mode");
+        handle_mouse(&mut ui, &b, press(27, 2));
+        handle_mouse(&mut ui, &b, drag(34, 2));
+        let cp = ui.copy.expect("copy mode held");
+        assert_eq!(
+            cp.cursor,
+            crate::copy_mode::Pos { row: 0, col: 3 },
+            "the drag's end cell is glyph 3, not char 7"
+        );
+        assert_eq!(
+            cp.anchor.expect("the press anchors").col,
+            0,
+            "the press anchored on glyph 0"
+        );
     }
 
     #[test]
