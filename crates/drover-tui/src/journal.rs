@@ -317,11 +317,17 @@ pub(crate) fn open_workflow_journal(
 }
 
 /// The journal modal's keys — the interactive layer over the pure
-/// filtering: j/k move, PgUp/PgDn page, g/G ends, ←/→ hscroll long
-/// lines (when the query is empty — a typed query turns them into the
-/// filter editor's caret moves, the compose line's rule), type-to-filter
-/// as a REAL editor (wave 793: ←/→ caret, ctrl+a/e ends, ctrl+u/k/w/d
-/// kill/delete mid-line — not append-only), esc closes.
+/// filtering: on an EMPTY query j/k move, PgUp/PgDn page, g/G ends and
+/// ←/→ hscroll long lines; once the query has text those letters TYPE
+/// into the filter (the inbox's 795 rule, found live in wave 884 — a
+/// workflow named with a k was unsearchable, "w884-blocked" landed as
+/// "w884-bloced" because k moved the cursor), ↑↓/PgUp/PgDn keep moving,
+/// ←/→ move the caret. X/T are NOT letters: they act on the row the
+/// cursor sits on — mid-filter too (the filter found that row; there is
+/// no arrow substitute for stop/read; lowercase x/t still type,
+/// matching is case-insensitive). The editor itself is wave 793's:
+/// ctrl+a/e ends, ctrl+u/k/w/d kill/delete mid-line — not append-only.
+/// esc closes.
 pub(crate) fn journal_key(
     ui: &mut Ui,
     entries: Vec<drover_core::board::JournalLine>,
@@ -337,11 +343,14 @@ pub(crate) fn journal_key(
     cursor = clamp_cursor(cursor, n);
     // Write the mutated state back after every edit; the Esc/Enter
     // arms close outright and never re-create the modal. Navigation
-    // (j/k, PgUp/PgDn, g/G) is dispatched BEFORE the editor arm —
-    // same order as the workflows-board filter, so j/k stay moves
-    // while a query is being typed. ←/→ scroll long lines
-    // horizontally (P2 #9 dobór) while the query is empty; once it
-    // has text they move the CARET (the editor owns them, wave 793).
+    // letters (j/k, g/G) are dispatched BEFORE the editor arm ONLY on
+    // an empty query — the browse grammar. With text they fall through
+    // and TYPE (wave 884, the inbox's 795 rule: the journal and the
+    // board stole j/k from their own filters; the inbox never did).
+    // X/T stay row verbs on any query state (no arrow substitute).
+    // ←/→ scroll long lines horizontally (P2 #9 dobór) while the query
+    // is empty; once it has text they move the CARET (the editor owns
+    // them, wave 793).
     let reopen = |ui: &mut Ui,
                   entries: Vec<drover_core::board::JournalLine>,
                   query: TextEditor,
@@ -371,7 +380,7 @@ pub(crate) fn journal_key(
             reopen(ui, entries, query, cursor, hx.saturating_add(1));
             Ok(())
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Down => {
             reopen(
                 ui,
                 entries,
@@ -381,7 +390,27 @@ pub(crate) fn journal_key(
             );
             Ok(())
         }
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Char('j') if query.as_str().is_empty() => {
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::move_cursor(cursor, n, 1),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::Up => {
+            reopen(
+                ui,
+                entries,
+                query,
+                crate::journal::move_cursor(cursor, n, -1),
+                hx,
+            );
+            Ok(())
+        }
+        KeyCode::Char('k') if query.as_str().is_empty() => {
             reopen(
                 ui,
                 entries,
@@ -411,21 +440,34 @@ pub(crate) fn journal_key(
             );
             Ok(())
         }
-        KeyCode::Home | KeyCode::Char('g') => {
+        KeyCode::Home => {
             reopen(ui, entries, query, 0, hx);
             Ok(())
         }
-        KeyCode::End | KeyCode::Char('G') => {
+        KeyCode::Char('g') if query.as_str().is_empty() => {
+            reopen(ui, entries, query, 0, hx);
+            Ok(())
+        }
+        KeyCode::End => {
+            reopen(ui, entries, query, n.saturating_sub(1), hx);
+            Ok(())
+        }
+        KeyCode::Char('G') if query.as_str().is_empty() => {
             reopen(ui, entries, query, n.saturating_sub(1), hx);
             Ok(())
         }
         KeyCode::Char('X') if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             // STOP the live resumed task this row speaks about (wave 770,
             // the waves-767/769 pain): the row the cursor is on is the
-            // thing you mean. The store's live rows decide — anything
-            // else refuses honestly and the journal STAYS OPEN (no
-            // resurrecting, no lost filter). Lowercase x keeps feeding
-            // the filter: matching is case-insensitive, nothing is lost.
+            // thing you mean — INCLUDING mid-filter (the filter found it;
+            // the verb acts on what the filter found, wave 880's flow).
+            // The store's live rows decide — anything else refuses
+            // honestly and the journal STAYS OPEN (no resurrecting, no
+            // lost filter). Lowercase x keeps feeding the filter:
+            // matching is case-insensitive, nothing is lost (only a
+            // capital X mid-word reads as the verb — wave 884's j/k/g/G
+            // boundary does NOT extend here: X/T have no arrow
+            // substitute).
             let Some(selected) = crate::journal::visible(&entries, query.as_str())
                 .get(cursor)
                 .copied()
@@ -497,6 +539,8 @@ pub(crate) fn journal_key(
             // watches the work in the journal, the evidence should live
             // there too. Ended rows match too (ALL resume rows): a host
             // that forgot the task falls back to the store's receipt.
+            // Like X: the verb acts mid-filter (no arrow substitute);
+            // lowercase t types, matching is case-insensitive.
             let Some(selected) = crate::journal::visible(&entries, query.as_str())
                 .get(cursor)
                 .copied()
@@ -737,7 +781,11 @@ pub(crate) fn render_journal(
         {
             // Wave 773: the footer speaks the row's verbs — X/T only where
             // they act, whole segments yield when narrow (the 741 rule;
-            // the fixed 92-col modal gives an inner line of ~90).
+            // the fixed 92-col modal gives an inner line of ~90). Wave 884:
+            // the MOVEMENT letters serve the filter once it has text — the
+            // movement words name what still moves (X/T keep acting on the
+            // row mid-filter: no arrow substitute).
+            let typing = !query.as_str().is_empty();
             let mut segs: Vec<String> = vec!["type to filter".into()];
             if can_stop {
                 segs.push("X stop".into());
@@ -748,17 +796,26 @@ pub(crate) fn render_journal(
             if can_open {
                 segs.push("⏎ open".into());
             }
-            segs.extend([
-                "j/k move".to_string(),
-                "PgUp/PgDn page".to_string(),
-                "g/G top/end".to_string(),
-                if *hx > 0 {
-                    format!("←/→ hscroll · x{}+", *hx)
-                } else {
-                    "←/→ hscroll".to_string()
-                },
-                "esc close".to_string(),
-            ]);
+            if typing {
+                segs.extend([
+                    "↑↓ move".to_string(),
+                    "PgUp/PgDn page".to_string(),
+                    "←/→ caret".to_string(),
+                    "esc close".to_string(),
+                ]);
+            } else {
+                segs.extend([
+                    "j/k move".to_string(),
+                    "PgUp/PgDn page".to_string(),
+                    "g/G top/end".to_string(),
+                    if *hx > 0 {
+                        format!("←/→ hscroll · x{}+", *hx)
+                    } else {
+                        "←/→ hscroll".to_string()
+                    },
+                    "esc close".to_string(),
+                ]);
+            }
             crate::ui::verbs_line(area.width.saturating_sub(2) as usize, &segs, 1)
         },
         Style::new().fg(PAL.subtext),
@@ -874,6 +931,44 @@ mod render_smoke_tests {
             );
         });
         assert!(!without.contains("⏎ open"), "no door, no hint: {without}");
+    }
+
+    /// Wave 884: once the query has text the letters are the filter's —
+    /// the footer names what still moves (the 773 rule: a hint that
+    /// lies about the keys is a lie).
+    #[test]
+    fn the_typed_footer_speaks_the_editors_movement() {
+        let entries = vec![JournalLine {
+            t: 0,
+            agent: Some("local".into()),
+            line: "task aaaa1111 running on local".into(),
+        }];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(92, 12, |f, a| {
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::new("task", false),
+                &mut cursor,
+                &mut hx,
+                true,
+                true,
+                false,
+            );
+        });
+        assert!(s.contains("↑↓ move"), "the editor's movement words: {s}");
+        assert!(s.contains("←/→ caret"), "the caret words: {s}");
+        assert!(s.contains("X stop"), "the row verbs act mid-filter: {s}");
+        assert!(
+            !s.contains("j/k move"),
+            "j/k do not move a typed filter: {s}"
+        );
+        assert!(
+            !s.contains("g/G top"),
+            "g/G do not jump a typed filter: {s}"
+        );
     }
 
     /// A long roster name renders the TRUNCATED 16-col cell (family
@@ -1909,7 +2004,10 @@ mod filter_editor_tests {
         // Found by the pins (wave 793): the dispatcher already TOOK the
         // modal, so the verbs' early return on an empty filtered list
         // silently CLOSED the journal — the invisible-modal class. The
-        // reopen keeps it open and the key honestly refuses.
+        // reopen keeps it open and the key honestly refuses. Wave 884
+        // keeps the verb mid-filter on purpose (the filter found the
+        // row; X has no arrow substitute) — this boundary is exactly
+        // where the refusal lives.
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
         let entries = vec![ev_line("local", "host joined")];
         let (q, c, h) = press(
@@ -1937,11 +2035,59 @@ mod filter_editor_tests {
         );
     }
 
+    /// Wave 884, the live find: the journal advertised "type to filter"
+    /// while j/k/g/G (and X/T) were dispatched as navigation/verbs BEFORE
+    /// the editor — a workflow named with a k could not be searched
+    /// ("w884-blocked" landed as "w884-bloced"). The letters type once
+    /// the query has text; the browse grammar keeps the empty line.
+    #[test]
+    fn a_typed_query_takes_the_letters_and_the_empty_line_browses() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let entries = vec![ev_line("local", "workflow w884-blocked ended blocked")];
+        let mut q = TextEditor::default();
+        let mut c = 0usize;
+        let mut h = 0usize;
+        for ch in "w884-blocked".chars() {
+            let (nq, nc, nh) = press(&mut ui, &entries, q, c, h, &key(ch));
+            q = nq;
+            c = nc;
+            h = nh;
+        }
+        assert_eq!(
+            q.as_str(),
+            "w884-blocked",
+            "every letter lands — j/k/g/G/X/T included"
+        );
+        assert_eq!((c, h), (0, 0), "typing does not move the cursor");
+
+        // The same needle with a g in the middle: "w884-gate".
+        let mut q = TextEditor::default();
+        for ch in "w884-gate".chars() {
+            let (nq, ..) = press(&mut ui, &entries, q, 0, 0, &key(ch));
+            q = nq;
+        }
+        assert_eq!(q.as_str(), "w884-gate", "g/G type too");
+
+        // The EMPTY line keeps the browse grammar: j moves the cursor,
+        // nothing is typed (two rows so the walk has somewhere to go).
+        // X/T deliberately stay row verbs on ANY query state — the row
+        // verbs have no arrow substitute (see the X arm's comment).
+        let two = vec![
+            ev_line("local", "workflow w884-blocked ended blocked"),
+            ev_line("local", "host joined"),
+        ];
+        let (_, c, _) = press(&mut ui, &two, TextEditor::default(), 0, 0, &key('j'));
+        assert_eq!(c, 1, "j still moves on the empty query");
+        let (_, c, _) = press(&mut ui, &two, TextEditor::default(), 1, 0, &key('k'));
+        assert_eq!(c, 0, "k still moves on the empty query");
+    }
+
     #[test]
     fn t_on_an_empty_filtered_list_speaks_and_keeps_the_journal_open() {
         // T's twin (the 841 rule): the footer advertises `T read`; with no
         // row under the cursor it used to reopen silently. Same contract
-        // as X — the journal stays, the words teach the situation.
+        // as X — the journal stays, the words teach the situation. Wave
+        // 884 keeps the verb mid-filter on purpose (no arrow substitute).
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
         let entries = vec![ev_line("local", "host joined")];
         let (q, c, h) = press(

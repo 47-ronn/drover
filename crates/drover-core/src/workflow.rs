@@ -492,6 +492,8 @@ mod tests {
     fn rearmable_only_for_ended_states() {
         for ended in [
             "ended:done",
+            "ended:blocked",
+            "ended:failed",
             "ended:exhausted",
             "ended:stalled",
             "ended:cancelled",

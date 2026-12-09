@@ -15051,6 +15051,31 @@ mod workflow_filter_tests {
         assert!(ui.wf_filter.typing, "still typing");
     }
 
+    #[test]
+    fn the_board_filter_takes_the_letters_j_and_k() {
+        // Wave 884 (the inbox's 795 rule, found live in the journal): a
+        // board query naming a workflow with a j or a k was untypeable —
+        // the letters moved the shown rows instead. While typing, j/k
+        // type; the rows move with the arrows.
+        let mut ui = bare_ui();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        for c in "job".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(c))).unwrap();
+        }
+        assert_eq!(ui.wf_filter.text(), "job", "every letter lands");
+        assert!(
+            ui.detail.is_none() && ui.modal.is_none(),
+            "typing opens nothing, moves nothing"
+        );
+        // The arrows keep walking the SHOWN rows mid-filter.
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+        assert!(ui.wf_filter.typing, "the arrows keep the editor open");
+        // Esc hands the letters back to the board (the 726 contract).
+        handle_key(&mut ui, &board, esc()).unwrap();
+        assert!(!ui.wf_filter.typing && ui.wf_filter.text().is_empty());
+    }
+
     fn board_with_wfs(names: &[String]) -> Board {
         let workflows = names
             .iter()
@@ -15400,7 +15425,7 @@ mod journal_tests {
         let (mut ui, board) = board_with_journal();
         handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
         // Type `e` — only the beta host's line matches ("beta", "Failed");
-        // a, d, l, t would also type (j/k/g/G are navigation, like the board).
+        // a, d, l, t would also type.
         handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
         match &ui.modal {
             Some(Modal::Journal { query, cursor, .. }) => {
@@ -15409,18 +15434,28 @@ mod journal_tests {
             }
             _ => panic!("modal stays open"),
         }
-        // `j` moves WITHIN the shown rows (`e` matches 3: kkk scan, relay
-        // connect, beta task) and never types.
+        // Wave 884 (the live find: "w884-blocked" landed as
+        // "w884-bloced"): with a typed query the letters are the
+        // filter's — `j` TYPES; the shown rows move with the ARROWS.
         handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
         match &ui.modal {
             Some(Modal::Journal { query, cursor, .. }) => {
-                assert_eq!(query.as_str(), "e", "j does not type");
-                assert_eq!(*cursor, 1);
+                assert_eq!(query.as_str(), "ej", "j types into the query");
+                assert_eq!(*cursor, 0, "typing does not move the cursor");
+            }
+            _ => panic!("modal stays open"),
+        }
+        handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal { query, cursor, .. }) => {
+                assert_eq!(query.as_str(), "e", "backspace edits, the arrow moves");
+                assert_eq!(*cursor, 1, "↓ walks the shown rows mid-filter");
             }
             _ => panic!("modal stays open"),
         }
         // Backspace clears the filter; the full tail is visible again and
-        // j/k now have rows to walk.
+        // j/k browse once more (the empty line keeps the browse grammar).
         handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
         match &ui.modal {
@@ -15577,10 +15612,19 @@ mod journal_tests {
         handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
         assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
-        // hx survives a filter narrowing, and j/k still move rows.
+        // hx survives a filter narrowing; with text the letters type
+        // (wave 884) and the shown rows move with the ARROWS.
         handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
         assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
         handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+        assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
+        let typed = match &ui.modal {
+            Some(Modal::Journal { query, .. }) => query.as_str().to_string(),
+            _ => String::new(),
+        };
+        assert_eq!(typed, "ej", "j types mid-filter");
+        handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
         assert!(matches!(
             &ui.modal,
             Some(Modal::Journal {

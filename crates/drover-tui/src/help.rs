@@ -136,8 +136,11 @@ F3 event journal (from any view): what the engine/peer observed — the
               here). Live: follows events while the modal is open.
               Type to filter — a real editor: ←/→ move the caret (they
               hscroll only while the query is empty), ctrl+a/e ends,
-              ctrl+u/k/w/d kill/delete · j/k move · PgUp/PgDn page ·
-              g/G top/end · X stops the live resumed task
+              ctrl+u/k/w/d kill/delete · on an empty query j/k move,
+              PgUp/PgDn page, g/G top/end — with text those letters
+              type into it (case-insensitive; ↑↓/PgUp/PgDn keep moving
+              the rows, X/T keep acting on the row) ·
+              X stops the live resumed task
               the row speaks about (a confirm; the journal speaks its end) ·
               T reads a task in full — a resumed dialog's task or a fired
               workflow's task (the store's receipt answers when the host

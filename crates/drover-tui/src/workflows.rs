@@ -263,10 +263,12 @@ fn wf_items(
 pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
 
-    // P2 #6: while a filter is being typed, editing keys feed the query's
-    // REAL editor (wave 794) and j/k still move within the SHOWN rows;
-    // every other board action is frozen until the user exits with Esc
-    // (clear) or Enter (keep).
+    // P2 #6: while a filter is being typed, the editing keys feed the
+    // query's REAL editor (wave 794) — j/k INCLUDED (wave 884, the
+    // inbox's 795 rule: a board query naming a workflow with a j or a k
+    // was untypeable, the letters moved rows instead); ↑↓/PgUp/PgDn keep
+    // moving within the SHOWN rows; every other board action is frozen
+    // until the user exits with Esc (clear) or Enter (keep).
     if ui.wf_filter.typing {
         return workflow_filter_keys(ui, board, key);
     }
@@ -523,13 +525,13 @@ pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) ->
             let n = wf_rows(board, ui).len();
             ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Down => {
             let n = wf_rows(board, ui).len();
             if n > 0 {
                 ui.record_wf_sel(board, (ui.wf_idx + 1).min(n - 1));
             }
         }
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Up => {
             ui.record_wf_sel(board, ui.wf_idx.saturating_sub(1));
         }
         // P2 #6-добор: page the matches under an active filter too.

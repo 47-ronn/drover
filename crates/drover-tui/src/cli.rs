@@ -713,7 +713,7 @@ mod cli_tests {
         let dir = std::env::temp_dir().join(format!("drover-verbs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::load(dir.join("verbs.db"));
-        let mut wf = drover_core::workflow::Workflow {
+        let wf = drover_core::workflow::Workflow {
             id: "w-verbs".into(),
             name: "gate82".into(),
             sources: Vec::new(),
@@ -762,18 +762,23 @@ mod cli_tests {
             "the newest still wins"
         );
 
-        // Cancel by name after the run ends.
-        wf.state = "ended:done".into();
-        let mut w = store.get("w-verbs").unwrap().unwrap();
-        w.state = "ended:done".into();
+        // Cancel by name after the run ends: the row has a verdict — the
+        // CLI's cancel refuses it (wave 884: the operator's hand never
+        // rewrites an ending), the verdict stands.
         store
-            .set_ended(&w.id, drover_core::workflow::Ending::Cancelled, None)
+            .set_ended("w-verbs-2", drover_core::workflow::Ending::Done, None)
             .unwrap();
         let (found, _, _) = resolve_wf(&store, "gate82").unwrap();
         let found = found.expect("name still resolves");
+        assert_eq!(found.id, "w-verbs-2", "the newest still resolves");
         assert!(
-            store.cancel(&found.id).unwrap() || found.state.starts_with("ended"),
-            "cancel on an ended row is an honest no-op"
+            !store.cancel(&found.id).unwrap(),
+            "cancel on an ended row is an honest no-op — refused, not re-labelled"
+        );
+        assert_eq!(
+            store.get(&found.id).unwrap().unwrap().state,
+            "ended:done",
+            "the verdict stands"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

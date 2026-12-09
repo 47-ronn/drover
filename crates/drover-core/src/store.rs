@@ -579,7 +579,24 @@ impl Store {
     }
 
     /// Cancel = end with `cancelled` (the console's `x`, the CLI's `cancel`).
+    /// The operator's cancel is a verdict on a LIVE workflow — it never
+    /// rewrites one that already stands (wave 884): an `x` on an
+    /// `ended:blocked` row used to re-label it `cancelled`, erasing the WHY
+    /// from the row while the words claimed an honest no-op. The engine's
+    /// own endings keep `set_ended`'s newest-wins (their races run between
+    /// engine paths); the operator's hand stops at the first verdict.
     pub fn cancel(&self, id: &str) -> Result<bool> {
+        {
+            let conn = self.db.lock().unwrap();
+            let state: Option<String> = conn
+                .query_row("SELECT state FROM workflows WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if state.as_deref().is_some_and(|s| s.starts_with("ended")) {
+                return Ok(false);
+            }
+        }
         self.set_ended(id, Ending::Cancelled, Some("cancelled by operator"))
     }
 
@@ -2228,8 +2245,40 @@ mod tests {
         // cancel from any live state; idempotent
         assert!(s.cancel("w2").unwrap());
         assert!(!s.cancel("w2").unwrap());
-        assert_eq!(s.list_active().unwrap().len(), 1);
-        // ended rows stay listed (history) but leave the working set
+    }
+
+    /// The operator's cancel never rewrites a standing verdict (wave 884):
+    /// an `x` on an `ended:blocked` row refused — the row keeps its ending
+    /// AND its WHY; a live row still cancels normally.
+    #[test]
+    fn cancel_never_rewrites_a_standing_verdict() {
+        let s = tmp_store("verdict");
+        let mut row = wf("w1");
+        row.state = "fired".into();
+        s.insert(&row).unwrap();
+        s.set_ended(
+            "w1",
+            Ending::Blocked,
+            Some("source local#abc failed: cancelled by user"),
+        )
+        .unwrap();
+        assert!(
+            !s.cancel("w1").unwrap(),
+            "the operator's cancel refuses an ended row"
+        );
+        let got = s.get("w1").unwrap().unwrap();
+        assert_eq!(got.state, "ended:blocked", "the verdict stands");
+        assert_eq!(
+            got.note.as_deref(),
+            Some("source local#abc failed: cancelled by user"),
+            "the WHY survives the operator's hand"
+        );
+        // And a live workflow still cancels (the stop keeps working).
+        s.insert(&wf("w2")).unwrap();
+        assert!(s.cancel("w2").unwrap());
+        // Both rows ended (one by the engine, one by the operator) —
+        // the working set is empty, the history keeps both.
+        assert_eq!(s.list_active().unwrap().len(), 0);
         assert_eq!(s.list().unwrap().len(), 2);
     }
 

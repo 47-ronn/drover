@@ -68,11 +68,24 @@ fn do_action(ui: &mut Ui, action: Action) {
                     format!("{name} is gone from the store — nothing to cancel"),
                     true,
                 ),
-                Ok(false) => toast(
-                    ui,
-                    format!("{name} is already cancelled — nothing changed"),
-                    true,
-                ),
+                Ok(false) => {
+                    // The row ended on its own terms (wave 884: the store
+                    // refuses to rewrite a standing verdict) — the words
+                    // NAME that verdict instead of claiming a cancel that
+                    // never happened.
+                    let verdict = ui
+                        .store
+                        .get(&id)
+                        .ok()
+                        .flatten()
+                        .map(|wf| wf.state)
+                        .unwrap_or_else(|| "ended".to_string());
+                    toast(
+                        ui,
+                        format!("{name} already {verdict} — the verdict stands"),
+                        true,
+                    );
+                }
                 Err(e) => toast(ui, format!("cancel failed: {e}"), true),
             }
         }
@@ -216,15 +229,60 @@ mod behavior_tests {
         );
         // The SECOND yes on the same row: the cancel is a no-op now — the
         // old code answered with NOTHING (the silent-swallow class, wave
-        // 839). The words name the workflow and say what did not change.
+        // 839). The words name the workflow and the STANDING verdict
+        // (wave 884: the verdict names itself, never a cancel that did
+        // not happen).
         ui.toasts.clear();
         confirm_key(&mut ui, action, None, &key('y')).unwrap();
         assert!(ui.modal.is_none(), "y closes too");
         assert!(
             ui.toasts.iter().any(|t| {
-                t.text().contains("confirm proof") && t.text().contains("already cancelled")
+                t.text().contains("confirm proof")
+                    && t.text().contains("already ended:cancelled")
+                    && t.text().contains("the verdict stands")
             }),
-            "the repeated yes speaks: {:?}",
+            "the repeated yes speaks the standing verdict: {:?}",
+            ui.toasts
+        );
+    }
+
+    /// Wave 884: an `x` on a row that ended on its OWN terms (blocked — a
+    /// source failed) refuses in words and keeps the verdict: the row is
+    /// not re-labelled `cancelled`, the WHY stays on the contract.
+    #[test]
+    fn cancel_on_a_blocked_row_speaks_the_verdict_and_keeps_it() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.store.insert(&wf()).unwrap();
+        ui.store
+            .set_ended(
+                "confirm-wf",
+                drover_core::workflow::Ending::Blocked,
+                Some("source local#abc failed: cancelled by user"),
+            )
+            .unwrap();
+        confirm_key(
+            &mut ui,
+            Action::CancelWorkflow {
+                id: "confirm-wf".into(),
+                name: "confirm proof".into(),
+            },
+            None,
+            &key('y'),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "y closes too");
+        let got = ui.store.get("confirm-wf").unwrap().unwrap();
+        assert_eq!(got.state, "ended:blocked", "the verdict stands");
+        assert_eq!(
+            got.note.as_deref(),
+            Some("source local#abc failed: cancelled by user"),
+            "the WHY survives the operator's hand"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| {
+                t.text().contains("confirm proof") && t.text().contains("already ended:blocked")
+            }),
+            "the toast names the standing verdict: {:?}",
             ui.toasts
         );
     }

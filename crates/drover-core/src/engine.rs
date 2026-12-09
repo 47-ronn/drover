@@ -562,6 +562,16 @@ async fn step_armed<F: Fleet>(
                         crate::workflow::truncate(&err, 500)
                     );
                     let _ = store.set_ended(&wf.id, Ending::Blocked, Some(&note));
+                    // The ending speaks in the journal (wave 884, the 879
+                    // rule: `blocked` was the ONE ending only tracing heard
+                    // — the F3 journal promised every workflow's lifecycle
+                    // and the all-barrier's verdict never landed there).
+                    // agent: None — the orchestrator's own word, like the
+                    // stall line.
+                    events.push(WfNote {
+                        agent: None,
+                        line: end_line(&wf.name, Ending::Blocked.as_str()),
+                    });
                     tracing::info!("drover: workflow {} blocked: {note}", wf.id);
                     return Ok(());
                 }
@@ -2650,7 +2660,7 @@ mod tests {
         let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "ok");
         let mut fleet = fleet;
         fleet.finish("b", "t2", TaskStatus::Failed);
-        tick(&s, &fleet, "drover").await;
+        let events = tick(&s, &fleet, "drover").await;
         assert_eq!(
             state(&s, "w1").await,
             WfState::Ended {
@@ -2658,6 +2668,14 @@ mod tests {
             }
         );
         assert_eq!(fleet.dispatched.lock().unwrap().len(), 0, "must not fire");
+        // Wave 884 (the 879 rule, found live): `blocked` was the ONE
+        // ending the F3 journal never heard — the verdict landed only in
+        // tracing while the help promised every workflow's lifecycle. The
+        // end-line is the orchestrator's own word (agent: None, like the
+        // stall line).
+        assert_eq!(events.len(), 1, "the ending speaks exactly once");
+        assert_eq!(events[0].agent, None);
+        assert_eq!(events[0].line, "workflow test ended blocked");
     }
 
     #[tokio::test]
