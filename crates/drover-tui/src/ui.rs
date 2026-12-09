@@ -6770,6 +6770,24 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
     }
     // The third element: the FOCUSED LINE index (forms only) — the
     // renderer windows the rows around it on a short terminal (BACKLOG #18).
+    // The info crop word (wave 944 — the screen's x-word reaching the info
+    // reader): the hand-wrapped lines SLICE at narrow widths (no re-wrap),
+    // and an unstated cut hides the tails forever — the help has no
+    // horizontal reader. When any info row exceeds the slice width, the
+    // title names the cut (` x{N}+`), the screen's badge word.
+    let info_crop: String = if let Modal::Info { body, .. } = modal {
+        let iw = (78usize.min(area.width as usize).saturating_sub(2)).saturating_sub(3);
+        if body
+            .lines()
+            .any(|l| unicode_width::UnicodeWidthStr::width(l) > iw)
+        {
+            format!(" x{iw}+")
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     let (title, lines, scroll_to): (&str, Vec<Line>, Option<usize>) = match modal {
         Modal::Settings { .. } => unreachable!("broken out above — settings has its own renderer"),
         Modal::Confirm { question, .. } => {
@@ -6972,7 +6990,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
         Block::new()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(PAL.accent))
-            .title(title),
+            .title(format!("{title}{info_crop}")),
     );
     f.render_widget(p, popup);
 }
@@ -11096,12 +11114,56 @@ mod key_close_tests {
         );
     }
 
+    /// Wave 944 (the screen's x-word reaches the info reader): the help's
+    /// hand-wrapped lines SLICE at narrow widths and the tails are
+    /// unreachable (the help has no horizontal reader) — an unstated cut
+    /// hides content forever. The title now names the cut (` x{N}+`, the
+    /// screen's badge word) whenever any info row exceeds the slice.
+    /// FINDING: the REAL help body carries lines up to 84 chars — over the
+    /// standard slice (73) — so the standard help has been cropping
+    /// silently all along; the badge speaks that at both sizes. A body
+    /// that fits reads bare (byte-stable).
+    #[test]
+    fn the_info_title_speaks_the_crop_at_narrow_geometry() {
+        let (mut ui, _cap) = direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::Info {
+            title: " help ".into(),
+            body: crate::help::HELP.into(),
+            scroll: 0,
+        });
+        let wide = form_frame_at(&mut ui, 150, 44);
+        assert!(
+            wide.contains(" help  x73+"),
+            "the real help overflows the standard slice (73) — the cut is named:\n{wide}"
+        );
+        let narrow = form_frame_at(&mut ui, 60, 16);
+        assert!(
+            narrow.contains(" help  x55+"),
+            "the cut is named with the family x-word (slice 55 at 60 cols):\n{narrow}"
+        );
+        // A body that fits both ways reads bare — the badge never lies.
+        ui.modal = Some(Modal::Info {
+            title: " help ".into(),
+            body: "short body".into(),
+            scroll: 0,
+        });
+        let bare = form_frame_at(&mut ui, 150, 44);
+        assert!(
+            bare.contains("┌ help ─"),
+            "a fitting info reads bare:\n{bare}"
+        );
+    }
+
     /// Wave 644 (live find): the palette was the LAST fixed-content modal in
     /// the percent bucket (`centered(44, 50)`): at the STANDARD 150×44 the
     /// popup carried ~8 dead rows under its hint, and on a short terminal
     /// `j` could move the cursor onto items the fold had clipped (blind
     /// Enter). The popup sizes from its own rows now (`popup_height`) — the
     /// hint is the last inner row, the border hugs it.
+    /// The palette popup hugs its rows at the standard size (wave 644 —
+    /// the 642 lesson's last straggler): the popup sizes from its own rows
+    /// now (`popup_height`) — the hint is the last inner row, the border
+    /// hugs it.
     #[test]
     fn the_palette_popup_hugs_its_rows_at_the_standard_size() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();

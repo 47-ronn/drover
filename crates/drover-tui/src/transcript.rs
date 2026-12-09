@@ -378,7 +378,9 @@ pub(crate) fn view_rows(
 /// wider than the window (`clamp_h` refuses otherwise). A transcript
 /// that fits both ways reads just `esc close`. `esc` rides LAST — the
 /// reading family's word order (inbox `esc inbox`, detail `esc back`,
-/// the journal's footer).
+/// the journal's footer) — and the line is WIDTH-fitted whole-segment
+/// (`verbs_line`, keep = 1): narrow geometry yields whole segments,
+/// never crops mid-word.
 pub(crate) fn transcript_footer(
     total: usize,
     body_h: usize,
@@ -406,7 +408,13 @@ pub(crate) fn transcript_footer(
         segs.push(format!("{}/{}", scroll + 1, total.max(1)));
     }
     segs.push("esc close".into());
-    segs.join(" · ")
+    // The width-yield (the journal's 741/884 rule — wave 944, live find at
+    // 60×16): whole segments give way from the tail of the yieldable range,
+    // `esc close` never yields (keep = 1 — the modal's way out; the 941
+    // lesson: words of the way out live in the modal). The old join let the
+    // popup crop the tail mid-word (`←/→ hs│`) and hide `esc close`
+    // entirely while every word in it still acted.
+    crate::ui::verbs_line(inner_w, &segs, 1)
 }
 
 #[allow(clippy::too_many_arguments)] // a renderer needs its inputs
@@ -733,6 +741,86 @@ mod render_smoke_tests {
         assert!(
             !s.contains("hscroll"),
             "short lines earn no horizontal hint: {s}"
+        );
+    }
+
+    /// Wave 944 (live find at 60×16): the footer is WIDTH-fitted whole-
+    /// segment (`verbs_line`, keep = 1) — the journal's 741/884 rule. At
+    /// the narrow popup's inner 53 columns a tall+wide transcript used to
+    /// join everything and let the popup crop the tail mid-word:
+    /// `…g/G top/end · ←/→ hs│` — `hscroll` cut in half and `esc close`
+    /// (the modal's way out) invisible entirely.
+    #[test]
+    fn the_footer_yields_whole_segments_and_keeps_esc_close() {
+        // The exact 60×16 body arithmetic: tall (total 40 > body 8) and
+        // wide (widest 60 > inner 53) — every vertical verb acts.
+        let f = transcript_footer(40, 8, 60, 53, 0, 0);
+        assert_eq!(
+            f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
+            "whole segments, least-important first, esc kept:\n{f}"
+        );
+        assert!(
+            !f.contains("hs ") || f.ends_with("esc close"),
+            "no mid-word cut survives: {f}"
+        );
+        // Even the scroll family yields before the way out: a tiny window
+        // reads just `esc close` (keep = 1 is the floor, never empty).
+        let f = transcript_footer(40, 8, 60, 12, 0, 0);
+        assert_eq!(f, "esc close", "the way out is the last to yield: {f}");
+        // Scrolled once, the hscroll segment carries its marker — and
+        // yields WHOLE when the width runs out (never `←/→ hs` half-word).
+        let f = transcript_footer(40, 8, 60, 53, 3, 5);
+        assert_eq!(
+            f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
+            "the xN+ marker yields with its segment: {f}"
+        );
+    }
+
+    /// Standard stability: a wide-enough popup carries EVERY segment —
+    /// the width-yield must not move the standard frame a character.
+    #[test]
+    fn the_footer_keeps_every_segment_at_the_standard_width() {
+        let f = transcript_footer(40, 8, 120, 90, 0, 0);
+        assert_eq!(
+            f,
+            "↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · ←/→ hscroll · 1/40 · esc close"
+        );
+    }
+
+    /// Rendered through the REAL renderer at the narrow popup's own rect
+    /// (55×12 — `centered(60×14 body, 92%, 88%)`): the frame carries the
+    /// whole `esc close` and no cropped half-word at its right edge.
+    #[test]
+    fn the_narrow_transcript_frame_keeps_the_way_out_whole() {
+        let mut t = render_task();
+        t.error = Some(
+            "follow-up failed: > build · mimo-v2.6-flash-free ERROR: usage limit reached \
+             for the free tier — the wide line earns the hscroll word"
+                .into(),
+        );
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = Vec::new();
+        let s = frame_string(55, 12, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "w944",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+            );
+        });
+        assert!(
+            s.contains("esc close"),
+            "the way out reads whole in the frame:\n{s}"
+        );
+        assert!(
+            !s.contains("hs│") && !s.contains("hs┐") && !s.contains("hs└"),
+            "no half-word rides the border: {s}"
         );
     }
 
