@@ -15469,6 +15469,44 @@ mod journal_tests {
     }
 
     #[test]
+    fn f3_on_the_open_journal_closes_it_for_real() {
+        // The 890 live trap: the operator reads the journal and presses F3
+        // again to leave — the header's "F3 journal" reads as a toggle, and
+        // the whole F-family behaves that way (F1/F4 close theirs on any
+        // key, ctrl+k closes the palette — the 759 family). The key landed
+        // NOWHERE: the fall-through editor arm ate it, the journal stayed,
+        // and the next typing went into the filter. The repeated opener
+        // closes — and the close arm RETURNS (no re-creation: the
+        // invisible-modal class).
+        let (mut ui, board) = board_with_journal();
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        assert!(
+            matches!(&ui.modal, Some(Modal::Journal { .. })),
+            "the journal is open"
+        );
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        assert!(ui.modal.is_none(), "F3 again closes — no invisible modal");
+        // The keys are free: the next F3 re-opens (a toggle, not a dead
+        // state).
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        assert!(
+            matches!(&ui.modal, Some(Modal::Journal { .. })),
+            "F3 re-opens after its own close"
+        );
+        // Mid-filter too: F-keys are not letters (the 884 rule is about
+        // LETTERS) — the toggle answers on a typed query the same way.
+        handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
+        match &ui.modal {
+            Some(Modal::Journal { query, .. }) => {
+                assert_eq!(query.as_str(), "e", "the letter types first");
+            }
+            _ => panic!("modal stays open for the letter"),
+        }
+        handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+        assert!(ui.modal.is_none(), "F3 closes mid-filter as well");
+    }
+
+    #[test]
     fn typing_filters_and_arrows_move_for_real() {
         let (mut ui, board) = board_with_journal();
         handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();

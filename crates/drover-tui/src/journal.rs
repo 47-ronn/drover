@@ -329,7 +329,8 @@ pub(crate) fn open_workflow_journal(
 /// no arrow substitute for stop/read; lowercase x/t still type,
 /// matching is case-insensitive). The editor itself is wave 793's:
 /// ctrl+a/e ends, ctrl+u/k/w/d kill/delete mid-line — not append-only.
-/// esc closes.
+/// esc closes, and so does F3 again (the opener toggles — the 759
+/// family).
 pub(crate) fn journal_key(
     ui: &mut Ui,
     entries: Vec<drover_core::board::JournalLine>,
@@ -338,9 +339,6 @@ pub(crate) fn journal_key(
     hx: usize,
     key: &KeyEvent,
 ) -> Result<()> {
-    let n = visible(&entries, query.as_str()).len();
-    cursor = clamp_cursor(cursor, n);
-
     let n = visible(&entries, query.as_str()).len();
     cursor = clamp_cursor(cursor, n);
     // Write the mutated state back after every edit; the Esc/Enter
@@ -352,7 +350,11 @@ pub(crate) fn journal_key(
     // X/T stay row verbs on any query state (no arrow substitute).
     // ←/→ scroll long lines horizontally (P2 #9 dobór) while the query
     // is empty; once it has text they move the CARET (the editor owns
-    // them, wave 793).
+    // them, wave 793). F3 is the journal's own opener: pressed again
+    // it CLOSES (the 759 family — ctrl+k closes the palette, F1/F4
+    // close theirs on any key; the 890 live trap: the second F3 fell
+    // into the editor arm and the journal stayed, eating the next
+    // keys into its filter).
     let reopen = |ui: &mut Ui,
                   entries: Vec<drover_core::board::JournalLine>,
                   query: TextEditor,
@@ -374,6 +376,12 @@ pub(crate) fn journal_key(
         });
     };
     match key.code {
+        // The repeated opener closes for real — the arm RETURNS, no
+        // re-creation (the invisible-modal class, key_close_tests).
+        KeyCode::F(3) => {
+            ui.modal = None;
+            Ok(())
+        }
         KeyCode::Left if query.as_str().is_empty() => {
             reopen(ui, entries, query, cursor, hx.saturating_sub(1));
             Ok(())
