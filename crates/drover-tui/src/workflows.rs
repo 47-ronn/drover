@@ -364,6 +364,36 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
                 toast(ui, row_missing_words(board), true);
             }
         }
+        // The board's reverse door (wave 881): `J` opens the F3 journal
+        // narrowed to THIS workflow's life. The name is the currency the
+        // journal's lifecycle lines speak — parked/fired/re-fired/ended/
+        // stalled all carry `workflow <name>` — so the prefilled filter
+        // lands the newest line of exactly this run under the cursor. The
+        // 879 door pointed journal → surfaces; this is the way back: an
+        // operator staring at an ended row reads the timeline (and a fired
+        // row keeps the `T` transcript one press away) without retyping.
+        KeyCode::Char('J') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                let query = crate::text_editor::TextEditor::new(wf.name.as_str(), false);
+                // The footer's X/T hints follow the FILTER's first row —
+                // the same contract the live refresh keeps (wave 773), not
+                // the unfiltered newest line.
+                let (can_stop, can_read) = {
+                    let rows = crate::journal::visible(&board.journal, query.as_str());
+                    crate::journal::row_verbs(&ui.store, rows.first().copied())
+                };
+                ui.modal = Some(Modal::Journal {
+                    entries: board.journal.clone(),
+                    query,
+                    cursor: 0,
+                    can_stop,
+                    can_read,
+                    hx: 0,
+                });
+            } else {
+                toast(ui, row_missing_words(board), true);
+            }
+        }
         KeyCode::Char('a') => {
             ui.modal = Some(Modal::ArmForm(ArmFormData {
                 field: 0,

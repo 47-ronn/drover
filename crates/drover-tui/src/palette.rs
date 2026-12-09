@@ -91,10 +91,13 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "y",
             key: k(KeyCode::Char('y')),
         },
+        // The board's own footer names `⏎ details` on every frame — the
+        // palette spends its one-screen budget on the J door instead (the
+        // 878 rule: a verb the footer carries every frame yields its slot).
         Cmd {
-            label: "open workflow",
-            hint: "enter",
-            key: k(KeyCode::Enter),
+            label: "this workflow's journal",
+            hint: "J",
+            key: k(KeyCode::Char('J')),
         },
         // The board's own footer exit already names `esc screen` on every
         // frame — the palette keeps `jump to hosts` (Tab) and spends its

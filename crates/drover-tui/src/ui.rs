@@ -5799,7 +5799,7 @@ fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'stat
             "ctrl+q quit",
         ),
         (View::Workflows, _) => (
-            "j/k move · PgUp/PgDn page · n needs-you · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript",
+            "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript · J journal",
             "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · a arm · s msg · ⏎ details",
             "y approve · a arm",
             "esc screen",
@@ -16850,6 +16850,137 @@ mod src_picker_tests {
                 .text
                 .contains("the only needs-you row is under your cursor")),
             "the walk names the row it could not leave"
+        );
+    }
+
+    /// The board's reverse door (wave 881): `J` on a workflow row opens the
+    /// F3 journal narrowed to THAT workflow's life — the filter is the row's
+    /// NAME (the currency the lifecycle lines speak), the cursor rides the
+    /// newest matching line, the footer's T hint asks the FILTERED first row
+    /// (a fired row advertises the transcript, an ended one does not), and
+    /// esc returns to the board with the cursor on the row that opened it.
+    /// On the real handler with a real store.
+    #[test]
+    fn j_opens_the_journal_narrowed_to_the_rows_workflow_and_esc_returns() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let wf = |name: &str, state: &str, fired: Option<&str>, ui: &mut Ui| {
+            let w = drover_core::workflow::Workflow {
+                id: format!("w-{name}"),
+                name: name.into(),
+                sources: Vec::new(),
+                join: drover_core::workflow::Join::All,
+                dst_agent: "local".into(),
+                prompt: "p".into(),
+                verify: None,
+                max_iterations: 1,
+                require_gate: false,
+                state: state.into(),
+                iterations: 1,
+                fired_task: fired.map(std::convert::Into::into),
+                note: None,
+                created_at: 0,
+                state_changed_at: 0,
+                wake_at: None,
+                fired_task_status: None,
+            };
+            let _ = ui.store.insert(&w);
+            w
+        };
+        let alpha = wf("alpha", "ended:done", None, &mut ui);
+        let beta = wf(
+            "beta",
+            "fired",
+            Some("2962c4a0-81c3-42ac-bdbf-7f3fcfcfe3e5"),
+            &mut ui,
+        );
+        {
+            let mut board = ui.board.blocking_write();
+            board.workflows = vec![alpha.clone(), beta.clone()];
+            board.journal = vec![
+                drover_core::board::JournalLine {
+                    t: 6,
+                    agent: Some("local".into()),
+                    line: "workflow alpha ended done".into(),
+                },
+                drover_core::board::JournalLine {
+                    t: 5,
+                    agent: Some("local".into()),
+                    line: "workflow alpha fired · iter 1/1 → 6f771947 on local".into(),
+                },
+                drover_core::board::JournalLine {
+                    t: 4,
+                    agent: Some("local".into()),
+                    line: "workflow beta fired · iter 1/1 → 2962c4a0 on local".into(),
+                },
+                drover_core::board::JournalLine {
+                    t: 3,
+                    agent: Some("relay".into()),
+                    line: "connected · session 89e265f8".into(),
+                },
+            ];
+        }
+        ui.view = View::Workflows;
+        let board = ui.board.blocking_read().clone();
+        // The cursor parks on the ENDED row and J narrows to its life.
+        let rows = crate::workflows::wf_rows(&board, &ui);
+        let idx = rows
+            .iter()
+            .position(|(w, _)| w.name == "alpha")
+            .expect("the ended row is on the board");
+        ui.record_wf_sel(&board, idx);
+        handle_key(&mut ui, &board, key(KeyCode::Char('J'), KeyModifiers::NONE)).unwrap();
+        let Some(Modal::Journal {
+            entries,
+            query,
+            cursor,
+            can_read,
+            ..
+        }) = ui.modal.as_ref()
+        else {
+            panic!("J opened the journal, got {:?}", ui.modal.is_some());
+        };
+        assert_eq!(query.as_str(), "alpha", "the filter is the row's workflow");
+        let vis = crate::journal::visible(entries, query.as_str());
+        assert_eq!(vis.len(), 2, "only this workflow's lifecycle lines show");
+        assert!(
+            vis[0].line.contains("ended done"),
+            "the newest line of the run sits under the cursor"
+        );
+        assert_eq!(*cursor, 0, "the cursor rides the newest matching line");
+        assert!(!*can_read, "no task id8 in the lines — no T advertised");
+        // esc returns to the board, the cursor kept the row that opened it.
+        handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(ui.modal.is_none(), "esc closed the journal");
+        assert_eq!(ui.view, View::Workflows, "the board stayed under the modal");
+        assert_eq!(ui.wf_idx, idx, "the cursor kept the row");
+        // The FIRED row: the journal's first matching line carries the task's
+        // id8 — the footer advertises the T transcript from the same door.
+        let board = ui.board.blocking_read().clone();
+        let rows = crate::workflows::wf_rows(&board, &ui);
+        let idx = rows
+            .iter()
+            .position(|(w, _)| w.name == "beta")
+            .expect("the fired row is on the board");
+        ui.record_wf_sel(&board, idx);
+        handle_key(&mut ui, &board, key(KeyCode::Char('J'), KeyModifiers::NONE)).unwrap();
+        let Some(Modal::Journal { can_read, .. }) = ui.modal.as_ref() else {
+            panic!("J opened the journal for the fired row");
+        };
+        assert!(*can_read, "the fired line's id8 advertises the transcript");
+        // The honest empty (the 841 rule): no rows — no journal, words.
+        let (mut empty, _cap2) = super::direct_mode_tests::ui_with_engine();
+        let board = empty.board.blocking_read().clone();
+        empty.view = View::Workflows;
+        handle_key(
+            &mut empty,
+            &board,
+            key(KeyCode::Char('J'), KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(empty.modal.is_none(), "no rows — no journal");
+        assert!(
+            empty.toasts.iter().any(|t| t.text.contains("no workflows")),
+            "the empty board speaks"
         );
     }
 

@@ -72,6 +72,10 @@ drover — the console
                 transcript refetches itself every ~2 s: the
                 completion lands in the open modal, and the
                 verify journal follows the workflow live
+              J journal — the F3 journal narrowed to THIS workflow's
+                life: its parked/fired/ended lines under the cursor's
+                filter (the newest on top); a fired row keeps T one
+                press away; esc returns to your row
               / live filter — a real editor (type to narrow by name/agent/
               note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line, Enter
               keeps, esc clears) · N of M keeps its place in the header
