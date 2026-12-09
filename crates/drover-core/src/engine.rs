@@ -1609,7 +1609,18 @@ pub async fn run(
             Err(e) => {
                 tracing::warn!("drover: connect failed: {e}");
                 board.write().await.connected = false;
-                tokio::time::sleep(backoff).await;
+                // The board still reads the store while offline (see
+                // refresh_store_sections): the dial keeps its backoff, the
+                // store view keeps the tick pace.
+                let dial_at = tokio::time::Instant::now() + backoff;
+                loop {
+                    let now = tokio::time::Instant::now();
+                    if now >= dial_at {
+                        break;
+                    }
+                    refresh_store_sections(&board, &store).await;
+                    tokio::time::sleep((dial_at - now).min(TICK)).await;
+                }
                 backoff = (backoff * 2).min(BACKOFF_MAX);
                 continue;
             }
@@ -1926,6 +1937,28 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
     // P2 #9 dobór: the board ACCUMULATES the journal across reconnects —
     // a fresh peer's empty window no longer wipes the F3 history.
     b.journal = crate::board::merge_journal(&b.journal, &events, crate::board::JOURNAL_BOARD_CAP);
+    b.workflows = workflows;
+    b.envelopes = envelopes;
+    b.updated_at = crate::now_ms();
+}
+
+/// The room is down, the store is not: the board still reads the store's
+/// own truth while offline. Without this the board froze at its last
+/// online snapshot — a workflow armed offline (a LOCAL store write) never
+/// reached [2] and a queued letter never reached the inbox, while the arm
+/// toast promised what the board denied (`drover list` agreed with the
+/// store, the screen did not). Only the store-backed sections move: the
+/// roster and the journal are the room's words (offline they keep their
+/// last state) and `connected` stays false — the honest offline marker.
+/// The machine itself (park/fire/verify) stays online-only: offline
+/// probes would void approvals and re-judge verdicts on a dead wire
+/// (unreachable sources re-park at the gate — the wire stays the judge
+/// of everything else); a row armed offline sits `armed` until the link
+/// returns, and the first online tick judges it.
+async fn refresh_store_sections(board: &crate::board::SharedBoard, store: &Store) {
+    let workflows = store.list().unwrap_or_default();
+    let envelopes = store.envelopes().unwrap_or_default();
+    let mut b = board.write().await;
     b.workflows = workflows;
     b.envelopes = envelopes;
     b.updated_at = crate::now_ms();
@@ -2527,6 +2560,80 @@ mod tests {
             .expect("oneshot reply arrived");
         let e2 = r2.expect_err("a dropped link must fail the request");
         assert!(e2.contains("offline"), "names offline, got {e2}");
+    }
+
+    // === offline board honesty ==========================================
+
+    /// The board reads the store while offline: an arm and a letter are
+    /// LOCAL writes and must be visible without the room. The helper moves
+    /// only the store-backed sections — the roster and the journal are the
+    /// room's words (offline they keep their last state) and `connected`
+    /// stays the honest offline marker.
+    #[tokio::test]
+    async fn an_offline_board_still_reads_the_store() {
+        let store = tmp_store("offline-board");
+        store.insert(&wf_all(&[])).unwrap();
+        store
+            .queue_envelope("local", "w908", "written without the room", "drover")
+            .unwrap();
+        let board: crate::board::SharedBoard =
+            Arc::new(tokio::sync::RwLock::new(crate::board::Board::default()));
+        {
+            let mut b = board.write().await;
+            b.connected = false;
+            b.journal.push(crate::board::JournalLine {
+                t: 1,
+                agent: None,
+                line: "relay link lost — reconnecting".into(),
+            });
+        }
+        refresh_store_sections(&board, &store).await;
+        let b = board.read().await;
+        assert_eq!(b.workflows.len(), 1, "the armed row is visible offline");
+        assert_eq!(
+            b.workflows[0].state, "armed",
+            "the machine judges online — the row shows the store truth"
+        );
+        assert_eq!(b.envelopes.len(), 1, "the queued letter is visible offline");
+        assert!(!b.connected, "the offline marker stays honest");
+        assert_eq!(b.journal.len(), 1, "the journal is the room's — untouched");
+    }
+
+    /// The full arc the offline operator lives: armed offline (visible via
+    /// the offline refresh), the room returns, the first online tick judges
+    /// the join and parks the gate — and the SAME board carries the new
+    /// truth. The badge is the store's, not the wire's.
+    #[tokio::test]
+    async fn an_offline_armed_gate_parks_when_the_room_returns() {
+        let store = tmp_store("offline-park");
+        let mut wf = wf_all(&[]);
+        wf.require_gate = true;
+        wf.name = "offline-gate".into();
+        store.insert(&wf).unwrap();
+        let board: crate::board::SharedBoard =
+            Arc::new(tokio::sync::RwLock::new(crate::board::Board::default()));
+        // Offline: visible, still armed — the machine stays online-only.
+        refresh_store_sections(&board, &store).await;
+        assert_eq!(board.read().await.workflows[0].state, "armed");
+        // The link returns: the online tick judges the join — parked.
+        let events = tick(&store, &FakeFleet::default(), "drover").await;
+        assert!(
+            matches!(state(&store, "w1").await, WfState::NeedsHuman { .. }),
+            "the gate parks on the first online tick"
+        );
+        // The same board reads the parked truth — the badge can appear.
+        refresh_store_sections(&board, &store).await;
+        assert!(
+            board.read().await.workflows[0]
+                .state
+                .starts_with("needs_human"),
+            "the offline board carries the parked truth"
+        );
+        assert!(
+            events.iter().any(|e| e.line.contains("parked")),
+            "the park speaks: got {:?}",
+            events.iter().map(|e| e.line.clone()).collect::<Vec<_>>()
+        );
     }
 
     /// Wave-24 leftover: lanes are PER AGENT — one agent's stalled/full lane
