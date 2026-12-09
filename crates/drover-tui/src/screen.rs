@@ -240,8 +240,14 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         // cursor, the mouse row map, `screen_first_row`) drifted. The math
         // here was always logical; now the paint is too. Crop is stated in
         // the title with the family's x-word — a fact, since the screen
-        // carries no ←/→ keys to advertise.
-        let crop = all[start..end].iter().any(|l| l.chars().count() > inner_w);
+        // carries no ←/→ keys to advertise. The check measures DISPLAY
+        // columns (the wave-871 discipline): a wide-glyph row can exceed
+        // the viewport with FEWER chars than the viewport is wide — the
+        // char count called it a fit, the title stayed silent, and the
+        // paint clipped a tail nobody was warned about.
+        let crop = all[start..end]
+            .iter()
+            .any(|l| unicode_width::UnicodeWidthStr::width(l.as_str()) > inner_w);
         let lines: Vec<Line> = all[start..end]
             .iter()
             .enumerate()
@@ -715,6 +721,46 @@ mod render_tests {
         assert!(
             s.contains("x122+"),
             "the crop states itself (the family's x-word, the viewport width): {s}"
+        );
+    }
+
+    /// The crop check measures DISPLAY columns (the wave-871 discipline):
+    /// a wide-glyph row can exceed the viewport with FEWER chars than the
+    /// viewport is wide — the char-counted check called it a fit, the title
+    /// stayed silent, and the paint clipped a tail nobody was warned about
+    /// (the same silence the live letter of w871 showed in the envelope
+    /// detail: 100 chars = 188 columns, no x-word, `TAIL-marker` invisible,
+    /// three → presses dead).
+    #[test]
+    fn a_wide_glyph_row_names_the_crop_even_when_its_chars_fit_the_viewport() {
+        let (mut ui, _cap) = ui_with_engine();
+        // 122 chars (≤ the 122-cell viewport) painting 240 columns: only
+        // the column measure may call it wide.
+        let mut rows: Vec<String> = (0..40).map(|i| format!("row {i}")).collect();
+        rows.push(format!("{}TAIL", "中".repeat(118)));
+        rows.push("agent@host:~$".into()); // the live bottom
+        ui.screen = rows.join("\n");
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains("agent@host:~$"),
+            "the live bottom is in frame over the wide-glyph row: {s}"
+        );
+        assert!(
+            s.contains("x122+"),
+            "the crop names itself even though the char count fit: {s}"
+        );
+        assert!(
+            !s.contains("TAIL"),
+            "the wide-glyph row is cropped at the viewport, not wrapped: {s}"
         );
     }
 

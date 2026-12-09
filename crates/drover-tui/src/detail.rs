@@ -47,7 +47,7 @@ pub(crate) fn render_detail(
         .map(|l| {
             l.spans
                 .iter()
-                .map(|s| s.content.chars().count())
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
                 .sum::<usize>()
         })
         .max()

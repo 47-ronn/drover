@@ -505,7 +505,7 @@ pub(crate) fn render_journal(
     let line_w = inner_w.saturating_sub(PREFIX);
     let widest = filtered
         .iter()
-        .map(|e| e.line.chars().count())
+        .map(|e| unicode_width::UnicodeWidthStr::width(e.line.as_str()))
         .max()
         .unwrap_or(0);
     *hx = crate::hscroll::clamp_h(*hx, widest, line_w);

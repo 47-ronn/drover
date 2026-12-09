@@ -442,7 +442,11 @@ pub(crate) fn render_task_transcript(
     let body_h = inner_h.saturating_sub(2).max(1);
     let inner_w = area.width.saturating_sub(2) as usize;
     *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
-    let widest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let widest = lines
+        .iter()
+        .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
+        .max()
+        .unwrap_or(0);
     *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 2);
     let head = format!(

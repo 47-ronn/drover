@@ -344,10 +344,14 @@ pub(crate) fn render_envelope_detail(
     let inner_h = area.height.saturating_sub(2) as usize;
     let inner_w = area.width.saturating_sub(2) as usize;
     // The leading space rides INSIDE the sliced string, so it counts into
-    // the widest line (the slice is the paint's exact budget).
+    // the widest line (the slice is the paint's exact budget) — in DISPLAY
+    // columns (the wave-871 discipline): a wide-glyph payload measures
+    // 2 cells per glyph, and a char-counted width under-reported the
+    // overflow, left the title quiet and the tail unreachable (the live
+    // letter of w871: 100 chars, 188 columns, no x-word, marker invisible).
     let widest = lines
         .iter()
-        .map(|l| l.chars().count() + 1)
+        .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()) + 1)
         .max()
         .unwrap_or(0);
     // The render clamps BOTH offsets each frame — the letter can flip
@@ -1583,6 +1587,48 @@ mod reading_family_tests {
         assert!(
             s.contains("ХВОСТ-СТРОКИ-ЗДЕСЬ"),
             "the wide line's tail is reachable: {s}"
+        );
+    }
+
+    /// The wave-871 column discipline, the live repro as fixture: the
+    /// letter of w871 carried 88 CJK chars + an ASCII marker — 100 chars
+    /// (≤ the viewport's char count) painting 188 columns. The char-counted
+    /// overflow check called it a fit: the title stayed quiet, the clamp
+    /// pinned hx at 0 and three → presses were dead — the marker was
+    /// unreachable FOREVER. The column measure names the cut and the clamp
+    /// reaches the tail.
+    #[test]
+    fn a_wide_glyph_line_names_the_cut_and_the_clamp_reaches_its_tail() {
+        let mut e = long_letter();
+        e.payload = format!("{}TAIL-marker", "中文测试".repeat(22));
+        // At the head: the title names the horizontal cut (x0+ — more to
+        // the right); the marker is out of frame (the paint clips at the
+        // popup edge — a cut nobody was warned about, pre-fix).
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let s = frame_string(150, 44, |f, a| {
+            render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
+        });
+        assert!(
+            s.contains("x0+"),
+            "188 columns in a 148-cell popup: the title names the cut: {s}"
+        );
+        assert!(
+            !s.contains("TAIL-marker"),
+            "the marker is beyond the popup edge at the head: {s}"
+        );
+        // At the max offset the render clamps to: the marker IN FRAME.
+        let mut hx = usize::MAX;
+        let s = frame_string(150, 44, |f, a| {
+            render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
+        });
+        assert!(
+            s.contains("TAIL-marker"),
+            "the wide-glyph tail is reachable at the clamped max: {s}"
+        );
+        assert!(
+            s.contains("x40+"),
+            "the title names the reached window: {s}"
         );
     }
 
