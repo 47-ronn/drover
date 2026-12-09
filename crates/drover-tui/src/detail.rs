@@ -163,7 +163,7 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
             "join    {} over {} source(s) → dst {}",
             w.join.as_str(),
             w.sources.len(),
-            w.dst_agent
+            crate::workflows::dst_word(&w.dst_agent, &board.agents)
         )),
     ];
     // The host's own word for the fired task (`queued`/`running`), from the
@@ -171,7 +171,10 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     // is history, the note and the log already tell it.
     if w.state == "fired" {
         if let Some(word) = &w.fired_task_status {
-            lines.push(Line::from(format!("task    {word} on {}", w.dst_agent)));
+            lines.push(Line::from(format!(
+                "task    {word} on {}",
+                crate::workflows::dst_word(&w.dst_agent, &board.agents)
+            )));
         }
     }
     for (i, s) in w.sources.iter().enumerate() {

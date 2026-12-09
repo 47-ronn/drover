@@ -20,6 +20,10 @@ drover — the console
                 private tmux; panes from your own terminal don't show)
               agents strip: ↻ autonomous (acts on its own) · · plain —
                 capability, not state: ● ◐ ✓ ✝ are per-pane glyphs
+              a same-named host carries (id8) on rows, titles and the
+                board's dst word — two `local`s are two hosts; a unique
+                name stays clean. The board's `local (ambiguous)` dst
+                word = the name is not an address (dispatch refuses)
               agent state per pane (read off its screen, 1 Hz):
                 ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
               a pane you are NOT watching announces itself — on ANY

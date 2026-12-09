@@ -35,6 +35,7 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         ui.wf_idx,
         list_area.width as usize,
         crate::ui::board_rows(board).is_empty(),
+        &board.agents,
     );
     let block = if ui.wf_filter.is_off() {
         simple_block(" workflows — the board ")
@@ -114,8 +115,27 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
     }
 }
 
+/// The board's word for a workflow's dst host (wave 915): an exact id
+/// speaks the host's name — marked when that name is ambiguous (the
+/// row_name rule); a UNIQUE name stays clean (the resolver takes it to
+/// exactly this host); an AMBIGUOUS name says so — nobody holds the step
+/// (the dispatch refuses it, the journal speaks the resolver's words); an
+/// unknown word rides as typed (the relay names the miss).
+pub(crate) fn dst_word(dst: &str, roster: &[drover_core::AgentInfo]) -> String {
+    if let Some(a) = roster.iter().find(|a| a.id == dst) {
+        return crate::screen::row_name(&a.name, &a.id, roster);
+    }
+    let twins = roster.iter().filter(|a| a.name == dst).count();
+    if twins > 1 {
+        return format!("{dst} (ambiguous)");
+    }
+    dst.to_string()
+}
+
 /// Who holds the next step — the question the board exists to answer.
-fn holder(w: &Workflow) -> String {
+/// The host's word speaks dst_word (wave 915): on twins an id-dst names
+/// its twin, an ambiguous name-dst refuses to pretend one.
+fn holder(w: &Workflow, roster: &[drover_core::AgentInfo]) -> String {
     let now = drover_core::now_ms();
     match w.state_of() {
         Some(WfState::NeedsHuman { .. }) => "you".into(),
@@ -130,7 +150,7 @@ fn holder(w: &Workflow) -> String {
                 if w.wake_at.is_some_and(|t| t > now) {
                     "wake".into()
                 } else {
-                    w.dst_agent.clone()
+                    dst_word(&w.dst_agent, roster)
                 }
             } else {
                 "sources".into()
@@ -143,12 +163,12 @@ fn holder(w: &Workflow) -> String {
                 // phantom sources (the vacuous-honesty family, 153/154;
                 // wave 743 live find: an ungated empty-source workflow
                 // stuck on a refusing host read `→ sources`).
-                w.dst_agent.clone()
+                dst_word(&w.dst_agent, roster)
             } else {
                 "sources".into()
             }
         }
-        Some(WfState::Fired) => w.dst_agent.clone(),
+        Some(WfState::Fired) => dst_word(&w.dst_agent, roster),
         Some(WfState::Verifying) => "verify".into(),
         Some(WfState::Ended { ending }) => ending.as_str().into(),
         None => "?".into(),
@@ -163,6 +183,7 @@ fn wf_items(
     sel: usize,
     width: usize,
     board_empty: bool,
+    roster: &[drover_core::AgentInfo],
 ) -> (Vec<ListItem<'static>>, Vec<usize>) {
     if rows.is_empty() {
         // The empty line says WHICH list is empty (the 153/154 honesty
@@ -218,7 +239,12 @@ fn wf_items(
             ),
             Span::styled(w.name.clone(), name_style),
             Span::styled(
-                format!("  {} {}·{}", w.join.as_str(), w.sources.len(), w.dst_agent),
+                format!(
+                    "  {} {}·{}",
+                    w.join.as_str(),
+                    w.sources.len(),
+                    dst_word(&w.dst_agent, roster)
+                ),
                 Style::new().fg(PAL.subtext),
             ),
             Span::styled(
@@ -226,7 +252,7 @@ fn wf_items(
                 Style::new().fg(PAL.subtext),
             ),
             Span::styled(
-                format!("  → {}", holder(w)),
+                format!("  → {}", holder(w, roster)),
                 Style::new().fg(if *group == "NEEDS YOU" {
                     PAL.red
                 } else {
@@ -586,16 +612,16 @@ mod tests {
         // vacuous-honesty family).
         let mut w = test_wf("w743r");
         w.dst_agent = "kkk".into();
-        assert_eq!(holder(&w), "kkk", "no sources — the host holds it");
+        assert_eq!(holder(&w, &[]), "kkk", "no sources — the host holds it");
         // WITH sources, the word stays the sources' (they hold the join).
         w.sources = vec![drover_core::SourceRef {
             agent: "local".into(),
             task: "t1".into(),
         }];
-        assert_eq!(holder(&w), "sources");
+        assert_eq!(holder(&w, &[]), "sources");
         // The park (gate) is always the human's.
         w.state = "needs_human:no sources — the join is vacuously met".into();
-        assert_eq!(holder(&w), "you");
+        assert_eq!(holder(&w, &[]), "you");
     }
 
     #[test]
@@ -608,18 +634,22 @@ mod tests {
         let mut w = test_wf("w830t");
         w.dst_agent = "kkk".into();
         w.wake_at = Some(drover_core::now_ms() + 120_000);
-        assert_eq!(holder(&w), "wake", "the timer holds the wait");
+        assert_eq!(holder(&w, &[]), "wake", "the timer holds the wait");
         // The deadline passed — the next tick fires at dst.
         w.wake_at = Some(drover_core::now_ms() - 500);
-        assert_eq!(holder(&w), "kkk", "past the deadline the host holds it");
+        assert_eq!(
+            holder(&w, &[]),
+            "kkk",
+            "past the deadline the host holds it"
+        );
         // No timer at all: the vacuous case (743) is untouched.
         w.wake_at = None;
-        assert_eq!(holder(&w), "kkk");
+        assert_eq!(holder(&w, &[]), "kkk");
         // The gated park keeps the human, timer or not.
         w.wake_at = Some(drover_core::now_ms() + 120_000);
         w.require_gate = true;
         w.state = "needs_human:no sources — the join is vacuously met".into();
-        assert_eq!(holder(&w), "you");
+        assert_eq!(holder(&w, &[]), "you");
     }
 
     fn test_wf(name: &str) -> Workflow {
@@ -649,6 +679,67 @@ mod tests {
         w.require_gate = true;
         w.state = "needs_human:no sources — the join is vacuously met".into();
         w
+    }
+
+    /// The board's dst word on twins (wave 915): an exact id names its twin
+    /// (id8), a unique name stays clean, an AMBIGUOUS name refuses to
+    /// pretend a twin — it says `(ambiguous)` (nobody holds the step; the
+    /// dispatch refuses it). Neutralize dst_word to the raw dst and the
+    /// id/ambiguous legs fail.
+    #[test]
+    fn the_dst_word_names_twins_and_refuses_to_pretend_an_ambiguous_name() {
+        fn host(id: &str, name: &str) -> drover_core::AgentInfo {
+            drover_core::AgentInfo {
+                id: id.into(),
+                name: name.into(),
+                mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                hostname: "h".into(),
+                tags: Vec::new(),
+                platform: Default::default(),
+                version: String::new(),
+                autonomous: true,
+                accepts_commands: true,
+                connected_at: 0,
+                connections: None,
+                session_id: None,
+                update_available: None,
+            }
+        }
+        let roster = vec![
+            host("a1", "kkk"),
+            host("a2", "local"),
+            host("twin-b", "local"),
+        ];
+        // An exact id of a twin: the name carries ITS id8.
+        assert_eq!(
+            dst_word("twin-b", &roster),
+            "local (twin-b)",
+            "an id-dst names its twin, never the first name match"
+        );
+        // A uniquely named host: clean words (the id would be noise).
+        assert_eq!(dst_word("a1", &roster), "kkk", "a unique host is clean");
+        assert_eq!(dst_word("kkk", &roster), "kkk", "a unique name too");
+        // An ambiguous NAME dst: the honest nobody word.
+        assert_eq!(
+            dst_word("local", &roster),
+            "local (ambiguous)",
+            "a name that is not an address must not pretend a twin"
+        );
+        // Unknown: rides as typed (the relay names the miss).
+        assert_eq!(dst_word("ghost", &roster), "ghost");
+        // holder speaks the same words.
+        let mut w = test_wf("w915");
+        w.dst_agent = "local".into();
+        w.state = "approved".into();
+        assert_eq!(
+            holder(&w, &roster),
+            "local (ambiguous)",
+            "the fired-at word refuses to pretend"
+        );
+        w.dst_agent = "twin-b".into();
+        assert_eq!(holder(&w, &roster), "local (twin-b)");
     }
 
     /// The walk rides the SAME rows `y` approves (board order — NEEDS YOU

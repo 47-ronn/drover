@@ -198,17 +198,18 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
 
         // The screen: the last pane_read, sliced to the viewport at the
         // current scroll offset (0 = live bottom, following the agent).
-        let agent_name = board
+        // The title's word marks twins (wave 915, row_name): two same-named
+        // hosts are tellable apart in the title too, a unique name stays
+        // clean.
+        let (agent_name, agent_id) = board
             .agents
             .get(ui.agent_idx)
-            .map(|a| a.name.clone())
-            .unwrap_or_default();
-        // The state badge's key is the host's ID (the wave-912 address
-        // truth); the title keeps the NAME for words.
-        let agent_id = board
-            .agents
-            .get(ui.agent_idx)
-            .map(|a| a.id.clone())
+            .map(|a| {
+                (
+                    crate::screen::row_name(&a.name, &a.id, &board.agents),
+                    a.id.clone(),
+                )
+            })
             .unwrap_or_default();
         let pane_target = ui.pane().map(|p| p.target.clone()).unwrap_or_default();
         let inner_h = screen_area.height.saturating_sub(2) as usize; // borders
@@ -920,6 +921,51 @@ mod render_tests {
         // the live-only state).
         assert!(s.contains("ra:test.0"), "the pane box renders: {s}");
         assert!(s.contains("input ▏"), "the input line renders: {s}");
+    }
+
+    /// The [1] title marks twins (wave 915, row_name): two same-named hosts
+    /// are tellable apart in the title — `local (twin-b) ra:test.0` — while
+    /// a unique name stays clean. Neutralize the title's word back to the
+    /// plain name and the twin leg fails.
+    #[test]
+    fn the_screen_title_marks_twins_and_keeps_unique_names_clean() {
+        // The fixture's roster is one `local` (id id-local): unique — clean.
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(92, 42)).unwrap();
+        term.draw(|f| render_screen(f, &board, &mut ui, ratatui::layout::Rect::new(0, 0, 92, 42)))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..42)
+            .map(|y| (0..92).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains(" local ra:test.0"),
+            "a unique name carries no id8: {s}"
+        );
+        // Twins: the title speaks the id8.
+        let (mut ui, _cap) = ui_with_engine();
+        let mut twin_b = agent("local");
+        twin_b.id = "twin-b".into();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("local"), twin_b];
+        }
+        ui.agent_idx = 1;
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(92, 42)).unwrap();
+        term.draw(|f| render_screen(f, &board, &mut ui, ratatui::layout::Rect::new(0, 0, 92, 42)))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..42)
+            .map(|y| (0..92).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains(" local (twin-b) "),
+            "the title names the aimed twin: {s}"
+        );
     }
 
     /// Wave 647 (live find): the copy-mode footer's full key list clipped
