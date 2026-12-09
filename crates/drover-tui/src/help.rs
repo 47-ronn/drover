@@ -115,7 +115,8 @@ drover — the console
               ▸ host → its CLIs → the panes running each CLI
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
               j/k move · PgUp/PgDn page (the page is the tree's height)
-              ←/→ (or space) fold/unfold · click opens a branch
+              ←/→ (or space) fold/unfold · click opens a branch ·
+              right-click aims a row + its palette (no unfold)
               ⏎ on a host = dialogs (pick → resume · / filters the
               list by title/provider/cwd) · on a CLI = its model
               (the picker filters on / too — letters still jump)
@@ -166,7 +167,10 @@ mouse:       click a host / a workflow / needs-you · wheel scrolls,
              on [3] the wheel walks the tree (focus follows)
              (copy mode: the wheel moves the cursor) · drag
              selects + copies · double-click a word (drag from
-             it extends by whole words) · hold an edge to scroll
+             it extends by whole words) · hold an edge to scroll ·
+             right-click a workflow / tree row aims it + opens the
+             view's palette (the tree is not reshaped — no unfold,
+             no dive; the agent's screen keeps its keys)
 notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
              fallback, once per transition); [ui] notify = osc9|bell|off
              in <config-dir>/config.toml
@@ -374,6 +378,24 @@ mod info_tests {
         assert!(
             HELP.contains("F3 again closes it too"),
             "the journal's opener toggle is in HELP"
+        );
+    }
+
+    #[test]
+    fn help_names_the_right_click_palette_verb() {
+        // Wave 928 shipped the mouse's right-click verb with a README
+        // line only — its own plan item 6 said "README + help line".
+        // The verb must live where the operator reads keys: the F1
+        // mouse hub (both list views in one sentence) and the [3]
+        // section (the aim-without-reshape difference from the left
+        // click). Either line dropped falls.
+        assert!(
+            HELP.contains("right-click a workflow / tree row aims it"),
+            "the mouse hub names the right-click palette verb"
+        );
+        assert!(
+            HELP.contains("aims a row + its palette (no unfold)"),
+            "the [3] section names the aim-without-reshape difference"
         );
     }
 
