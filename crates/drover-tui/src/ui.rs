@@ -7211,7 +7211,7 @@ pub(crate) fn dialog_picker_rows(
                 ),
                 Style::new().fg(PAL.subtext),
             ),
-            Span::styled(shorten(&s.title, 44), style),
+            Span::styled(shorten(crate::dialogs::display_title(&s.title), 44), style),
         ]));
     }
     if shown.len() > height {
@@ -18457,7 +18457,15 @@ mod src_picker_tests {
         assert!(fresh.contains(" ● "), "the live session is marked: {fresh}");
         assert!(fresh.contains("1m"), "the fresh age rides: {fresh}");
         assert!(old.contains("1h"), "the old age differs: {old}");
-        assert!(fresh.contains("(без названия)"), "the title rides");
+        // The peer's raw untitled marker rides the wire, but the DISPLAY
+        // speaks the console's word (wave 918, display-edge
+        // normalization): the fixture's "(без названия)" renders as
+        // "untitled" — the row never shows the peer's Russian literal.
+        assert!(fresh.contains("untitled"), "the title rides: {fresh}");
+        assert!(
+            !fresh.contains("(без названия)"),
+            "the peer's marker is the display's, not ours: {fresh}"
+        );
         assert!(!old.contains(" ● "), "a non-live row is unmarked: {old}");
         // The window: 20 sessions, cursor 10 → rows around the cursor.
         let many: Vec<SessionMeta> = (0..20).map(|i| mk(&format!("s-{i}"), now)).collect();

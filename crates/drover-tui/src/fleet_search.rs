@@ -116,7 +116,10 @@ pub(crate) fn fleet_hits_rows(
                 format!("{:<9}", r.hit.provider),
                 Style::new().fg(PAL.subtext),
             ),
-            Span::styled(shorten(&r.hit.title, 18), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                shorten(crate::dialogs::display_title(&r.hit.title), 18),
+                Style::new().fg(PAL.subtext),
+            ),
             Span::styled(
                 format!("  [{}] ", r.hit.role),
                 Style::new().fg(if r.hit.role == "user" {
@@ -157,7 +160,10 @@ pub(crate) fn fleet_view_rows(
     let mut lines: Vec<Line> = vec![
         Line::from(vec![
             Span::styled("context of ", Style::new().fg(PAL.subtext)),
-            Span::styled(shorten(&h.title, 40), Style::new().fg(PAL.text)),
+            Span::styled(
+                shorten(crate::dialogs::display_title(&h.title), 40),
+                Style::new().fg(PAL.text),
+            ),
             Span::styled(format!(" · on {}", row.agent), Style::new().fg(PAL.subtext)),
         ]),
         Line::from(Span::styled(

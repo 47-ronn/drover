@@ -1157,7 +1157,7 @@ pub(crate) fn resume_form_rows(
                 Style::new().fg(PAL.subtext),
             )),
             Line::from(Span::styled(
-                format!("  {}", shorten(title, 60)),
+                format!("  {}", shorten(crate::dialogs::display_title(title), 60)),
                 Style::new().fg(PAL.text),
             )),
             Line::from(""),

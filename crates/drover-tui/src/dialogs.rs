@@ -38,16 +38,34 @@ pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
         .clamp(1, DIALOGS_VISIBLE)
 }
 
+/// The peer's untitled marker speaks the console's language: the host
+/// agent hands untitled sessions over with its own "(без названия)"
+/// literal (its sessions.rs `unwrap_or` — the protocol repo, not ours),
+/// and the console rendered it verbatim in the picker, the resume form
+/// and the host card — a Russian word in an otherwise English UI. The
+/// DISPLAY word is "untitled"; the filter matches what is displayed
+/// (`dialog_matches`). The wire and the store keep the raw peer word:
+/// display-edge normalization, the strip_ansi class (the board's notes
+/// are cleaned the same way — peers' words, our surface).
+pub(crate) fn display_title(title: &str) -> &str {
+    if title == "(без названия)" {
+        "untitled"
+    } else {
+        title
+    }
+}
+
 /// Does a dialog match the query? Substring, case-insensitive, across
 /// title / provider / cwd (the board's `row_matches` contract — the query
 /// is trimmed first, a paste's trailing newline must not filter all away).
-/// Empty matches everything.
+/// Empty matches everything. The title matches as DISPLAYED
+/// (`display_title`): the operator filters the word they can see.
 pub(crate) fn dialog_matches(s: &SessionMeta, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
-    s.title.to_lowercase().contains(&q)
+    display_title(&s.title).to_lowercase().contains(&q)
         || s.provider.to_lowercase().contains(&q)
         || s.cwd
             .as_deref()
@@ -870,6 +888,30 @@ mod behavior_tests {
         s.cwd = Some("/home/kkk/dev/drover".into());
         assert!(dialog_matches(&s, "dev/drover"));
         assert!(dialog_matches(&s, "  heartbeat\n "), "the query trims");
+    }
+
+    /// The peer's untitled marker is its word; the console's DISPLAY word
+    /// is "untitled" (wave 918) — and the filter matches what is
+    /// displayed: "untitl" finds the row, the peer's Russian literal does
+    /// not (nothing on the screen says it anymore).
+    #[test]
+    fn the_untitled_marker_speaks_the_consoles_word_and_the_filter_matches_the_display() {
+        assert_eq!(display_title("(без названия)"), "untitled");
+        assert_eq!(
+            display_title("Fleet-chat tags, contributors"),
+            "Fleet-chat tags, contributors",
+            "a real title rides untouched"
+        );
+        assert_eq!(display_title(""), "", "an empty title stays empty");
+        let s = titled("s9", "(без названия)", true);
+        assert!(
+            dialog_matches(&s, "untitl"),
+            "the operator filters the word they see"
+        );
+        assert!(
+            !dialog_matches(&s, "без"),
+            "the raw peer marker is not on display anymore"
+        );
     }
 }
 

@@ -354,7 +354,10 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
                         Style::new().fg(PAL.subtext),
                     ),
                     mark,
-                    Span::raw(format!(" {}", shorten(&s.title, 44))),
+                    Span::raw(format!(
+                        " {}",
+                        shorten(crate::dialogs::display_title(&s.title), 44)
+                    )),
                 ]));
             }
             if hs.list.len() > 8 {
