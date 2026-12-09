@@ -278,6 +278,19 @@ fn reseat(ui: &mut Ui, board: &Board) {
     }
 }
 
+/// Aim the tree cursor at a host BY NAME (the journal door's landing,
+/// wave 879): the same focus+reseat move the tree's own Right uses, so
+/// the card, the verbs and the cursor all name ONE host. `false` = the
+/// name is not in the roster — the caller speaks (the 841 rule).
+pub(crate) fn aim_hosts_at(ui: &mut Ui, board: &Board, name: &str) -> bool {
+    let Some(idx) = board.agents.iter().position(|a| a.name == name) else {
+        return false;
+    };
+    focus_host(ui, idx);
+    reseat(ui, board);
+    true
+}
+
 /// One step of the tree cursor — the j/k keys AND the wheel share it.
 /// The wheel used to drive a silent agent re-aim instead (`model_idx`):
 /// nothing on \[3\] moved (the cursor and the card follow `tree_idx`), and

@@ -5,7 +5,11 @@
 //! LIVE resumed task speaks through stops that task on the host (wave 770
 //! — the hanging resumes of 767/769 died by kill -9 outside the product).
 //! `T` on a row a task speaks through — a resumed dialog's task (771) or a
-//! fired workflow's task (772) — opens that task's full transcript.
+//! fired workflow's task (772) — opens that task's full transcript. ⏎ on a
+//! row that names a workflow (fired/re-fired by task id, parked/ended by
+//! uuid) lands the board cursor on it, and a resumed dialog's row opens
+//! its host in the tree — every row that speaks a thing is a door to it
+//! (wave 879).
 //!
 //! The board collected these lines for a long time with nobody reading them;
 //! the console is what finally looks at the pipe. The filter is substring +
@@ -201,6 +205,87 @@ pub(crate) fn row_verbs(
     let can_read =
         resume_row_target(&all, row).is_some() || workflow_row_target(&wfs, row).is_some();
     (can_stop, can_read)
+}
+
+/// Where a journal row's door leads (wave 879): a resumed dialog's row
+/// names its HOST (the tree), a workflow's row names the BOARD row —
+/// fired/re-fired lines carry the task's short id (the store's book, the
+/// [`workflow_row_target`] truth), and the parked/ended lines carry the
+/// workflow's own uuid — the gate park is the row the operator most wants
+/// to reach (`!! N needs you` and the journal speak of the same thing).
+/// Precedence mirrors the `T` door: resume first, then the book, then the
+/// uuid. `None` = the row speaks about nothing a surface holds
+/// (connection noise, scans, roster churn) — ⏎ says so and stays.
+#[derive(Debug)]
+pub enum RowJump {
+    /// Open this workflow on the board, the cursor on its row.
+    Workflow { id: String, name: String },
+    /// Open the hosts tree, the cursor on this host.
+    Host(String),
+}
+
+/// The workflow NAME a lifecycle line speaks (`workflow N fired/ended/
+/// stalled/parked/tick error …`) — the token up to the next known verb.
+/// The journal rows carry the NAME (the human handle), not the uuid;
+/// fired lines additionally carry the task's short id (the
+/// [`workflow_row_target`] leg). Pure (unit-tested).
+#[must_use]
+pub fn line_workflow_name(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix("workflow ")?;
+    let cut = [
+        " fired",
+        " re-fired",
+        " ended",
+        " stalled",
+        " tick error",
+        " parked",
+    ]
+    .iter()
+    .filter_map(|k| rest.find(k))
+    .min()?;
+    Some(rest[..cut].trim_end())
+}
+
+/// The selected row's door — [`resume_row_target`]/[`workflow_row_target`]
+/// for the reachables plus the name leg for the parked/ended/stalled
+/// lines. The workflow list is the STORE's full history (a parked gate
+/// row never fired — a fired-task filter would never hold it). Pure
+/// (unit-tested).
+pub fn row_door(
+    resume_rows: &[ResumeTask],
+    wfs: &[drover_core::workflow::Workflow],
+    row: &JournalLine,
+) -> Option<RowJump> {
+    if let Some(rt) = resume_row_target(resume_rows, row) {
+        return Some(RowJump::Host(rt.agent.clone()));
+    }
+    if let Some(wf) = workflow_row_target(wfs, row) {
+        return Some(RowJump::Workflow {
+            id: wf.id.clone(),
+            name: wf.name.clone(),
+        });
+    }
+    if let Some(name) = line_workflow_name(&row.line) {
+        if let Some(wf) = wfs.iter().find(|wf| wf.name == name) {
+            return Some(RowJump::Workflow {
+                id: wf.id.clone(),
+                name: wf.name.clone(),
+            });
+        }
+    }
+    None
+}
+
+/// Whether the footer may advertise `⏎ open` for the row under the
+/// cursor — the 773 rule (a hint that refuses is a small lie), the
+/// door edition. Bounded store reads, computed at paint.
+pub(crate) fn row_can_open(store: &drover_core::store::Store, row: Option<&JournalLine>) -> bool {
+    let Some(row) = row else {
+        return false;
+    };
+    let all = store.all_resume_tasks().unwrap_or_default();
+    let wfs = store.list().unwrap_or_default();
+    row_door(&all, &wfs, row).is_some()
 }
 
 /// The journal modal's keys — the interactive layer over the pure
@@ -447,8 +532,73 @@ pub(crate) fn journal_key(
             Ok(())
         }
         KeyCode::Enter => {
-            // Read-only: Enter is just another way to close.
-            ui.modal = None;
+            // The row's DOOR (wave 879): ⏎ opens what the row speaks of —
+            // a workflow on the board (the cursor rides to its row; the
+            // gate park's park-line is the same NEEDS YOU the header
+            // shouts), a resumed dialog's host in the tree. A row with no
+            // door refuses in words and STAYS (the X/T contract: the
+            // dispatcher already took the modal — an early return here
+            // would close the journal silently; reopen unchanged). Esc
+            // remains the plain close.
+            let Some(selected) = crate::journal::visible(&entries, query.as_str())
+                .get(cursor)
+                .copied()
+            else {
+                toast(ui, row_missing_words(&entries), true);
+                reopen(ui, entries, query, cursor, hx);
+                return Ok(());
+            };
+            let resume_rows = ui.store.all_resume_tasks().unwrap_or_default();
+            let wfs = ui.store.list().unwrap_or_default();
+            match row_door(&resume_rows, &wfs, selected) {
+                Some(RowJump::Workflow { id, name }) => {
+                    let board = ui.board.blocking_read().clone();
+                    let rows = crate::workflows::wf_rows(&board, ui);
+                    match rows.iter().position(|(w, _)| w.id == id) {
+                        Some(i) => {
+                            // The landing IS the feedback: [2] under the
+                            // cursor's row, the contract panel beside it.
+                            ui.modal = None;
+                            ui.view = crate::ui::View::Workflows;
+                            ui.record_wf_sel(&board, i);
+                        }
+                        None => {
+                            // The board is a snapshot and the filter narrows
+                            // it: the words name which one bit (the 872
+                            // discipline — hidden is NOT absent).
+                            let on_board = board.workflows.iter().any(|w| w.id == id);
+                            toast(
+                                ui,
+                                if on_board {
+                                    crate::workflows::FILTER_HIDES_EVERY_ROW.to_string()
+                                } else {
+                                    format!("workflow {name} is not on the board (yet)")
+                                },
+                                true,
+                            );
+                            reopen(ui, entries, query, cursor, hx);
+                        }
+                    }
+                }
+                Some(RowJump::Host(name)) => {
+                    let board = ui.board.blocking_read().clone();
+                    if crate::hosts::aim_hosts_at(ui, &board, &name) {
+                        ui.modal = None;
+                        ui.view = crate::ui::View::Hosts;
+                    } else {
+                        toast(ui, format!("{name} is not in the roster"), true);
+                        reopen(ui, entries, query, cursor, hx);
+                    }
+                }
+                None => {
+                    toast(
+                        ui,
+                        "⏎ opens the row's workflow or host — this row names neither".into(),
+                        true,
+                    );
+                    reopen(ui, entries, query, cursor, hx);
+                }
+            }
             Ok(())
         }
         KeyCode::Esc => {
@@ -489,8 +639,11 @@ pub(crate) fn render_journal(
     hx: &mut usize,
     // The selected row's verb truth (wave 773): the footer advertises
     // X/T only where the keys ACT — a hint that refuses is a small lie.
+    // `can_open` rides the same rule (wave 879): computed at PAINT from
+    // the row under the cursor, the freshest possible truth.
     can_stop: bool,
     can_read: bool,
+    can_open: bool,
 ) {
     let filtered = crate::journal::visible(entries, query.as_str());
     let n = filtered.len();
@@ -564,6 +717,9 @@ pub(crate) fn render_journal(
             if can_read {
                 segs.push("T read".into());
             }
+            if can_open {
+                segs.push("⏎ open".into());
+            }
             segs.extend([
                 "j/k move".to_string(),
                 "PgUp/PgDn page".to_string(),
@@ -629,10 +785,67 @@ mod render_smoke_tests {
                 &mut hx,
                 false,
                 false,
+                false,
             );
         });
         assert!(s.contains(" event journal · live "), "title: {s}");
         assert!(s.contains("workflow wf-1 fired"), "the entry renders: {s}");
+    }
+
+    /// The footer's `⏎ open` obeys the 773 rule: it paints only where the
+    /// door EXISTS (computed at paint from the row under the cursor) — a
+    /// hint that refuses is a small lie.
+    #[test]
+    fn the_footer_advertises_open_only_where_the_door_is() {
+        // The hint rides in as `can_open` — computed at paint from the row
+        // (the store read lives at the call site, ui.rs). Here: the flag's
+        // honesty — it paints where true, nowhere else.
+        let entries = vec![
+            JournalLine {
+                t: drover_core::now_ms(),
+                agent: Some("local".into()),
+                line: "workflow c9d1e2f3-1111-2222-3333-444455556666 parked at gate".into(),
+            },
+            JournalLine {
+                t: drover_core::now_ms(),
+                agent: Some("relay".into()),
+                line: "host joined".into(),
+            },
+        ];
+        let mut cursor = 0usize;
+        let mut hx = 0usize;
+        let with_door = frame_string(92, 12, |f, a| {
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+                true,
+            );
+        });
+        assert!(
+            with_door.contains("⏎ open"),
+            "a door row earns the hint: {with_door}"
+        );
+        let mut cursor = 1usize; // the noise row
+        let without = frame_string(92, 12, |f, a| {
+            render_journal(
+                f,
+                a,
+                &entries,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+                &mut hx,
+                false,
+                false,
+                false,
+            );
+        });
+        assert!(!without.contains("⏎ open"), "no door, no hint: {without}");
     }
 
     /// A long roster name renders the TRUNCATED 16-col cell (family
@@ -655,6 +868,7 @@ mod render_smoke_tests {
                 &crate::text_editor::TextEditor::default(),
                 &mut cursor,
                 &mut hx,
+                false,
                 false,
                 false,
             );
@@ -687,6 +901,7 @@ mod render_smoke_tests {
                 &mut hx,
                 true,
                 true,
+                false,
             );
         });
         assert!(s.contains("X stop"), "can_stop speaks: {s}");
@@ -699,6 +914,7 @@ mod render_smoke_tests {
                 &crate::text_editor::TextEditor::default(),
                 &mut cursor,
                 &mut hx,
+                false,
                 false,
                 false,
             );
@@ -729,6 +945,7 @@ mod render_smoke_tests {
                 &mut hx,
                 true,
                 true,
+                false,
             );
         });
         assert!(s.contains("esc close"), "the kept segment stays: {s}");
@@ -749,6 +966,10 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn enter_key() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
     }
 
     /// THE wave-873 pin (the column discipline reaching the confirm
@@ -887,6 +1108,216 @@ mod tests {
         assert!(job.is_some(), "the TaskGet job is in flight");
         assert!(task.is_none(), "the task arrives from the drain");
         assert!(receipt.is_some(), "the store's receipt rides");
+    }
+
+    /// The 879 door: ⏎ opens what the row speaks of. The pure map first —
+    /// resume rows walk to the HOST, workflow rows (fired by the book's
+    /// task id, parked/ended by the uuid in the line) walk to the BOARD,
+    /// noise walks nowhere — then the real handler lands each door.
+    #[test]
+    fn the_row_door_walks_resume_then_book_then_uuid_then_nowhere() {
+        let wf = |id: &str, name: &str, fired: Option<&str>| drover_core::workflow::Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: fired.map(Into::into),
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let uuid = "a5f3c9d1-1111-2222-3333-444455556666";
+        let booked = wf("wf-book", "booked", Some("task-aaaabook-rest-of-it"));
+        let parked = wf(uuid, "w879-parked", None);
+        let wfs = vec![booked, parked];
+        let resume = vec![live("Echo w879-alive", "task-aaaares-rest-of-it")];
+        let res_short = drover_core::engine::short_id("task-aaaares-rest-of-it");
+        let book_short = drover_core::engine::short_id("task-aaaabook-rest-of-it");
+        // A resumed row: the HOST door wins (the T-door precedence).
+        match row_door(
+            &resume,
+            &wfs,
+            &ev(Some("local"), &format!("task {res_short} running on local")),
+        ) {
+            Some(RowJump::Host(host)) => assert_eq!(host, "local", "the dialog's host"),
+            other => panic!("resume row opens the host, got {other:?}"),
+        }
+        // A fired line: the book's task id names the workflow.
+        match row_door(
+            &[],
+            &wfs,
+            &ev(
+                Some("local"),
+                &format!("workflow wf-book fired · iter 1/1 → {book_short} on local"),
+            ),
+        ) {
+            Some(RowJump::Workflow { id, name }) => {
+                assert_eq!((id.as_str(), name.as_str()), ("wf-book", "booked"))
+            }
+            other => panic!("fired row opens the workflow, got {other:?}"),
+        }
+        // A parked-at-gate line: the NAME names the workflow — the row the
+        // operator most wants to reach (the NEEDS YOU the header shouts).
+        // The line shape is the engine's park_line (879).
+        match row_door(
+            &[],
+            &wfs,
+            &ev(
+                Some("relay"),
+                "workflow w879-parked parked at gate: no sources — the join is vacuously met: approve to dispatch",
+            ),
+        ) {
+            Some(RowJump::Workflow { id, name }) => {
+                assert_eq!((id.as_str(), name.as_str()), (uuid, "w879-parked"))
+            }
+            other => panic!("parked row opens the workflow, got {other:?}"),
+        }
+        // An ended line: the name leg too (the row lives in the ended group).
+        match row_door(
+            &[],
+            &wfs,
+            &ev(Some("local"), "workflow w879-parked ended done"),
+        ) {
+            Some(RowJump::Workflow { name, .. }) => assert_eq!(name, "w879-parked"),
+            other => panic!("ended row opens the workflow, got {other:?}"),
+        }
+        // A line that NAMES no workflow of ours is no door — even with the
+        // prefix (a name the store never held must not jump somewhere).
+        assert!(row_door(
+            &[],
+            &wfs,
+            &ev(Some("relay"), "workflow stranger parked at gate")
+        )
+        .is_none());
+        // Connection noise names nothing a surface holds.
+        assert!(row_door(&resume, &wfs, &ev(Some("relay"), "host joined")).is_none());
+    }
+
+    #[test]
+    fn enter_lands_the_door_and_refuses_without_one() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let uuid = "b7c1d2e3-aaaa-bbbb-cccc-ddddeeeeffff";
+        let wf = drover_core::workflow::Workflow {
+            id: uuid.into(),
+            name: "w879-door".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:no sources — the join is vacuously met".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let _ = ui.store.insert(&wf);
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf];
+        }
+        // ⏎ on the park line (the engine's park_line shape — the NAME, the
+        // journal row the park now speaks, wave 879): the journal closes,
+        // [2] opens with the cursor ON that workflow (the recorded aim —
+        // the 780 currency).
+        let entries = vec![ev(
+            Some("relay"),
+            "workflow w879-door parked at gate: no sources — the join is vacuously met: approve to dispatch",
+        )];
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &enter_key(),
+        )
+        .unwrap();
+        assert!(ui.modal.is_none(), "the door closes the journal");
+        assert_eq!(ui.view, crate::ui::View::Workflows, "the board opens");
+        assert_eq!(ui.wf_sel_id, uuid, "the cursor aims the spoken workflow");
+        // A resumed row: the host lands in the tree (the roster has local).
+        ui.view = crate::ui::View::Screen;
+        ui.store
+            .track_resume_task("local", "Echo w879-host", "task-aaaahost-rest-of-it")
+            .unwrap();
+        let short = drover_core::engine::short_id("task-aaaahost-rest-of-it");
+        let entries = vec![ev(
+            Some("local"),
+            &format!("resumed \"Echo w879-host\" on local → task {short}"),
+        )];
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &enter_key(),
+        )
+        .unwrap();
+        assert_eq!(
+            ui.view,
+            crate::ui::View::Hosts,
+            "the tree opens on the host"
+        );
+        assert!(ui.modal.is_none());
+        // A host the roster does not hold: the words speak, the journal
+        // STAYS (the invisible-modal class).
+        ui.store
+            .track_resume_task("ghost", "Echo ghost", "task-aaaagh-rest-of-it")
+            .unwrap();
+        let short = drover_core::engine::short_id("task-aaaagh-rest-of-it");
+        let entries = vec![ev(
+            Some("ghost"),
+            &format!("resumed \"Echo ghost\" on ghost → task {short}"),
+        )];
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &enter_key(),
+        )
+        .unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Journal { .. })),
+            "a refused door keeps the journal open"
+        );
+        assert!(ui
+            .toasts
+            .iter()
+            .any(|t| t.text().contains("not in the roster")));
+        // A noise row: the refusal speaks and the journal stays.
+        let entries = vec![ev(Some("relay"), "host joined")];
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &enter_key(),
+        )
+        .unwrap();
+        assert!(matches!(ui.modal, Some(Modal::Journal { .. })));
+        assert!(
+            ui.toasts.iter().any(|t| t.text().contains("names neither")),
+            "the no-door refusal speaks"
+        );
     }
 
     #[test]

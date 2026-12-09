@@ -136,7 +136,11 @@ F3 event journal (from any view): what the engine/peer observed — the
               the row speaks about (a confirm; the journal speaks its end) ·
               T reads a task in full — a resumed dialog's task or a fired
               workflow's task (the store's receipt answers when the host
-              forgot the resume) · esc close.
+              forgot the resume) · ⏎ opens what the row speaks of — a
+              workflow's row lands the board cursor on it (a parked gate
+              line is the NEEDS YOU row), a resumed dialog's row opens its
+              host in the tree; a row that names neither speaks and stays ·
+              esc close.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard);

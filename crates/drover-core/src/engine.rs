@@ -692,6 +692,12 @@ async fn join_met<F: Fleet>(
         };
         if store.set_needs_human(&wf.id, &reason)? {
             tracing::info!("drover: workflow {} parked at gate: {reason}", wf.id);
+            // The park speaks in the journal (wave 879): the NEEDS YOU the
+            // operator reads in F3 — and the door the ⏎ opens.
+            events.push(WfNote {
+                agent: None,
+                line: park_line(&wf.name, &reason),
+            });
         }
         return Ok(());
     }
@@ -740,6 +746,12 @@ async fn step_approved<F: Fleet>(
             let reason = "sources changed while gated — re-check and re-approve".to_string();
             store.set_needs_human(&wf.id, &reason)?;
             tracing::warn!("drover: workflow {}: {reason}", wf.id);
+            // The re-park speaks too (wave 879): the world moved under an
+            // approval — that is exactly what the operator must re-check.
+            events.push(WfNote {
+                agent: None,
+                line: park_line(&wf.name, &reason),
+            });
             return Ok(());
         }
         // The deadline is the event — the journal carries it here too,
@@ -1216,6 +1228,15 @@ pub fn end_line(name: &str, ending: &str) -> String {
 #[must_use]
 pub fn stall_line(name: &str) -> String {
     format!("workflow {name} stalled")
+}
+
+/// Journal row for a gate park and for the changed-world re-park (wave
+/// 879): the NEEDS YOU was the one lifecycle event the journal was
+/// silent about — the help promised the workflow's lifecycle, the park
+/// lived only in tracing. Pure (unit-tested).
+#[must_use]
+pub fn park_line(name: &str, reason: &str) -> String {
+    format!("workflow {name} parked at gate: {reason}")
 }
 
 /// Journal row for a tick error — the reason RIDES (the row's note
@@ -2805,6 +2826,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_park_speaks_in_the_journal_and_so_does_the_re_park() {
+        // Wave 879: the park was the one lifecycle event the F3 journal
+        // never heard (tracing only) — the help promised the workflow's
+        // lifecycle and the loudest decision was missing. The park line
+        // carries the NAME (the journal row the ⏎ door parses), and the
+        // changed-world re-park speaks with the same voice.
+        let s = tmp_store("parknote");
+        let mut wf = wf_all(&[("a", "t1")]);
+        wf.require_gate = true;
+        s.insert(&wf).unwrap();
+        let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+
+        let notes = tick(&s, &fleet, "drover").await; // join met → park
+        assert_eq!(
+            notes.len(),
+            1,
+            "one note: the park (the join-met wording rides)"
+        );
+        assert_eq!(
+            notes[0].line,
+            "workflow test parked at gate: join met (1 source): approve to dispatch"
+        );
+        assert!(
+            notes[0].agent.is_none(),
+            "the park is the orchestrator's word"
+        );
+
+        // The changed-world re-park speaks too: the operator approves, a
+        // source has VANISHED (the fleet holds nothing), the tick must not
+        // fire blind — the re-park is the note the operator re-checks by.
+        let mut gone = wf_all(&[("ghost", "t9")]);
+        gone.name = "test-gone".into();
+        gone.require_gate = true;
+        gone.state = "needs_human:join met (1 source): approve to dispatch".into();
+        s.insert(&gone).unwrap();
+        let empty = FakeFleet::default(); // the source is GONE (Missing)
+        assert!(s.approve("w1").unwrap());
+        let notes = tick(&s, &empty, "drover").await;
+        assert!(
+            matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }),
+            "re-parked, never fired blind"
+        );
+        assert_eq!(notes.len(), 1, "one note: the re-park");
+        assert_eq!(
+            notes[0].line,
+            "workflow test parked at gate: sources changed while gated — re-check and re-approve"
+        );
+        assert_eq!(
+            fleet.dispatched.lock().unwrap().len(),
+            0,
+            "never fired blind"
+        );
+    }
+
+    #[tokio::test]
     async fn approving_with_changed_sources_re_parks_never_fires_blind() {
         // The park freezes the picture; the world moves on. If a source
         // changed shape (vanished, host dropped) while we sat at the
@@ -3529,13 +3605,19 @@ mod tests {
         s.insert(&wf).unwrap();
         let mut fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
 
-        // Join met → parked at gate; parked ticks are silent (no lifecycle event).
+        // Join met → parked at gate. The park IS a lifecycle event now
+        // (wave 879: the NEEDS YOU was the one transition the journal was
+        // silent about); SUBSEQUENT parked ticks stay silent — the note
+        // rides the state transition (set_needs_human's bool), not the tick.
         let ev = tick(&s, &fleet, "drover").await;
-        assert!(
-            ev.is_empty(),
-            "parking at the gate is not a lifecycle event"
+        assert_eq!(ev.len(), 1, "the park speaks once");
+        assert_eq!(
+            ev[0].line,
+            "workflow jr-test parked at gate: join met (1 source): approve to dispatch"
         );
         assert!(matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }));
+        let ev = tick(&s, &fleet, "drover").await;
+        assert!(ev.is_empty(), "a parked RE-tick is silent");
 
         // Human approves → the fire event carries the task id + destination host.
         assert!(s.approve("w1").unwrap());

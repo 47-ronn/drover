@@ -6469,7 +6469,13 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
         can_read,
     } = modal
     {
-        crate::journal::render_journal(f, popup, entries, query, cursor, hx, *can_stop, *can_read);
+        let sel_row = crate::journal::visible(entries, query.as_str())
+            .get(*cursor)
+            .copied();
+        let can_open = crate::journal::row_can_open(&ui.store, sel_row);
+        crate::journal::render_journal(
+            f, popup, entries, query, cursor, hx, *can_stop, *can_read, can_open,
+        );
         return;
     }
     // P3 #11 settings: its own renderer (a key → value → origin table).
