@@ -1409,6 +1409,44 @@ pub(crate) fn form_window<'a>(
     lines[first..=last].to_vec()
 }
 
+/// The form's VERBS line stays painted even when the fold window yields
+/// content rows (the 647 rule on forms, wave 941's live find: at 60×16
+/// the arm form cut `tab next · ⏎ arm · esc cancel` while the footer
+/// below advertised a different esc — the way out was wordless). The
+/// last row of every form is its verbs line; the window budgets for its
+/// WRAPPED height and the line rides back on the tail when the fold cut
+/// it. Everything fitting changes nothing; pickers (no focus) pass
+/// through untouched.
+pub(crate) fn windowed_with_verbs<'a>(
+    lines: Vec<Line<'a>>,
+    scroll_to: Option<usize>,
+    avail_rows: usize,
+    inner_width: usize,
+) -> Vec<Line<'a>> {
+    if scroll_to.is_none() || lines.is_empty() || avail_rows == 0 {
+        return form_window(lines, scroll_to, avail_rows, inner_width);
+    }
+    let total = lines.len();
+    let keys = lines.last().cloned();
+    let keys_rows = keys
+        .as_ref()
+        .map(|l| wrap_rows(l, inner_width))
+        .unwrap_or(1)
+        .max(1);
+    let mut windowed = form_window(
+        lines,
+        scroll_to,
+        avail_rows.saturating_sub(keys_rows),
+        inner_width,
+    );
+    if windowed.len() < total {
+        if let Some(k) = keys {
+            windowed.push(k);
+        }
+    }
+    windowed
+}
+
 #[cfg(test)]
 mod rows_tests {
     use super::*;
@@ -1655,6 +1693,122 @@ mod form_window_tests {
     }
 
     const WIDE: usize = 100; // no wrapping — one display row per line
+
+    /// The form's verbs line survives the fold (wave 941's live find): at
+    /// 60×16 the arm form cut `tab next · ⏎ arm · esc cancel` while the
+    /// footer below advertised a different esc. The window now reserves
+    /// the verbs' wrapped rows and rides them back on the tail.
+    #[test]
+    fn the_verbs_line_survives_the_fold() {
+        let lines: Vec<Line<'_>> = (0..12)
+            .map(|i| Line::from(format!("field row {i}")))
+            .chain(std::iter::once(Line::from("tab next · ⏎ arm · esc cancel")))
+            .collect();
+        let w = windowed_with_verbs(lines, Some(0), 5, WIDE);
+        let last = w.last().unwrap().to_string();
+        assert!(
+            last.contains("esc cancel"),
+            "the way out stays painted: {last}"
+        );
+        // The window kept its own budget: the body window + the verbs fit.
+        let painted: usize = w.iter().map(|l| wrap_rows(l, WIDE)).sum();
+        assert!(painted <= 6, "the reserve holds the paint: {painted}");
+        // Everything fitting changes NOTHING (no duplicated verbs row).
+        let lines: Vec<Line<'_>> = (0..3)
+            .map(|i| Line::from(format!("row {i}")))
+            .chain(std::iter::once(Line::from("esc cancel")))
+            .collect();
+        let w = windowed_with_verbs(lines, Some(0), 10, WIDE);
+        assert_eq!(w.len(), 4, "all fit — the shape is untouched");
+        assert_eq!(w.last().unwrap().to_string(), "esc cancel");
+        // A WIDE verbs line reserves its WRAPPED rows: the pane form's long
+        // verbs (66 columns) take two rows at 58 — the window gives them
+        // both, the paint stays inside the budget.
+        let lines: Vec<Line<'_>> = (0..12)
+            .map(|i| Line::from(format!("field row {i}")))
+            .chain(std::iter::once(Line::from(
+                "tab next · ⏎ start · esc cancel · name optional (defaults to the cli)",
+            )))
+            .collect();
+        let w = windowed_with_verbs(lines, Some(0), 5, 58);
+        let painted: usize = w.iter().map(|l| wrap_rows(l, 58)).sum();
+        assert!(painted <= 5, "the wrapped reserve holds: {painted}");
+        assert!(
+            w.last().unwrap().to_string().contains("esc cancel"),
+            "the wide verbs survive: {}",
+            w.last().unwrap()
+        );
+    }
+
+    /// Every form's rows vec ENDS with its verbs line — the invariant the
+    /// chrome push rides (a form builder appending content after the verbs
+    /// would make the pinned tail a lie).
+    #[test]
+    fn every_form_rows_vec_ends_with_its_verbs() {
+        fn arm() -> ArmFormData {
+            ArmFormData {
+                field: 0,
+                name: TextEditor::new("", true),
+                dst: TextEditor::new("", true),
+                prompt: TextEditor::new("", true),
+                verify: TextEditor::new("", true),
+                verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
+                wake_in: TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: TextEditor::new("", true),
+            }
+        }
+        let (_, rows, _) = arm_form_rows(&arm());
+        assert!(
+            rows.last().unwrap().to_string().contains("esc cancel"),
+            "arm: {}",
+            rows.last().unwrap()
+        );
+        let (_, rows, _) = pane_form_rows(
+            0,
+            &TextEditor::new("kkk", true),
+            &TextEditor::new("", true),
+            0,
+        );
+        assert!(
+            rows.last().unwrap().to_string().contains("esc cancel"),
+            "pane: {}",
+            rows.last().unwrap()
+        );
+        let (_, rows, _) = search_form_rows("kkk", &TextEditor::new("", true));
+        assert!(
+            rows.last().unwrap().to_string().contains("esc cancel"),
+            "search: {}",
+            rows.last().unwrap()
+        );
+        let (_, rows, _) = key_form_rows(
+            "local (0f089154)",
+            &AgentKind::Opencode,
+            "openrouter",
+            &TextEditor::new("", true),
+        );
+        assert!(
+            rows.last().unwrap().to_string().contains("esc cancel"),
+            "key: {}",
+            rows.last().unwrap()
+        );
+        let (_, rows, _) = resume_form_rows("kkk", "session s1", &TextEditor::new("", true));
+        assert!(
+            rows.last().unwrap().to_string().contains("esc cancel"),
+            "resume: {}",
+            rows.last().unwrap()
+        );
+        let pl = TextEditor::new("", true);
+        let (_, rows, _) =
+            send_form_rows(2, &TextEditor::from("local"), &TextEditor::from("t"), &pl);
+        assert!(
+            rows.last().unwrap().to_string().contains("esc cancel"),
+            "send: {}",
+            rows.last().unwrap()
+        );
+    }
 
     /// THE wave-874 pin (BACKLOG #42): the wrap model is the PAINT's math,
     /// not a div-ceil estimate. The journal's X-stop question with a wide

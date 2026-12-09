@@ -6967,7 +6967,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
     // may eat a display row, the label column still rides the focus.
     let avail_rows = popup.height.saturating_sub(2) as usize;
     let inner_w = popup.width.saturating_sub(2) as usize;
-    let lines = crate::forms::form_window(lines, scroll_to, avail_rows, inner_w);
+    let lines = crate::forms::windowed_with_verbs(lines, scroll_to, avail_rows, inner_w);
     let p = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
         Block::new()
             .borders(Borders::ALL)
