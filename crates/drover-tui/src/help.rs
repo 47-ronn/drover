@@ -22,16 +22,20 @@ drover — the console
                 capability, not state: ● ◐ ✓ ✝ are per-pane glyphs
               agent state per pane (read off its screen, 1 Hz):
                 ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
-              a pane you are NOT watching announces itself: a question
-                (working→waiting) quiet, a DEATH loud (✝ … died) — a
+              a pane you are NOT watching announces itself — on ANY
+                agent (the state reads walk the whole fleet, one pane
+                per idle tick): a question (working→waiting) quiet, a
+                DEATH loud (✝ … died — the aimed agent's panes) — a
                 toast + the terminal notification (osc9/bell — the same
                 [ui] notify as NEEDS YOU); the pane on your screen stays
                 silent — it is in front of you; the question is the
                 program's word — the shell's echo of your typing never
                 counts as one
               ctrl+n = the announce's last mile: the cursor jumps to the
-                next ◐ pane of the aimed agent (any view; nobody waits →
-                honest words; in DIRECT the chord is the agent's)
+                next ◐ pane of the aimed agent — and if none waits
+                there, to the first question on any other agent (the
+                screen lands on it; any view; nobody waits → honest
+                words; in DIRECT the chord is the agent's)
               the input line is a text editor (herdr's): ←/→ Home/End move
                 the cursor, ctrl+a/e line ends, ctrl+u/k kill to the
                 start/end, ctrl+w kill word, ctrl+b/f word step, ctrl+d
