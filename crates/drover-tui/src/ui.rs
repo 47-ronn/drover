@@ -4793,13 +4793,15 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             // EVERY key inside the form. The form opens instantly with
             // shell offered; the probe lands from the worker and patches
             // the carried list (the 747 tail: no key waits on the wire).
-            // The probe and the form's prefill speak the host's ID (the
-            // wave-913 keyspace): on twins the prefill aims THIS host —
-            // the shared name would ride into the resolver's honest
-            // ambiguity refusal. Words keep the name.
+            // The probe and the form's prefill speak the AIM word (wave
+            // 914): the name when it uniquely resolves (the human word
+            // rides the wire exactly), the host's ID on twins — the
+            // wave-913 keyspace, the shared name would ride into the
+            // resolver's honest ambiguity refusal.
             let id = ui.agent_id();
+            let aim = aim_prefill(&ui.agents(), &name, &id);
             let job = next_job_id();
-            let (tx, req, aid) = (ui.job_tx.clone(), ui.req.clone(), id.clone());
+            let (tx, req, aid) = (ui.job_tx.clone(), ui.req.clone(), aim.clone());
             std::thread::spawn(move || {
                 let (clis, err) = match detect_cli_templates(&models::ReqCmd(&req), &aid) {
                     Ok(v) => (v, None),
@@ -4814,7 +4816,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
             });
             ui.modal = Some(Modal::PaneForm {
                 field: 0,
-                agent: TextEditor::new(id.as_str(), true),
+                agent: TextEditor::new(aim.as_str(), true),
                 name: TextEditor::new("", true),
                 cli_idx: 0,
                 clis: vec![0],
@@ -5236,6 +5238,19 @@ pub(crate) fn hosts_tree(board: &Board, ui: &Ui) -> Vec<TreeRow> {
 
 /// Build the visible tree rows (only what is expanded). Pure — the console
 /// passes its selection state in, tests pass their own.
+/// The aim word for the pane form's prefill and its CLI probe (wave 914):
+/// the NAME when it is itself the unambiguous address — the resolver takes
+/// it to exactly this host, so the human word rides the wire — and the ID
+/// when the name is ambiguous (the twins' wave-913 contract: the shared
+/// name would refuse honest-ambiguous and no pane would ever start on
+/// either twin). Either way the submitted field text is an exact address.
+pub(crate) fn aim_prefill(roster: &[drover_core::AgentInfo], name: &str, id: &str) -> String {
+    match drover_core::peer::resolve_target(roster, name) {
+        Ok(_) => name.to_string(),
+        Err(_) => id.to_string(),
+    }
+}
+
 pub(crate) fn build_tree(
     board: &Board,
     agent_idx: usize,
@@ -5299,7 +5314,10 @@ pub(crate) fn build_tree(
         out.push(TreeRow {
             kind: TreeKind::Host,
             agent_idx: ai,
-            label: a.name.clone(),
+            // The row's word carries the id8 when the name is ambiguous
+            // (wave 914): twins are tellable apart on the tree, a unique
+            // name stays clean.
+            label: crate::screen::row_name(&a.name, &a.id, &board.agents),
             cli: None,
             pane_idx: None,
             caret: if has_children {
@@ -14990,6 +15008,29 @@ mod detached_verb_tests {
                 assert_eq!(target, "ra:shell.0");
             }
             other => panic!("the kill action, got {other:?}"),
+        }
+    }
+
+    /// Wave 914: on a UNIQUE roster the prefill speaks the NAME again —
+    /// the resolver takes the name to exactly this host, so the human word
+    /// rides the wire (the wave-913 uuid-in-field was honest but hostile
+    /// on the common path). The 913 twins pin above keeps the id where the
+    /// name is ambiguous. Neutralize aim_prefill to the id and this reads
+    /// "id-local" — the regression returns.
+    #[test]
+    fn ctrl_p_prefills_the_name_when_the_name_is_the_address() {
+        let (mut ui, _cap) = ui_with_engine(); // roster: one `local`
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
+        match &ui.modal {
+            Some(Modal::PaneForm { agent, .. }) => {
+                assert_eq!(
+                    agent.as_str(),
+                    "local",
+                    "a unique name IS the address — the words return"
+                );
+            }
+            other => panic!("the form opened, got {other:?}"),
         }
     }
 

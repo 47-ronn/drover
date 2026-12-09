@@ -28,6 +28,23 @@ pub(crate) fn strip_dot(autonomous: bool) -> &'static str {
     }
 }
 
+/// The row's word for a host (wave 914): the name — plus the id8 ONLY when
+/// the name is ambiguous in the roster. Two same-named hosts (twins) must
+/// be tellable apart ON the rows without opening the card (the wave-913
+/// live find: the operator navigated twins by the card's id); a unique
+/// name stays clean — there the id is noise, the name IS the address.
+/// Chars-slice for the id8: ids are foreign words, never byte-sliced (the
+/// 738 panic class).
+pub(crate) fn row_name(name: &str, id: &str, roster: &[drover_core::AgentInfo]) -> String {
+    let twins = roster.iter().filter(|a| a.name == name).count() > 1;
+    if twins {
+        let id8: String = id.chars().take(8).collect();
+        format!("{name} ({id8})")
+    } else {
+        name.to_string()
+    }
+}
+
 pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect) {
     let [side, main] = Layout::horizontal([Constraint::Length(26), Constraint::Min(8)]).areas(area);
 
@@ -51,7 +68,10 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(format!("{:>2} ", i + 1), Style::new().fg(PAL.subtext)),
-                    Span::styled(a.name.clone(), style),
+                    Span::styled(
+                        crate::screen::row_name(&a.name, &a.id, &board.agents),
+                        style,
+                    ),
                     Span::styled(format!(" {dot}"), Style::new().fg(PAL.subtext)),
                 ]))
             })
@@ -513,7 +533,7 @@ pub(crate) fn needs_you_more_label(more: usize) -> String {
 mod render_tests {
     use super::*;
     use crate::copy_mode::CopyState;
-    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crate::ui::direct_mode_tests::{agent, ui_with_engine};
 
     /// Wave 703 (live find): the strip mark must stay OUTSIDE the wave-2
     /// state alphabet — `●` means working on every pane row, so the agents
@@ -534,6 +554,34 @@ mod render_tests {
                 "one glyph, one meaning: {state_glyph} is a per-pane STATE — the strip must not borrow it"
             );
         }
+    }
+
+    /// Wave 914: twins are tellable apart ON the rows — the row's word
+    /// carries the id8 when the name is ambiguous in the roster; a unique
+    /// name stays clean (there the id is noise, the name IS the address).
+    /// The id8 is chars-sliced: a multibyte id must not panic on the render
+    /// path (the 738 byte-slice class). Neutralize row_name to the plain
+    /// name and the twin legs fail.
+    #[test]
+    fn row_name_marks_twins_and_keeps_unique_names_clean() {
+        let mut twin_b = agent("local");
+        twin_b.id = "твин-b".into(); // multibyte: a byte-slice would panic
+        let roster = vec![agent("kkk"), agent("local"), twin_b];
+        assert_eq!(
+            row_name("kkk", "id-kkk", &roster),
+            "kkk",
+            "a unique name stays clean — no id noise"
+        );
+        assert_eq!(
+            row_name("local", "443a8ec9-7126", &roster),
+            "local (443a8ec9)",
+            "twins carry the id8 on the row"
+        );
+        assert_eq!(
+            row_name("local", "твин-b", &roster),
+            "local (твин-b)",
+            "a multibyte id rides the chars-slice — no panic, whole word"
+        );
     }
 
     /// Wave 650 (live find, NEEDS YOU under load): the box is 26 columns and

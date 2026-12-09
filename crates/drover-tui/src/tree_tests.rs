@@ -84,6 +84,30 @@ fn collapsed_by_default_only_hosts() {
     assert_eq!(rows[1].caret, "  ");
 }
 
+/// Wave 914: twin host rows are tellable apart ON the tree — the label
+/// carries the id8 when the name is ambiguous in the roster; a unique name
+/// stays clean. Neutralize build_tree's label back to the plain name and
+/// the twin legs fail.
+#[test]
+fn twin_host_rows_speak_the_id8_and_unique_names_stay_clean() {
+    let mut b = board_fixture();
+    b.agents.push(agent("a3", "local")); // the second local → ambiguous
+    let rows = build_tree(&b, 0, &[], &HashSet::new());
+    let hosts: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.kind == TreeKind::Host)
+        .map(|r| r.label.as_str())
+        .collect();
+    assert!(
+        hosts.contains(&"kkk"),
+        "a unique name stays clean on the tree: {hosts:?}"
+    );
+    assert!(
+        hosts.contains(&"local (a2)") && hosts.contains(&"local (a3)"),
+        "twins carry their id8 on the tree rows: {hosts:?}"
+    );
+}
+
 #[test]
 fn expanding_a_host_drops_its_clis_with_tree_rails() {
     let b = board_fixture();
