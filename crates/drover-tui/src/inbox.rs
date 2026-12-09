@@ -558,86 +558,137 @@ pub(crate) fn modal_key(
             // host (the wave-97 mechanism). Terminal rows refuse
             // honestly.
             if let Some(e) = visible.get(cursor).cloned() {
-                if e.state == "queued" {
-                    match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
-                        Ok(()) => {
-                            // The row flip rides `locally_failed_mail`
-                            // (below) until the board agrees — and the
-                            // same set keeps the lifecycle toast quiet:
-                            // the board's queued → failed transition is
-                            // this very withdraw catching up, not news.
-                            // Without it the next publish stacked a loud
-                            // `mail → … FAILED` over the honest verdict
-                            // (the 961 live ghost frame).
-                            toast(ui, "withdrawn — the delivery stops".into(), false);
-                            let _ = ui.wake.try_send(());
-                            // Patch the snapshot row: the ✗ shows NOW,
-                            // the next publish cycle agrees.
-                            if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
-                                row.state = "failed".into();
+                // The board row is a 5-s snapshot; the STORE is the truth
+                // the write lands on (the 963 root): a letter that moved
+                // under the stale row decides by its REAL verdict — the
+                // 884 rule (the operator's hand stops at the first
+                // verdict) and the 919 rule (the outcome is known at
+                // press time) on the envelope carrier. A queued-looking
+                // row that is already delivered in the store takes the
+                // CANCEL branch (the queued branch would skip the
+                // TaskCancel — the task kept running while the row
+                // claimed "withdrawn — the delivery stops"); an answered
+                // or spent row refuses honestly. The snapshot row stays
+                // for display; the store read is local and inline (the
+                // cancel confirm reads its store row the same way).
+                let real = ui
+                    .store
+                    .envelopes()
+                    .ok()
+                    .and_then(|all| all.into_iter().find(|m| m.id == e.id));
+                let verdict = real.as_ref().map(|r| r.state.as_str());
+                match verdict {
+                    Some("queued") => {
+                        match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
+                            Ok(()) => {
+                                // The row flip rides `locally_failed_mail`
+                                // (below) until the board agrees — and the
+                                // same set keeps the lifecycle toast quiet:
+                                // the board's queued → failed transition is
+                                // this very withdraw catching up, not news.
+                                // Without it the next publish stacked a loud
+                                // `mail → … FAILED` over the honest verdict
+                                // (the 961 live ghost frame).
+                                toast(ui, "withdrawn — the delivery stops".into(), false);
+                                let _ = ui.wake.try_send(());
+                                // Patch the snapshot row: the ✗ shows NOW,
+                                // the next publish cycle agrees.
+                                if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
+                                    row.state = "failed".into();
+                                }
+                                // The board is a 5-s snapshot: without this
+                                // the live refresh clobbers the ✗ back to the
+                                // stale mark (wave 743). refresh keeps the
+                                // flip until the board confirms.
+                                ui.locally_failed_mail.push(e.id.clone());
                             }
-                            // The board is a 5-s snapshot: without this
-                            // the live refresh clobbers the ✗ back to the
-                            // stale mark (wave 743). refresh keeps the
-                            // flip until the board confirms.
-                            ui.locally_failed_mail.push(e.id.clone());
+                            Err(err) => toast(ui, format!("withdraw: {err}"), true),
                         }
-                        Err(err) => toast(ui, format!("withdraw: {err}"), true),
                     }
-                } else if e.state == "delivered" {
-                    let Some(task) = e.task_id.clone() else {
+                    Some("delivered") => {
+                        // The task id comes from the STORE row: a
+                        // queued-looking snapshot carries task_id None,
+                        // but the delivery wrote it — the cancel must
+                        // name the REAL task (the snapshot's None would
+                        // refuse "delivered without a task id" for a
+                        // letter whose cancel could still land).
+                        let Some(task) = real.as_ref().and_then(|r| r.task_id.clone()) else {
+                            toast(
+                                ui,
+                                "delivered without a task id — cannot cancel".into(),
+                                true,
+                            );
+                            return Ok(());
+                        };
+                        match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
+                            Ok(()) => {
+                                // The quiet set joins AT THE PRESS (the
+                                // queued branch's rule): the board's
+                                // delivered → failed transition rides the
+                                // wake — faster than this cancel's round
+                                // trip — and the lifecycle toast must not
+                                // speak it (the 961 ghost window). The row
+                                // flip agrees with the store from now, the
+                                // cancel's own verdict arrives from the
+                                // drain (744/745).
+                                ui.locally_failed_mail.push(e.id.clone());
+                                // Wake the engine (the queued branch does):
+                                // the board catches up in one wake instead of
+                                // a full TICK (the flip itself is held by
+                                // locally_failed_mail below).
+                                let _ = ui.wake.try_send(());
+                                // The cancel's REAL outcome decides the words:
+                                // on a down host the task keeps running and
+                                // the operator must hear that (wave 744 — the
+                                // old code discarded the wire result and
+                                // toasted "cancelled" regardless). Wave 745:
+                                // the cancel DETACHES like every pane verb —
+                                // the keypress returns at once, the outcome
+                                // speaks from the drain (finish_withdraw:
+                                // words, journal, row flip) with the same
+                                // honesty.
+                                ui.send_detached(
+                                    &e.to_agent,
+                                    crate::ui::SendKind::Withdraw {
+                                        task: task.clone(),
+                                        host: e.to_agent.clone(),
+                                        envelope: e.id.clone(),
+                                    },
+                                    drover_core::remote_agents_shared::Command::TaskCancel {
+                                        id: task,
+                                    },
+                                );
+                            }
+                            Err(err) => toast(ui, format!("withdraw: {err}"), true),
+                        }
+                    }
+                    Some("replied") => {
+                        // The letter completed its arc: the answer rode
+                        // home. There is nothing to stop (the task is
+                        // over) and the verdict stands — a withdraw here
+                        // used to erase the ✓ into a lying ✗.
+                        toast(ui, "already answered — nothing to withdraw".into(), true);
+                    }
+                    Some("failed") => {
+                        // The verdict is spent (a withdraw or a real
+                        // failure): the operator's hand stops at the
+                        // first verdict (the 884 rule).
                         toast(
                             ui,
-                            "delivered without a task id — cannot cancel".into(),
+                            "already withdrawn or failed — the verdict stands".into(),
                             true,
                         );
-                        return Ok(());
-                    };
-                    match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
-                        Ok(()) => {
-                            // The quiet set joins AT THE PRESS (the
-                            // queued branch's rule): the board's
-                            // delivered → failed transition rides the
-                            // wake — faster than this cancel's round
-                            // trip — and the lifecycle toast must not
-                            // speak it (the 961 ghost window). The row
-                            // flip agrees with the store from now, the
-                            // cancel's own verdict arrives from the
-                            // drain (744/745).
-                            ui.locally_failed_mail.push(e.id.clone());
-                            // Wake the engine (the queued branch does):
-                            // the board catches up in one wake instead of
-                            // a full TICK (the flip itself is held by
-                            // locally_failed_mail below).
-                            let _ = ui.wake.try_send(());
-                            // The cancel's REAL outcome decides the words:
-                            // on a down host the task keeps running and
-                            // the operator must hear that (wave 744 — the
-                            // old code discarded the wire result and
-                            // toasted "cancelled" regardless). Wave 745:
-                            // the cancel DETACHES like every pane verb —
-                            // the keypress returns at once, the outcome
-                            // speaks from the drain (finish_withdraw:
-                            // words, journal, row flip) with the same
-                            // honesty.
-                            ui.send_detached(
-                                &e.to_agent,
-                                crate::ui::SendKind::Withdraw {
-                                    task: task.clone(),
-                                    host: e.to_agent.clone(),
-                                    envelope: e.id.clone(),
-                                },
-                                drover_core::remote_agents_shared::Command::TaskCancel { id: task },
-                            );
-                        }
-                        Err(err) => toast(ui, format!("withdraw: {err}"), true),
                     }
-                } else {
-                    toast(
-                        ui,
-                        "only queued or delivered messages can be withdrawn".into(),
-                        true,
-                    );
+                    None => {
+                        toast(ui, "gone from the store — nothing to withdraw".into(), true);
+                    }
+                    Some(_) => {
+                        toast(
+                            ui,
+                            "only queued or delivered messages can be withdrawn".into(),
+                            true,
+                        );
+                    }
                 }
             } else {
                 toast(ui, row_missing_words(&mail), true);
@@ -1818,6 +1869,12 @@ mod tests {
             .store
             .queue_envelope("local", "withdr", "withdraw me", "me")
             .unwrap();
+        // The delivered verdict is REAL (the store row carries it — the
+        // delivery wrote it, the board mirrors; the 963 press reads the
+        // store's truth).
+        ui.store
+            .set_envelope_delivered(&queued.id, "task-961")
+            .unwrap();
         let mut delivered = queued.clone();
         delivered.state = "delivered".into();
         delivered.task_id = Some("task-961".into());
@@ -1848,6 +1905,184 @@ mod tests {
         assert!(
             events.is_empty(),
             "the delivered withdraw is not a loud failure either: {events:?}"
+        );
+    }
+
+    /// The 963 root pin: the press reads the STORE's verdict, not the
+    /// board's 5-s snapshot. A letter delivered while the operator looked
+    /// at a `◐ queued` row took the OLD queued branch: the delivered row
+    /// was overwritten to failed and the TaskCancel was SKIPPED — the
+    /// task kept running while the row claimed "withdrawn — the delivery
+    /// stops" (the 744 honesty class, queued twin). Now the delivered
+    /// store row routes the press to the CANCEL branch: the words name
+    /// the store's real task id (from the drain — the detach's verdict).
+    #[test]
+    fn the_stale_queued_snapshot_defers_to_a_delivered_store_row() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let stored = ui
+            .store
+            .queue_envelope("local", "race963", "delivered under a stale row", "me")
+            .unwrap();
+        ui.store
+            .set_envelope_delivered(&stored.id, "task-race-963")
+            .unwrap();
+        // The DISPLAY row is the stale snapshot: queued, task_id None —
+        // exactly what the board shows before its publish catches up.
+        let mut stale = stored.clone();
+        stale.state = "queued".into();
+        stale.task_id = None;
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![stale],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('x')));
+        assert!(
+            !ui.toasts
+                .iter()
+                .any(|t| t.text().contains("the delivery stops")),
+            "the queued branch did NOT run on a delivered letter: {:?}",
+            ui.toasts
+        );
+        // The cancel DETACHES: the verdict speaks from the drain and
+        // names the store's task id8 (the 811 currency) — proof the
+        // cancel went out for the store's task, not the snapshot's None.
+        ui.drain_until_toast("withdrawn — task");
+        assert!(
+            ui.toasts.iter().any(|t| t.text().contains("task task-rac")),
+            "the delivered branch cancelled the store's task: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        let row = ui
+            .store
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == stored.id)
+            .expect("the row");
+        assert_eq!(row.state, "failed", "the delivered withdraw flips the row");
+    }
+
+    /// An ANSWERED letter refuses: the arc completed, the task is over,
+    /// and a withdraw here would erase the ✓ into a lying ✗ (the old
+    /// code overwrote replied→failed from a stale snapshot). The reply
+    /// text survives untouched.
+    #[test]
+    fn the_press_refuses_an_answered_letter() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let stored = ui
+            .store
+            .queue_envelope("local", "answered963", "already answered", "me")
+            .unwrap();
+        ui.store
+            .set_envelope_replied(&stored.id, "the answer rode home")
+            .unwrap();
+        // The stalest display: the board still shows ◐ queued.
+        let mut stale = stored.clone();
+        stale.state = "queued".into();
+        stale.reply = None;
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![stale],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('x')));
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("already answered — nothing to withdraw")),
+            "the answered letter refuses honestly: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        let row = ui
+            .store
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == stored.id)
+            .expect("the row");
+        assert_eq!(row.state, "replied", "the ✓ stands");
+        assert_eq!(
+            row.reply.as_deref(),
+            Some("the answer rode home"),
+            "the answer text survives"
+        );
+        assert!(
+            ui.locally_failed_mail.is_empty(),
+            "a refusal joins no quiet set"
+        );
+    }
+
+    /// A SPENT verdict refuses: the letter is already failed (a withdraw
+    /// or a real failure) — the operator's hand stops at the first
+    /// verdict (the 884 rule on the envelope carrier).
+    #[test]
+    fn the_press_refuses_a_spent_verdict() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let stored = ui
+            .store
+            .queue_envelope("local", "spent963", "already failed", "me")
+            .unwrap();
+        ui.store
+            .set_envelope_failed(&stored.id, "delivery broke")
+            .unwrap();
+        let mut stale = stored.clone();
+        stale.state = "queued".into(); // the stalest display
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![stale],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('x')));
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text()
+                .contains("already withdrawn or failed — the verdict stands")),
+            "a spent verdict refuses honestly: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        let row = ui
+            .store
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == stored.id)
+            .expect("the row");
+        assert_eq!(row.state, "failed", "the verdict was not rewritten");
+        assert!(
+            ui.locally_failed_mail.is_empty(),
+            "a refusal joins no quiet set"
+        );
+    }
+
+    /// A row gone from the store refuses: the press writes nothing about
+    /// a letter the store does not know (the confirm's gone-arm wording
+    /// family — the verdict words for a missing row).
+    #[test]
+    fn the_press_refuses_a_letter_gone_from_the_store() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mut ghost = env("queued", None, 100);
+        ghost.id = "never-stored".into();
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![ghost],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('x')));
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text()
+                .contains("gone from the store — nothing to withdraw")),
+            "a missing row refuses honestly: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        assert!(
+            ui.locally_failed_mail.is_empty(),
+            "a refusal joins no quiet set"
         );
     }
 
@@ -2078,11 +2313,22 @@ mod tests {
     #[test]
     fn withdrawing_a_delivered_envelope_with_a_multibyte_task_id_does_not_panic() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        let mut e = env("delivered", None, 500);
         // One ASCII byte shifts the following 2-byte chars onto odd
         // offsets: byte 8 is mid-char, the old slice panicked in the toast.
-        e.task_id = Some("-идентификатор".into());
-        assert!(!e.task_id.as_deref().unwrap().is_char_boundary(8));
+        let task = "-идентификатор".to_string();
+        assert!(!task.is_char_boundary(8));
+        // The STORE row carries the delivered verdict and the task id (the
+        // 963 press reads the store's truth — a display-only row refuses as
+        // gone; the id8 slice lives on the cancel path's real words).
+        let seed = env("queued", None, 500);
+        let stored = ui
+            .store
+            .queue_envelope(&seed.to_agent, &seed.topic, &seed.payload, &seed.from)
+            .expect("queued");
+        ui.store.set_envelope_delivered(&stored.id, &task).unwrap();
+        let mut e = env("delivered", None, 500);
+        e.id = stored.id.clone();
+        e.task_id = Some(task.clone());
         let mail = vec![e];
         ui.modal = Some(Modal::Inbox {
             mail,

@@ -19570,6 +19570,11 @@ mod src_picker_tests {
             .store
             .queue_envelope("ghost", "t2", "p2", "me")
             .expect("queued");
+        // The reply is REAL (the store row carries it — the board only
+        // mirrors; the 963 press reads the store's verdict).
+        ui.store
+            .set_envelope_replied(&replied.id, "an answer")
+            .unwrap();
         {
             let mut b = ui.board.blocking_write();
             let mut replied_view = replied.clone();
@@ -19580,11 +19585,15 @@ mod src_picker_tests {
         let board = ui.board.blocking_read().clone();
         ui.view = View::Hosts;
         handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
-        // Newest first: cursor 0 = the replied one — x refuses it.
+        // Newest first: cursor 0 = the replied one — x refuses it (the
+        // verdict stands: the answer rode home, a withdraw here would
+        // erase the ✓ into a lying ✗).
         handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
         assert!(
-            ui.toasts.iter().any(|t| t.text.contains("only queued")),
-            "a terminal row refuses: {:?}",
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("already answered — nothing to withdraw")),
+            "an answered letter refuses honestly: {:?}",
             ui.toasts
         );
         let still = ui.store.envelopes().unwrap();

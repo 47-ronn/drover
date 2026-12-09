@@ -1197,11 +1197,25 @@ impl Store {
         // task output too and rides the reply column.
         let why = crate::workflow::strip_ansi(why);
         let conn = self.db.lock().unwrap();
-        conn.execute(
-            "UPDATE envelopes SET state = 'failed', reply = COALESCE(?2, reply) WHERE id = ?1",
-            rusqlite::params![id, why],
-        )
-        .context("fail envelope")?;
+        // The withdraw border (§5 spine, the 884 rule's envelope twin):
+        // only a LIVE letter (queued / delivered) can be failed. A REPLIED
+        // letter already has its verdict — the answer rode home — and a
+        // press that read a 5-s-stale board snapshot must not rewrite it
+        // (the 963 root: the inbox `x` used to overwrite delivered→failed
+        // and skip the TaskCancel — the task kept running while the row
+        // claimed "withdrawn — the delivery stops"). The journal speaks
+        // only a write that HAPPENED: 0 rows matched = the refusal below,
+        // no "failed:" line about a row we did not touch.
+        let n = conn
+            .execute(
+                "UPDATE envelopes SET state = 'failed', reply = COALESCE(?2, reply)
+                 WHERE id = ?1 AND state IN ('queued', 'delivered')",
+                rusqlite::params![id, why],
+            )
+            .context("fail envelope")?;
+        if n == 0 {
+            anyhow::bail!("the letter is not live — only queued or delivered can be withdrawn");
+        }
         self.record_locked(&conn, "message", id, &format!("failed: {why}"))?;
         Ok(())
     }
@@ -1876,6 +1890,58 @@ mod tests {
             !s.envelope_is_queued("no-such-envelope").unwrap(),
             "an unknown id is simply not queued"
         );
+    }
+
+    /// The withdraw border (§5 spine, the 963 wave): only a LIVE letter
+    /// (queued / delivered) can be failed. A REPLIED letter keeps its
+    /// verdict — the answer rode home — and a second withdraw of a spent
+    /// row is refused, with NO "failed:" journal line about a write that
+    /// did not happen.
+    #[test]
+    fn the_withdraw_border_refuses_a_terminal_letter() {
+        let s = tmp_store("envborder963");
+        let env = s.queue_envelope("local", "border", "body", "me").unwrap();
+        s.set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        // The spent row: a second withdraw refuses (the verdict stands).
+        assert!(
+            s.set_envelope_failed(&env.id, "withdrawn by operator")
+                .is_err(),
+            "a failed letter is not live — the rewrite refuses"
+        );
+        // An answered letter: the border protects the ✓ (the old code
+        // overwrote replied→failed from a stale board snapshot and the
+        // journal lied about a write it did make — both are gone).
+        let answered = s.queue_envelope("local", "border2", "body", "me").unwrap();
+        s.set_envelope_delivered(&answered.id, "task-b2").unwrap();
+        s.set_envelope_replied(&answered.id, "the answer").unwrap();
+        assert!(
+            s.set_envelope_failed(&answered.id, "withdrawn by operator")
+                .is_err(),
+            "a replied letter is not live — the ✓ survives"
+        );
+        let row = s
+            .envelopes()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == answered.id)
+            .unwrap();
+        assert_eq!(row.state, "replied");
+        assert_eq!(row.reply.as_deref(), Some("the answer"));
+        // An unknown id refuses too (0 rows matched = no journal lie).
+        assert!(
+            s.set_envelope_failed("no-such-envelope", "x").is_err(),
+            "a missing row refuses at the border"
+        );
+        // The refusals wrote NO journal lines: the spent row's trail has
+        // exactly one `failed:` line (the first, real withdraw).
+        let failed_lines = s
+            .events(&env.id)
+            .unwrap()
+            .iter()
+            .filter(|l| l.detail.starts_with("failed:"))
+            .count();
+        assert_eq!(failed_lines, 1, "one verdict, one journal line");
     }
 
     /// The why of a stuck letter rides the read model (wave 742 live find:
