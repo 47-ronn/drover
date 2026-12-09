@@ -394,6 +394,16 @@ pub(crate) fn render_palette(
             )));
         }
     }
+    // The empty state SPEAKS (the family: the journal's "no events match",
+    // the inbox's "no envelopes match the filter", the host picker's
+    // "(no hosts match)" — wave 893, found live: a wide query left the
+    // palette a silent empty box under a truthful "0 of 12" counter).
+    if filtered.is_empty() {
+        rows.push(Line::from(Span::styled(
+            " no commands match",
+            Style::new().fg(PAL.subtext),
+        )));
+    }
     rows.push(Line::from(Span::styled(HINT, Style::new().fg(PAL.subtext))));
     let p = Paragraph::new(rows).block(
         Block::new()
@@ -452,6 +462,38 @@ mod render_smoke_tests {
         assert!(s.contains(" 2 of 2"), "the counter: {s}");
         assert!(s.contains("arm"), "the row renders: {s}");
         assert!(s.contains("type to filter"), "the hint: {s}");
+    }
+
+    #[test]
+    fn an_empty_filtered_palette_says_so_in_words() {
+        // Wave 893 (the family's last silent surface): the journal says
+        // "no events match", the inbox "no envelopes match the filter",
+        // the host picker "(no hosts match)" — the palette left a blank
+        // body under a truthful counter. The words close the family.
+        let items = items();
+        let mut query = crate::text_editor::TextEditor::default();
+        query.insert("zz");
+        let mut cursor = 0usize;
+        let s = frame_string(60, 12, |f, a| {
+            render_palette(f, a, &items, &query, &mut cursor);
+        });
+        assert!(s.contains(" 0 of 2"), "the counter stays honest: {s}");
+        assert!(
+            s.contains("no commands match"),
+            "the empty body speaks: {s}"
+        );
+        // A matching query keeps the rows (the words belong to the empty
+        // state only — no line on a full list).
+        let mut query = crate::text_editor::TextEditor::default();
+        query.insert("arm");
+        let mut cursor = 0usize;
+        let s = frame_string(60, 12, |f, a| {
+            render_palette(f, a, &items, &query, &mut cursor);
+        });
+        assert!(
+            !s.contains("no commands match"),
+            "a full list carries no empty words: {s}"
+        );
     }
 
     #[test]

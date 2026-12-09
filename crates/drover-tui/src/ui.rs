@@ -15026,6 +15026,114 @@ mod workflow_filter_tests {
     }
 
     #[test]
+    fn the_board_row_verbs_freeze_mid_word_and_cannot_cancel() {
+        // The freeze contract as a guard (the arm comment, now pinned):
+        // mid-word, a stray verb is a LETTER — the dangerous direction is
+        // the destructive one. `x` mid-word must not cancel the row the
+        // cursor sits on (with the board owning the keys it opens a
+        // confirm); y cannot approve, R/s/n cannot act.
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let w = drover_core::workflow::Workflow {
+            id: "w-one".into(),
+            name: "one".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:no sources — the join is vacuously met".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let _ = ui.store.insert(&w);
+        {
+            let mut board = ui.board.blocking_write();
+            board.workflows = vec![w.clone()];
+        }
+        ui.view = View::Workflows;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        for c in "w8".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(c))).unwrap();
+        }
+        handle_key(&mut ui, &board, press(KeyCode::Char('x'))).unwrap();
+        assert_eq!(ui.wf_filter.text(), "w8x", "x typed into the query");
+        assert!(ui.modal.is_none(), "no confirm opened mid-word");
+        let stored = ui
+            .store
+            .get(&w.id)
+            .unwrap()
+            .expect("the row is still there");
+        assert!(
+            stored.state.starts_with("needs_human"),
+            "x did not cancel the gated row"
+        );
+        // The whole verb family freezes: y, R, s, n are letters too.
+        for c in ['y', 'R', 's', 'n'] {
+            handle_key(&mut ui, &board, press(KeyCode::Char(c))).unwrap();
+        }
+        assert_eq!(ui.wf_filter.text(), "w8xyRsn", "every verb typed");
+        let stored = ui.store.get(&w.id).unwrap().expect("row");
+        assert!(
+            stored.state.starts_with("needs_human"),
+            "nothing acted mid-word"
+        );
+        assert!(ui.modal.is_none(), "no verb opened its surface");
+    }
+
+    #[test]
+    fn enter_releases_the_freeze_and_y_acts_on_the_shown_row() {
+        // The designed road from typing to verbs: Enter KEEPS the query and
+        // hands the board back — the freeze releases exactly there, and `y`
+        // approves the row the narrowed board shows (the store row moves).
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let w = drover_core::workflow::Workflow {
+            id: "w-one".into(),
+            name: "one".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human:no sources — the join is vacuously met".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let _ = ui.store.insert(&w);
+        {
+            let mut board = ui.board.blocking_write();
+            board.workflows = vec![w.clone()];
+        }
+        ui.view = View::Workflows;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        for c in "one".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(c))).unwrap();
+        }
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(!ui.wf_filter.typing, "the freeze is off");
+        assert_eq!(ui.wf_filter.text(), "one", "the filter stays applied");
+        handle_key(&mut ui, &board, press(KeyCode::Char('y'))).unwrap();
+        let stored = ui.store.get(&w.id).unwrap().expect("row");
+        assert_eq!(stored.state, "approved", "y approved the shown row");
+        assert!(ui.toasts.iter().any(|t| t.text.contains("approved one")));
+    }
+
+    #[test]
     fn esc_while_typing_returns_query_to_board_hands() {
         // After Esc, letters belong to the board again (`a` arms a workflow).
         let mut ui = bare_ui();
