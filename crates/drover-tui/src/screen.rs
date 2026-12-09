@@ -136,10 +136,12 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 Style::new().fg(PAL.subtext),
             )]
         } else {
+            // The state key is the host's ID (the wave-912 address truth):
+            // two same-named hosts keep their pane states apart.
             let strip_agent = board
                 .agents
                 .get(ui.agent_idx)
-                .map(|a| a.name.clone())
+                .map(|a| a.id.clone())
                 .unwrap_or_default();
             ui.panes
                 .iter()
@@ -180,6 +182,13 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             .agents
             .get(ui.agent_idx)
             .map(|a| a.name.clone())
+            .unwrap_or_default();
+        // The state badge's key is the host's ID (the wave-912 address
+        // truth); the title keeps the NAME for words.
+        let agent_id = board
+            .agents
+            .get(ui.agent_idx)
+            .map(|a| a.id.clone())
             .unwrap_or_default();
         let pane_target = ui.pane().map(|p| p.target.clone()).unwrap_or_default();
         let inner_h = screen_area.height.saturating_sub(2) as usize; // borders
@@ -278,7 +287,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         // Wave 5: the agent owns the keyboard right now.
         let direct_badge = if ui.direct { " [DIRECT]" } else { "" };
         // P1.2: agent state in the title (icon + label), when known.
-        let state_badge = match ui.pane_state(&agent_name, &pane_target) {
+        let state_badge = match ui.pane_state(&agent_id, &pane_target) {
             Some(st) => format!(" {} {}", st.icon(), st.label()),
             None => String::new(),
         };

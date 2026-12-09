@@ -1212,10 +1212,11 @@ pub(crate) enum Detail {
 /// line, not five.
 #[derive(Default)]
 pub(crate) struct FleetWatch {
-    /// Per-agent pane lists — the foreign peek's targets. The aimed
-    /// agent's strip stays the single LIVE list; this cache refreshes
-    /// slowly (one foreign list per [`Ui::PANE_LIST_TICKS`]) and prunes
-    /// with the roster.
+    /// Per-agent pane lists — the foreign peek's targets, keyed by the
+    /// agent's ID (the wave-912 address truth: two same-named hosts keep
+    /// their cached lists apart). The aimed agent's strip stays the single
+    /// LIVE list; this cache refreshes slowly (one foreign list per
+    /// [`Ui::PANE_LIST_TICKS`]) and prunes with the roster.
     panes: std::collections::HashMap<String, Vec<drover_core::remote_agents_shared::PaneInfo>>,
     /// Round-robin cursor over the foreign agents' LIST polls.
     poll_cursor: usize,
@@ -1268,17 +1269,28 @@ pub(crate) struct Ui {
     /// agent — the landing on \[1] must clear it (the "alien screen under a
     /// new header" class, wave 745/#24), while a plain Tab cycle (same
     /// agent) keeps the frame and lets fresh data replace it in place —
-    /// no flash (wave 748).
+    /// no flash (wave 748). Holds the strip owner's ID (the wave-912
+    /// address truth): the strip's list and every drain compare against
+    /// the aimed agent's id, so two same-named hosts keep their strips
+    /// apart.
     pub(crate) strip_host: Option<String>,
 
     pub(crate) view: View,
     /// Sidebar agent selection (index into board.agents).
     pub(crate) agent_idx: usize,
-    /// The NAME the selection is aimed at — the roster re-aim's key (wave
-    /// 745 live find): the roster is the engine's (sorted in publish), so a
-    /// peer leaving or a host joining shifts rows UNDER a bare index and it
-    /// starts pointing at a neighbour. Every selection change records the
-    /// name; each tick re-aims by it ([Self::retarget_agent]).
+    /// The ID the selection is aimed at — the roster re-aim's key (wave
+    /// 745 live find, id edition: the wave-909 address truth): the roster
+    /// is the engine's (sorted in publish), so a peer leaving or a host
+    /// joining shifts rows UNDER a bare index and it starts pointing at a
+    /// neighbour. Every selection change records the id; each tick re-aims
+    /// by it ([Self::retarget_agent]). The ID, not the name: two hosts may
+    /// share a name (two consoles, two companions named `local`) — the
+    /// name is display, the id is the address ([Self::agent_id]).
+    pub(crate) sel_id: String,
+    /// The NAME the selection carries for WORDS only (the gone-from-roster
+    /// toast needs it after the roster already lost the host — an id can no
+    /// longer be resolved to a name by then). Never compared against the
+    /// roster; the address truth lives in [Self::sel_id].
     pub(crate) sel_name: String,
     /// Panes of the selected agent (from `pane_list`).
     pub(crate) panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
@@ -1610,10 +1622,41 @@ impl Ui {
     pub(crate) fn agent_name(&self) -> String {
         self.agent().map(|a| a.name).unwrap_or_default()
     }
+    /// The aimed agent's ID — the ADDRESS everything the spine does rides
+    /// on (the wave-909 rule, console edition): reads, peeks, typing and
+    /// the caches speak ids, so two same-named hosts stay two hosts. The
+    /// name ([Self::agent_name]) stays for words.
+    pub(crate) fn agent_id(&self) -> String {
+        self.agent().map(|a| a.id).unwrap_or_default()
+    }
+    /// The words' name for an address: the roster's name for that id, or
+    /// the raw id when nobody carries it any more (the host left — the
+    /// words stay honest even then). Never an address: compare ids, print
+    /// this.
+    pub(crate) fn display_name(&self, id: &str) -> String {
+        self.agents()
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
+    /// Normalize a job-carried host string to its id (the wave-909
+    /// resolver): an id passes through, a UNIQUE name resolves, an unknown
+    /// string rides (the relay names the miss). Ambiguous names never
+    /// reach the drains — the wire refused the job and Err outcomes skip
+    /// every cache — so the Err path falls back to the raw string and the
+    /// comparison simply misses. This is what keeps ONE keyspace: jobs
+    /// spawned from names (the modal verbs) and jobs spawned from ids (the
+    /// spine) land in the same id-keyed caches.
+    fn canon(&self, agent: &str) -> String {
+        drover_core::peer::resolve_target(&self.agents(), agent).unwrap_or_else(|_| agent.into())
+    }
     pub(crate) fn pane(&self) -> Option<drover_core::remote_agents_shared::PaneInfo> {
         self.panes.get(self.pane_idx).cloned()
     }
-    /// Detected state of a pane (P1.2), if we have seen its screen.
+    /// Detected state of a pane (P1.2), if we have seen its screen. The
+    /// agent argument is the host's ID (the wave-912 address truth): two
+    /// same-named hosts keep their pane states apart.
     pub(crate) fn pane_state(&self, agent: &str, target: &str) -> Option<AgentState> {
         if target.is_empty() {
             return None;
@@ -1623,8 +1666,9 @@ impl Ui {
             .map(|a| a.state)
     }
     /// Record a freshly read screen for a pane and re-detect its state.
-    /// Waves 787/789: the transition INTO waiting announces itself quiet,
-    /// the transition INTO dead announces LOUD — see `announce_pane_state`.
+    /// The agent argument is the host's ID (the activity map's key). Waves
+    /// 787/789: the transition INTO waiting announces itself quiet, the
+    /// transition INTO dead announces LOUD — see `announce_pane_state`.
     fn note_pane_text(&mut self, agent: &str, target: &str, command: &str, text: &str, dead: bool) {
         let key = pane_key(agent, target);
         let prev = self.pane_activity.get(&key).map(|a| a.state);
@@ -1651,7 +1695,8 @@ impl Ui {
     /// the peek's `note_pane_text` AND the pane-list's dead pins in
     /// `prune_pane_activity` — so a death reported by the list first is
     /// never missed: the old silent pin set `prev` to Dead and swallowed
-    /// the peek's announce forever.
+    /// the peek's announce forever. The agent argument is the host's ID;
+    /// the words carry the roster's NAME for it ([Self::display_name]).
     fn announce_pane_state(
         &mut self,
         agent: &str,
@@ -1660,7 +1705,7 @@ impl Ui {
         state: AgentState,
     ) {
         let watching = self.view == View::Screen
-            && self.agent_name() == agent
+            && self.agent_id() == agent
             && self.pane().is_some_and(|p| p.target == target);
         let Some(spoke) = agent_state::announce_transition(prev, state, watching) else {
             return;
@@ -1669,11 +1714,12 @@ impl Ui {
             AgentState::Waiting => ("◐", "waits for you", false),
             _ => ("✝", "died", true),
         };
-        toast(self, format!("{mark} {target} ({agent}) {word}"), loud);
+        let host = self.display_name(agent);
+        toast(self, format!("{mark} {target} ({host}) {word}"), loud);
         emit_terminal_notification(
             self.notify_mode,
             self.term_caps,
-            &format!("drover: {target} ({agent}) {word}"),
+            &format!("drover: {target} ({host}) {word}"),
         );
     }
     /// 1 Hz peek at every pane of the selected agent (not just the visible
@@ -1693,8 +1739,8 @@ impl Ui {
     const PANE_LIST_TICKS: u32 = 40;
 
     fn peek_panes(&mut self) {
-        let name = self.agent_name();
-        if name.is_empty() {
+        let id = self.agent_id();
+        if id.is_empty() {
             return;
         }
         // In screen view the visible pane is read separately (with scrollback).
@@ -1722,7 +1768,7 @@ impl Ui {
                 continue;
             }
             self.read_detached(
-                &name,
+                &id,
                 drover_core::remote_agents_shared::Command::PaneRead {
                     target: p.target.clone(),
                     history: 0,
@@ -1736,15 +1782,17 @@ impl Ui {
     }
 
     /// The foreign agents worth polling (wave 876): roster order, the
-    /// aimed agent excluded, send-only peers excluded (they run nothing —
-    /// the send-only door would refuse every call). Pure — pins feed it.
+    /// aimed agent excluded (BY ID — the wave-912 address truth: a same-
+    /// named twin stays in the walk), send-only peers excluded (they run
+    /// nothing — the send-only door would refuse every call). `aimed` is
+    /// the aimed agent's ID. Pure — pins feed it.
     pub(crate) fn fleet_roster<'a>(
         roster: &'a [drover_core::remote_agents_shared::AgentInfo],
         aimed: &str,
     ) -> Vec<&'a drover_core::remote_agents_shared::AgentInfo> {
         roster
             .iter()
-            .filter(|a| a.name != aimed && a.accepts_commands)
+            .filter(|a| a.id != aimed && a.accepts_commands)
             .collect()
     }
 
@@ -1754,7 +1802,9 @@ impl Ui {
     /// console's OWN session's panes skipped (the wave-31 rule: the
     /// console's own pty is never a pane to drive — a peer that shares
     /// this tmux socket still lists it, and peeking the console's own
-    /// screen feeds the state machine its own TUI). Pure — pins feed it.
+    /// screen feeds the state machine its own TUI). The cache and the
+    /// returned pairs speak IDS (the wave-912 keyspace): a twin's cached
+    /// list is its own. Pure — pins feed it.
     pub(crate) fn fleet_peek_targets(
         &self,
         roster: &[drover_core::remote_agents_shared::AgentInfo],
@@ -1767,12 +1817,12 @@ impl Ui {
             .unwrap_or_default();
         let mut out = Vec::new();
         for a in Ui::fleet_roster(roster, aimed) {
-            if let Some(ps) = self.fleet.panes.get(&a.name) {
+            if let Some(ps) = self.fleet.panes.get(&a.id) {
                 out.extend(
                     ps.iter()
                         .filter(|p| !p.dead)
                         .filter(|p| own.is_empty() || !p.target.starts_with(&own))
-                        .map(|p| (a.name.clone(), p.target.clone())),
+                        .map(|p| (a.id.clone(), p.target.clone())),
                 );
             }
         }
@@ -1782,9 +1832,11 @@ impl Ui {
     /// The slow foreign LIST poll (wave 876): one foreign agent's pane
     /// list per [`Ui::PANE_LIST_TICKS`] ticks — the cache the foreign
     /// peek walks. Agents that left the roster drop from the cache in the
-    /// same breath (their panes are nobody's business any more).
+    /// same breath (their panes are nobody's business any more). The poll
+    /// and the cache speak IDS: the list lands for the host the id names,
+    /// never for whichever twin the name hits first.
     pub(crate) fn poll_fleet(&mut self, roster: &[drover_core::remote_agents_shared::AgentInfo]) {
-        let aimed = self.agent_name();
+        let aimed = self.agent_id();
         // A BLANK roster (the reconnect blink between publishes) is not a
         // departure: pruning against it would wipe the whole cache and
         // blind the foreign walk until the lists re-land (wave 877).
@@ -1793,16 +1845,16 @@ impl Ui {
         }
         self.fleet
             .panes
-            .retain(|name, _| roster.iter().any(|a| &a.name == name));
+            .retain(|id, _| roster.iter().any(|a| &a.id == id));
         let others = Ui::fleet_roster(roster, &aimed);
         if others.is_empty() {
             return;
         }
         self.fleet.poll_cursor %= others.len();
-        let name = others[self.fleet.poll_cursor].name.clone();
+        let id = others[self.fleet.poll_cursor].id.clone();
         self.fleet.poll_cursor = (self.fleet.poll_cursor + 1) % others.len();
         self.read_detached(
-            &name,
+            &id,
             drover_core::remote_agents_shared::Command::PaneList,
             ReadKind::FleetList,
         );
@@ -1812,18 +1864,19 @@ impl Ui {
     /// over every cached foreign pane — a question on any agent is heard,
     /// not only on the aimed one. The aimed agent's own peeks keep their
     /// cadence; a big fleet costs one cheap read per idle tick, not a
-    /// sweep.
+    /// sweep. Targets carry IDS (the wave-912 keyspace): the read goes to
+    /// the host the cache named.
     pub(crate) fn peek_fleet(&mut self, roster: &[drover_core::remote_agents_shared::AgentInfo]) {
-        let aimed = self.agent_name();
+        let aimed = self.agent_id();
         let targets = self.fleet_peek_targets(roster, &aimed);
         if targets.is_empty() {
             return;
         }
         self.fleet.peek_cursor %= targets.len();
-        let (name, target) = targets[self.fleet.peek_cursor].clone();
+        let (id, target) = targets[self.fleet.peek_cursor].clone();
         self.fleet.peek_cursor = (self.fleet.peek_cursor + 1) % targets.len();
         self.read_detached(
-            &name,
+            &id,
             drover_core::remote_agents_shared::Command::PaneRead {
                 target: target.clone(),
                 history: 0,
@@ -1835,15 +1888,16 @@ impl Ui {
     /// The first question held OUTSIDE the aimed agent (wave 876): roster
     /// order, then each agent's cached list order — the same walk the
     /// foreign peek rides. `None` = nobody waits anywhere the console can
-    /// see.
+    /// see. The pair carries the waiting host's ID (the wave-912 keyspace)
+    /// — the jump lands on THAT host, not on the first name-twin.
     pub(crate) fn first_fleet_waiting(
         &self,
         roster: &[drover_core::remote_agents_shared::AgentInfo],
         aimed: &str,
     ) -> Option<(String, String)> {
-        for (name, target) in self.fleet_peek_targets(roster, aimed) {
-            if self.pane_state(&name, &target) == Some(AgentState::Waiting) {
-                return Some((name, target));
+        for (id, target) in self.fleet_peek_targets(roster, aimed) {
+            if self.pane_state(&id, &target) == Some(AgentState::Waiting) {
+                return Some((id, target));
             }
         }
         None
@@ -1955,8 +2009,8 @@ impl Ui {
     /// nothing toasts.
     pub(crate) fn poll_screen_detached(&mut self) {
         let Some(p) = self.pane() else { return };
-        let name = self.agent_name();
-        if name.is_empty() || self.send_only_check(&name).is_err() {
+        let id = self.agent_id();
+        if id.is_empty() || self.send_only_check(&id).is_err() {
             return;
         }
         let history = if self.scroll > 0 || self.copy.is_some() {
@@ -1966,7 +2020,7 @@ impl Ui {
         };
         let target = p.target.clone();
         let _ = self.send_tx.try_send(SendJob {
-            agent: name,
+            agent: id,
             cmd: drover_core::remote_agents_shared::Command::PaneRead {
                 target: target.clone(),
                 history,
@@ -2174,6 +2228,7 @@ impl Ui {
         // A background screen poll speaks only in pixels: a fresh text IS
         // the update, a failed read is no news — never a toast.
         if let SendKind::ScreenRead { .. } = kind {
+            let agent = self.canon(&agent);
             self.apply_screen_echo(&agent, screen);
             return;
         }
@@ -2184,7 +2239,13 @@ impl Ui {
                     agent: kill_agent,
                     target,
                 } => {
-                    toast(self, format!("killed {target} on {kill_agent}"), false);
+                    // The job's host string canonizes to its id (the
+                    // wave-912 keyspace): a name-spawned kill (the modal
+                    // verbs keep names) and an id-spawned one land in the
+                    // same comparisons.
+                    let kill_agent = self.canon(&kill_agent);
+                    let host = self.display_name(&kill_agent);
+                    toast(self, format!("killed {target} on {host}"), false);
                     // OUR action's direct effect (wave 857, live find): the
                     // ack is the fact — drop the pane locally NOW and let
                     // the wire's pane-list that follows merely confirm.
@@ -2193,7 +2254,7 @@ impl Ui {
                     // later pane-list errs, and the poll's keep-on-error
                     // rule (725) kept the ghost and its aim alive forever
                     // — the strip advertised a pane that was gone.
-                    if self.agent_name() == kill_agent {
+                    if self.agent_id() == kill_agent {
                         self.panes.retain(|p| p.target != target);
                         self.pane_sel = None;
                         self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1));
@@ -2213,7 +2274,10 @@ impl Ui {
                         ReadKind::List,
                     );
                 }
-                SendKind::Compose { .. } => self.apply_screen_echo(&agent, screen),
+                SendKind::Compose { .. } => {
+                    let agent = self.canon(&agent);
+                    self.apply_screen_echo(&agent, screen)
+                }
                 _ => {} // direct keys and pastes: success IS the pane itself
             },
         }
@@ -2224,7 +2288,8 @@ impl Ui {
     /// lands (per-agent data, honestly attributed); the SCREEN itself only
     /// while the operator is still on that agent's pane — a switch during
     /// the reply bound must not hang another agent's screen under their
-    /// header (the stale-screen bug class).
+    /// header (the stale-screen bug class). The agent argument is the
+    /// host's ID (callers canonize job strings).
     fn apply_screen_echo(&mut self, agent: &str, screen: Option<(String, u32, String)>) {
         let Some((target, want, text)) = screen else {
             return;
@@ -2238,7 +2303,7 @@ impl Ui {
             self.note_pane_text(agent, &target, &command, &text, dead);
         }
         let on_it =
-            self.agent_name() == agent && self.pane().map(|p| p.target == target).unwrap_or(false);
+            self.agent_id() == agent && self.pane().map(|p| p.target == target).unwrap_or(false);
         // Copy mode pins its snapshot: a read that was already in flight
         // when the mode was entered must not swap the text under the
         // cursor (wave 748 — in-flight reads are the norm now, the pin
@@ -2614,11 +2679,15 @@ impl Ui {
         cli: usize,
         outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
     ) {
+        // The job's host string canonizes to its id (the wave-912 keyspace):
+        // the pending start, the follow-up list and the strip compare ids.
+        let agent = self.canon(&agent);
         match outcome {
             Ok(_) => {
+                let host = self.display_name(&agent);
                 toast(
                     self,
-                    format!("pane '{name}' ({}) on {agent}", crate::ui::cli_label(cli)),
+                    format!("pane '{name}' ({}) on {host}", crate::ui::cli_label(cli)),
                     false,
                 );
                 // The before-state at the ask: while the strip holds THIS
@@ -2658,18 +2727,21 @@ impl Ui {
         agent: String,
         panes: std::result::Result<Vec<drover_core::remote_agents_shared::PaneInfo>, String>,
     ) {
+        // The job's host string canonizes to its id (the wave-912 keyspace):
+        // every comparison and cache write below speaks ids.
+        let agent = self.canon(&agent);
         // A foreign list still flows when a pending start lives on THAT
         // host (the 895 rule: the verdict consumes the pane's own host's
         // lists — the aimed host's lists must not judge a pane that
         // landed elsewhere).
         let pending_host = self.pending_pane.as_ref().is_some_and(|p| p.agent == agent);
-        if self.agent_name() != agent && !pending_host {
+        if self.agent_id() != agent && !pending_host {
             return;
         }
         let Ok(list) = panes else {
             return;
         };
-        if self.agent_name() == agent {
+        if self.agent_id() == agent {
             // The fleet cache keeps the aimed agent's list too (wave 876):
             // the moment this agent is no longer aimed, its cached targets
             // are already fresh — the foreign peek never starts blind.
@@ -2683,13 +2755,14 @@ impl Ui {
             if let Some((jump_agent, target)) = self.fleet.pending_jump.clone() {
                 if jump_agent == agent {
                     self.fleet.pending_jump = None;
+                    let jump_host = self.display_name(&jump_agent);
                     match self.panes.iter().position(|p| p.target == target) {
                         Some(i) => {
                             self.select_pane(i);
-                            toast(self, format!("→ {target} ({jump_agent})"), false);
+                            toast(self, format!("→ {target} ({jump_host})"), false);
                         }
                         None => {
-                            toast(self, format!("{target} ({jump_agent}) is gone"), true);
+                            toast(self, format!("{target} ({jump_host}) is gone"), true);
                         }
                     }
                 }
@@ -2708,9 +2781,8 @@ impl Ui {
                 && self.pane().is_some()
             {
                 let p = self.pane().unwrap().target.clone();
-                let name = self.agent_name();
                 self.read_detached(
-                    &name,
+                    &agent,
                     drover_core::remote_agents_shared::Command::PaneRead {
                         target: p.clone(),
                         history: 0,
@@ -2741,6 +2813,8 @@ impl Ui {
         agent: String,
         outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
     ) {
+        // The job's host string canonizes to its id (the wave-912 keyspace).
+        let agent = self.canon(&agent);
         match kind {
             ReadKind::List => {
                 let panes = outcome.and_then(|res| match res {
@@ -2761,7 +2835,7 @@ impl Ui {
                 else {
                     return;
                 };
-                if self.agent_name() != agent {
+                if self.agent_id() != agent {
                     return;
                 }
                 if let Some(p) = self.panes.iter().find(|p| p.target == target) {
@@ -3121,7 +3195,7 @@ impl Ui {
         self.flush_direct();
         self.direct = false;
         self.agent_idx = idx;
-        self.record_sel_name(idx);
+        self.record_sel(idx);
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.mouse_sel = None; // a drag belongs to the pane it was drawn on
         self.mouse_gest = Default::default();
@@ -3147,15 +3221,15 @@ impl Ui {
     /// next tick poll — the old code parked the keypress 2×2 s to learn
     /// the same thing.
     pub(crate) fn switch_refresh(&mut self) {
-        let name = self.agent_name();
+        let id = self.agent_id();
         self.panes.clear();
         self.screen.clear();
-        self.strip_host = Some(name.clone());
-        if name.is_empty() || self.send_only_check(&name).is_err() {
+        self.strip_host = Some(id.clone());
+        if id.is_empty() || self.send_only_check(&id).is_err() {
             return;
         }
         self.read_detached(
-            &name,
+            &id,
             drover_core::remote_agents_shared::Command::PaneList,
             ReadKind::List,
         );
@@ -3207,31 +3281,31 @@ impl Ui {
     /// refresh), this IS a switch: clear at press — another agent's panes
     /// must never sit under the new header even for the reply bound.
     pub(crate) fn landing_refresh(&mut self) {
-        let name = self.agent_name();
-        if name.is_empty() {
+        let id = self.agent_id();
+        if id.is_empty() {
             return;
         }
-        if self.strip_host.as_deref() != Some(name.as_str()) {
+        if self.strip_host.as_deref() != Some(id.as_str()) {
             // Alien strip: the wheel moved the selection under it. Clear,
             // take ownership, and let the list land from the worker.
             self.panes.clear();
             self.screen.clear();
             self.pane_idx = 0;
             self.pane_sel = None; // the pin belonged to the other host's list
-            self.strip_host = Some(name.clone());
+            self.strip_host = Some(id.clone());
         }
-        if self.send_only_check(&name).is_err() {
+        if self.send_only_check(&id).is_err() {
             return;
         }
         self.read_detached(
-            &name,
+            &id,
             drover_core::remote_agents_shared::Command::PaneList,
             ReadKind::List,
         );
         if let Some(p) = self.pane() {
             let want = if self.scroll > 0 { self.scrollback } else { 0 };
             self.read_detached(
-                &name,
+                &id,
                 drover_core::remote_agents_shared::Command::PaneRead {
                     target: p.target.clone(),
                     history: want,
@@ -3251,15 +3325,24 @@ impl Ui {
     /// change under a cursor-moved selection still lands on the same host.
     pub(crate) fn point_agent(&mut self, idx: usize) {
         self.agent_idx = idx;
-        self.record_sel_name(idx);
+        self.record_sel(idx);
     }
 
-    fn record_sel_name(&mut self, idx: usize) {
-        self.sel_name = self
-            .agents()
-            .get(idx)
-            .map(|a| a.name.clone())
-            .unwrap_or_default();
+    /// Record WHAT the selection points at: the id (the re-aim's address,
+    /// [Self::retarget_agent]) and the name (words only — the gone-toast
+    /// needs it after the roster lost the host). Every selection writer
+    /// goes through here.
+    fn record_sel(&mut self, idx: usize) {
+        match self.agents().get(idx) {
+            Some(a) => {
+                self.sel_id = a.id.clone();
+                self.sel_name = a.name.clone();
+            }
+            None => {
+                self.sel_id.clear();
+                self.sel_name.clear();
+            }
+        }
     }
 
     /// Re-aim the tree cursor by ITS row (wave 784, the pane-merge and
@@ -3274,27 +3357,33 @@ impl Ui {
         self.tree_sel = sel;
     }
 
-    /// Re-aim the agent selection by NAME after the roster moved under it
-    /// (wave 745 live find). The roster is the engine's — sorted in publish,
-    /// managed hosts first — so a peer leaving or a host joining shifts rows
-    /// while `agent_idx` keeps pointing at the PLACE: the local strip and
-    /// its screen hung under the drover header, and ctrl+k built "kill on
-    /// drover" out of local's panes (the "alien screen under a new header"
-    /// class, 729's sibling). Same agent at a new index: move the index
-    /// only — the panes and the screen stay truthful. The agent gone from
-    /// the roster: the explicit-switch semantics ([Self::select_agent]
-    /// resets panes/screen/copy), plus a toast — feedback is never
-    /// invisible (wave 134). And even when the agent is where it was, the
-    /// TREE rows may have reshaped under the cursor (its panes polled, a
-    /// sibling host's subtree recounted) — the tree re-aim runs either way
-    /// (wave 784: the early return used to skip it).
+    /// Re-aim the agent selection by ITS ID after the roster moved under
+    /// it (wave 745 live find; the id is the wave-912 address truth). The
+    /// roster is the engine's — sorted in publish, managed hosts first —
+    /// so a peer leaving or a host joining shifts rows while `agent_idx`
+    /// keeps pointing at the PLACE: the local strip and its screen hung
+    /// under the drover header, and ctrl+k built "kill on drover" out of
+    /// local's panes (the "alien screen under a new header" class, 729's
+    /// sibling). Same agent at a new index: move the index only — the
+    /// panes and the screen stay truthful. The match is by ID, not by
+    /// name: two hosts may share a name (two consoles grow two companions
+    /// named `local`), and a name-match would silently re-aim onto the
+    /// FIRST twin — the exact non-address the wire's resolver refuses
+    /// (wave 909). The agent gone from the roster: the explicit-switch
+    /// semantics ([Self::select_agent] resets panes/screen/copy), plus a
+    /// toast naming the departed (the name rides in [Self::sel_name] —
+    /// the roster can no longer resolve it) — feedback is never invisible
+    /// (wave 134). And even when the agent is where it was, the TREE rows
+    /// may have reshaped under the cursor (its panes polled, a sibling
+    /// host's subtree recounted) — the tree re-aim runs either way (wave
+    /// 784: the early return used to skip it).
     pub(crate) fn retarget_agent(&mut self, board: &Board) {
-        let name_at = board.agents.get(self.agent_idx).map(|a| a.name.as_str());
-        if name_at == Some(self.sel_name.as_str()) {
+        let id_at = board.agents.get(self.agent_idx).map(|a| a.id.as_str());
+        if id_at == Some(self.sel_id.as_str()) {
             self.retarget_tree(board);
             return;
         }
-        if let Some(i) = board.agents.iter().position(|a| a.name == self.sel_name) {
+        if let Some(i) = board.agents.iter().position(|a| a.id == self.sel_id) {
             self.agent_idx = i;
             // The tree cursor is a ROW index and the rows moved with the
             // roster — re-seat it on the same host (the hosts.rs reseat
@@ -3304,6 +3393,7 @@ impl Ui {
         }
         // The watched host is no longer in the roster.
         let gone = std::mem::take(&mut self.sel_name);
+        self.sel_id.clear();
         self.select_agent(0);
         if !gone.is_empty() {
             toast(
@@ -3437,24 +3527,24 @@ impl Ui {
     /// ([`Self::switch_refresh`] / [`Self::landing_refresh`] /
     /// [`Self::poll_panes`]).
     pub(crate) fn refresh_panes(&mut self) {
-        let name = self.agent_name();
-        if name.is_empty() {
+        let id = self.agent_id();
+        if id.is_empty() {
             self.panes.clear();
             self.pane_idx = 0;
             self.pane_sel = None;
             self.screen.clear();
             return;
         }
-        match self.cmd_bg(&name, drover_core::remote_agents_shared::Command::PaneList) {
+        match self.cmd_bg(&id, drover_core::remote_agents_shared::Command::PaneList) {
             Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) => {
                 self.apply_pane_list(panes);
-                self.strip_host = Some(name.clone());
+                self.strip_host = Some(id.clone());
             }
             _ => {
                 self.panes.clear();
             }
         }
-        self.prune_pane_activity(&name);
+        self.prune_pane_activity(&id);
     }
 
     /// The TICK's pane-list poll (BACKLOG #20, found live in 724): the
@@ -3467,12 +3557,12 @@ impl Ui {
     /// silent poll is no news, not "no panes" (the strip must not flash
     /// empty on a flaky host).
     pub(crate) fn poll_panes(&mut self) {
-        let name = self.agent_name();
-        if name.is_empty() {
+        let id = self.agent_id();
+        if id.is_empty() {
             return;
         }
         self.read_detached(
-            &name,
+            &id,
             drover_core::remote_agents_shared::Command::PaneList,
             ReadKind::List,
         );
@@ -3576,6 +3666,7 @@ impl Ui {
     }
 
     /// Forget activity for panes that vanished; dead panes say so (P1.2).
+    /// The argument is the host's ID (the activity map's key, wave 912).
     fn prune_pane_activity(&mut self, name: &str) {
         let prefix = format!("{name}\u{0}");
         let live: std::collections::HashSet<&str> =
@@ -3641,7 +3732,7 @@ impl Ui {
     /// every switch/landing/tick/scroll read rides the read worker.
     pub(crate) fn refresh_screen(&mut self) {
         let Some(p) = self.pane() else { return };
-        let name = self.agent_name();
+        let id = self.agent_id();
         // Copy mode reads history too: you copy from scrollback, not just
         // the visible screen. (Nothing re-reads while copying; pinned.)
         let want = if self.scroll > 0 || self.copy.is_some() {
@@ -3651,14 +3742,14 @@ impl Ui {
         };
         if let Ok(drover_core::remote_agents_shared::CommandResult::PaneText { text }) = self
             .cmd_bg(
-                &name,
+                &id,
                 drover_core::remote_agents_shared::Command::PaneRead {
                     target: p.target.clone(),
                     history: want,
                 },
             )
         {
-            self.note_pane_text(&name, &p.target, &p.command, &text, p.dead);
+            self.note_pane_text(&id, &p.target, &p.command, &text, p.dead);
             self.screen = text;
             self.history = want;
         }
@@ -3684,10 +3775,10 @@ impl Ui {
             // silent host).
             if (was == 0) != (self.scroll == 0) {
                 let want = if self.scroll > 0 { self.scrollback } else { 0 };
-                let name = self.agent_name();
+                let id = self.agent_id();
                 if let Some(p) = self.pane() {
                     self.read_detached(
-                        &name,
+                        &id,
                         drover_core::remote_agents_shared::Command::PaneRead {
                             target: p.target.clone(),
                             history: want,
@@ -3797,10 +3888,10 @@ impl Ui {
         let Some(p) = self.pane() else {
             return;
         };
-        let name = self.agent_name();
+        let id = self.agent_id();
         let target = p.target.clone();
         self.send_detached(
-            &name,
+            &id,
             SendKind::Direct,
             drover_core::remote_agents_shared::Command::PaneSend {
                 target,
@@ -3816,10 +3907,10 @@ impl Ui {
     /// delays the ACK's toast, never the keyboard.
     fn send_pane_keys(&mut self, keys: String) {
         let Some(p) = self.pane() else { return };
-        let name = self.agent_name();
+        let id = self.agent_id();
         let target = p.target.clone();
         self.send_detached(
-            &name,
+            &id,
             SendKind::DirectKey,
             drover_core::remote_agents_shared::Command::PaneSend {
                 target,
@@ -3857,6 +3948,7 @@ impl Ui {
     /// the console).
     fn send_input(&mut self) {
         let name = self.agent_name();
+        let id = self.agent_id();
         let text = self.input.as_str().to_string();
         let Some(p) = self.pane() else {
             // Wave 839 live find: with text in the line and NO pane, ⏎ used
@@ -3886,7 +3978,7 @@ impl Ui {
             return;
         };
         self.input.clear();
-        if name.is_empty() || text.is_empty() {
+        if id.is_empty() || text.is_empty() {
             return;
         }
         // The echo's history window, decided now (the same formula
@@ -3898,7 +3990,7 @@ impl Ui {
         };
         let target = p.target.clone();
         self.send_detached(
-            &name,
+            &id,
             SendKind::Compose {
                 target: target.clone(),
                 history,
@@ -3938,10 +4030,10 @@ impl Ui {
         let Some(p) = self.pane() else {
             return;
         };
-        let name = self.agent_name();
+        let id = self.agent_id();
         let target = p.target.clone();
         self.send_detached(
-            &name,
+            &id,
             SendKind::DirectPaste,
             drover_core::remote_agents_shared::Command::PaneSend {
                 target,
@@ -4027,6 +4119,7 @@ fn app(
         strip_host: None,
         view: View::Screen,
         agent_idx: 0,
+        sel_id: String::new(),
         sel_name: String::new(),
         panes: Vec::new(),
         pane_idx: 0,
@@ -4091,7 +4184,7 @@ fn app(
     // First paint: prime the pane list for the top agent — and record its
     // name, so the first tick's roster re-aim sees the selection already
     // in sync (no double refresh).
-    ui.record_sel_name(0);
+    ui.record_sel(0);
     ui.refresh_panes();
     ui.refresh_screen();
     ui.strip_host = Some(ui.agent_name());
@@ -4429,11 +4522,12 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         // behind the direct handover: there the agent owns the keyboard,
         // ctrl+n is its own.
         KeyCode::Char('n') if ctrl => {
-            let name = ui.agent_name();
+            let id = ui.agent_id();
+            let name = ui.agent_name(); // words only
             let states: Vec<Option<drover_core::agent_state::AgentState>> = ui
                 .panes
                 .iter()
-                .map(|p| ui.pane_state(&name, &p.target))
+                .map(|p| ui.pane_state(&id, &p.target))
                 .collect();
             match drover_core::agent_state::next_waiting(&states, ui.pane_idx) {
                 Some(i) => {
@@ -4448,19 +4542,16 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                     // last mile must reach the pane it announced. The
                     // first Waiting outside the aimed agent, in roster
                     // order; the strip lands after the switch and the
-                    // cursor drops on the pane (the pending jump).
-                    let waiting = ui.first_fleet_waiting(&board.agents, &name);
+                    // cursor drops on the pane (the pending jump). The
+                    // walk speaks IDS (the wave-912 keyspace): the jump
+                    // lands on the host the cache named — never on the
+                    // first name-twin the roster happens to hold.
+                    let waiting = ui.first_fleet_waiting(&board.agents, &id);
                     let jump = waiting.clone().and_then(|(agent, target)| {
-                        // The landing is the resolver's truth (the
-                        // wave-909 rule): a UNIQUE name resolves to
-                        // its host; an AMBIGUOUS name is not an
-                        // address — no blind ride to the first twin
-                        // (a stale cache may point at a question the
-                        // roster can no longer name); its words
-                        // refuse below.
-                        drover_core::peer::resolve_target(&board.agents, &agent)
-                            .ok()
-                            .and_then(|id| board.agents.iter().position(|a| a.id == id))
+                        board
+                            .agents
+                            .iter()
+                            .position(|a| a.id == agent)
                             .map(|idx| (agent, target, idx))
                     });
                     match jump {
@@ -4484,26 +4575,22 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                             // question). The second press re-affirms the
                             // ride instead (wave 877).
                             if let Some((agent, target)) = ui.fleet.pending_jump.clone() {
-                                toast(ui, format!("→ {target} ({agent})"), false);
+                                let host = ui.display_name(&agent);
+                                toast(ui, format!("→ {target} ({host})"), false);
                             } else {
-                                // The asking pane's NAME stopped being an
-                                // address (twins joined): the resolver's
-                                // words refuse the ride — "no waiting
-                                // panes" would claim knowledge it does
-                                // not have (the wave-909 rule).
-                                let ambiguous = waiting.as_ref().and_then(|(agent, _)| {
-                                    drover_core::peer::resolve_target(&board.agents, agent).err()
-                                });
-                                if let Some(words) = ambiguous {
-                                    toast(ui, words, true);
+                                // Nobody addressable holds the question:
+                                // the cache's id left the roster (the
+                                // walk names ids — a stale entry finds no
+                                // row), or nobody waits at all. Either
+                                // way the honest words stand and the
+                                // selection stays (the wave-909 rule: no
+                                // blind ride).
+                                let msg = if name.is_empty() {
+                                    "no waiting panes".to_string()
                                 } else {
-                                    let msg = if name.is_empty() {
-                                        "no waiting panes".to_string()
-                                    } else {
-                                        format!("no waiting panes on {name}")
-                                    };
-                                    toast(ui, msg, false);
-                                }
+                                    format!("no waiting panes on {name}")
+                                };
+                                toast(ui, msg, false);
                             }
                         }
                     }
@@ -7382,9 +7469,10 @@ mod freeze_tests {
             jobs,
             send_tx,
             read_tx,
-            strip_host: Some("silent".into()),
+            strip_host: Some("a1".into()), // silent_host()'s id — the wave-912 keyspace
             view: View::Screen,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes,
             pane_idx: 0,
@@ -7953,6 +8041,7 @@ mod job_tests {
             strip_host: None,
             view: View::Hosts,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -10030,6 +10119,7 @@ mod key_close_tests {
             strip_host: None,
             view: View::Hosts,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -10087,29 +10177,38 @@ mod key_close_tests {
     fn note_pane_text_tracks_change_and_detects_state() {
         let mut ui = bare_ui();
         // silent shell command, no prompt → working
-        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Working));
+        ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:bash.0"),
+            Some(AgentState::Working)
+        );
         // shell back at prompt, unchanged → idle
-        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$", false);
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Idle));
+        ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "kkk@host$", false);
+        assert_eq!(ui.pane_state("id-kkk", "ra:bash.0"), Some(AgentState::Idle));
         // output changed since last sample → working
-        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$\ntick 1", false);
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Working));
+        ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "kkk@host$\ntick 1", false);
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:bash.0"),
+            Some(AgentState::Working)
+        );
         // a question on screen → waiting
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
             "bash",
             "kkk@host$\nContinue? [y/n]",
             false,
         );
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:bash.0"),
+            Some(AgentState::Waiting)
+        );
         // dead pane → dead
-        ui.note_pane_text("kkk", "ra:bash.0", "bash", "whatever", true);
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Dead));
+        ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "whatever", true);
+        assert_eq!(ui.pane_state("id-kkk", "ra:bash.0"), Some(AgentState::Dead));
         // unknown pane / empty target → None
-        assert_eq!(ui.pane_state("kkk", "nope"), None);
-        assert_eq!(ui.pane_state("kkk", ""), None);
+        assert_eq!(ui.pane_state("id-kkk", "nope"), None);
+        assert_eq!(ui.pane_state("id-kkk", ""), None);
     }
 
     #[test]
@@ -10117,16 +10216,19 @@ mod key_close_tests {
         // The view is Hosts in bare_ui — the operator is not watching the
         // pane, so the transition into waiting may speak.
         let mut ui = bare_ui();
-        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
         let n = ui.toasts.len();
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
             "bash",
             "kkk@host$\nContinue? [y/n]",
             false,
         );
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:bash.0"),
+            Some(AgentState::Waiting)
+        );
         assert_eq!(ui.toasts.len(), n + 1, "the transition speaks once");
         let t = ui.toasts.last().unwrap();
         assert!(
@@ -10137,7 +10239,7 @@ mod key_close_tests {
         assert!(!t.err, "quiet — the loud red stays NEEDS YOU");
         // waiting → waiting with fresh text is the SAME transition: silence.
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
             "bash",
             "kkk@host$\nContinue? [y/n] (hit y)",
@@ -10151,8 +10253,8 @@ mod key_close_tests {
         // A pane that was already waiting before the first peek shows its
         // ◐ from the first frame — announcing it would re-tell history.
         let mut ui = bare_ui();
-        ui.note_pane_text("kkk", "ra:q.0", "bash", "Continue? [y/n]", false);
-        assert_eq!(ui.pane_state("kkk", "ra:q.0"), Some(AgentState::Waiting));
+        ui.note_pane_text("id-kkk", "ra:q.0", "bash", "Continue? [y/n]", false);
+        assert_eq!(ui.pane_state("id-kkk", "ra:q.0"), Some(AgentState::Waiting));
         assert!(
             ui.toasts.is_empty(),
             "seed is not news: toasts={:?}",
@@ -10180,15 +10282,18 @@ mod key_close_tests {
         ui.pane_idx = 0;
         // The aimed pane takes a question: it is already in front of the
         // operator — no toast.
-        ui.note_pane_text("kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
             "bash",
             "kkk@host$\nContinue? [y/n]",
             false,
         );
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:bash.0"),
+            Some(AgentState::Waiting)
+        );
         assert!(
             ui.toasts.is_empty(),
             "the watched pane stays silent: toasts={:?}",
@@ -10204,8 +10309,8 @@ mod key_close_tests {
             command: "bash".into(),
             dead: false,
         });
-        ui.note_pane_text("kkk", "ra:sib.0", "bash", "kkk@host$ sleep 5", false);
-        ui.note_pane_text("kkk", "ra:sib.0", "bash", "kkk@host$\napprove?", false);
+        ui.note_pane_text("id-kkk", "ra:sib.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text("id-kkk", "ra:sib.0", "bash", "kkk@host$\napprove?", false);
         assert_eq!(ui.toasts.len(), 1, "the sibling pane speaks");
         assert!(
             ui.toasts[0].text.contains("ra:sib.0"),
@@ -10237,34 +10342,40 @@ mod key_close_tests {
         // stuck until /clear, and no announce could ever fire twice.
         let mut ui = bare_ui();
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
             "bash",
             "kkk@host$ read -p 'a? [y/n]' x\na? [y/n]",
             false,
         );
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:bash.0"),
+            Some(AgentState::Waiting)
+        );
         assert!(ui.toasts.is_empty(), "first sighting is a seed, not news");
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
             "bash",
             "kkk@host$ read -p 'a? [y/n]' x\na? [y/n]y\ngot=y\nkkk@host$",
             false,
         );
         assert_eq!(
-            ui.pane_state("kkk", "ra:bash.0"),
+            ui.pane_state("id-kkk", "ra:bash.0"),
             Some(AgentState::Idle),
             "the fresh prompt is the decisive word — ◐ must not stick"
         );
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
             "bash",
             "kkk@host$ read -p 'b? [y/n]' z\nb? [y/n]",
             false,
         );
-        assert_eq!(ui.pane_state("kkk", "ra:bash.0"), Some(AgentState::Waiting));
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:bash.0"),
+            Some(AgentState::Waiting)
+        );
         assert_eq!(
             ui.toasts.len(),
             1,
@@ -10278,9 +10389,9 @@ mod key_close_tests {
         // Wave 789: the transition into dead speaks LOUD — a workflow
         // waiting on that pane would otherwise stall silently for hours.
         let mut ui = bare_ui();
-        ui.note_pane_text("kkk", "ra:x.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text("id-kkk", "ra:x.0", "bash", "kkk@host$ sleep 5", false);
         assert!(ui.toasts.is_empty(), "the working seed is not news");
-        ui.note_pane_text("kkk", "ra:x.0", "bash", "whatever", true);
+        ui.note_pane_text("id-kkk", "ra:x.0", "bash", "whatever", true);
         assert_eq!(ui.toasts.len(), 1, "the death speaks");
         let t = &ui.toasts[0];
         assert!(t.err, "death is the loud red");
@@ -10290,7 +10401,7 @@ mod key_close_tests {
             t.text
         );
         // The same death peeked again: dead→dead is the same transition.
-        ui.note_pane_text("kkk", "ra:x.0", "bash", "whatever", true);
+        ui.note_pane_text("id-kkk", "ra:x.0", "bash", "whatever", true);
         assert_eq!(ui.toasts.len(), 1, "dead→dead never repeats");
     }
 
@@ -10313,7 +10424,7 @@ mod key_close_tests {
             dead: false,
         }];
         ui.agent_idx = 0;
-        ui.note_pane_text("kkk", "ra:gone.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text("id-kkk", "ra:gone.0", "bash", "kkk@host$ sleep 5", false);
         assert!(ui.toasts.is_empty(), "the alive seed is not news");
         // The LIST comes back with the pane dead — before any peek did.
         ui.drain_panes(
@@ -10364,7 +10475,7 @@ mod key_close_tests {
             dead: false,
         }];
         ui.agent_idx = 0;
-        ui.note_pane_text("kkk", "ra:gone.0", "bash", "kkk@host$ sleep 5", false);
+        ui.note_pane_text("id-kkk", "ra:gone.0", "bash", "kkk@host$ sleep 5", false);
         assert!(ui.toasts.is_empty(), "the alive seed is not news");
         // The next list no longer carries the pane at all:
         ui.drain_panes("kkk".into(), Ok(vec![]));
@@ -10388,13 +10499,16 @@ mod key_close_tests {
         // announced while the command ran silently).
         let mut ui = bare_ui();
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:sh.0",
             "bash",
             "kkk@host$ grep 'approve' todo.txt",
             false,
         );
-        assert_eq!(ui.pane_state("kkk", "ra:sh.0"), Some(AgentState::Working));
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:sh.0"),
+            Some(AgentState::Working)
+        );
         assert!(
             ui.toasts.is_empty(),
             "the typed marker is not a question: {:?}",
@@ -10402,13 +10516,16 @@ mod key_close_tests {
         );
         // the program's OWN printed question still announces.
         ui.note_pane_text(
-            "kkk",
+            "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:sh.0",
             "bash",
             "kkk@host$ grep 'approve' todo.txt\napprove the retry?",
             false,
         );
-        assert_eq!(ui.pane_state("kkk", "ra:sh.0"), Some(AgentState::Waiting));
+        assert_eq!(
+            ui.pane_state("id-kkk", "ra:sh.0"),
+            Some(AgentState::Waiting)
+        );
         assert_eq!(ui.toasts.len(), 1, "the printed question speaks");
     }
 
@@ -12268,6 +12385,7 @@ mod key_close_tests {
             strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -12413,6 +12531,7 @@ mod key_close_tests {
             strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -12790,6 +12909,7 @@ mod key_close_tests {
             strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -13295,6 +13415,35 @@ pub(crate) mod direct_mode_tests {
                                 .unwrap()
                                 .push((agent.clone(), "get", id.clone()));
                         }
+                        // The wave-912 address pins: WHERE each pane verb
+                        // went (the id the spine addressed it with).
+                        if let drover_core::remote_agents_shared::Command::PaneList = &cmd {
+                            FAKE_WIRE_ASKS.lock().unwrap().push((
+                                agent.clone(),
+                                "pl",
+                                String::new(),
+                            ));
+                        }
+                        if let drover_core::remote_agents_shared::Command::PaneRead {
+                            target, ..
+                        } = &cmd
+                        {
+                            FAKE_WIRE_ASKS.lock().unwrap().push((
+                                agent.clone(),
+                                "pread",
+                                target.clone(),
+                            ));
+                        }
+                        if let drover_core::remote_agents_shared::Command::PaneSend {
+                            text, ..
+                        } = &cmd
+                        {
+                            FAKE_WIRE_ASKS.lock().unwrap().push((
+                                agent.clone(),
+                                "psend",
+                                text.clone(),
+                            ));
+                        }
                         if let drover_core::remote_agents_shared::Command::PaneSend {
                             text,
                             enter,
@@ -13343,9 +13492,10 @@ pub(crate) mod direct_mode_tests {
             jobs,
             send_tx,
             read_tx,
-            strip_host: Some("local".into()),
+            strip_host: Some("id-local".into()), // the wave-912 keyspace: the fixture roster is agent("local")
             view: View::Screen,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: vec![drover_core::remote_agents_shared::PaneInfo {
                 target: "ra:test.0".into(),
@@ -13673,8 +13823,11 @@ mod roster_reaim_tests {
     //! publish, managed hosts first) — a peer leaving or a host joining
     //! shifts rows UNDER the bare index, and the strip/screen hung under
     //! another host's header (ctrl+k built "kill on drover" out of local's
-    //! panes). The selection is keyed by NAME: re-aim moves the index, a
-    //! gone host resets the strip honestly, like an explicit switch.
+    //! panes). The selection is keyed by ID (the wave-912 address truth,
+    //! the wave-909 resolver's console edition): re-aim moves the index, a
+    //! gone host resets the strip honestly, like an explicit switch — and
+    //! a NAME-TWIN never captures the re-aim, because the name is display,
+    //! the id is the address.
 
     use super::direct_mode_tests::{agent, ui_with_engine};
     use super::*;
@@ -13694,11 +13847,80 @@ mod roster_reaim_tests {
         b.clone()
     }
 
+    /// Two same-named hosts (two consoles, two companions named `local`)
+    /// with DIFFERENT ids — the twin world the wave-909/911 family lives
+    /// in. The ids are explicit so the fixtures read like the roster does.
+    fn twin(id: &str) -> drover_core::AgentInfo {
+        let mut a = agent("local");
+        a.id = id.into();
+        a
+    }
+
+    #[test]
+    fn the_reaim_follows_the_id_never_the_first_name_twin() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![twin("twin-a"), twin("twin-b"), agent("kkk")];
+        }
+        // The operator aims at the SECOND twin (the tree row's click).
+        ui.point_agent(1);
+        assert_eq!(ui.agent_id(), "twin-b");
+        assert_eq!(ui.sel_id, "twin-b", "the aim records the id");
+        // A join sorts in FRONT of the twins: rows shift, the id stays.
+        let board = {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("kkk"), twin("twin-a"), twin("twin-b")];
+            b.clone()
+        };
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_idx, 2, "the index moved with the rows");
+        assert_eq!(
+            ui.agent_id(),
+            "twin-b",
+            "the aim is still the SAME twin — not the first `local` in the roster"
+        );
+        // A NAME-keyed re-aim would land on twin-a here (first match) —
+        // the exact silent mis-aim the wave-909 resolver refuses on the
+        // wire; the console edition refuses it in the state.
+    }
+
+    #[test]
+    fn the_name_survives_the_departure_for_the_words_only() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![twin("twin-a"), twin("twin-b")];
+        }
+        ui.point_agent(1); // watching twin-b, named `local`
+        assert_eq!(ui.sel_name, "local", "the words' name rides along");
+        // twin-b leaves: the roster can no longer resolve the id to a
+        // name — the gone-toast still speaks the NAME (from the recorded
+        // cache), not a bare id.
+        let board = {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![twin("twin-a")];
+            b.clone()
+        };
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_idx, 0, "the explicit-switch reset");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("local left the roster")),
+            "the words carry the departed NAME: {:?}",
+            ui.toasts
+        );
+        // The reset landed on the roster's first row; the address records
+        // THAT host (the words' name cache let go of twin-b's).
+        assert_eq!(ui.agent_id(), "twin-a");
+    }
+
     #[test]
     fn a_host_joining_in_front_moves_the_index_not_the_target() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0); // watching `local`, index 0
-                               // A managed host joined and sorts in front: `local` is now index 1.
+        ui.record_sel(0); // watching `local`, index 0
+                          // A managed host joined and sorts in front: `local` is now index 1.
         let board = roster(&mut ui, &["kkk", "local"]);
         ui.retarget_agent(&board);
         assert_eq!(ui.agent_idx, 1, "the selection follows the NAME");
@@ -13709,7 +13931,7 @@ mod roster_reaim_tests {
     #[test]
     fn reaim_moves_only_the_index_and_keeps_the_strip() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         // The pane strip and the screen belong to `local` — a re-aim is a
         // pure index move, they must stay (no reset, no wire).
         ui.panes = vec![PaneInfo {
@@ -13730,7 +13952,7 @@ mod roster_reaim_tests {
     #[test]
     fn the_watched_host_leaving_resets_the_strip_and_speaks() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0); // watching `local`
+        ui.record_sel(0); // watching `local`
         ui.panes = vec![PaneInfo {
             target: "ra:gone.0".into(),
             pane_id: "%8".into(),
@@ -13757,7 +13979,7 @@ mod roster_reaim_tests {
     #[test]
     fn the_reset_is_quiet_on_the_second_tick_of_the_same_empty_roster() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0); // watching `local`
+        ui.record_sel(0); // watching `local`
         let board = roster(&mut ui, &[]);
         ui.retarget_agent(&board);
         assert_eq!(ui.agent_idx, 0);
@@ -13795,7 +14017,7 @@ mod roster_reaim_tests {
         // (its keys own the keyboard), one Esc closes it and revives the
         // list views. This pin keeps that contract honest.
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         ui.view = View::Screen;
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [2]
@@ -13832,7 +14054,7 @@ mod roster_reaim_tests {
             let mut b = ui.board.blocking_write();
             b.agents = vec![agent("local"), agent("kkk")];
         }
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         // The strip describes local (the harness preloaded it).
         ui.view = View::Screen;
         let board = ui.board.blocking_read().clone();
@@ -13855,7 +14077,146 @@ mod roster_reaim_tests {
             ui.panes.is_empty(),
             "the alien strip clears at press — local's panes never hang under kkk's header"
         );
-        assert_eq!(ui.strip_host.as_deref(), Some("kkk"));
+        assert_eq!(
+            ui.strip_host.as_deref(),
+            Some("id-kkk"), // the strip speaks ids (wave 912)
+            "ownership followed the wheel"
+        );
+    }
+}
+
+#[cfg(test)]
+mod id_address_tests {
+    //! Wave 912 — the console's spine addresses the fleet by ID: the
+    //! switch's list ask, the typing, the canon of name-spawned jobs, the
+    //! words' name. The wave-909 rule made state: two same-named hosts are
+    //! two hosts, and every wire ask goes to the one the id names.
+
+    use super::direct_mode_tests::{agent, ui_with_engine, FAKE_WIRE_ASKS};
+
+    fn twin(id: &str) -> drover_core::AgentInfo {
+        let mut a = agent("local");
+        a.id = id.into();
+        a
+    }
+
+    fn pane(target: &str, window: &str) -> drover_core::remote_agents_shared::PaneInfo {
+        drover_core::remote_agents_shared::PaneInfo {
+            target: target.into(),
+            pane_id: format!("%{window}"),
+            session: "ra".into(),
+            window: window.into(),
+            command: "bash".into(),
+            dead: false,
+        }
+    }
+
+    /// Wait (bounded) until the fake wire saw a pane ask of `kind` FROM
+    /// `agent`, and return it. The spawned workers race the test — the
+    /// poll is the capture discipline; the unique twin ids make the ask
+    /// unmistakably ours (a name-addressed ask would carry `local` and
+    /// never surface).
+    fn wait_ask(kind: &str, agent: &str, from: std::time::Instant) -> (String, String) {
+        let deadline = from + std::time::Duration::from_secs(5);
+        loop {
+            let asks = FAKE_WIRE_ASKS.lock().unwrap().clone();
+            if let Some(hit) = asks
+                .iter()
+                .find(|(a, k, _)| a == agent && *k == kind)
+                .map(|(a, _, t)| (a.clone(), t.clone()))
+            {
+                return hit;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the {kind} ask never reached the wire as {agent:?}: {asks:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_switch_asks_the_aimed_id_not_the_shared_name() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![twin("twin-b-912"), twin("twin-a-912")];
+        }
+        // The operator aims at the SECOND row — a same-named twin.
+        ui.select_agent(1);
+        assert_eq!(ui.agent_id(), "twin-a-912");
+        let t0 = std::time::Instant::now();
+        ui.switch_refresh();
+        let (addr, _) = wait_ask("pl", "twin-a-912", t0);
+        assert_eq!(
+            addr, "twin-a-912",
+            "the list ask carries the aimed TWIN's id — a name would refuse ambiguous on the wire"
+        );
+    }
+
+    #[test]
+    fn typing_rides_the_aimed_id() {
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![twin("twin-a-912"), twin("twin-b-912")];
+        }
+        ui.select_agent(0); // the first row — still a twin, not "first local"
+        ui.panes = vec![pane("ra:b.0", "0")];
+        ui.pane_idx = 0;
+        ui.direct_buf.push_str("hi twin");
+        let t0 = std::time::Instant::now();
+        ui.flush_direct();
+        let (addr, text) = wait_ask("psend", "twin-a-912", t0);
+        assert_eq!(text, "hi twin", "the typed text arrived whole");
+        assert_eq!(
+            addr, "twin-a-912",
+            "the keys went to the aimed twin's id — never to a name"
+        );
+    }
+
+    #[test]
+    fn canon_normalizes_a_name_job_to_its_id() {
+        let (ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("local"), agent("kkk")];
+        }
+        assert_eq!(ui.canon("local"), "id-local", "a unique name resolves");
+        assert_eq!(ui.canon("id-local"), "id-local", "an id passes through");
+        assert_eq!(
+            ui.canon("ghost"),
+            "ghost",
+            "an unknown rides (the relay names the miss)"
+        );
+        // Twins: the name is NOT an address — canon keeps the raw string
+        // (the wire refuses it with the resolver's words; ambiguous jobs
+        // never enter the caches because Err outcomes skip every drain's
+        // cache write).
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![twin("twin-a"), twin("twin-b")];
+        }
+        assert_eq!(
+            ui.canon("local"),
+            "local",
+            "an ambiguous name stays raw — the wire judges"
+        );
+    }
+
+    #[test]
+    fn display_name_prefers_the_roster_and_falls_back_to_the_id() {
+        let (ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("local"), agent("kkk")];
+        }
+        assert_eq!(ui.display_name("id-kkk"), "kkk", "the roster's name");
+        assert_eq!(
+            ui.display_name("gone-id"),
+            "gone-id",
+            "a departed id still speaks — honestly, as the id"
+        );
     }
 }
 
@@ -13923,7 +14284,7 @@ mod detached_verb_tests {
     #[test]
     fn resume_enter_returns_at_once_and_the_answer_speaks_from_the_drain() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(Modal::ResumeForm {
             agent: "local".into(),
@@ -14061,7 +14422,7 @@ mod detached_verb_tests {
     #[test]
     fn search_enter_keeps_the_form_and_the_drain_fills_hits() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(Modal::SearchForm {
             agent: "local".into(),
@@ -14126,7 +14487,7 @@ mod detached_verb_tests {
     #[test]
     fn rescan_press_returns_at_once_and_speaks_from_the_drain() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         ui.view = View::Hosts;
         let host = ui.agent().expect("focused host");
         let t0 = std::time::Instant::now();
@@ -14163,7 +14524,7 @@ mod detached_verb_tests {
     #[test]
     fn pane_start_returns_at_once_and_the_strip_lands_from_the_drain() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(Modal::PaneForm {
             field: 1,
@@ -14246,7 +14607,7 @@ mod detached_verb_tests {
         let _guard = FakePaneAnswers::panes(vec![]);
         // The operator sits on the host: the strip holds local's list with
         // `shell` ALREADY there (the duplicate the peer will refuse).
-        ui.strip_host = Some("local".into());
+        ui.strip_host = Some("id-local".into()); // the strip speaks ids (wave 912)
         ui.panes = vec![pane("ra:shell.0", "shell"), pane("ra:bash.0", "bash")];
         ui.job_tx
             .send(JobDone::PaneStarted {
@@ -14290,7 +14651,7 @@ mod detached_verb_tests {
     fn a_pane_started_on_another_host_is_judged_by_its_own_hosts_lists() {
         let (mut ui, _cap) = ui_with_engine();
         let _guard = FakePaneAnswers::panes(vec![]);
-        ui.strip_host = Some("local".into());
+        ui.strip_host = Some("id-local".into()); // the strip speaks ids (wave 912)
         ui.panes = vec![pane("ra:bash.0", "bash")];
         ui.job_tx
             .send(JobDone::PaneStarted {
@@ -14369,7 +14730,7 @@ mod detached_verb_tests {
     fn a_start_that_never_appears_speaks_after_two_silent_lists() {
         let (mut ui, _cap) = ui_with_engine();
         let _guard = FakePaneAnswers::panes(vec![]);
-        ui.strip_host = Some("local".into());
+        ui.strip_host = Some("id-local".into()); // the strip speaks ids (wave 912)
         ui.panes = vec![pane("ra:bash.0", "bash")];
         ui.job_tx
             .send(JobDone::PaneStarted {
@@ -14419,7 +14780,7 @@ mod detached_verb_tests {
     #[test]
     fn cited_jump_lands_only_while_the_cursor_is_on_the_cited_hit() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(Modal::SearchHits {
             agent: "local".into(),
@@ -14511,7 +14872,7 @@ mod detached_verb_tests {
         // answers TaskList with two tasks, the drain opens the picker over
         // the carried form.
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         let board = ui.board.blocking_read().clone();
         ui.modal = Some(arm_form("local"));
         handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
@@ -14780,7 +15141,7 @@ mod detached_read_tests {
             let mut b = ui.board.blocking_write();
             b.agents = vec![agent("local"), agent("kkk")];
         }
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         let _answers = FakePaneAnswers::panes(vec![pane("ra:build.0", "build")]);
         let t0 = std::time::Instant::now();
         ui.select_agent(1);
@@ -14803,7 +15164,11 @@ mod detached_read_tests {
             ["ra:build.0"],
             "the fresh strip is kkk's, not local's"
         );
-        assert_eq!(ui.strip_host.as_deref(), Some("kkk"), "ownership moved");
+        assert_eq!(
+            ui.strip_host.as_deref(),
+            Some("id-kkk"), // the strip speaks ids (wave 912)
+            "ownership moved"
+        );
     }
 
     /// A silent host: the switch parks nothing, the cleared surface holds
@@ -14907,7 +15272,8 @@ mod detached_read_tests {
         ui.drain_jobs();
         assert_eq!(
             ui.pane_activity
-                .get("local\u{0}ra:test.0")
+                // the activity map keys ids (wave 912): canon("local") = id-local
+                .get("id-local\u{0}ra:test.0")
                 .map(|a| a.last_text.as_str()),
             Some("late text"),
             "the marks still take the fresh text"
@@ -15169,6 +15535,7 @@ mod workflow_filter_tests {
             strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -15726,6 +16093,7 @@ mod journal_tests {
             strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -15931,6 +16299,7 @@ mod journal_tests {
             strip_host: None,
             view: View::Workflows,
             agent_idx: 0,
+            sel_id: String::new(),
             sel_name: String::new(),
             panes: Vec::new(),
             pane_idx: 0,
@@ -19064,7 +19433,7 @@ mod hosts_verb_tests {
             }],
         );
         *ui.board.blocking_write() = b.clone();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         ui.panes = vec![bash_pane()];
         ui.expanded.insert("host:a1".into());
         ui.expanded.insert("cli:a1:shell".into());
@@ -20321,7 +20690,7 @@ mod hosts_tree_reaim_tests {
     fn a_roster_shift_keeps_the_tree_cursor_on_its_host_row() {
         let (mut ui, board, _aim) = aimed_ui();
         let kkk = board.agents.iter().position(|a| a.name == "kkk").unwrap();
-        ui.record_sel_name(kkk);
+        ui.record_sel(kkk);
         let rows = hosts_tree(&board, &ui);
         let host_row = rows.iter().position(|r| r.agent_idx == kkk).unwrap();
         ui.tree_idx = host_row;
@@ -20509,9 +20878,9 @@ mod pane_reaim_tests {
         let mut ui = ui_with_panes();
         // The verdict consumes the ask on the pane's OWN host's list: the
         // fixture's aimed host is local, the ask lives there too.
-        ui.strip_host = Some("local".into());
+        ui.strip_host = Some("id-local".into()); // the strip speaks ids (wave 912)
         ui.pending_pane = Some(PendingStart {
-            agent: "local".into(),
+            agent: "id-local".into(), // the ask canonizes to the host's id (wave 912)
             name: "3".into(),
             was_listed: false,
             polls: 0,
@@ -20606,7 +20975,7 @@ mod fleet_search_tests {
     #[test]
     fn s_on_the_hosts_view_opens_the_fleet_search_form() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         ui.view = View::Hosts;
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, press(KeyCode::Char('S'))).unwrap();
@@ -20627,7 +20996,7 @@ mod fleet_search_tests {
     #[test]
     fn the_fleet_ask_reaches_every_drivable_host_and_never_a_send_only_one() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         fleet_roster(&mut ui);
         // A UNIQUE needle: the capture static is shared across parallel
         // tests — the assert filters by it (the kill-capture's rule).
@@ -20680,7 +21049,7 @@ mod fleet_search_tests {
     #[test]
     fn a_fleet_with_no_drivable_hosts_refuses_honestly_and_the_form_stays() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         {
             let mut b = ui.board.blocking_write();
             let mut a = direct_mode_tests::agent("drover");
@@ -20706,7 +21075,7 @@ mod fleet_search_tests {
     #[test]
     fn the_merged_hits_land_in_roster_order_and_a_failed_host_speaks_a_note() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         fleet_roster(&mut ui);
         ui.modal = Some(fleet_form("needle"));
         let board = ui.board.blocking_read().clone();
@@ -20746,7 +21115,7 @@ mod fleet_search_tests {
     #[test]
     fn a_stale_fleet_piece_never_replaces_a_retyped_or_closed_form() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         fleet_roster(&mut ui);
         ui.modal = Some(fleet_form("needle"));
         let board = ui.board.blocking_read().clone();
@@ -20783,7 +21152,7 @@ mod fleet_search_tests {
     #[test]
     fn enter_on_a_fleet_hit_asks_the_hits_own_host_for_the_context() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         // A UNIQUE session id: the capture static is shared across parallel
         // tests — the assert filters by it (the kill-capture's rule).
         let mut h = hit(7);
@@ -20854,7 +21223,7 @@ mod fleet_search_tests {
     #[test]
     fn a_fleet_transcript_lands_and_esc_returns_to_the_hits_with_the_notes() {
         let (mut ui, _cap) = ui_with_engine();
-        ui.record_sel_name(0);
+        ui.record_sel(0);
         let rows = vec![crate::fleet_search::FleetRow {
             agent: "ra0".into(),
             hit: hit(7),
@@ -20946,15 +21315,15 @@ mod follow_tests {
             pane("ra:shell.2", "2"),
         ];
         // The strip's own data: 0 idle, 1 holds a question, 2 idle.
-        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.0", "bash", "kkk@host$", false);
         ui.note_pane_text(
-            "local",
+            "id-local", // the walk reads the id keyspace (wave 912)
             "ra:shell.1",
             "bash",
             "kkk@host$\nContinue? [y/n]",
             false,
         );
-        ui.note_pane_text("local", "ra:shell.2", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.2", "bash", "kkk@host$", false);
         ui.select_pane(0);
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, ctrl_n()).unwrap();
@@ -20980,7 +21349,7 @@ mod follow_tests {
             ui.toasts
         );
         // The question answered: the same key now speaks the honest empty.
-        ui.note_pane_text("local", "ra:shell.1", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.1", "bash", "kkk@host$", false);
         let toasts_before = ui.toasts.len();
         handle_key(&mut ui, &board, ctrl_n()).unwrap();
         assert_eq!(ui.pane_idx, 1, "nobody waits — the selection stays put");
@@ -21004,9 +21373,9 @@ mod follow_tests {
     fn ctrl_n_from_the_board_lands_the_screen_on_the_question() {
         let (mut ui, _cap) = ui_with_engine();
         ui.panes = vec![pane("ra:shell.0", "0"), pane("ra:shell.1", "1")];
-        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.0", "bash", "kkk@host$", false);
         ui.note_pane_text(
-            "local",
+            "id-local", // the walk reads the id keyspace (wave 912)
             "ra:shell.1",
             "bash",
             "kkk@host$\napprove? [y/n]",
@@ -21028,7 +21397,7 @@ mod follow_tests {
         let (mut ui, _cap) = ui_with_engine();
         ui.panes = vec![pane("ra:shell.0", "0"), pane("ra:shell.1", "1")];
         ui.note_pane_text(
-            "local",
+            "id-local", // the walk reads the id keyspace (wave 912)
             "ra:shell.1",
             "bash",
             "kkk@host$\nContinue? [y/n]",
@@ -21090,7 +21459,8 @@ mod fleet_announce_tests {
     fn the_fleet_roster_walks_roster_order_skipping_the_aimed_and_send_only() {
         let mut roster = vec![agent("local"), agent("drover"), agent("kkk")];
         roster[1].accepts_commands = false; // the console's own send-only peer
-        let polled: Vec<&str> = Ui::fleet_roster(&roster, "local")
+                                            // The aimed argument is the agent's ID (the wave-912 keyspace).
+        let polled: Vec<&str> = Ui::fleet_roster(&roster, "id-local")
             .into_iter()
             .map(|a| a.name.as_str())
             .collect();
@@ -21105,27 +21475,29 @@ mod fleet_announce_tests {
     fn the_fleet_targets_walk_foreign_live_panes_only() {
         let (mut ui, _cap) = ui_with_engine();
         let mut roster = vec![agent("local"), agent("kkk")];
+        // The cache keys IDS (the wave-912 keyspace): kkk's list lives
+        // under kkk's id.
         ui.fleet.panes.insert(
-            "kkk".into(),
+            "id-kkk".into(),
             vec![pane("ra:shell.0", "0"), pane("ra:shell.9", "9")],
         );
         // A dead pane asks nothing — the walk skips it.
         let mut dead = pane("ra:dead.0", "d");
         dead.dead = true;
-        ui.fleet.panes.get_mut("kkk").unwrap().push(dead);
+        ui.fleet.panes.get_mut("id-kkk").unwrap().push(dead);
         // An agent that left the roster keeps no cache entry alive.
         ui.fleet
             .panes
-            .insert("gone".into(), vec![pane("g:a.0", "0")]);
+            .insert("id-gone".into(), vec![pane("g:a.0", "0")]);
         roster.retain(|a| a.name != "gone");
-        let targets = ui.fleet_peek_targets(&roster, "local");
+        let targets = ui.fleet_peek_targets(&roster, "id-local");
         assert_eq!(
             targets,
             vec![
-                ("kkk".to_string(), "ra:shell.0".to_string()),
-                ("kkk".to_string(), "ra:shell.9".to_string()),
+                ("id-kkk".to_string(), "ra:shell.0".to_string()),
+                ("id-kkk".to_string(), "ra:shell.9".to_string()),
             ],
-            "roster order, dead panes skipped, departed agents skipped"
+            "roster order, dead panes skipped, departed agents skipped; the pairs carry ids"
         );
     }
 
@@ -21140,17 +21512,17 @@ mod fleet_announce_tests {
         ui.own_session = Some("e2e".into());
         let roster = vec![agent("local"), agent("kkk")];
         ui.fleet.panes.insert(
-            "kkk".into(),
+            "id-kkk".into(),
             vec![pane("e2e:bash.0", "0"), pane("ra:ask.0", "1")],
         );
-        let targets = ui.fleet_peek_targets(&roster, "local");
+        let targets = ui.fleet_peek_targets(&roster, "id-local");
         assert_eq!(
             targets,
-            vec![("kkk".to_string(), "ra:ask.0".to_string())],
+            vec![("id-kkk".to_string(), "ra:ask.0".to_string())],
             "the console's own pty is not a foreign pane: {targets:?}"
         );
         assert_eq!(
-            ui.first_fleet_waiting(&roster, "local"),
+            ui.first_fleet_waiting(&roster, "id-local"),
             None,
             "own-pty noise never becomes a jump target"
         );
@@ -21212,7 +21584,7 @@ mod fleet_announce_tests {
     fn a_foreign_peek_never_touches_the_strip_or_the_screen() {
         let (mut ui, _cap) = ui_with_engine();
         ui.panes = vec![pane("ra:shell.0", "0")];
-        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.0", "bash", "kkk@host$", false);
         ui.fleet
             .panes
             .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
@@ -21230,7 +21602,7 @@ mod fleet_announce_tests {
             ui.screen
         );
         assert_eq!(
-            ui.pane_state("local", "ra:shell.0"),
+            ui.pane_state("id-local", "ra:shell.0"),
             Some(AgentState::Idle),
             "the aimed pane's state is untouched"
         );
@@ -21240,14 +21612,15 @@ mod fleet_announce_tests {
     fn ctrl_n_jumps_across_agents_to_the_announced_question() {
         let (mut ui, _cap) = ui_with_engine();
         ui.panes = vec![pane("ra:shell.0", "0")];
-        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.0", "bash", "kkk@host$", false);
         ui.select_pane(0);
         // The question lives on ANOTHER agent — the aimed strip is quiet.
+        // The cache and the notes speak ids (the wave-912 keyspace).
         ui.fleet
             .panes
-            .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
+            .insert("id-kkk".into(), vec![pane("ra:ask.0", "0")]);
         ui.note_pane_text(
-            "kkk",
+            "id-kkk",
             "ra:ask.0",
             "bash",
             "kkk@host$\nContinue? [y/n]",
@@ -21264,11 +21637,12 @@ mod fleet_announce_tests {
         );
         assert_eq!(
             ui.fleet.pending_jump.clone(),
-            Some(("kkk".to_string(), "ra:ask.0".to_string())),
-            "the jump rides the next strip"
+            Some(("id-kkk".to_string(), "ra:ask.0".to_string())),
+            "the jump rides the next strip — keyed by the waiting host's id"
         );
         // The strip lands (driven directly — the fake's list is global):
         // the cursor drops on the announced pane and the arrival speaks.
+        // A NAME-carried job canonizes to the id (the modal-verb path).
         ui.drain_panes(
             "kkk".into(),
             Ok(vec![pane("ra:other.0", "0"), pane("ra:ask.0", "1")]),
@@ -21284,18 +21658,19 @@ mod fleet_announce_tests {
             ui.toasts
                 .iter()
                 .any(|t| t.text().contains("→ ra:ask.0 (kkk)")),
-            "the arrival speaks quietly: {:?}",
+            "the arrival speaks the roster's NAME: {:?}",
             ui.toasts
         );
     }
 
     #[test]
-    fn the_fleet_jump_refuses_an_ambiguous_name_with_the_resolvers_words() {
-        // Twins joined after the announce cached the question: the NAME is
-        // not an address anymore — the ride refuses with the resolver's
-        // words instead of landing on the first twin the roster happens to
-        // hold (the wave-909 rule, the jump edition). The console is aimed
-        // at kkk; the question lives under the twins' shared name.
+    fn a_stale_fleet_cache_id_never_rides_and_a_live_one_lands_exactly() {
+        // The cache speaks ids (the wave-912 keyspace), so the jump has no
+        // name to mis-resolve: a stale entry whose host LEFT the roster
+        // finds no row — the ride refuses honestly, the console stays (the
+        // wave-909 rule: no blind ride, no lie about "no waiting panes"
+        // while a ride was considered). A LIVE id lands on ITS host — even
+        // when a same-named twin sits next to it in the roster.
         let (mut ui, _cap) = ui_with_engine();
         {
             let mut b = ui.board.blocking_write();
@@ -21306,56 +21681,79 @@ mod fleet_announce_tests {
             let third = agent("kkk");
             b.agents = vec![first, second, third];
         }
-        ui.select_agent(2);
+        ui.select_agent(2); // aimed at kkk
         ui.panes = vec![pane("ra:shell.0", "0")];
-        ui.note_pane_text("kkk", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-kkk", "ra:shell.0", "bash", "kkk@host$", false);
+        // The question was announced by twin-a; twin-a then left the room —
+        // the cache entry survives, the roster row is gone.
         ui.fleet
             .panes
-            .insert("dup".into(), vec![pane("ra:ask.0", "0")]);
+            .insert("twin-a".into(), vec![pane("ra:ask.0", "0")]);
         ui.note_pane_text(
-            "dup",
+            "twin-a",
             "ra:ask.0",
             "bash",
-            "kkk@host$\nContinue? [y/n]",
+            "dup@host$\nContinue? [y/n]",
+            false,
+        );
+        // twin-a departs: the roster holds twin-b + kkk now. The tick's
+        // re-aim keeps the console on kkk — by ID (the wave-912 retarget):
+        // the row index moved with the departed row, the id did not.
+        {
+            let mut b = ui.board.blocking_write();
+            let mut second = agent("dup");
+            second.id = "twin-b".into();
+            let third = agent("kkk");
+            b.agents = vec![second, third];
+        }
+        let board = ui.board.blocking_read().clone();
+        ui.retarget_agent(&board);
+        assert_eq!(ui.agent_name(), "kkk", "the re-aim followed the id");
+        handle_key(&mut ui, &board, ctrl_n()).unwrap();
+        assert_eq!(
+            ui.agent_name(),
+            "kkk",
+            "no ride to a host the roster cannot name — the console stays"
+        );
+        assert!(
+            ui.fleet.pending_jump.is_none(),
+            "a stale cache id spends no jump"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no waiting panes on kkk")),
+            "the honest words stand: {:?}",
+            ui.toasts
+        );
+        // A LIVE cache id lands on ITS host — not on the first name-twin:
+        // the question moves to twin-b (the cache refreshed), and the jump
+        // lands the console on twin-b, the host the id names.
+        ui.fleet
+            .panes
+            .insert("twin-b".into(), vec![pane("ra:ask.0", "0")]);
+        ui.note_pane_text(
+            "twin-b",
+            "ra:ask.0",
+            "bash",
+            "dup@host$\nContinue? [y/n]",
             false,
         );
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, ctrl_n()).unwrap();
         assert_eq!(
             ui.agent_name(),
-            "kkk",
-            "no blind ride to the first twin — the console stays"
-        );
-        assert!(
-            ui.fleet.pending_jump.is_none(),
-            "an ambiguous name spends no jump"
-        );
-        assert!(
-            ui.toasts.iter().any(|t| {
-                t.text().contains("'dup' names 2 hosts") && t.text().contains("ambiguous")
-            }),
-            "the resolver's words refuse the ride: {:?}",
-            ui.toasts
-        );
-        // A UNIQUE name still rides (the resolver, not luck): collapse the
-        // twins and the same cached question lands the jump on its host.
-        {
-            let mut b = ui.board.blocking_write();
-            let mut solo = agent("dup");
-            solo.id = "twin-b".into();
-            let third = agent("kkk");
-            b.agents = vec![solo, third];
-        }
-        let board = ui.board.blocking_read().clone();
-        handle_key(&mut ui, &board, ctrl_n()).unwrap();
-        assert_eq!(
-            ui.agent_name(),
             "dup",
-            "a unique name is an address — the jump lands on its host"
+            "the jump landed on the id's own host (twin-b)"
+        );
+        assert_eq!(
+            ui.agent_id(),
+            "twin-b",
+            "the RIGHT twin — the id decided, not the shared name"
         );
         assert_eq!(
             ui.fleet.pending_jump.clone(),
-            Some(("dup".to_string(), "ra:ask.0".to_string())),
+            Some(("twin-b".to_string(), "ra:ask.0".to_string())),
             "the jump rides the next strip"
         );
     }
@@ -21364,13 +21762,13 @@ mod fleet_announce_tests {
     fn the_jump_speaks_when_the_announced_pane_is_gone() {
         let (mut ui, _cap) = ui_with_engine();
         ui.panes = vec![pane("ra:shell.0", "0")];
-        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.0", "bash", "kkk@host$", false);
         ui.select_pane(0);
         ui.fleet
             .panes
-            .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
+            .insert("id-kkk".into(), vec![pane("ra:ask.0", "0")]);
         ui.note_pane_text(
-            "kkk",
+            "id-kkk",
             "ra:ask.0",
             "bash",
             "kkk@host$\nContinue? [y/n]",
@@ -21410,13 +21808,13 @@ mod fleet_announce_tests {
     fn nobody_waiting_anywhere_keeps_the_honest_words() {
         let (mut ui, _cap) = ui_with_engine();
         ui.panes = vec![pane("ra:shell.0", "0")];
-        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.0", "bash", "kkk@host$", false);
         ui.select_pane(0);
         // The foreign pane is known and IDLE — nobody waits anywhere.
         ui.fleet
             .panes
-            .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
-        ui.note_pane_text("kkk", "ra:ask.0", "bash", "kkk@host$", false);
+            .insert("id-kkk".into(), vec![pane("ra:ask.0", "0")]);
+        ui.note_pane_text("id-kkk", "ra:ask.0", "bash", "kkk@host$", false);
         ui.board.blocking_write().agents = two_agent_board();
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, ctrl_n()).unwrap();
@@ -21434,18 +21832,26 @@ mod fleet_announce_tests {
     fn first_fleet_waiting_walks_roster_order_and_reads_the_state_map() {
         let (mut ui, _cap) = ui_with_engine();
         let roster = two_agent_board();
-        ui.fleet
-            .panes
-            .insert("kkk".into(), vec![pane("ra:a.0", "0"), pane("ra:b.0", "1")]);
-        ui.note_pane_text("kkk", "ra:a.0", "bash", "kkk@host$", false);
-        ui.note_pane_text("kkk", "ra:b.0", "bash", "kkk@host$\napprove? [y/n]", false);
-        assert_eq!(
-            ui.first_fleet_waiting(&roster, "local"),
-            Some(("kkk".to_string(), "ra:b.0".to_string())),
-            "the waiting pane, not the idle sibling"
+        // Id keyspace (wave 912): the cache and the notes key kkk's id.
+        ui.fleet.panes.insert(
+            "id-kkk".into(),
+            vec![pane("ra:a.0", "0"), pane("ra:b.0", "1")],
+        );
+        ui.note_pane_text("id-kkk", "ra:a.0", "bash", "kkk@host$", false);
+        ui.note_pane_text(
+            "id-kkk",
+            "ra:b.0",
+            "bash",
+            "kkk@host$\napprove? [y/n]",
+            false,
         );
         assert_eq!(
-            ui.first_fleet_waiting(&roster, "kkk"),
+            ui.first_fleet_waiting(&roster, "id-local"),
+            Some(("id-kkk".to_string(), "ra:b.0".to_string())),
+            "the waiting pane, not the idle sibling; the pair carries the id"
+        );
+        assert_eq!(
+            ui.first_fleet_waiting(&roster, "id-kkk"),
             None,
             "the aimed agent is excluded — its own strip walk runs first"
         );
@@ -21458,9 +21864,9 @@ mod fleet_announce_tests {
         ui.select_agent(0); // local
         ui.drain_panes("local".into(), Ok(vec![pane("ra:shell.0", "0")]));
         assert_eq!(
-            ui.fleet.panes.get("local").map(|p| p.len()),
+            ui.fleet.panes.get("id-local").map(|p| p.len()),
             Some(1),
-            "the cache rides the aimed strip's list — switching away never starts blind"
+            "the cache rides the aimed strip's list (id key, wave 912) — switching away never starts blind"
         );
     }
 
@@ -21473,19 +21879,20 @@ mod fleet_announce_tests {
         // landing reconciles the agent's entries against its own list,
         // silently; other agents' entries stand.
         let (mut ui, _cap) = ui_with_engine();
+        ui.board.blocking_write().agents = two_agent_board();
         ui.fleet.panes.insert(
-            "kkk".into(),
+            "id-kkk".into(),
             vec![pane("ra:ask.0", "0"), pane("ra:alive.0", "1")],
         );
         ui.note_pane_text(
-            "kkk",
+            "id-kkk",
             "ra:ask.0",
             "bash",
             "kkk@host$\nContinue? [y/n]",
             false,
         );
-        ui.note_pane_text("kkk", "ra:alive.0", "bash", "kkk@host$", false);
-        ui.note_pane_text("local", "ra:mine.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-kkk", "ra:alive.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:mine.0", "bash", "kkk@host$", false);
         ui.drain_read(
             ReadKind::FleetList,
             "kkk".into(),
@@ -21494,17 +21901,17 @@ mod fleet_announce_tests {
             }),
         );
         assert_eq!(
-            ui.pane_state("kkk", "ra:ask.0"),
+            ui.pane_state("id-kkk", "ra:ask.0"),
             None,
             "the vanished pane's stale Waiting is gone"
         );
         assert_eq!(
-            ui.pane_state("kkk", "ra:alive.0"),
+            ui.pane_state("id-kkk", "ra:alive.0"),
             Some(AgentState::Idle),
             "the surviving pane's state stands"
         );
         assert_eq!(
-            ui.pane_state("local", "ra:mine.0"),
+            ui.pane_state("id-local", "ra:mine.0"),
             Some(AgentState::Idle),
             "another agent's entries are untouched"
         );
@@ -21523,10 +21930,10 @@ mod fleet_announce_tests {
         let (mut ui, _cap) = ui_with_engine();
         ui.fleet
             .panes
-            .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
+            .insert("id-kkk".into(), vec![pane("ra:ask.0", "0")]);
         ui.poll_fleet(&[]);
         assert_eq!(
-            ui.fleet.panes.get("kkk").map(|p| p.len()),
+            ui.fleet.panes.get("id-kkk").map(|p| p.len()),
             Some(1),
             "a blank roster is no news, not a wipe"
         );
@@ -21540,13 +21947,13 @@ mod fleet_announce_tests {
         // riding to kkk's question. It re-affirms the ride instead.
         let (mut ui, _cap) = ui_with_engine();
         ui.panes = vec![pane("ra:shell.0", "0")];
-        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("id-local", "ra:shell.0", "bash", "kkk@host$", false);
         ui.select_pane(0);
         ui.fleet
             .panes
-            .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
+            .insert("id-kkk".into(), vec![pane("ra:ask.0", "0")]);
         ui.note_pane_text(
-            "kkk",
+            "id-kkk",
             "ra:ask.0",
             "bash",
             "kkk@host$\nContinue? [y/n]",

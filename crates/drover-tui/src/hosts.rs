@@ -58,10 +58,9 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         if r.kind == TreeKind::Pane {
             if let Some(pi) = r.pane_idx {
                 if let Some(p) = ui.panes.get(pi) {
-                    let agent = board
-                        .agents
-                        .get(r.agent_idx)
-                        .map_or("", |a| a.name.as_str());
+                    // The state key is the host's ID (the wave-912 address
+                    // truth): two same-named hosts keep their marks apart.
+                    let agent = board.agents.get(r.agent_idx).map_or("", |a| a.id.as_str());
                     let state = if p.dead {
                         Some(AgentState::Dead)
                     } else {
