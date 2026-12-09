@@ -4509,14 +4509,11 @@ pub(crate) fn open_resume_transcript(
         let _ = tx.send(JobDone::Task { job, task: res });
     });
     // The title carries the dialog the operator picked, cut to the
-    // modal's frame (92 cols) — the full label stays in the store.
-    let mut title: String = drover_core::workflow::strip_ansi(rt.dialog.trim())
-        .chars()
-        .take(48)
-        .collect();
-    if rt.dialog.chars().count() > 48 {
-        title.push('…');
-    }
+    // modal's frame (92 cols) — the full label stays in the store. The
+    // cut speaks DISPLAY COLUMNS (the 868/872 discipline): 48 wide-glyph
+    // chars painted 96 columns and the frame clipped the ellipsis off
+    // the tail — the cut now ends at a glyph boundary inside the budget.
+    let title = crate::ui::shorten(&drover_core::workflow::strip_ansi(rt.dialog.trim()), 48);
     ui.modal = Some(Modal::TaskTranscript {
         wf_name: title,
         agent,
@@ -5872,10 +5869,15 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 Line::from(Span::styled(t.text.clone(), style))
             })
             .collect();
-        // Estimated wrapped height (chars over width, at least one line).
+        // The wrapped height — EXACT, by the same math the paint uses:
+        // `wrapped_rows` ports ratatui's WordWrapper in widths only, so the
+        // box fits what will actually be painted (the wave-873 live find:
+        // the div-ceil estimate said 3 rows for `!! <111-col name> …`,
+        // greedy wrap painted 4, and the fourth row — the operator's next
+        // action — clipped below the box).
         let est: usize = shown
             .iter()
-            .map(|t| t.text.chars().count().div_ceil(w as usize))
+            .map(|t| wrapped_rows(&t.text, w as usize))
             .sum();
         let h = (est as u16).min(body.height.saturating_sub(1));
         if h > 0 {
@@ -6456,6 +6458,85 @@ pub(crate) fn cli_label(i: usize) -> &'static str {
 }
 
 /// Truncate on a char boundary (never panics on multibyte titles).
+/// The EXACT number of display rows a `Paragraph` with `Wrap { trim: true }`
+/// paints for one logical line in `max_cols` columns — a widths-only port of
+/// ratatui 0.29's `WordWrapper::process_input` (reflow.rs), so the toast box
+/// sizes itself by the truth, not an estimate. The wave-873 live find: the
+/// width-div-ceil estimate said 3 rows for `!! <111-col name> needs you — …`,
+/// but greedy word-wrap painted 4 (`!!` holds row 1 alone — the wide word
+/// hard-breaks after it), and the box clipped the fourth row — the operator's
+/// next action (`then y`) invisible. Under-counting is the forbidden
+/// direction; the port counts what ratatui paints.
+pub(crate) fn wrapped_rows(line: &str, max_cols: usize) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let max = max_cols.max(1) as u16;
+    let mut wrapped = 0usize;
+    let mut pending_line_empty = true; // `pending_line.is_empty()`
+    let mut line_width: u16 = 0;
+    let mut word_width: u16 = 0;
+    let mut whitespace_width: u16 = 0;
+    let mut pending_ws: std::collections::VecDeque<u16> = Default::default();
+    let mut non_ws_prev = false;
+    for ch in line.chars() {
+        let is_ws = ch.is_whitespace();
+        let sw = UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+        // Symbols wider than the limit are dropped, never painted.
+        if sw > max {
+            continue;
+        }
+        let word_found = non_ws_prev && is_ws;
+        let trimmed_overflow = pending_line_empty && word_width + sw > max;
+        let whitespace_overflow = pending_line_empty && whitespace_width + sw > max;
+        if word_found || trimmed_overflow || whitespace_overflow {
+            if !pending_line_empty {
+                line_width += whitespace_width;
+                pending_ws.clear();
+                whitespace_width = 0;
+            }
+            pending_line_empty = false;
+            line_width += word_width;
+            word_width = 0;
+        }
+        let line_full = line_width >= max;
+        let pending_word_overflow = sw > 0 && line_width + whitespace_width + word_width >= max;
+        if line_full || pending_word_overflow {
+            let mut remaining = max.saturating_sub(line_width);
+            wrapped += 1;
+            pending_line_empty = true;
+            line_width = 0;
+            // Whitespace up to the end of the line does not ride the next row.
+            while let Some(w) = pending_ws.front() {
+                if *w > remaining {
+                    break;
+                }
+                whitespace_width -= *w;
+                remaining -= *w;
+                pending_ws.pop_front();
+            }
+            // The first whitespace of the break is not the next word's head.
+            if is_ws && pending_ws.is_empty() {
+                continue;
+            }
+        }
+        if is_ws {
+            whitespace_width += sw;
+            pending_ws.push_back(sw);
+        } else {
+            word_width += sw;
+        }
+        non_ws_prev = !is_ws;
+    }
+    if pending_line_empty && word_width == 0 && whitespace_width > 0 {
+        // A whitespace-only remainder paints one (empty) row.
+        return wrapped + 1;
+    }
+    // trim: trailing whitespace drops; the rest paints one more row.
+    if !pending_line_empty || word_width > 0 {
+        wrapped += 1;
+    }
+    wrapped.max(1)
+}
+
 pub(crate) fn shorten(s: &str, n: usize) -> String {
     use unicode_width::UnicodeWidthChar;
     // The budget is DISPLAY COLUMNS (the wave-872 discipline, the 868
@@ -8689,6 +8770,79 @@ mod modal_window_fact_tests {
         assert!(
             s.contains("esc cancel"),
             "the keys line stays above the fold: {s}"
+        );
+    }
+
+    /// THE wave-873 render pin: wide-glyph labels used to paint 80-column
+    /// rows the window counted as one display row — at 60×16 each such row
+    /// wrapped to 2 and the fold ate the keys line (rows nobody counted).
+    /// The column cap keeps every task row ONE display row: End lands the
+    /// last task IN FRAME and `esc cancel` survives.
+    #[test]
+    fn cjk_task_labels_keep_the_window_honest_on_a_short_terminal() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let form = crate::ui::ArmFormData {
+            field: 8,
+            name: crate::text_editor::TextEditor::new("", true),
+            dst: crate::text_editor::TextEditor::new("local", true),
+            prompt: crate::text_editor::TextEditor::new("", true),
+            verify: crate::text_editor::TextEditor::new("", true),
+            verify_on: crate::text_editor::TextEditor::new("", true),
+            max_iter: crate::text_editor::TextEditor::new("", true),
+            wake_in: crate::text_editor::TextEditor::new("", true),
+            join_any: false,
+            gate: false,
+            src: crate::text_editor::TextEditor::new("", true),
+        };
+        let tasks: Vec<drover_core::remote_agents_shared::AutonomousTask> = (0..40)
+            .map(|i| drover_core::remote_agents_shared::AutonomousTask {
+                id: format!("t{i}"),
+                initiator: None,
+                prompt: format!("测试任务{i} {}", "长".repeat(30)),
+                status: drover_core::remote_agents_shared::TaskStatus::Done,
+                result: None,
+                error: None,
+                created_at: 1,
+                started_at: None,
+                finished_at: None,
+                exit_code: None,
+            })
+            .collect();
+        ui.modal = Some(Modal::SrcPicker(crate::ui::SrcPickerState {
+            form,
+            agent: "local".into(),
+            hosts: vec!["local".into()],
+            host_idx: 0,
+            tasks,
+            picked: vec![],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            win: 0,
+            typing: false,
+        }));
+        draw(&mut ui, 60, 16);
+        handle_key(
+            &mut ui,
+            &Board::default(),
+            key(KeyCode::End, KeyModifiers::NONE),
+        )
+        .unwrap();
+        let s = draw(&mut ui, 60, 16);
+        // TestBackend gives a wide glyph two buffer cells — the capture
+        // interleaves spaces; strip them before matching the label head.
+        let plain = s.replace(' ', "");
+        // The label head AND its clipped body on the SAME display row —
+        // a wrapped (multi-row) label puts the 长-run rows below the head
+        // or clips them outright; neither reads as one honest row.
+        assert!(
+            plain.contains("测试任务39长"),
+            "the last task's label rides ONE display row (head + column-capped tail): {s}"
+        );
+        // The keys line's own words — the header speaks `esc cancel` too,
+        // but only the keys line says `merge into src`.
+        assert!(
+            s.contains("merge into src"),
+            "the keys line stays in frame over CJK labels: {s}"
         );
     }
 
@@ -19980,5 +20134,98 @@ mod compose_line_tests {
             "пт-",
             "the visible tail ends on the true text (char-boundary cut): …{tail}"
         );
+    }
+}
+
+#[cfg(test)]
+mod display_budget_tests {
+    use super::*;
+
+    /// Full-console draw (toasts are the LAST layer of render()).
+    fn draw(ui: &mut Ui, w: u16, h: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| render(f, &Board::default(), ui)).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// THE wave-873 toast pin (the last char-counted height joins the
+    /// column contract): a wide-glyph toast wraps TWICE the display rows
+    /// its char count claims, and the old char estimate clipped the box —
+    /// the tail row (the operator's next action) was invisible. The
+    /// estimate counts columns now: an unspaced 128-column toast paints
+    /// its third row IN FRAME.
+    #[test]
+    fn a_wide_glyph_toast_boxes_its_whole_wrap() {
+        let (mut ui, _cap) = direct_mode_tests::ui_with_engine();
+        // "!! w873 " (8 cols) + 58 CJK (116) + "TAIL" (4) = 128 columns,
+        // 70 chars — the char estimate said 2 rows, the paint wants 3.
+        toast(&mut ui, format!("!! w873 {}TAIL", "中".repeat(58)), true);
+        let s = draw(&mut ui, 150, 44);
+        // TAIL paints only if the box grew a third row: under the old
+        // char estimate (70 chars → 2 rows) the tail row never painted.
+        // (TestBackend interleaves spaces between wide glyphs.)
+        assert!(
+            s.contains("TAIL"),
+            "the wide-glyph toast's tail row stays in frame (the box counts columns): {s}"
+        );
+    }
+
+    /// THE wave-873 live find, pinned at the pure layer: `!! ` + a
+    /// 111-column name word + ` needs you — [2] then y` paints FOUR rows —
+    /// `!!` holds row 1 alone (the wide word hard-breaks after it, the
+    /// greedy boundary wastes the row) — and the div-ceil estimate said 3.
+    /// The counter ports the paint's own math: exact, not approximate.
+    #[test]
+    fn wrapped_rows_counts_the_greedy_word_boundaries_exactly() {
+        let name = "测试工作流名字很长".repeat(6); // 54 glyphs = 108 cols
+        let text = format!("!! {name}-r5 needs you — [2] then y"); // 137 cols
+        assert_eq!(
+            wrapped_rows(&text, 60),
+            4,
+            "greedy rows: !! | 30 glyphs | 24+r5+needs | you…y"
+        );
+        // The unspaced wide run hard-breaks at exact 60s: 130 cols → 3.
+        assert_eq!(wrapped_rows(&format!("{}TAIL", "中".repeat(63)), 60), 3);
+        // Plain ASCII under the limit is one row; empty is one row.
+        assert_eq!(wrapped_rows("no pane to kill — ctrl+p starts one", 60), 1);
+        assert_eq!(wrapped_rows("", 60), 1);
+        // The div-ceil approximation lied exactly here (137/60 = 3 < 4).
+        assert_ne!(text.chars().count().div_ceil(60), wrapped_rows(&text, 60));
+    }
+
+    /// The live find itself, at the render layer: `!! <111-col name>
+    /// needs you — [2] then y` — greedy wrap paints FOUR rows (`!!` holds
+    /// row 1 alone) and the box must admit all four: the operator's next
+    /// action (`then y`) is the LAST row. The char estimate said 2 rows,
+    /// the width div-ceil said 3 — both clipped it.
+    #[test]
+    fn the_needs_you_toasts_fourth_row_stays_in_frame() {
+        let (mut ui, _cap) = direct_mode_tests::ui_with_engine();
+        let name = "测试工作流名字很长".repeat(6);
+        toast(
+            &mut ui,
+            format!("!! {name}-r5 needs you — [2] then y"),
+            true,
+        );
+        let s = draw(&mut ui, 150, 44);
+        assert!(
+            s.contains("then y"),
+            "the toast's LAST row (the operator's verb) stays in frame: {s}"
+        );
+    }
+
+    /// The toast box still clamps to the body: a toast wider than the
+    /// whole terminal paints what fits, never panics.
+    #[test]
+    fn a_toast_wider_than_the_terminal_clamps_to_the_body() {
+        let (mut ui, _cap) = direct_mode_tests::ui_with_engine();
+        toast(&mut ui, "中".repeat(120), true); // 240 columns on a 150-wide terminal
+        let s = draw(&mut ui, 150, 44);
+        assert!(s.contains("中 中 中"), "the clamped toast paints: {s}");
     }
 }

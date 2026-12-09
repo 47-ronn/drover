@@ -333,12 +333,15 @@ pub(crate) fn journal_key(
                 Some(rt) => {
                     // The question names the dialog and the host — the
                     // operator confirms a CONCRETE stop, never an id
-                    // alone (the peer uuid lesson, wave 766).
-                    let title = drover_core::workflow::strip_ansi(rt.dialog.trim());
-                    let mut title: String = title.chars().take(40).collect();
-                    if rt.dialog.chars().count() > 40 {
-                        title.push('…');
-                    }
+                    // alone (the peer uuid lesson, wave 766). The clip
+                    // speaks DISPLAY COLUMNS (the 868/872 discipline): a
+                    // wide-glyph title rode twice its 40-char budget into
+                    // the question and blew the confirm popup wide; a
+                    // glyph straddling the cut drops.
+                    let title = crate::ui::shorten(
+                        &drover_core::workflow::strip_ansi(rt.dialog.trim()),
+                        40,
+                    );
                     ui.modal = Some(Modal::Confirm {
                         question: format!(
                             "stop the resumed \"{title}\" task {} on {}?",
@@ -746,6 +749,92 @@ mod tests {
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    /// THE wave-873 pin (the column discipline reaching the confirm
+    /// question): a wide-glyph dialog title rode twice its 40-char
+    /// budget into the question — 40 CJK chars are 80 columns, and the
+    /// confirm popup grew to ~120 columns for a 40-column title. The
+    /// clip speaks columns now (shorten: glyph boundary, honest …).
+    #[test]
+    fn x_on_a_cjk_titled_resume_row_keeps_the_question_at_its_column_budget() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let dialog = format!("проверь {}", "长".repeat(38)); // 47 chars — 84 columns
+        ui.store
+            .track_resume_task("local", &dialog, "task-aaaaw873-rest-of-it")
+            .unwrap();
+        let short = drover_core::engine::short_id("task-aaaaw873-rest-of-it");
+        let entries = vec![ev(Some("local"), &format!("task {short} running on local"))];
+        ui.modal = Some(Modal::Journal {
+            entries: entries.clone(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: true,
+            can_read: false,
+            hx: 0,
+        });
+        journal_key(
+            &mut ui,
+            entries.clone(),
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('X'),
+        )
+        .unwrap();
+        let Some(Modal::Confirm { question, .. }) = std::mem::take(&mut ui.modal) else {
+            panic!("X on a live resume row must open the stop confirm");
+        };
+        let w = unicode_width::UnicodeWidthStr::width(question.as_str());
+        assert!(
+            w <= 95,
+            "the CJK title rides its COLUMN budget, not its char count: {w} cols in {question:?}"
+        );
+        assert!(question.contains('…'), "the cut names itself: {question:?}");
+        assert!(
+            question.contains("local") && question.contains(&short),
+            "the question still names the host and the task: {question:?}"
+        );
+    }
+
+    /// The transcript modal's title rides the same column discipline:
+    /// 48 wide-glyph chars painted 96 columns into a 92-col frame — the
+    /// frame clipped the ellipsis off the tail. The cap is columns now.
+    #[test]
+    fn t_on_a_cjk_titled_resume_row_caps_the_title_at_columns() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let dialog = format!("диалог {}", "中".repeat(48)); // 49 chars — 97 columns
+        ui.store
+            .track_resume_task("local", &dialog, "task-ccccw873-rest-of-it")
+            .unwrap();
+        let short = drover_core::engine::short_id("task-ccccw873-rest-of-it");
+        let entries = vec![ev(Some("local"), &format!("task {short} running on local"))];
+        ui.modal = Some(Modal::Journal {
+            entries: entries.clone(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: false,
+            can_read: true,
+            hx: 0,
+        });
+        journal_key(
+            &mut ui,
+            entries.clone(),
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &key('T'),
+        )
+        .unwrap();
+        let Some(Modal::TaskTranscript { wf_name, .. }) = std::mem::take(&mut ui.modal) else {
+            panic!("T on a resume row must open the transcript");
+        };
+        let w = unicode_width::UnicodeWidthStr::width(wf_name.as_str());
+        assert!(
+            w <= 48,
+            "the title rides its COLUMN budget (the 92-col frame): {w} cols in {wf_name:?}"
+        );
+        assert!(wf_name.ends_with('…'), "the cut names itself: {wf_name:?}");
     }
 
     #[test]

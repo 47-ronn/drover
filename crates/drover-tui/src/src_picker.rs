@@ -330,8 +330,25 @@ pub fn task_label(prompt: &str) -> String {
         None => prompt.to_string(),
     };
     let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() > 40 {
-        format!("{} {}", one_line.chars().take(40).collect::<String>(), "…")
+    // The cap is DISPLAY COLUMNS (the 868/872 discipline): a wide-glyph
+    // label painted up to twice its char budget, and the picker's row-wrap
+    // budget (`SRC_ROW_W`) lied with it — on a narrow popup the window
+    // showed rows the fold then ate. A glyph straddling the cut drops —
+    // пол-глифа не красимая правда; ASCII keeps the byte-for-byte old
+    // contract (width == chars there, so a 40-column cut IS the old
+    // 40-char cut).
+    if unicode_width::UnicodeWidthStr::width(one_line.as_str()) > 40 {
+        let mut cut = String::new();
+        let mut w = 0usize;
+        for ch in one_line.chars() {
+            let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if w + cw > 40 {
+                break;
+            }
+            cut.push(ch);
+            w += cw;
+        }
+        format!("{cut} …")
     } else {
         one_line
     }
@@ -369,18 +386,34 @@ pub(crate) const TASKS_VISIBLE: usize = 18;
 /// budget subtracts that overhead WRAPPED at the narrowest plausible
 /// popup (the elastic floor), never as a row constant: an uncounted wrap
 /// is a clipped tail and a cursor walking rows nobody painted.
+/// The task row's painted ceiling: the `NN ● ` prefix (6 with a 3-digit
+/// rank), the label capped at 40 columns + ` …` (task_label), the ` ✓`
+/// tick. `rows_budget` counts each task row's DISPLAY height from it —
+/// the 870 hits contract: the wrap budget speaks the rows' painted
+/// widths, not a per-row-constant lie.
+const SRC_ROW_W: usize = 6 + 42 + 2;
+/// The header's painted width (`pick sources from <host> (n/m) — / …`).
+const SRC_HEADER_W: usize = 90;
+
 pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
-    let iw = usize::from(area_w * 60 / 100).max(20);
-    let header = 90usize.div_ceil(iw); // `pick sources from <host> (n/m) — …`
-    let keys = 64usize.div_ceil(iw); // the ⏎/g/PgUp/esc footer line
-    let filter = 2; // the query line (grows while typing)
+    // The popup's REAL inner width (picker_popup): the elastic 60% is the
+    // floor, the content can widen it, the area clamps. The old math
+    // budgeted the elastic floor alone — the chrome was over-counted
+    // there (safe), but the task rows' own wrap went UNcounted: a
+    // wide-glyph label doubled its row and the fold ate the keys line.
+    let aw = usize::from(area_w);
+    let elastic = (aw * 60 / 100).max(6);
+    let content = (SRC_ROW_W.max(SRC_HEADER_W) + 2).min(aw);
+    let iw = elastic.max(content).saturating_sub(2).max(1);
+    let header = SRC_HEADER_W.div_ceil(iw).max(1);
+    let keys = 64usize.div_ceil(iw).max(1);
+    let filter = 2; // the query line (padded to ~70; wraps on a narrow popup)
     let picked = 1; // `picked: …`
-    let blanks = 2; // separators
+    let blanks = 3; // separators
     let counter = 1; // `… N of M`, when it appears
+    let rr = SRC_ROW_W.div_ceil(iw).max(1); // each task row's display height
     let overhead = header + keys + filter + picked + blanks + counter;
-    (usize::from(area_h).saturating_sub(2))
-        .saturating_sub(overhead)
-        .clamp(1, TASKS_VISIBLE)
+    ((usize::from(area_h).saturating_sub(2)).saturating_sub(overhead) / rr).clamp(1, TASKS_VISIBLE)
 }
 
 pub(crate) fn picker_rows_in(
@@ -752,6 +785,51 @@ mod tests {
         assert_eq!(task_label(&long), format!("{} …", "a".repeat(40)));
         let edge = "a".repeat(40);
         assert_eq!(task_label(&edge), edge, "exactly 40 rides whole");
+    }
+
+    /// THE wave-873 pin: the cap is DISPLAY COLUMNS. A 41-glyph CJK
+    /// label rode 82 columns into a row whose wrap budget counts 42 —
+    /// the fold ate the keys line on a short popup (the window showed
+    /// rows nobody painted). A glyph straddling the cut drops; cyrillic
+    /// rides the same column cap as CJK.
+    #[test]
+    fn task_label_caps_wide_glyphs_at_columns() {
+        let label = task_label(&"长".repeat(41));
+        let w = unicode_width::UnicodeWidthStr::width(label.as_str());
+        assert_eq!(w, 42, "20 glyphs + ` …` = 42 columns, not 82: {label:?}");
+        assert!(label.ends_with(" …"), "the cut names itself: {label:?}");
+        let mixed = task_label(&format!("x{}", "и".repeat(60))); // 121 columns
+        assert!(
+            unicode_width::UnicodeWidthStr::width(mixed.as_str()) <= 42,
+            "cyrillic rides the same column cap: {mixed:?}"
+        );
+    }
+
+    /// The wrap budget speaks the rows' painted widths (the 870 hits
+    /// contract): the standard keeps the const, 60×16 keeps its honest 3,
+    /// and where each capped row wraps to 2 display rows (the popup's
+    /// inner under SRC_ROW_W) the window halves instead of walking rows
+    /// nobody painted.
+    #[test]
+    fn rows_budget_counts_the_task_rows_wrap() {
+        assert_eq!(
+            rows_budget(44, 150),
+            TASKS_VISIBLE,
+            "the standard geometry keeps the const"
+        );
+        assert_eq!(
+            rows_budget(16, 60),
+            3,
+            "60×16: the exact chrome leaves 3 task rows (the 869 pin's geometry)"
+        );
+        // iw 56: a capped row (50) fits one display row → 7 tasks.
+        assert_eq!(rows_budget(20, 58), 7, "rows fit → the body splits whole");
+        // iw 42: a capped row wraps to 2 display rows → the window halves.
+        assert_eq!(
+            rows_budget(20, 44),
+            3,
+            "rows wrap → the budget counts their display heights, not 1 apiece"
+        );
     }
 
     /// Drover's dispatch header is machinery: a raw 40-char clip reads as
