@@ -280,15 +280,20 @@ fn reseat(ui: &mut Ui, board: &Board) {
 
 /// Aim the tree cursor at a host BY NAME (the journal door's landing,
 /// wave 879): the same focus+reseat move the tree's own Right uses, so
-/// the card, the verbs and the cursor all name ONE host. `false` = the
-/// name is not in the roster — the caller speaks (the 841 rule).
-pub(crate) fn aim_hosts_at(ui: &mut Ui, board: &Board, name: &str) -> bool {
-    let Some(idx) = board.agents.iter().position(|a| a.name == name) else {
-        return false;
+/// the card, the verbs and the cursor all name ONE host. The address is
+/// the resolver's truth (`peer::resolve_target`, the wave-909 rule): an
+/// exact id or a UNIQUE name lands on its host; a name that answers to
+/// SEVERAL hosts is not an address — `Err` with the resolver's words,
+/// never a silent first-twin landing; an unknown name is `Err` too — the
+/// caller speaks (the 841 rule). Pure (unit-tested).
+pub(crate) fn aim_hosts_at(ui: &mut Ui, board: &Board, name: &str) -> Result<(), String> {
+    let target = drover_core::peer::resolve_target(&board.agents, name)?;
+    let Some(idx) = board.agents.iter().position(|a| a.id == target) else {
+        return Err(format!("{name} is not in the roster"));
     };
     focus_host(ui, idx);
     reseat(ui, board);
-    true
+    Ok(())
 }
 
 /// One step of the tree cursor — the j/k keys AND the wheel share it.

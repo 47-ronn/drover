@@ -4449,15 +4449,20 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                     // first Waiting outside the aimed agent, in roster
                     // order; the strip lands after the switch and the
                     // cursor drops on the pane (the pending jump).
-                    let jump =
-                        ui.first_fleet_waiting(&board.agents, &name)
-                            .and_then(|(agent, target)| {
-                                board
-                                    .agents
-                                    .iter()
-                                    .position(|a| a.name == agent)
-                                    .map(|idx| (agent, target, idx))
-                            });
+                    let waiting = ui.first_fleet_waiting(&board.agents, &name);
+                    let jump = waiting.clone().and_then(|(agent, target)| {
+                        // The landing is the resolver's truth (the
+                        // wave-909 rule): a UNIQUE name resolves to
+                        // its host; an AMBIGUOUS name is not an
+                        // address — no blind ride to the first twin
+                        // (a stale cache may point at a question the
+                        // roster can no longer name); its words
+                        // refuse below.
+                        drover_core::peer::resolve_target(&board.agents, &agent)
+                            .ok()
+                            .and_then(|id| board.agents.iter().position(|a| a.id == id))
+                            .map(|idx| (agent, target, idx))
+                    });
                     match jump {
                         Some((agent, target, idx)) => {
                             if ui.view != View::Screen {
@@ -4481,12 +4486,24 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                             if let Some((agent, target)) = ui.fleet.pending_jump.clone() {
                                 toast(ui, format!("→ {target} ({agent})"), false);
                             } else {
-                                let msg = if name.is_empty() {
-                                    "no waiting panes".to_string()
+                                // The asking pane's NAME stopped being an
+                                // address (twins joined): the resolver's
+                                // words refuse the ride — "no waiting
+                                // panes" would claim knowledge it does
+                                // not have (the wave-909 rule).
+                                let ambiguous = waiting.as_ref().and_then(|(agent, _)| {
+                                    drover_core::peer::resolve_target(&board.agents, agent).err()
+                                });
+                                if let Some(words) = ambiguous {
+                                    toast(ui, words, true);
                                 } else {
-                                    format!("no waiting panes on {name}")
-                                };
-                                toast(ui, msg, false);
+                                    let msg = if name.is_empty() {
+                                        "no waiting panes".to_string()
+                                    } else {
+                                        format!("no waiting panes on {name}")
+                                    };
+                                    toast(ui, msg, false);
+                                }
                             }
                         }
                     }
@@ -21269,6 +21286,77 @@ mod fleet_announce_tests {
                 .any(|t| t.text().contains("→ ra:ask.0 (kkk)")),
             "the arrival speaks quietly: {:?}",
             ui.toasts
+        );
+    }
+
+    #[test]
+    fn the_fleet_jump_refuses_an_ambiguous_name_with_the_resolvers_words() {
+        // Twins joined after the announce cached the question: the NAME is
+        // not an address anymore — the ride refuses with the resolver's
+        // words instead of landing on the first twin the roster happens to
+        // hold (the wave-909 rule, the jump edition). The console is aimed
+        // at kkk; the question lives under the twins' shared name.
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            let mut first = agent("dup");
+            first.id = "twin-a".into();
+            let mut second = agent("dup");
+            second.id = "twin-b".into();
+            let third = agent("kkk");
+            b.agents = vec![first, second, third];
+        }
+        ui.select_agent(2);
+        ui.panes = vec![pane("ra:shell.0", "0")];
+        ui.note_pane_text("kkk", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.fleet
+            .panes
+            .insert("dup".into(), vec![pane("ra:ask.0", "0")]);
+        ui.note_pane_text(
+            "dup",
+            "ra:ask.0",
+            "bash",
+            "kkk@host$\nContinue? [y/n]",
+            false,
+        );
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, ctrl_n()).unwrap();
+        assert_eq!(
+            ui.agent_name(),
+            "kkk",
+            "no blind ride to the first twin — the console stays"
+        );
+        assert!(
+            ui.fleet.pending_jump.is_none(),
+            "an ambiguous name spends no jump"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| {
+                t.text().contains("'dup' names 2 hosts") && t.text().contains("ambiguous")
+            }),
+            "the resolver's words refuse the ride: {:?}",
+            ui.toasts
+        );
+        // A UNIQUE name still rides (the resolver, not luck): collapse the
+        // twins and the same cached question lands the jump on its host.
+        {
+            let mut b = ui.board.blocking_write();
+            let mut solo = agent("dup");
+            solo.id = "twin-b".into();
+            let third = agent("kkk");
+            b.agents = vec![solo, third];
+        }
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, ctrl_n()).unwrap();
+        assert_eq!(
+            ui.agent_name(),
+            "dup",
+            "a unique name is an address — the jump lands on its host"
+        );
+        assert_eq!(
+            ui.fleet.pending_jump.clone(),
+            Some(("dup".to_string(), "ra:ask.0".to_string())),
+            "the jump rides the next strip"
         );
     }
 

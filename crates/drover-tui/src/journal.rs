@@ -676,12 +676,19 @@ pub(crate) fn journal_key(
                 }
                 Ok(Some(RowJump::Host(name))) => {
                     let board = ui.board.blocking_read().clone();
-                    if crate::hosts::aim_hosts_at(ui, &board, &name) {
-                        ui.modal = None;
-                        ui.view = crate::ui::View::Hosts;
-                    } else {
-                        toast(ui, format!("{name} is not in the roster"), true);
-                        reopen(ui, entries, query, cursor, hx);
+                    match crate::hosts::aim_hosts_at(ui, &board, &name) {
+                        Ok(()) => {
+                            ui.modal = None;
+                            ui.view = crate::ui::View::Hosts;
+                        }
+                        Err(words) => {
+                            // The name answers to several hosts (or left the
+                            // roster) — the resolver's words refuse the ride
+                            // (the wave-909 rule, the landing edition) and
+                            // the journal STAYS (esc remains the close).
+                            toast(ui, words, true);
+                            reopen(ui, entries, query, cursor, hx);
+                        }
                     }
                 }
                 Ok(None) => {
@@ -1618,6 +1625,74 @@ mod tests {
             .toasts
             .iter()
             .any(|t| t.text().contains("not in the roster")));
+        // Twins share one name (two consoles on one machine): the landing
+        // is the resolver's truth — the name is not an address, the words
+        // refuse, the journal STAYS (the wave-909 rule, the landing
+        // edition). The roster's ORDER must not decide: the first twin
+        // never swallows the ride silently.
+        ui.store
+            .track_resume_task("dup", "Echo dup-twin", "task-aaaadup-rest-of-it")
+            .unwrap();
+        let short = drover_core::engine::short_id("task-aaaadup-rest-of-it");
+        {
+            let mut b = ui.board.blocking_write();
+            let mut first = crate::ui::direct_mode_tests::agent("dup");
+            first.id = "twin-a".into();
+            let mut second = crate::ui::direct_mode_tests::agent("dup");
+            second.id = "twin-b".into();
+            b.agents = vec![first, second];
+        }
+        let entries = vec![ev(
+            Some("dup"),
+            &format!("resumed \"Echo dup-twin\" on dup → task {short}"),
+        )];
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &enter_key(),
+        )
+        .unwrap();
+        assert!(
+            matches!(ui.modal, Some(Modal::Journal { .. })),
+            "an ambiguous host door keeps the journal open"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| {
+                t.text().contains("'dup' names 2 hosts") && t.text().contains("ambiguous")
+            }),
+            "the resolver's words refuse the landing: {:?}",
+            ui.toasts
+        );
+        // A UNIQUE name still lands on its host (the resolver, not luck):
+        // collapse the twins to one and the same row rides again.
+        {
+            let mut b = ui.board.blocking_write();
+            let mut solo = crate::ui::direct_mode_tests::agent("dup");
+            solo.id = "twin-b".into();
+            b.agents = vec![solo];
+        }
+        let entries = vec![ev(
+            Some("dup"),
+            &format!("resumed \"Echo dup-twin\" on dup → task {short}"),
+        )];
+        journal_key(
+            &mut ui,
+            entries,
+            crate::text_editor::TextEditor::default(),
+            0,
+            0,
+            &enter_key(),
+        )
+        .unwrap();
+        assert_eq!(
+            ui.view,
+            crate::ui::View::Hosts,
+            "a unique name is an address — the tree opens on the host"
+        );
+        assert!(ui.modal.is_none());
         // A noise row: the refusal speaks and the journal stays.
         let entries = vec![ev(Some("relay"), "host joined")];
         journal_key(
