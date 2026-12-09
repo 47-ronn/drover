@@ -178,7 +178,7 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         .map(|l| {
             l.spans
                 .iter()
-                .map(|s| s.content.chars().count())
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
                 .sum::<usize>()
         })
         .max()

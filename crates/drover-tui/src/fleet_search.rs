@@ -69,7 +69,7 @@ pub(crate) fn fleet_hits_budget(
     let iw = elastic.max(content).saturating_sub(2).max(1);
     let extra: usize = notes
         .iter()
-        .map(|n| (n.chars().count() + 3).div_ceil(iw))
+        .map(|n| (unicode_width::UnicodeWidthStr::width(n.as_str()) + 3).div_ceil(iw))
         .sum();
     crate::transcript::hits_core_budget(
         area_h,
@@ -243,6 +243,20 @@ mod tests {
         assert_eq!(rows.len(), 1, "b's hits survive a's failure");
         assert_eq!(rows[0].agent, "b");
         assert_eq!(notes, vec!["a: no reply within the bound".to_string()]);
+    }
+
+    /// The wrap budget counts DISPLAY columns, not chars (the wave-872
+    /// discipline): the note's CJK twin has the same char count but twice
+    /// the columns — it wraps into more rows and the budget must say so,
+    /// or the tail/notes land under the fold (the 870 contract's own
+    /// material).
+    #[test]
+    fn a_wide_glyph_note_counts_its_display_rows() {
+        let ascii = "n".repeat(80);
+        let wide = "中".repeat(80); // same 80 chars, 160 columns
+        let a = fleet_hits_budget(24, 100, 30, &[ascii], 30);
+        let b = fleet_hits_budget(24, 100, 30, &[wide], 30);
+        assert!(b < a, "the wide note eats more rows: ascii={a} wide={b}");
     }
 
     #[test]
