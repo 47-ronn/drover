@@ -369,6 +369,46 @@ pub(crate) fn view_rows(
 
 // === the modal's own renderer (the wave-147 mirror) =======================
 
+/// The transcript's footer sells only the verbs that can act (the 773
+/// rule — the journal's 871 words): `esc close` always speaks; the
+/// vertical family (`↑↓/j/k scroll · PgUp/PgDn page · g/G top/end ·
+/// n/total`) only where the body overflows — `clamp_scroll` keeps the
+/// offset at 0 otherwise, so those keys are honest no-ops; `←/→ hscroll`
+/// (· `x{hx}+` once scrolled — the journal's words) only where a line is
+/// wider than the window (`clamp_h` refuses otherwise). A transcript
+/// that fits both ways reads just `esc close`. `esc` rides LAST — the
+/// reading family's word order (inbox `esc inbox`, detail `esc back`,
+/// the journal's footer).
+pub(crate) fn transcript_footer(
+    total: usize,
+    body_h: usize,
+    widest: usize,
+    inner_w: usize,
+    scroll: usize,
+    hx: usize,
+) -> String {
+    let mut segs: Vec<String> = Vec::new();
+    let tall = total > body_h;
+    let wide = widest > inner_w;
+    if tall {
+        segs.push("↑↓/j/k scroll".into());
+        segs.push("PgUp/PgDn page".into());
+        segs.push("g/G top/end".into());
+    }
+    if wide {
+        segs.push(if hx > 0 {
+            format!("←/→ hscroll · x{hx}+")
+        } else {
+            "←/→ hscroll".into()
+        });
+    }
+    if tall {
+        segs.push(format!("{}/{}", scroll + 1, total.max(1)));
+    }
+    segs.push("esc close".into());
+    segs.join(" · ")
+}
+
 #[allow(clippy::too_many_arguments)] // a renderer needs its inputs
 pub(crate) fn render_task_transcript(
     f: &mut ratatui::Frame,
@@ -458,20 +498,7 @@ pub(crate) fn render_task_transcript(
         rows.push(Line::from(crate::hscroll::window(l, *hx, inner_w)));
     }
     rows.push(Line::from(Span::styled(
-        if *hx > 0 {
-            format!(
-                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · x{}+ · {}/{}",
-                *hx,
-                *scroll + 1,
-                total.max(1)
-            )
-        } else {
-            format!(
-                "esc close · ↑↓/j/k scroll · ←/→ hscroll · PgUp/PgDn page · g/G top/end · {}/{}",
-                *scroll + 1,
-                total.max(1)
-            )
-        },
+        crate::transcript::transcript_footer(total, body_h, widest, inner_w, *scroll, *hx),
         Style::new().fg(PAL.subtext),
     )));
     let p = Paragraph::new(rows).block(
@@ -616,6 +643,149 @@ mod render_smoke_tests {
             !s.contains("6ed42fbf-9c31"),
             "the full uuid painted nowhere: {s}"
         );
+    }
+
+    /// The footer sells only the verbs that can act (the 773 rule, the
+    /// journal's 871 words): a transcript that fits both ways reads just
+    /// `esc close` — the page/position/hscroll words stay unpainted,
+    /// because `clamp_scroll`/`clamp_h` make those keys honest no-ops.
+    /// Rendered through the REAL renderer: the frame must not promise a
+    /// verb the reader cannot use.
+    #[test]
+    fn the_footer_hides_the_verbs_that_cannot_act() {
+        let t = render_task(); // a short body: fits an 80×20 window
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = Vec::new();
+        let s = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+            );
+        });
+        assert!(s.contains("esc close"), "the footer still speaks: {s}");
+        assert!(
+            !s.contains("hscroll"),
+            "no line overflows — the hint must stay silent: {s}"
+        );
+        assert!(
+            !s.contains("PgUp/PgDn"),
+            "the body fits — the page verb cannot act: {s}"
+        );
+        assert!(
+            !s.contains("↑↓"),
+            "the body fits — the scroll verb cannot act: {s}"
+        );
+        assert!(
+            !s.contains("· 1/"),
+            "no overflow — no reading place to name: {s}"
+        );
+    }
+
+    /// A tall body EARNS the vertical family — and the footer names the
+    /// reading place (`1/total`, the inbox/detail words); a body of short
+    /// lines still earns no hscroll hint.
+    #[test]
+    fn a_tall_transcript_sells_the_page_and_names_the_place() {
+        let mut t = render_task();
+        t.error = None;
+        t.result = Some(
+            (0..40)
+                .map(|i| format!("line {i} of the run output"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        let total = transcript_lines(&t, 1_061_000).len();
+        assert_eq!(
+            transcript_footer(total, 16, 30, 78, 0, 0),
+            format!("↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · 1/{total} · esc close")
+        );
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = Vec::new();
+        let s = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+            );
+        });
+        assert!(s.contains("↑↓/j/k scroll"), "tall earns scroll: {s}");
+        assert!(s.contains("PgUp/PgDn page"), "tall earns paging: {s}");
+        assert!(s.contains("g/G top/end"), "tall earns the ends: {s}");
+        assert!(
+            s.contains(&format!("1/{total}")),
+            "the reading place is named: {s}"
+        );
+        assert!(
+            !s.contains("hscroll"),
+            "short lines earn no horizontal hint: {s}"
+        );
+    }
+
+    /// A wide line EARNS the hscroll hint (the journal's words), and the
+    /// `xN+` marker rides only on a real offset: at the head it's absent,
+    /// one Right later it speaks — while a fitting body shows no vertical
+    /// family at all.
+    #[test]
+    fn a_wide_line_earns_the_hscroll_hint_and_the_marker_rides_real_scroll() {
+        let mut t = render_task();
+        t.error = None;
+        t.result = Some("w".repeat(200));
+        assert_eq!(
+            transcript_footer(9, 16, 200, 78, 0, 0),
+            "←/→ hscroll · esc close",
+            "wide earns the hint, the marker waits for a real offset"
+        );
+        assert_eq!(
+            transcript_footer(9, 16, 200, 78, 0, 1),
+            "←/→ hscroll · x1+ · esc close",
+            "one column scrolled — the marker speaks"
+        );
+        let verify: Vec<String> = Vec::new();
+        for (hx, marker) in [(0usize, false), (1usize, true)] {
+            let mut scroll = 0usize;
+            let mut h = hx;
+            let s = frame_string(80, 20, |f, a| {
+                render_task_transcript(
+                    f,
+                    a,
+                    "wf",
+                    "local",
+                    Some(&t),
+                    &mut scroll,
+                    &mut h,
+                    &verify,
+                    None,
+                );
+            });
+            assert!(
+                s.contains("←/→ hscroll"),
+                "a 200-col line overflows 78 — the hint is earned: {s}"
+            );
+            assert_eq!(
+                s.contains("x1+"),
+                marker,
+                "the marker rides only on real scroll: {s}"
+            );
+            assert!(
+                !s.contains("PgUp/PgDn"),
+                "the body fits vertically — no page verb: {s}"
+            );
+        }
     }
 
     #[test]
