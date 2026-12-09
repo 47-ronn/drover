@@ -413,7 +413,23 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                     Line::from(crate::filter_line::filter_line_spans(
                         "copy ▏ /",
                         q,
-                        &format!("  ⌕ {n} · ⏎ jump · esc cancel"),
+                        // The hint yields whole segments for the columns the
+                        // prefix, the caret and the query's floor leave free:
+                        // the `⌕ n` count and `esc cancel` keep theirs (state
+                        // first, the way out always) — the static hint clipped
+                        // to `esc ca` on the 34-column line of 60×16 (wave
+                        // 950, the copy footer's own class one branch below).
+                        &format!(
+                            "  {}",
+                            crate::copy_mode::search_hint(
+                                (input_area.width as usize)
+                                    .saturating_sub("copy ▏ /".chars().count())
+                                    .saturating_sub(1) // the caret column
+                                    .saturating_sub(2) // the pad above
+                                    .saturating_sub(3), // the query's floor
+                                n
+                            )
+                        ),
                         input_area.width,
                         true,
                     )),
@@ -437,7 +453,12 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                         Span::styled("copy ▏", Style::new().fg(PAL.accent).bold()),
                         Span::styled(hit, Style::new().fg(PAL.accent)),
                         Span::styled(
-                            crate::copy_mode::footer_keys(budget),
+                            // A tier that fits rides whole; a tier wider than
+                            // the line yields WHOLE SEGMENTS with `esc exit`
+                            // kept (wave 950, live at 60×16: the MIN tier is
+                            // 36 columns on a 34-column line and the raw
+                            // paint cut the exit invisible — `…y yank ·`).
+                            crate::copy_mode::footer_line(budget),
                             Style::new().fg(PAL.subtext),
                         ),
                     ]),
@@ -1225,6 +1246,69 @@ mod render_tests {
             s.contains("y yank · esc exit"),
             "the copy footer carries its exit at 100 cols:\n{s}"
         );
+    }
+
+    /// Wave 950 (live find at 60×16): the input line there is 34 columns,
+    /// the MIN key tier itself is 36 — the raw paint clipped `esc exit`
+    /// invisible (`…y yank ·`), and with a hit indicator even `y yank`
+    /// clipped to `y`. The keys now yield WHOLE SEGMENTS with the way out
+    /// kept: the hit rides first, the exit is visible, no half words.
+    #[test]
+    fn the_copy_footer_yields_segments_not_half_words_on_the_narrow_stand() {
+        let backend = ratatui::backend::TestBackend::new(60, 16);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let (mut ui, _cap) = ui_with_engine();
+        ui.copy = Some(CopyState::default());
+        ui.copy_hit = Some((1, 6)); // the live jump's indicator: `  ⌕ 2/6`
+        let board = ui.board.blocking_read().clone();
+        let area = ratatui::layout::Rect::new(0, 0, 60, 16);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..16)
+            .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let row = s
+            .lines()
+            .find(|l| l.contains("copy ▏"))
+            .unwrap_or("NO FOOTER ROW");
+        assert!(
+            row.contains("⌕ 2/6"),
+            "the hit indicator rides first: {row}"
+        );
+        assert!(row.contains("esc exit"), "the way out is visible: {row}");
+        assert!(!row.contains("y yank"), "the verb yielded whole: {row}");
+    }
+
+    /// The same class on the `/`-prompt branch (wave 950): the static hint
+    /// clipped its tail to `esc ca` on the 34-column line. The hint now
+    /// yields the middle verb whole; the count and the cancel stay.
+    #[test]
+    fn the_search_prompt_names_its_cancel_on_the_narrow_stand() {
+        let backend = ratatui::backend::TestBackend::new(60, 16);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let (mut ui, _cap) = ui_with_engine();
+        ui.copy = Some(CopyState::default());
+        ui.copy_search = Some(crate::text_editor::TextEditor::new(
+            "0123456789 0123456789 0123456789 0123456789 0123456789",
+            false,
+        ));
+        let board = ui.board.blocking_read().clone();
+        let area = ratatui::layout::Rect::new(0, 0, 60, 16);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..16)
+            .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let row = s
+            .lines()
+            .find(|l| l.contains("copy ▏ /"))
+            .unwrap_or("NO PROMPT ROW");
+        assert!(row.contains("esc cancel"), "the way out is whole: {row}");
+        assert!(!row.contains("⏎ jump"), "the middle verb yielded: {row}");
     }
 
     /// Wave 841 (the 839 rule in the render layer): the input line's

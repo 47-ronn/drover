@@ -67,6 +67,33 @@ pub fn footer_keys(budget: usize) -> &'static str {
     }
 }
 
+/// The footer body for the columns the keys actually have (the `copy ▏`
+/// prefix and the hit indicator keep theirs first): a tier that fits
+/// rides WHOLE — byte-stable at every standard width; a tier wider than
+/// the line yields WHOLE SEGMENTS (`verbs_line`) with the way out kept.
+/// Wave 950 (live find at 60×16, the 944 class): the MIN tier itself is
+/// 36 columns while the input line there is 34 — the raw paint clipped
+/// `esc exit` invisible (`…y yank ·`), and a surface whose exit word is
+/// cut lies about the keys.
+pub fn footer_line(budget: usize) -> String {
+    let tier = footer_keys(budget);
+    if tier.chars().count() <= budget {
+        return tier.to_string();
+    }
+    crate::ui::verbs_line(budget, &tier.split(" · ").collect::<Vec<_>>(), 1)
+}
+
+/// The `/`-prompt's hint for the free columns (after the prefix, the
+/// caret and the query's floor): `esc cancel` never yields, the live
+/// `⌕ n` count yields only after the middle verb (state before glosses,
+/// the way out above both). Wave 950 (live find): the static hint
+/// clipped its tail to `esc ca` on the 34-column line — the footer's own
+/// class one line below.
+pub fn search_hint(width: usize, n: usize) -> String {
+    let count = format!("⌕ {n}");
+    crate::ui::verbs_line(width, &[count.as_str(), "⏎ jump", "esc cancel"], 1)
+}
+
 /// One cursor motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
@@ -974,6 +1001,56 @@ mod tests {
             "fits at 150 cols: {keys}"
         );
         assert!(keys.ends_with("esc exit"), "the way out rides last: {keys}");
+    }
+
+    // --- footer_line / search_hint (wave 950: at 60×16 the input line is
+    // --- 34 columns — MIN itself (36) clipped `esc exit` invisible, the
+    // --- search hint clipped to `esc ca`) ---------------------------------
+
+    /// The live 60×16 geometry: `copy ▏` (6) on a 34-column line = 28 for
+    /// the keys — no tier fits, the keys YIELD WHOLE SEGMENTS and the way
+    /// out stays. With a hit indicator (`  ⌕ 2/6` = 7) the budget starves
+    /// further; the exit is the last to yield and never goes.
+    #[test]
+    fn the_narrow_stand_footer_yields_segments_but_never_the_exit() {
+        let keys = footer_line(28);
+        assert_eq!(
+            keys, " hjkl · v select · esc exit",
+            "`y yank` yielded whole: {keys}"
+        );
+        assert!(keys.ends_with("esc exit"), "the way out stays: {keys}");
+        let keys = footer_line(21);
+        assert_eq!(
+            keys, " hjkl · esc exit",
+            "verbs yield, the exit stays: {keys}"
+        );
+        assert_eq!(footer_line(8), "esc exit", "starving: only the exit rides");
+    }
+
+    /// A fitting tier rides byte-identical to the old footer_keys contract
+    /// (the yielding exists only where the tier itself overflows).
+    #[test]
+    fn a_fitting_tier_rides_whole_byte_stable() {
+        assert_eq!(footer_line(119), footer_keys(119), "the standard 150×44");
+        assert_eq!(footer_line(200), footer_keys(200), "FULL at wide");
+        assert_eq!(footer_line(40), footer_keys(40), "MIN fits its own width");
+        assert_eq!(footer_line(36), " hjkl · v select · y yank · esc exit");
+    }
+
+    /// The `/`-prompt's hint: `esc cancel` never yields, the live count
+    /// yields only after the verb — the static hint clipped its tail to
+    /// `esc ca` on the 34-column line (wave 950).
+    #[test]
+    fn the_search_hint_keeps_the_cancel_and_yields_verb_then_count() {
+        // Wide (the standard 125-column line's budget): byte-identical.
+        assert_eq!(search_hint(111, 6), "⌕ 6 · ⏎ jump · esc cancel");
+        // The live 60×16 budget (34 - prefix 8 - caret 1 - pad 2 - floor 3):
+        assert_eq!(search_hint(20, 6), "⌕ 6 · esc cancel");
+        // Starving: the count yields with the verb at 16, then only the
+        // exit is the last truth on the line.
+        assert_eq!(search_hint(16, 6), "⌕ 6 · esc cancel");
+        assert_eq!(search_hint(15, 6), "esc cancel");
+        assert_eq!(search_hint(1, 6), "esc cancel");
     }
 
     /// A wide terminal earns the full glosses; a narrow one keeps the exit
