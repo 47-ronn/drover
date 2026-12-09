@@ -1779,6 +1779,12 @@ impl Ui {
     /// same breath (their panes are nobody's business any more).
     pub(crate) fn poll_fleet(&mut self, roster: &[drover_core::remote_agents_shared::AgentInfo]) {
         let aimed = self.agent_name();
+        // A BLANK roster (the reconnect blink between publishes) is not a
+        // departure: pruning against it would wipe the whole cache and
+        // blind the foreign walk until the lists re-land (wave 877).
+        if roster.is_empty() {
+            return;
+        }
         self.fleet
             .panes
             .retain(|name, _| roster.iter().any(|a| &a.name == name));
@@ -2747,6 +2753,24 @@ impl Ui {
                 if let Ok(drover_core::remote_agents_shared::CommandResult::PaneList { panes }) =
                     outcome
                 {
+                    // The stale-state sweep (wave 877): a foreign note can
+                    // outlive its pane — the state map holds Waiting for a
+                    // pane the list no longer has, and a RE-ASK on a
+                    // reincarnated target would then ride prev==Waiting
+                    // into silence (a missed question). The list landing
+                    // is the authoritative moment: entries of THIS agent
+                    // whose pane is gone drop silently (no ✝ — the
+                    // foreign cut holds; the aimed agent's prune keeps
+                    // its own announce).
+                    let targets: std::collections::HashSet<&str> =
+                        panes.iter().map(|p| p.target.as_str()).collect();
+                    let prefix = format!("{agent}\0");
+                    self.pane_activity.retain(|key, _| {
+                        let Some(t) = key.strip_prefix(&prefix) else {
+                            return true; // another agent's entry
+                        };
+                        targets.contains(t)
+                    });
                     self.fleet.panes.insert(agent, panes);
                 }
             }
@@ -4374,12 +4398,23 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                             // strip arrives.
                         }
                         None => {
-                            let msg = if name.is_empty() {
-                                "no waiting panes".to_string()
+                            // A jump already IN FLIGHT for the agent the
+                            // console just landed on (the strip is still
+                            // empty — the cleared state): the honest
+                            // empty would LIE here ("no waiting panes on
+                            // kkk" while the cursor rides to kkk's
+                            // question). The second press re-affirms the
+                            // ride instead (wave 877).
+                            if let Some((agent, target)) = ui.fleet.pending_jump.clone() {
+                                toast(ui, format!("→ {target} ({agent})"), false);
                             } else {
-                                format!("no waiting panes on {name}")
-                            };
-                            toast(ui, msg, false);
+                                let msg = if name.is_empty() {
+                                    "no waiting panes".to_string()
+                                } else {
+                                    format!("no waiting panes on {name}")
+                                };
+                                toast(ui, msg, false);
+                            }
                         }
                     }
                 }
@@ -20488,6 +20523,115 @@ mod fleet_announce_tests {
             ui.fleet.panes.get("local").map(|p| p.len()),
             Some(1),
             "the cache rides the aimed strip's list — switching away never starts blind"
+        );
+    }
+
+    #[test]
+    fn a_fleet_list_landing_drops_stale_foreign_states_silently() {
+        // The foreign note can outlive its pane: the list is the moment of
+        // truth. A stale Waiting entry would survive a vanish forever (and
+        // the aim-switch prune would then announce a death the operator
+        // never watched — the e2e:bash.0 archaeology, wave 876). The
+        // landing reconciles the agent's entries against its own list,
+        // silently; other agents' entries stand.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.fleet.panes.insert(
+            "kkk".into(),
+            vec![pane("ra:ask.0", "0"), pane("ra:alive.0", "1")],
+        );
+        ui.note_pane_text(
+            "kkk",
+            "ra:ask.0",
+            "bash",
+            "kkk@host$\nContinue? [y/n]",
+            false,
+        );
+        ui.note_pane_text("kkk", "ra:alive.0", "bash", "kkk@host$", false);
+        ui.note_pane_text("local", "ra:mine.0", "bash", "kkk@host$", false);
+        ui.drain_read(
+            ReadKind::FleetList,
+            "kkk".into(),
+            Ok(drover_core::remote_agents_shared::CommandResult::PaneList {
+                panes: vec![pane("ra:alive.0", "1")], // ra:ask.0 vanished
+            }),
+        );
+        assert_eq!(
+            ui.pane_state("kkk", "ra:ask.0"),
+            None,
+            "the vanished pane's stale Waiting is gone"
+        );
+        assert_eq!(
+            ui.pane_state("kkk", "ra:alive.0"),
+            Some(AgentState::Idle),
+            "the surviving pane's state stands"
+        );
+        assert_eq!(
+            ui.pane_state("local", "ra:mine.0"),
+            Some(AgentState::Idle),
+            "another agent's entries are untouched"
+        );
+        assert!(
+            ui.toasts.is_empty(),
+            "the foreign sweep is silent (no ✝ for a pane nobody watched): {:?}",
+            ui.toasts
+        );
+    }
+
+    #[test]
+    fn a_blank_roster_never_wipes_the_fleet_cache() {
+        // The reconnect blink: a publish with an empty roster is not a
+        // departure — pruning against it would blind the foreign walk
+        // until the lists re-land.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.fleet
+            .panes
+            .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
+        ui.poll_fleet(&[]);
+        assert_eq!(
+            ui.fleet.panes.get("kkk").map(|p| p.len()),
+            Some(1),
+            "a blank roster is no news, not a wipe"
+        );
+    }
+
+    #[test]
+    fn the_second_ctrl_n_while_a_jump_is_in_flight_affirms_the_ride() {
+        // The first press landed the console on the asking agent; the strip
+        // is still empty (cleared, the list in flight). The second press
+        // must NOT say "no waiting panes on kkk" — the cursor is literally
+        // riding to kkk's question. It re-affirms the ride instead.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.panes = vec![pane("ra:shell.0", "0")];
+        ui.note_pane_text("local", "ra:shell.0", "bash", "kkk@host$", false);
+        ui.select_pane(0);
+        ui.fleet
+            .panes
+            .insert("kkk".into(), vec![pane("ra:ask.0", "0")]);
+        ui.note_pane_text(
+            "kkk",
+            "ra:ask.0",
+            "bash",
+            "kkk@host$\nContinue? [y/n]",
+            false,
+        );
+        ui.board.blocking_write().agents = two_agent_board();
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, ctrl_n()).unwrap();
+        assert_eq!(ui.agent_name(), "kkk", "the first press jumped");
+        handle_key(&mut ui, &board, ctrl_n()).unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("→ ra:ask.0 (kkk)")),
+            "the ride is affirmed: {:?}",
+            ui.toasts
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .all(|t| !t.text().contains("no waiting panes on kkk")),
+            "the honest empty would lie mid-flight: {:?}",
+            ui.toasts
         );
     }
 }
