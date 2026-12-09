@@ -334,13 +334,9 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 height: inner_h as u16,
             };
             let track_h = track.height as usize;
-            let thumb_len = ((inner_h * track_h) / total.max(1)).max(1).min(track_h);
-            let scrolled = (max_scroll - ui.scroll) as usize;
-            let thumb_top = if max_scroll == 0 {
-                0
-            } else {
-                (scrolled * track_h.saturating_sub(thumb_len)) / max_scroll as usize
-            };
+            let (thumb_top, thumb_len) =
+                scrollbar_thumb(ui.scroll, max_scroll, inner_h, track_h, total)
+                    .expect("max_scroll > 0 means the track exists");
             let thumb = Rect {
                 x: track.x,
                 y: track.y + thumb_top as u16,
@@ -449,6 +445,30 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             f.render_widget(Line::from(spans), input_area);
         }
     }
+}
+
+/// The scrollback scrollbar's thumb geometry, pure: `(thumb_top, thumb_len)`
+/// measured from the track's top, or None when there is no track — a buffer
+/// that fits the viewport (max_scroll 0) promises nothing. `scroll` is the
+/// distance from the live bottom (0 = following the agent), so a console
+/// scrolled all the way up pins the thumb at the track's top and the live
+/// end parks it at the track's bottom edge; the len is the viewport's share
+/// of the whole buffer, never under one cell and never over the track.
+/// Same arithmetic herdr's scrollbar rides.
+pub(crate) fn scrollbar_thumb(
+    scroll: u16,
+    max_scroll: u16,
+    viewport_h: usize,
+    track_h: usize,
+    total: usize,
+) -> Option<(usize, usize)> {
+    if max_scroll == 0 || track_h == 0 {
+        return None;
+    }
+    let thumb_len = ((viewport_h * track_h) / total.max(1)).max(1).min(track_h);
+    let scrolled = (max_scroll - scroll) as usize;
+    let thumb_top = (scrolled * (track_h - thumb_len)) / max_scroll as usize;
+    Some((thumb_top, thumb_len))
 }
 
 /// The compose input line's spans: the editor's VIEWPORT (the cursor stays
@@ -1110,6 +1130,90 @@ mod render_tests {
         assert!(
             !s.contains("no panes — ctrl+p"),
             "the vague old wording is gone: {s}"
+        );
+    }
+
+    /// The scrollbar thumb is the buffer's map: the viewport's share of the
+    /// rows, riding from the track's top (scrolled all the way up) to its
+    /// bottom edge (the live end), and NO track at all when the buffer fits
+    /// the viewport — nothing promised, nothing drawn.
+    #[test]
+    fn the_scrollbar_thumb_maps_the_viewport_window_into_the_track() {
+        // 60 rows in a 20-row viewport: max_scroll 40, the thumb is the
+        // viewport's share of the buffer (20*20/60 = 6 rows).
+        let up = scrollbar_thumb(40, 40, 20, 20, 60).expect("a track exists when it overflows");
+        assert_eq!(
+            up,
+            (0, 6),
+            "scrolled all the way up: the thumb pins the track's top"
+        );
+        let live = scrollbar_thumb(0, 40, 20, 20, 60).expect("a track exists when it overflows");
+        assert_eq!(
+            live,
+            (14, 6),
+            "the live end parks the thumb at the track's bottom edge"
+        );
+        let mid = scrollbar_thumb(20, 40, 20, 20, 60).expect("a track exists when it overflows");
+        assert_eq!(
+            mid.0, 7,
+            "half-scrolled rides proportionally between the ends"
+        );
+        // A buffer the viewport swallows: max_scroll 0 — no track at all.
+        assert_eq!(
+            scrollbar_thumb(0, 0, 20, 20, 15),
+            None,
+            "a fitting buffer promises nothing"
+        );
+    }
+
+    /// The thumb paints on the screen box's right border column: the same
+    /// glyphs RECOLOR — ACCENT while scrolled, dim at the live end — two
+    /// states the eye reads without the footer's words. Pinned on the full
+    /// frame, anchored on the border column itself (the sidebar's words
+    /// never carry this pin — the 915 lesson).
+    #[test]
+    fn the_scrollbar_recolors_the_right_column_accent_while_scrolled_and_dims_at_live() {
+        let (mut ui, _cap) = ui_with_engine();
+        let mut rows: Vec<String> = (0..60).map(|i| format!("row {i}")).collect();
+        rows.push("agent@host:~$".into()); // the live bottom
+        ui.screen = rows.join("\n");
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+
+        // Scrolled up (scroll > 0): the border column carries ACCENT cells —
+        // the thumb marks how far from the live bottom the window sits.
+        ui.scroll = 19;
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        // The screen box's right border column: the rightmost `│` mid-box.
+        let col = (0..150)
+            .rfind(|&x| buf[(x, 10)].symbol() == "│")
+            .expect("the screen box has a right border");
+        let accent_rows = (2..42)
+            .filter(|&y| buf[(col, y)].clone().style().fg == Some(PAL.accent))
+            .count();
+        assert!(
+            accent_rows > 0,
+            "the scrolled thumb recolors its stretch of the border column in the accent: {accent_rows}"
+        );
+
+        // Back to the live bottom: no accent left, the thumb dims — the
+        // same column speaks a different state (scrolled vs following).
+        ui.scroll = 0;
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let accent_rows = (2..42)
+            .filter(|&y| buf[(col, y)].clone().style().fg == Some(PAL.accent))
+            .count();
+        let dim_rows = (2..42)
+            .filter(|&y| buf[(col, y)].clone().style().fg == Some(PAL.subtext))
+            .count();
+        assert!(
+            accent_rows == 0 && dim_rows > 0,
+            "at the live end the thumb is dim, nothing screams scrolled: accent={accent_rows} dim={dim_rows}"
         );
     }
 }
