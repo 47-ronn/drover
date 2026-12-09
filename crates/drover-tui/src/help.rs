@@ -14,7 +14,8 @@ pub(crate) const HELP: &str = "\
 drover — the console
 
 [1] screen    the agent wrapper: live terminal, type + ⏎ sends into it
-              ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k kill
+              ↑/↓ pick agent · ←/→ pick pane · ctrl+p start · ctrl+k
+              kill
               panes = what the host's agent hosts — ctrl+p asks it to
                 start one (drover's own companion hosts them in its
                 private tmux; panes from your own terminal don't show)
@@ -40,33 +41,43 @@ drover — the console
                 there, to the first question on any other agent (the
                 screen lands on it; any view; nobody waits → honest
                 words; in DIRECT the chord is the agent's)
-              the input line is a text editor (herdr's): ←/→ Home/End move
+              the input line is a text editor (herdr's): ←/→ Home/End
+              move
                 the cursor, ctrl+a/e line ends, ctrl+u/k kill to the
                 start/end, ctrl+w kill word, ctrl+b/f word step, ctrl+d
-                delete, Delete forward — WITH text in the line these edit
-                it; ↑/↓ walk the sent-line history (readline: ↑ the older
+                delete, Delete forward — WITH text in the line these
+                edit
+                it; ↑/↓ walk the sent-line history (readline: ↑ the
+                older
                 sent line, ↓ back, ↓ past the newest hands the draft
                 back); an EMPTY line has nothing to edit: ↑/↓ pick the
                 agent, ←/→ browse panes, ctrl+u/d/e/End scroll/snap as
                 before; esc clears (browse
-                again); a long line windows and keeps the cursor visible,
-                → target and hints keep their columns; paste lands at the
+                again); a long line windows and keeps the cursor
+                visible,
+                → target and hints keep their columns; paste lands at
+                the
                 cursor
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
-              ctrl+e (or End) snap to live · typing while scrolled returns
-              ctrl+t DIRECT: every key goes to the agent — Tab completion,
-                arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q quits)
+              ctrl+e (or End) snap to live · typing while scrolled
+              returns
+              ctrl+t DIRECT: every key goes to the agent — Tab
+              completion,
+                arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q
+                quits)
               ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
                 ends · v select · V whole lines · shift+arrows extend ·
                 PgUp/PgDn · g/G · / search — a real editor (←/→ caret,
-                ctrl+u/k/w/d mid-line; matches underline live, ⌕ n counts
+                ctrl+u/k/w/d mid-line; matches underline live, ⌕ n
+                counts
                 live; ⏎ jump, n/N repeat, ⌕ i/n in the footer) ·
                 y yank (OSC52) · o open the link under the cursor (the
                 row it sits on; xdg-open) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
               j/k move · PgUp/PgDn page · n next NEEDS YOU (wraps; the
-              walk rides the SHOWN rows — a narrowed board walks its own;
+              walk rides the SHOWN rows — a narrowed board walks its
+              own;
               landing is the feedback, y then approves) · y approve ·
               x cancel · a arm ·
               R re-arm an ENDED workflow (pre-fills the arm form) ·
@@ -84,8 +95,10 @@ drover — the console
                 filter (the newest on top); a fired row keeps T one
                 press away; esc returns to your row. The full-screen
                 contract answers J too — esc returns to the contract
-              / live filter — a real editor (type to narrow by name/agent/
-              note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line, Enter
+              / live filter — a real editor (type to narrow by
+              name/agent/
+              note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line,
+              Enter
               keeps, esc clears) · N of M keeps its place in the header
               a → arm form: ctrl+n jumps to the gate row
               (after R re-arm: one press lands on the gate)
@@ -100,7 +113,8 @@ drover — the console
               Tab cycles all command-capable hosts
               / filter (a real editor — prompt/id) ·
               ⏎ toggle · g merge into the workflow · esc cancel ·
-              or type agent:task pairs free; malformed tokens (no ':') are
+              or type agent:task pairs free; malformed tokens (no ':')
+              are
               dropped WITH a warning toast, never silently
               verify on = the host the verify command runs on
               (empty = dst — the CLI's --verify-on)
@@ -126,9 +140,11 @@ drover — the console
               shell rows refuse — bash has no model and no key slot)
               / search history · S search the whole fleet (every
               drivable host's index — the merged hits name the host)
-              a CLI with many panes caps them (8) + … N more · ⏎ show all row
+              a CLI with many panes caps them (8) + … N more · ⏎ show
+              all row
 
-ctrl+k        command palette (workflows & hosts — the management views):
+ctrl+k        command palette (workflows & hosts — the management
+              views):
               type to filter — a real editor: ←/→ move the caret,
               Home/End jump, ctrl+a/e/u/k/w/d/y edit mid-line (before,
               an arrow CLOSED the palette mid-typo) · ↑↓/j/k pick ·
@@ -138,10 +154,13 @@ ctrl+k        command palette (workflows & hosts — the management views):
               kill-pane there.
 
 F3 event journal (from any view): what the engine/peer observed — the
-              connection, hosts joining/leaving, task transitions, auto-scans,
+              connection, hosts joining/leaving, task transitions,
+              auto-scans,
               each workflow's lifecycle (fired → task on the host, ended
-              <ending>, stalled), and each resumed dialog's autonomous task
-              (resumed → task on the host, ended <status> — its end lands
+              <ending>, stalled), and each resumed dialog's autonomous
+              task
+              (resumed → task on the host, ended <status> — its end
+              lands
               here). Live: follows events while the modal is open.
               Type to filter — a real editor: ←/→ move the caret (they
               hscroll only while the query is empty), ctrl+a/e ends,
@@ -150,17 +169,22 @@ F3 event journal (from any view): what the engine/peer observed — the
               type into it (case-insensitive; ↑↓/PgUp/PgDn keep moving
               the rows, X/T keep acting on the row) ·
               X stops the live resumed task
-              the row speaks about (a confirm; the journal speaks its end) ·
-              T reads a task in full — a resumed dialog's task or a fired
+              the row speaks about (a confirm; the journal speaks its
+              end) ·
+              T reads a task in full — a resumed dialog's task or a
+              fired
               workflow's task (the store's receipt answers when the host
               forgot the resume) · ⏎ opens what the row speaks of — a
               workflow's row lands the board cursor on it (a parked gate
-              line is the NEEDS YOU row), a resumed dialog's row opens its
-              host in the tree; a row that names neither speaks and stays ·
+              line is the NEEDS YOU row), a resumed dialog's row opens
+              its
+              host in the tree; a row that names neither speaks and
+              stays ·
               esc close — F3 again closes it too (the opener toggles).
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
-             (in [1] screen digits type into the pane — it's a keyboard);
+             (in [1] screen digits type into the pane — it's a
+             keyboard);
              esc from the management views ([2]/[3]) returns to the
              agent's screen — the wrapper is home
 mouse:       click a host / a workflow / needs-you · wheel scrolls,
@@ -177,7 +201,8 @@ notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
 F4 ui settings (from any view): the resolved [ui] values — config file,
              the log file (engine diagnostics live there), notify /
              scrollback / poll rate, and the flags that override.
-             [ui] keys: notify · scrollback · poll_ms; CLI: --scrollback-lines
+             [ui] keys: notify · scrollback · poll_ms; CLI:
+             --scrollback-lines
              and --poll-ms win over the file.
              The file is re-read LIVE: an edit to config.toml applies
              without a restart (F4 re-opens with the new values).
@@ -431,6 +456,34 @@ mod info_tests {
         assert!(
             HELP.contains("capability, not state"),
             "the line says ↻ is NOT part of the state language"
+        );
+    }
+
+    /// THE hand-wrap contract (the geometry comment: "wide enough for its
+    /// hand-wrapped 72-char lines"): every HELP line fits 72 DISPLAY
+    /// columns — measured the way the info slicer measures
+    /// (`UnicodeWidthStr::width`), so the STANDARD popup (slice 73) never
+    /// crops the help and the 944 crop badge stays silent at the standard
+    /// size. Wave 945 rewrapped the strays (lines up to 84 chars were
+    /// over); a future wave adding a longer line falls HERE, not silently
+    /// on an operator's screen.
+    #[test]
+    fn every_help_line_honors_the_hand_wrap_contract() {
+        let over: Vec<(usize, usize, String)> = HELP
+            .lines()
+            .enumerate()
+            .map(|(i, l)| {
+                (
+                    i + 1,
+                    unicode_width::UnicodeWidthStr::width(l),
+                    l.to_string(),
+                )
+            })
+            .filter(|(_, w, _)| *w > 72)
+            .collect();
+        assert!(
+            over.is_empty(),
+            "HELP lines over the 72-column contract (rewrap them):\n{over:#?}"
         );
     }
 

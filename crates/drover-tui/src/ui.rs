@@ -11117,12 +11117,12 @@ mod key_close_tests {
     /// Wave 944 (the screen's x-word reaches the info reader): the help's
     /// hand-wrapped lines SLICE at narrow widths and the tails are
     /// unreachable (the help has no horizontal reader) — an unstated cut
-    /// hides content forever. The title now names the cut (` x{N}+`, the
+    /// hides content forever. The title names the cut (` x{N}+`, the
     /// screen's badge word) whenever any info row exceeds the slice.
-    /// FINDING: the REAL help body carries lines up to 84 chars — over the
-    /// standard slice (73) — so the standard help has been cropping
-    /// silently all along; the badge speaks that at both sizes. A body
-    /// that fits reads bare (byte-stable).
+    /// Wave 945 restored the hand-wrap contract (every line ≤ 72): the
+    /// STANDARD slice (73) now fits the real help and reads bare — the
+    /// badge speaks only where the geometry is genuinely below contract
+    /// (60 cols → slice 55 < 72).
     #[test]
     fn the_info_title_speaks_the_crop_at_narrow_geometry() {
         let (mut ui, _cap) = direct_mode_tests::ui_with_engine();
@@ -11133,13 +11133,13 @@ mod key_close_tests {
         });
         let wide = form_frame_at(&mut ui, 150, 44);
         assert!(
-            wide.contains(" help  x73+"),
-            "the real help overflows the standard slice (73) — the cut is named:\n{wide}"
+            wide.contains("┌ help ─"),
+            "the standard help honors the contract (≤72 ≤ slice 73) — bare:\n{wide}"
         );
         let narrow = form_frame_at(&mut ui, 60, 16);
         assert!(
             narrow.contains(" help  x55+"),
-            "the cut is named with the family x-word (slice 55 at 60 cols):\n{narrow}"
+            "below contract the cut is named with the family x-word:\n{narrow}"
         );
         // A body that fits both ways reads bare — the badge never lies.
         ui.modal = Some(Modal::Info {
