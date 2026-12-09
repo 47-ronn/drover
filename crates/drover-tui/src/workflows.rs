@@ -458,6 +458,7 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
                 to,
                 topic: TextEditor::new("", true),
                 payload: TextEditor::new("", true),
+                inbox_return: None,
             });
         }
         KeyCode::Char('?') => {

@@ -116,12 +116,15 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             }
             ui.modal = Some(Modal::ArmForm(f));
         }
-        // send form: to · topic · payload.
+        // send form: to · topic · payload. The paste rides INSIDE the
+        // form — the reader's place (inbox_return) rides with it: a
+        // paste mid-letter must not drop the return address.
         Some(Modal::SendForm {
             field,
             mut to,
             mut topic,
             mut payload,
+            inbox_return,
         }) => {
             let ed = match field {
                 0 => &mut to,
@@ -144,6 +147,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 to,
                 topic,
                 payload,
+                inbox_return,
             });
         }
         // pane form: agent · name · (cli picker row).

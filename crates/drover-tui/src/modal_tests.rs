@@ -156,6 +156,7 @@ fn sample_modal(name: &str) -> Modal {
             to: TextEditor::from("local"),
             topic: TextEditor::new("", true),
             payload: TextEditor::new("", true),
+            inbox_return: None,
         },
         "ModelPicker" => Modal::ModelPicker(crate::model_picker::ModelPickerState {
             agent: "local".into(),

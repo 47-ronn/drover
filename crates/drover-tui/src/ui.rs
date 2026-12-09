@@ -406,12 +406,18 @@ pub(crate) enum Modal {
     /// contract as the src picker: a closed picker can not eat keys).
     HostPicker(HostPickerState),
 
-    /// Send a message into a WORKING agent's context.
+    /// Send a message into a WORKING agent's context. `inbox_return`
+    /// carries the reader's place (the row + the filter) when the form
+    /// is armed FROM the inbox (the 930 mirror of the 838 arm): the
+    /// submit and esc tails return the reader to their row — the same
+    /// contract the envelope detail's esc keeps (the filter and the
+    /// place ride along).
     SendForm {
         field: usize,
         to: TextEditor,
         topic: TextEditor,
         payload: TextEditor,
+        inbox_return: Option<(usize, TextEditor)>,
     },
     /// Set the model of (agent, kind): pick from the CLI's LIVE model list
     /// (`opencode models`), not type blind. Empty list = free-text fallback.
@@ -5921,7 +5927,8 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             to,
             topic,
             payload,
-        } => crate::forms::send_form_key(ui, field, to, topic, payload, key),
+            inbox_return,
+        } => crate::forms::send_form_key(ui, field, to, topic, payload, inbox_return, key),
         Modal::ModelPicker(p) => crate::model_picker::picker_key(ui, p, key),
         Modal::ModelForm { agent, kind, value } => {
             crate::forms::model_form_key(ui, agent, kind, value, key)
@@ -6817,6 +6824,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             to,
             topic,
             payload,
+            ..
         } => {
             let (t, l, f) = crate::forms::send_form_rows(*field, to, topic, payload);
             (t, l, Some(f))
@@ -11243,6 +11251,7 @@ mod key_close_tests {
                     to: TextEditor::from("local"),
                     topic: TextEditor::new("", true),
                     payload: TextEditor::new("", true),
+                    inbox_return: None,
                 },
             ),
             (
@@ -17737,6 +17746,7 @@ mod src_picker_tests {
             to: TextEditor::from("drover"),
             topic: TextEditor::from("probe"),
             payload: TextEditor::from("withdraw me"),
+            inbox_return: None,
         });
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
@@ -17764,6 +17774,7 @@ mod src_picker_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::from("probe"),
             payload: TextEditor::from("reach me"),
+            inbox_return: None,
         });
         let board = ui.board.blocking_read().clone();
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
@@ -17785,6 +17796,7 @@ mod src_picker_tests {
             to: TextEditor::new("", true),
             topic: TextEditor::new("", true),
             payload: TextEditor::new("", true),
+            inbox_return: None,
         });
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
@@ -17809,6 +17821,7 @@ mod src_picker_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::new("", true),
             payload: TextEditor::new("", true),
+            inbox_return: None,
         });
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
@@ -17833,6 +17846,7 @@ mod src_picker_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::from("proof"),
             payload: TextEditor::from("reply INBOXPROOF"),
+            inbox_return: None,
         });
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         assert!(
@@ -20431,6 +20445,7 @@ mod paste_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::new("t", true),
             payload: TextEditor::new("", true),
+            inbox_return: None,
         });
         paste_text(&mut ui, "line one\nline two").unwrap();
         let Modal::SendForm { payload, topic, .. } = ui.modal.as_ref().unwrap() else {
@@ -20453,6 +20468,7 @@ mod paste_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::new("t", true),
             payload: TextEditor::new("", true),
+            inbox_return: None,
         });
         paste_text(&mut ui, "vm\nextra").unwrap();
         let Modal::SendForm { to, payload, .. } = ui.modal.as_ref().unwrap() else {
@@ -20475,6 +20491,7 @@ mod paste_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::new("t", true),
             payload: TextEditor::from("one"),
+            inbox_return: None,
         });
         let b = ui.board.blocking_read().clone();
         handle_key(
@@ -20494,6 +20511,7 @@ mod paste_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::new("t", true),
             payload: TextEditor::new("", true),
+            inbox_return: None,
         });
         handle_key(
             &mut ui,
@@ -20521,6 +20539,7 @@ mod paste_tests {
             to: TextEditor::from("local"),
             topic: TextEditor::new("review", true),
             payload,
+            inbox_return: None,
         });
         let b = ui.board.blocking_read().clone();
         handle_key(

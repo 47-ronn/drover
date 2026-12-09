@@ -566,7 +566,9 @@ pub(crate) fn modal_key(
         // is this view's currency: the selected envelope's host (the
         // board's `s` pre-fills the aimed agent); typing-over replaces it
         // (the 136 semantics), an empty inbox hands the form an empty `to`
-        // and the submit refusal speaks as always.
+        // and the submit refusal speaks as always. The form carries the
+        // READER'S PLACE (#39): submit and esc return to this row, the
+        // way the envelope detail's esc does.
         KeyCode::Char('s') if !typing => {
             let to = match visible.get(cursor) {
                 Some(e) => crate::text_editor::TextEditor::new(e.to_agent.as_str(), true),
@@ -577,6 +579,7 @@ pub(crate) fn modal_key(
                 to,
                 topic: crate::text_editor::TextEditor::new("", true),
                 payload: crate::text_editor::TextEditor::new("", true),
+                inbox_return: Some((cursor, query)),
             });
             // The tail re-puts the Inbox snapshot unconditionally — an arm
             // that swaps the modal must return through it (Esc/Enter do).
@@ -1213,6 +1216,125 @@ mod tests {
                 assert!(*typing, "still typing");
             }
             other => panic!("the inbox stays while typing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn submit_from_the_inbox_armed_form_returns_the_reader_to_their_row() {
+        // The #39 mirror of the 838 arm: the form opened from the inbox
+        // carries the reader's place; a successful submit returns the
+        // INBOX at that row with the filter riding along (the envelope
+        // detail's esc contract, submit-side). From the board the form
+        // still lands on the view — the key_close family pins that side.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mail = vec![env("delivered", None, 100), env("queued", None, 200)];
+        ui.board.blocking_write().envelopes = mail.clone();
+        ui.modal = Some(Modal::Inbox {
+            mail,
+            cursor: 1,
+            query: crate::text_editor::TextEditor::new("review", true),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('s')));
+        let Some(Modal::SendForm { inbox_return, .. }) = &ui.modal else {
+            panic!("the form is open, got {:?}", ui.modal);
+        };
+        assert_eq!(
+            inbox_return.as_ref().map(|(row, q)| (*row, q.as_str())),
+            Some((1, "review")),
+            "the form carries the reader's place"
+        );
+        // Fill the letter and submit through the REAL dispatch: the to
+        // is prefilled, Tab skips the topic, the payload is typed, Enter
+        // sends (form3: Tab cycles, chars feed the focused field).
+        let board = ui.board.blocking_read().clone();
+        for code in [
+            KeyCode::Tab,
+            KeyCode::Tab,
+            KeyCode::Char('h'),
+            KeyCode::Char('i'),
+            KeyCode::Enter,
+        ] {
+            crate::ui::handle_key(&mut ui, &board, plain(code)).unwrap();
+        }
+        match &ui.modal {
+            Some(Modal::Inbox { cursor, query, .. }) => {
+                assert_eq!(*cursor, 1, "the reader is back on their row");
+                assert_eq!(query.as_str(), "review", "the filter rides along");
+            }
+            other => panic!("the submit returns the inbox, got {other:?}"),
+        }
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("message → local")),
+            "the send spoke its verdict: {:?}",
+            ui.toasts
+        );
+    }
+
+    #[test]
+    fn esc_from_the_inbox_armed_form_returns_the_reader_to_their_row() {
+        // The same contract on the cancel side: esc backs out of the
+        // form INTO the reading surface that armed it — the row and the
+        // filter ride along (from the board, esc still lands on the
+        // view: the key_close family constructs the form with no place).
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mail = vec![env("queued", None, 100), env("delivered", None, 200)];
+        ui.board.blocking_write().envelopes = mail.clone();
+        ui.modal = Some(Modal::Inbox {
+            mail,
+            cursor: 1,
+            query: crate::text_editor::TextEditor::new("review", true),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('s')));
+        assert!(matches!(ui.modal, Some(Modal::SendForm { .. })));
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox {
+                cursor,
+                query,
+                typing,
+                ..
+            }) => {
+                assert_eq!(*cursor, 1, "back on the reader's row");
+                assert_eq!(query.as_str(), "review", "the filter rides along");
+                assert!(!*typing, "the filter is applied, not typing");
+            }
+            other => panic!("esc returns the inbox, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn paste_inside_the_inbox_armed_form_keeps_the_return_address() {
+        // The paste re-puts the form field by field (paste.rs): the
+        // reader's place must ride that rebuild — a paste mid-letter
+        // must not strand the submit/esc tails on the board.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::SendForm {
+            field: 2,
+            to: crate::text_editor::TextEditor::new("local", true),
+            topic: crate::text_editor::TextEditor::default(),
+            payload: crate::text_editor::TextEditor::default(),
+            inbox_return: Some((1, crate::text_editor::TextEditor::new("review", true))),
+        });
+        crate::paste::paste_text(&mut ui, "line one\nline two").unwrap();
+        match &ui.modal {
+            Some(Modal::SendForm {
+                payload,
+                inbox_return,
+                ..
+            }) => {
+                assert_eq!(payload.as_str(), "line one\nline two");
+                assert_eq!(
+                    inbox_return.as_ref().map(|(row, _)| *row),
+                    Some(1),
+                    "the paste does not drop the return address"
+                );
+            }
+            other => panic!("the form survives the paste, got {other:?}"),
         }
     }
 

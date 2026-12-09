@@ -135,6 +135,7 @@ pub(crate) fn send_form_key(
     mut t: TextEditor,
     mut tp: TextEditor,
     mut pl: TextEditor,
+    inbox_return: Option<(usize, TextEditor)>,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut f = field;
@@ -149,6 +150,7 @@ pub(crate) fn send_form_key(
             to: t,
             topic: tp,
             payload: pl,
+            inbox_return,
         });
         return Ok(());
     }
@@ -156,7 +158,23 @@ pub(crate) fn send_form_key(
     let mut fields: [&mut TextEditor; 3] = [&mut t, &mut tp, &mut pl];
     match form3(&mut f, &mut fields[..], key) {
         None => {
-            ui.modal = None;
+            // Esc backs out of the form. From the board it lands on the
+            // view; from the inbox it returns the READER to their row —
+            // the detail's esc contract (#39: the surface that armed the
+            // form is a reading surface; the filter and the place ride
+            // along, the mail re-derives from the board).
+            match inbox_return {
+                Some((row, query)) => {
+                    let b = ui.board.blocking_read();
+                    ui.modal = Some(Modal::Inbox {
+                        mail: crate::inbox::sorted_newest_first(&b.envelopes),
+                        cursor: row,
+                        query,
+                        typing: false,
+                    });
+                }
+                None => ui.modal = None,
+            }
         }
         Some(()) if key.code == KeyCode::Enter => {
             // An empty payload would hand the agent an empty prompt
@@ -199,6 +217,7 @@ pub(crate) fn send_form_key(
                     to: t,
                     topic: tp,
                     payload: pl,
+                    inbox_return,
                 });
                 return Ok(());
             }
@@ -219,6 +238,19 @@ pub(crate) fn send_form_key(
                 }
                 Err(e) => toast(ui, format!("send: {e}"), true),
             }
+            // The submit's tail returns the READER to their row (#39,
+            // the mirror of the 838 arm): the verdict is on the toast,
+            // the inbox re-derives from the board — a queued letter
+            // lands in it live (the follow rides the cursor from here).
+            if let Some((row, query)) = inbox_return {
+                let b = ui.board.blocking_read();
+                ui.modal = Some(Modal::Inbox {
+                    mail: crate::inbox::sorted_newest_first(&b.envelopes),
+                    cursor: row,
+                    query,
+                    typing: false,
+                });
+            }
         }
         Some(()) => {
             ui.modal = Some(Modal::SendForm {
@@ -226,6 +258,7 @@ pub(crate) fn send_form_key(
                 to: t,
                 topic: tp,
                 payload: pl,
+                inbox_return,
             });
         }
     }
