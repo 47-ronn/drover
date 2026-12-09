@@ -44,7 +44,9 @@ drover — the console
                 the cursor, ctrl+a/e line ends, ctrl+u/k kill to the
                 start/end, ctrl+w kill word, ctrl+b/f word step, ctrl+d
                 delete, Delete forward — WITH text in the line these edit
-                it; an EMPTY line has nothing to edit: ↑/↓ pick the
+                it; ↑/↓ walk the sent-line history (readline: ↑ the older
+                sent line, ↓ back, ↓ past the newest hands the draft
+                back); an EMPTY line has nothing to edit: ↑/↓ pick the
                 agent, ←/→ browse panes, ctrl+u/d/e/End scroll/snap as
                 before; esc clears (browse
                 again); a long line windows and keeps the cursor visible,

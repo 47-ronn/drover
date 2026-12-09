@@ -376,8 +376,12 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 "   scrolled -{} · end/ctrl+e live · type to send",
                 ui.scroll
             )
-        } else {
+        } else if ui.hist.is_empty() {
             "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll".to_string()
+        } else {
+            // The history exists: the input line's own new verb is worth a
+            // cell (the bottom bar keeps PgUp/PgDn scroll named always).
+            "   ⏎ send · esc clear · ↑↓ history · ctrl+t direct".to_string()
         };
         if ui.direct {
             // Direct mode: no local line — the agent has the keyboard.

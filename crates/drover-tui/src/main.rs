@@ -12,6 +12,8 @@ mod fleet_search;
 mod host_picker;
 mod hscroll;
 mod inbox;
+mod input_history;
+mod input_history_tests;
 mod journal;
 mod keys;
 mod modal_tests;

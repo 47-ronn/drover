@@ -1337,6 +1337,10 @@ pub(crate) struct Ui {
     /// `screen_keys` for the editing regime (with text in the line the
     /// cursor keys edit it; empty line, they browse as before).
     pub(crate) input: crate::text_editor::TextEditor,
+    /// The compose line's sent-line history (readline semantics): with
+    /// text in the line ↑/↓ walk what was actually sent, the interrupted
+    /// draft waits in the stash. Pure layer in `input_history.rs`.
+    pub(crate) hist: crate::input_history::InputHistory,
     /// Direct mode: every key goes to the pane (Tab completion, arrows,
     /// ctrl+c, Esc) instead of composing a local line. Protocol: the pure
     /// mapping lives in `keys.rs`; this flag only says "we are in it".
@@ -3989,6 +3993,9 @@ impl Ui {
             0
         };
         let target = p.target.clone();
+        // The sent line enters the history ring (also ends any walk — the
+        // interrupted draft was abandoned the moment this line went out).
+        self.hist.push(&text);
         self.send_detached(
             &id,
             SendKind::Compose {
@@ -4132,6 +4139,7 @@ fn app(
         tree_h: 0,
         history: 0,
         input: crate::text_editor::TextEditor::new("", false),
+        hist: crate::input_history::InputHistory::default(),
         direct: false,
         direct_buf: String::new(),
         ticks: 0,
@@ -4688,6 +4696,22 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 ui.select_agent(ui.agent_idx + 1);
             }
         }
+        // With TEXT in the line ↑/↓ walk the sent-line history (readline
+        // semantics): ↑ recalls the older sent entry, ↓ comes back, and ↓
+        // past the newest hands the interrupted draft back. The fleet verbs
+        // stay the EMPTY line's — the 852 contract keeps both halves: no
+        // fleet switch ever happens under a draft, and the draft is never
+        // silently lost (the stash returns it).
+        KeyCode::Up if !ui.input.as_str().is_empty() => {
+            if let Some(line) = ui.hist.older(ui.input.as_str()) {
+                ui.input = crate::text_editor::TextEditor::from(line.as_str());
+            }
+        }
+        KeyCode::Down if !ui.input.as_str().is_empty() => {
+            if let Some(line) = ui.hist.newer() {
+                ui.input = crate::text_editor::TextEditor::from(line.as_str());
+            }
+        }
         // ←/→: an EMPTY line browses panes (the documented verb); a line
         // with text is being edited — the cursor moves instead. ONE arm
         // each, so the regime can't shadow and can't lose the editor (the
@@ -4733,6 +4757,9 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::End => ui.scroll_by(-i32::from(ui.max_scroll())),
         KeyCode::Esc => {
             ui.input.clear();
+            // Clearing ends the walk too: the stash dies with the line
+            // (bash's ctrl+c semantics — the draft was abandoned).
+            ui.hist.end_walk();
         }
         // Scrollback (the herdr lesson: the terminal IS the screen, so it
         // must scroll). Wheel does the same; End/ctrl+e snaps back to live.
@@ -7513,6 +7540,7 @@ mod freeze_tests {
             tree_h: 10,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -8082,6 +8110,7 @@ mod job_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -10160,6 +10189,7 @@ mod key_close_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -12426,6 +12456,7 @@ mod key_close_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -12572,6 +12603,7 @@ mod key_close_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -12950,6 +12982,7 @@ mod key_close_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -13543,6 +13576,7 @@ pub(crate) mod direct_mode_tests {
             tree_h: 10,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -15684,6 +15718,7 @@ mod workflow_filter_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -16242,6 +16277,7 @@ mod journal_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -16448,6 +16484,7 @@ mod journal_tests {
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
+            hist: crate::input_history::InputHistory::default(),
             direct: false,
             direct_buf: String::new(),
             ticks: 0,
@@ -22261,6 +22298,88 @@ mod compose_line_tests {
         handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
         handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
         assert_eq!(ui.agent_idx, 1, "empty again: ↑ moves the agent");
+    }
+
+    /// The compose line walks its sent history (readline semantics): ↑
+    /// recalls older sent entries, ↓ returns, ↓ past the newest hands the
+    /// interrupted draft back — and the walk never moves the fleet (the
+    /// 852 contract's other half).
+    #[test]
+    fn a_line_with_text_walks_its_sent_history_and_the_draft_comes_back() {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = board_of(&ui);
+        ui.select_agent(1);
+        // Two lines were actually sent (the ring rides the send's own path).
+        ui.hist.push("echo FIRST");
+        ui.hist.push("echo SECOND");
+        for ch in "echo DRAFT".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        // ↑ parks the draft and recalls the newest sent line.
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.input.as_str(), "echo SECOND", "↑ recalls the newest");
+        assert_eq!(ui.agent_idx, 1, "the walk never switches the agent (852)");
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.input.as_str(), "echo FIRST", "↑ walks to the older one");
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.input.as_str(), "echo FIRST", "the oldest stops the walk");
+        // ↓ walks back…
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+        assert_eq!(ui.input.as_str(), "echo SECOND", "↓ returns to the newer");
+        // …and past the newest the draft comes back, ending the walk.
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+        assert_eq!(
+            ui.input.as_str(),
+            "echo DRAFT",
+            "↓ past the newest restores the interrupted draft"
+        );
+        // esc clears and ends the walk; the empty line's verbs return.
+        handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+        assert!(ui.input.as_str().is_empty(), "esc clears the line");
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.agent_idx, 0, "empty again: ↑ is the fleet verb");
+    }
+
+    /// The ring rides the real send path (⏎), and an EMPTY ring leaves the
+    /// draft alone — the old 852 no-op is what the operator still gets
+    /// before the first send.
+    #[test]
+    fn the_send_feeds_the_history_and_an_empty_ring_leaves_the_draft_alone() {
+        let (mut ui, cap) = ui_with_engine();
+        let board = board_of(&ui);
+        // The fixture's own agent (idx 0): a send needs a valid id.
+        for ch in "echo DRAFT-ONLY".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        // No history yet: ↑ keeps the draft (and never switches the agent).
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(
+            ui.input.as_str(),
+            "echo DRAFT-ONLY",
+            "an empty ring: the draft survives ↑ untouched"
+        );
+        assert_eq!(ui.agent_idx, 0, "an empty ring: no fleet switch either");
+        // ⏎ sends — the line enters the ring.
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert_eq!(
+            cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+            ("echo DRAFT-ONLY".to_string(), true, None),
+            "the send went to the pane"
+        );
+        assert!(
+            ui.input.as_str().is_empty(),
+            "the line emptied for the next"
+        );
+        assert!(
+            !ui.hist.is_empty(),
+            "the sent line is recallable from now on"
+        );
+        // And it comes back: type a new draft, ↑ recalls the sent line.
+        for ch in "echo two".chars() {
+            handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+        }
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.input.as_str(), "echo DRAFT-ONLY", "↑ recalls the send");
     }
 
     #[test]
