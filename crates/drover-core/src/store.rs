@@ -584,26 +584,44 @@ impl Store {
     /// `ended:blocked` row used to re-label it `cancelled`, erasing the WHY
     /// from the row while the words claimed an honest no-op. The engine's
     /// own endings keep `set_ended`'s newest-wins (their races run between
-    /// engine paths); the operator's hand stops at the first verdict.
+    /// engine paths); the operator's hand stops at the first verdict. The
+    /// ended-guard rides the UPDATE itself — one atomic lock pass — so an
+    /// engine ending that lands between the old read-then-write's two
+    /// store calls is not relabelled by the cancel (the 898/964 lesson:
+    /// the window between check and write closes in the WHERE, not in the
+    /// caller's discipline). The journal line stays byte-identical to
+    /// `set_ended`'s.
     pub fn cancel(&self, id: &str) -> Result<bool> {
-        {
-            let conn = self.db.lock().unwrap();
-            let state: Option<String> = conn
-                .query_row("SELECT state FROM workflows WHERE id = ?1", [id], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            if state.as_deref().is_some_and(|s| s.starts_with("ended")) {
-                return Ok(false);
-            }
+        let conn = self.db.lock().unwrap();
+        let n = conn
+            .execute(
+                "UPDATE workflows SET state = 'ended:cancelled',
+                        note = COALESCE(?2, note), state_changed_at = ?3
+                 WHERE id = ?1 AND state NOT LIKE 'ended%'",
+                rusqlite::params![id, "cancelled by operator", now_ms() as i64],
+            )
+            .context("cancel workflow")?;
+        if n == 1 {
+            self.record_locked(&conn, "ended", id, "cancelled — cancelled by operator")?;
         }
-        self.set_ended(id, Ending::Cancelled, Some("cancelled by operator"))
+        Ok(n == 1)
     }
 
+    /// Set a workflow's status note. The verdict border (§5 spine, the
+    /// 884 rule's workflow twin): an ENDED row's note is its verdict's WHY
+    /// ("cancelled by operator", the verify verdict, the stall reason) —
+    /// a step that ended the row mid-flight cannot rewrite it. The tick
+    /// reads its working set once; a step can stand in a wire call for
+    /// seconds while the operator cancels — the step's late note (a tick
+    /// error, an unreachable dst) used to land ON the ended row and
+    /// replace the WHY with this flight's words. A live row's note is its
+    /// own (the mid-flight truth, the wave-826/898 note discipline); the
+    /// write silently refuses where a verdict stands (the note column is
+    /// status, not an event — nothing journals a refusal).
     pub fn set_note(&self, id: &str, note: &str) -> Result<()> {
         let conn = self.db.lock().unwrap();
         conn.execute(
-            "UPDATE workflows SET note = ?2 WHERE id = ?1",
+            "UPDATE workflows SET note = ?2 WHERE id = ?1 AND state NOT LIKE 'ended%'",
             rusqlite::params![id, note],
         )
         .context("set workflow note")?;
@@ -2554,6 +2572,60 @@ mod tests {
         // the working set is empty, the history keeps both.
         assert_eq!(s.list_active().unwrap().len(), 0);
         assert_eq!(s.list().unwrap().len(), 2);
+    }
+
+    /// The note border (§5 spine, the 965 wave — the cancel WHY's twin):
+    /// an ENDED row's note is its verdict's WHY. The tick reads its
+    /// working set once; a step can stand in a wire call for seconds while
+    /// the operator cancels — the step's late note (a tick error, an
+    /// unreachable dst) used to land ON the ended row and replace the WHY
+    /// with this flight's words. A live row still takes its note.
+    #[test]
+    fn a_late_note_never_rewrites_a_standing_verdict() {
+        let s = tmp_store("noteguard");
+        let mut row = wf("w1");
+        row.state = "fired".into();
+        s.insert(&row).unwrap();
+        assert!(s.cancel("w1").unwrap(), "the live row cancels");
+        // The step's late note (the wire call outlived the verdict):
+        // refused — the WHY stands.
+        s.set_note("w1", "tick error: dst went away").unwrap();
+        let got = s.get("w1").unwrap().unwrap();
+        assert_eq!(got.state, "ended:cancelled");
+        assert_eq!(
+            got.note.as_deref(),
+            Some("cancelled by operator"),
+            "the WHY survives the late step note"
+        );
+        // An engine's own ending (done) is a verdict too — the note
+        // refuses there just the same.
+        let mut done = wf("w2");
+        done.state = "ended:done".into();
+        done.note = Some("follow-up done: ok".into());
+        s.insert(&done).unwrap();
+        s.set_note("w2", "tick error: dst went away").unwrap();
+        let got = s.get("w2").unwrap().unwrap();
+        assert_eq!(
+            got.note.as_deref(),
+            Some("follow-up done: ok"),
+            "an engine verdict's WHY survives as well"
+        );
+        // A LIVE row still takes its note (the mid-flight truth).
+        s.insert(&wf("w3")).unwrap();
+        s.set_note("w3", "waiting: 0/1 sources").unwrap();
+        assert_eq!(
+            s.get("w3").unwrap().unwrap().note.as_deref(),
+            Some("waiting: 0/1 sources")
+        );
+        // The cancel's journal line stays byte-identical to `set_ended`'s
+        // (the atomic UPDATE journals the same words).
+        let cancelled = s
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "ended")
+            .expect("the cancel journals");
+        assert_eq!(cancelled.detail, "cancelled — cancelled by operator");
     }
 
     #[test]
