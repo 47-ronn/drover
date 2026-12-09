@@ -82,6 +82,45 @@ pub fn run_bounded(
     recv_reply(rx, timeout)
 }
 
+/// The not-found words a LIVE peer speaks for a task it no longer keeps:
+/// `<session>: no autonomous task '<id>'` (found live — wave 896, the
+/// vanished-task hunt). A definitive not-found from an alive peer is a
+/// wire FACT, not a wire failure — every TaskGet consumer reads it the
+/// same way. Pure; one wire fact, one reader.
+#[must_use]
+pub fn task_get_not_found(text: &str, task_id: &str) -> bool {
+    text.contains("no autonomous task") && text.contains(task_id)
+}
+
+/// The wire outcome of one TaskGet, judged the way the engine's probe
+/// judges it ([`task_get_not_found`]): `Task` is the snapshot, `Ok` and
+/// the live peer's not-found words are the honest `None` ("the host no
+/// longer keeps this task"), everything else stays an error. The
+/// transcript workers used to pass the Err straight through — a resume
+/// transcript closed with "unexpected answer" while the store's receipt
+/// (wave 771) sat ready: the receipt branch was dead on the real wire,
+/// reachable only through the drain pins' synthetic `Ok(None)`. Pure.
+pub fn task_get_outcome(
+    res: Result<CommandResult>,
+    task_id: &str,
+) -> Result<Option<crate::remote_agents_shared::AutonomousTask>, String> {
+    let out = match res {
+        Ok(out) => out,
+        Err(e) => {
+            let text = e.to_string();
+            if task_get_not_found(&text, task_id) {
+                return Ok(None);
+            }
+            return Err(text);
+        }
+    };
+    match out {
+        CommandResult::Task { task } => Ok(Some(task)),
+        CommandResult::Ok => Ok(None),
+        other => Err(format!("transcript: unexpected answer {other:?}")),
+    }
+}
+
 /// The async twin of [`run_bounded`] — for async callers (the web front's
 /// pane poller; the 0.4 board actions next). The sync [`recv_bounded`]
 /// blocks the calling thread ON PURPOSE (the console's event loop is sync
@@ -759,6 +798,63 @@ fn write_json<C: Cmd>(cmd: &C, agent: &str, path: &str, doc: &serde_json::Value)
 
 #[cfg(test)]
 mod tests {
+    use remote_agents_shared::{CommandResult, TaskStatus};
+
+    /// The wave-901 live find: the REAL peer answers a missing TaskGet
+    /// with an ERROR (`<session>: no autonomous task '<id>'` — the same
+    /// words the engine's probe reads as Missing, wave 896). The
+    /// transcript workers used to pass that Err straight through: the
+    /// resume transcript closed with "unexpected answer" while the
+    /// store's receipt (771) sat ready. The shared outcome reader must
+    /// map the not-found words to the honest `None` at every consumer.
+    #[test]
+    fn a_missing_tasks_words_are_the_honest_none_not_a_wire_error() {
+        let id = "f7cc9ad5-e86a-4a4c-8aeb-6d418b30913e";
+        // The live peer's exact shape: session-prefixed, full id quoted.
+        let miss = Err(anyhow::anyhow!(
+            "a1b2c3d4-session: no autonomous task '{id}'"
+        ));
+        let got = super::task_get_outcome(miss, id);
+        assert!(
+            matches!(&got, Ok(None)),
+            "the not-found words ARE the honest None: {got:?}"
+        );
+        // A different task's not-found is NOT ours — it stays an error.
+        let other = Err(anyhow::anyhow!(
+            "a1b2c3d4-session: no autonomous task 'deadbeef-0000'"
+        ));
+        let got = super::task_get_outcome(other, id);
+        assert!(got.is_err(), "another task's miss is not ours: {got:?}");
+        // An unrelated wire failure stays an error (unreachable is its
+        // own honest state — the drain keeps a held snapshot on it).
+        let got = super::task_get_outcome(Err(anyhow::anyhow!("peer silent")), id);
+        assert!(got.is_err(), "a real wire failure stays an error: {got:?}");
+        // The synthetic drains keep their contracts: a Task snapshot and
+        // a bare Ok both stay what they were.
+        let task = remote_agents_shared::AutonomousTask {
+            id: id.into(),
+            initiator: None,
+            prompt: "p".into(),
+            status: TaskStatus::Done,
+            result: None,
+            error: None,
+            created_at: 0,
+            started_at: None,
+            finished_at: None,
+            exit_code: Some(0),
+        };
+        let got = super::task_get_outcome(Ok(CommandResult::Task { task }), id);
+        assert!(matches!(got, Ok(Some(_))), "a snapshot stays a snapshot");
+        let got = super::task_get_outcome(Ok(CommandResult::Ok), id);
+        assert!(matches!(got, Ok(None)), "a bare Ok stays None");
+        // The words-reader itself: session prefix, exact id required.
+        assert!(super::task_get_not_found(
+            &format!("sess: no autonomous task '{id}'"),
+            id
+        ));
+        assert!(!super::task_get_not_found("peer silent", id));
+    }
+
     #[test]
     fn recv_reply_bounded_when_peer_is_silent() {
         // Engine accepted the request but never answers; sender stays alive.

@@ -1430,10 +1430,12 @@ async fn probe<F: Fleet>(fleet: &F, agent: &str, task_id: &str) -> Probe {
         // vanished task's workflow sat `fired` forever, the note begging
         // "unreachable" while the peer, very much alive, kept saying the
         // task is not there). A definitive not-found from a live peer IS
-        // the vanished answer — everything else stays unreachable.
+        // the vanished answer — everything else stays unreachable. The
+        // words live in `models::task_get_not_found` (the transcript
+        // workers read the same fact the same way).
         Ok(Err(e)) => {
             let text = e.to_string();
-            if text.contains("no autonomous task") && text.contains(task_id) {
+            if crate::models::task_get_not_found(&text, task_id) {
                 Probe::Missing
             } else {
                 Probe::Unreachable(text)

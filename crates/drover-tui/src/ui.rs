@@ -3072,7 +3072,7 @@ impl Ui {
     /// same detached bounded `TaskGet` worker as the open (BACKLOG #15) —
     /// the console never waits on the wire.
     fn refresh_transcript(&mut self, ticks: u32) {
-        use drover_core::remote_agents_shared::{Command, CommandResult};
+        use drover_core::remote_agents_shared::Command;
         let (agent, task_id) = match &self.modal {
             Some(Modal::TaskTranscript {
                 task: Some(t),
@@ -3093,18 +3093,17 @@ impl Ui {
         let tx = self.job_tx.clone();
         let req = self.req.clone();
         std::thread::spawn(move || {
-            let res = models::run_bounded(
-                &req,
-                &agent,
-                Command::TaskGet { id: task_id },
-                drover_core::models::CMD_REPLY_TIMEOUT,
-            )
-            .map_err(|e| e.to_string())
-            .and_then(|out| match out {
-                CommandResult::Task { task } => Ok(Some(task)),
-                CommandResult::Ok => Ok(None),
-                other => Err(format!("transcript: unexpected answer {other:?}")),
-            });
+            let res = models::task_get_outcome(
+                models::run_bounded(
+                    &req,
+                    &agent,
+                    Command::TaskGet {
+                        id: task_id.clone(),
+                    },
+                    drover_core::models::CMD_REPLY_TIMEOUT,
+                ),
+                &task_id,
+            );
             let _ = tx.send(JobDone::Task { job, task: res });
         });
         if let Some(Modal::TaskTranscript { job: j, .. }) = &mut self.modal {
@@ -4754,7 +4753,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
 /// console nothing (it used to eat the full 30 s `CMD_REPLY_TIMEOUT` before
 /// the toast). A workflow that hasn't fired has nothing to show.
 pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<Box<Modal>>) {
-    use drover_core::remote_agents_shared::{Command, CommandResult};
+    use drover_core::remote_agents_shared::Command;
     let Some(task_id) = wf.fired_task.clone() else {
         toast(ui, "no fired task yet — nothing to show".into(), true);
         return;
@@ -4775,18 +4774,17 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<B
     let req = ui.req.clone();
     let wire_agent = agent.clone();
     std::thread::spawn(move || {
-        let res = models::run_bounded(
-            &req,
-            &wire_agent,
-            Command::TaskGet { id: task_id },
-            drover_core::models::CMD_REPLY_TIMEOUT,
-        )
-        .map_err(|e| e.to_string())
-        .and_then(|out| match out {
-            CommandResult::Task { task } => Ok(Some(task)),
-            CommandResult::Ok => Ok(None),
-            other => Err(format!("transcript: unexpected answer {other:?}")),
-        });
+        let res = models::task_get_outcome(
+            models::run_bounded(
+                &req,
+                &wire_agent,
+                Command::TaskGet {
+                    id: task_id.clone(),
+                },
+                drover_core::models::CMD_REPLY_TIMEOUT,
+            ),
+            &task_id,
+        );
         let _ = tx.send(JobDone::Task { job, task: res });
     });
     ui.modal = Some(Modal::TaskTranscript {
@@ -4815,7 +4813,7 @@ pub(crate) fn open_resume_transcript(
     rt: &drover_core::store::ResumeTask,
     restore: Option<Box<Modal>>,
 ) {
-    use drover_core::remote_agents_shared::{Command, CommandResult};
+    use drover_core::remote_agents_shared::Command;
     let agent = rt.agent.clone();
     // Send-only guard first (local roster check, no wire): never spawn a
     // job for a peer that runs nothing.
@@ -4835,18 +4833,17 @@ pub(crate) fn open_resume_transcript(
     let wire_agent = agent.clone();
     let task_id = rt.task_id.clone();
     std::thread::spawn(move || {
-        let res = models::run_bounded(
-            &req,
-            &wire_agent,
-            Command::TaskGet { id: task_id },
-            drover_core::models::CMD_REPLY_TIMEOUT,
-        )
-        .map_err(|e| e.to_string())
-        .and_then(|out| match out {
-            CommandResult::Task { task } => Ok(Some(task)),
-            CommandResult::Ok => Ok(None),
-            other => Err(format!("transcript: unexpected answer {other:?}")),
-        });
+        let res = models::task_get_outcome(
+            models::run_bounded(
+                &req,
+                &wire_agent,
+                Command::TaskGet {
+                    id: task_id.clone(),
+                },
+                drover_core::models::CMD_REPLY_TIMEOUT,
+            ),
+            &task_id,
+        );
         let _ = tx.send(JobDone::Task { job, task: res });
     });
     // The title carries the dialog the operator picked, cut to the
