@@ -151,7 +151,17 @@ pub fn age(ms: u64) -> String {
 /// wave 811's "the journal speaks names" — the cell now holds the grid it
 /// names).
 pub(crate) fn host_cell(host: &str) -> String {
-    format!("{:<16}", shorten(host, 16))
+    // Pad by DISPLAY COLUMNS (wave 932, the 871 discipline in this family's
+    // own cell): `shorten` caps the cut at 16 columns, but a wide-glyph name
+    // is 2 cells per char — a char-counted `{:<16}` pad under-padded it and
+    // the grid drifted right past the 27 columns the hscroll math assumes.
+    let cell = shorten(host, 16);
+    let pad = 16usize.saturating_sub(unicode_width::UnicodeWidthStr::width(cell.as_str()));
+    let mut out = cell;
+    for _ in 0..pad {
+        out.push(' ');
+    }
+    out
 }
 
 /// The resume-task row a journal row points at, if any: the resume
@@ -2042,6 +2052,23 @@ mod tests {
         let cyrillic = " очень-длинное-имя-хоста-в-журнале-для-проверки";
         let cell = host_cell(cyrillic);
         assert_eq!(cell.chars().count(), 16, "cell: {cell:?}");
+        // Wave 932 (the 871 discipline in this family's own cell): the pad
+        // speaks DISPLAY columns. A wide name is 2 cells per char — the old
+        // char-counted `{:<16}` pad under-padded it (8 glyphs = 16 columns
+        // got 8 MORE spaces) and the grid drifted past the 27 columns the
+        // hscroll math assumes.
+        let wide = host_cell("测试主机名字很长");
+        assert_eq!(
+            unicode_width::UnicodeWidthStr::width(wide.as_str()),
+            16,
+            "16 columns, not 24: {wide:?}"
+        );
+        let wide_cut = host_cell("测试主机名字更长的名字");
+        assert_eq!(
+            unicode_width::UnicodeWidthStr::width(wide_cut.as_str()),
+            16,
+            "the cut is a column cut too: {wide_cut:?}"
+        );
     }
 
     #[test]

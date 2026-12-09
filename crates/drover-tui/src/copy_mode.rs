@@ -12,6 +12,16 @@
 //!
 //! Columns are in CHARS (not bytes, not display cells): pane text is rendered
 //! verbatim, wide glyphs are the terminal's problem; slicing stays UTF-8 safe.
+//! The CURSOR, though, lives in the visible columns (wave 932, BACKLOG #41):
+//! viewport motions (`h/l/0/$/w/b/e`, rows) clamp to the pane's paint width —
+//! the herdr law `col ≤ width−1` translated into char space, because the pane's
+//! line is unbounded while the viewport is not. On a wide-glyph row a char
+//! counts 2 cells, so the ceiling is `row_window_end`, not the char length —
+//! the old char-only ceiling let the cursor walk past the right edge where
+//! `hslice_line` drops it: `h/l` looked dead at the tail while the cursor
+//! still moved. Search is the one honest way past the window: its landing
+//! stays truthful to the text and the PAINT parks the cell on the last
+//! visible glyph instead of dropping it.
 
 use crate::ui::{emit_osc52, toast, Ui};
 use anyhow::Result;
@@ -78,7 +88,8 @@ pub enum Motion {
     WordEnd,
     /// `0` — first column of the line.
     LineStart,
-    /// `$` — last column of the line.
+    /// `$` — the line's last VISIBLE column (the viewport ceiling; the
+    /// pane's line can be wider than the pane — the cut says `x{w}+`).
     LineEnd,
 }
 
@@ -166,6 +177,57 @@ pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
 /// Char count of a line.
 fn line_len(lines: &[String], row: usize) -> usize {
     lines.get(row).map_or(0, |l| l.chars().count())
+}
+
+/// Char index of the last glyph that FULLY FITS inside `w` display columns
+/// (0 on an empty line / no fitting glyph — the cursor's floor is the floor).
+/// The viewport ceiling of the cursor's char space: glyphs are 1–2 cells, so
+/// on a wide row this is well left of the char length — and walking past it
+/// would paint the cursor into the crop that `hslice_line` drops.
+pub fn row_window_end(line: &str, w: usize) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let mut taken = 0usize;
+    let mut seen = 0usize;
+    for ch in line.chars() {
+        let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if taken + cw > w {
+            break;
+        }
+        taken += cw;
+        seen += 1;
+    }
+    seen.saturating_sub(1)
+}
+
+/// The char whose glyph the paint reverses — the cursor's VISIBLE cell. The
+/// cursor's own glyph when it fits the window; past the right edge the cell
+/// parks on the last paintable glyph, the honest "the cursor is off the
+/// window, further right" (dropping the cell reads as dead keys; parking
+/// keeps the edge glowing while the search walks the off-window text).
+pub fn cursor_cell(line: &str, col: usize, w: usize) -> usize {
+    let end = row_window_end(line, w);
+    if col <= end {
+        col
+    } else {
+        end
+    }
+}
+
+/// The viewport-aware clamp of the motion layer: `clamp_to`'s text truth
+/// (rows, char length) MINUS the paint width — viewport motions never leave
+/// the visible columns.
+fn clamp_visible(lines: &[String], pos: Pos, w: usize) -> Pos {
+    let p = clamp_to(lines, pos);
+    let end = lines.get(p.row).map_or(0, |l| row_window_end(l, w));
+    Pos {
+        row: p.row,
+        col: p.col.min(end),
+    }
+}
+
+/// Line `row`'s text ("" when missing — every caller clamps right after).
+fn line_at(lines: &[String], row: usize) -> &str {
+    lines.get(row).map(String::as_str).unwrap_or("")
 }
 
 /// Last valid col on a row (`len - 1`, `0` on empty/missing).
@@ -331,7 +393,11 @@ pub fn find_prev(lines: &[String], from: Pos, needle: &str) -> Option<Pos> {
 /// Jump: move the cursor onto the match, KEEP the anchor — searching inside
 /// an active selection stretches it (`v`, then `/err` ⏎, then `y` yanks from
 /// the anchor to the error line). No match → the state is unchanged (the
-/// caller says so in a toast).
+/// caller says so in a toast). The landing is TEXT truth — it may sit past
+/// the paint window (an off-window match); the paint parks the cell at the
+/// edge (`cursor_cell`) and `y` reads the real position. The next viewport
+/// motion re-enters the visible columns — an extension reached past the cut
+/// covers what the operator can see, not what they cannot.
 pub fn search_jump(state: &CopyState, lines: &[String], needle: &str, forward: bool) -> CopyState {
     let hit = if forward {
         find_next(lines, state.cursor, needle)
@@ -366,14 +432,23 @@ pub fn clamp_to(lines: &[String], pos: Pos) -> Pos {
     }
 }
 
-/// Apply one motion, clamped to the text. `page` = rows per page (viewport).
-pub fn apply_motion(state: &CopyState, lines: &[String], motion: Motion, page: usize) -> CopyState {
+/// Apply one motion, clamped to the text AND the paint width (`page` = rows
+/// per page, `w` = the pane's inner width in display columns — the ceiling
+/// the cursor's visible columns end at; see the module head). Search jumps
+/// bypass this layer — they land where the text is.
+pub fn apply_motion(
+    state: &CopyState,
+    lines: &[String],
+    motion: Motion,
+    page: usize,
+    w: usize,
+) -> CopyState {
     let n_rows = lines.len().max(1);
     let page = page.max(1);
     let mut p = state.cursor;
     match motion {
         Motion::Left => p.col = p.col.saturating_sub(1),
-        Motion::Right => p.col += 1, // clamped by clamp_to
+        Motion::Right => p.col += 1, // the ceiling clamps in clamp_visible
         Motion::Up => p.row = p.row.saturating_sub(1),
         Motion::Down => p.row = (p.row + 1).min(n_rows - 1),
         Motion::PageUp => p.row = p.row.saturating_sub(page),
@@ -389,19 +464,25 @@ pub fn apply_motion(state: &CopyState, lines: &[String], motion: Motion, page: u
         Motion::WordPrev => p.col = prev_word_start(lines, p.row, p.col),
         Motion::WordEnd => p.col = next_word_end(lines, p.row, p.col),
         Motion::LineStart => p.col = 0,
-        Motion::LineEnd => p.col = max_col(lines, p.row),
+        Motion::LineEnd => p.col = row_window_end(line_at(lines, p.row), w),
     }
     CopyState {
-        cursor: clamp_to(lines, p),
+        cursor: clamp_visible(lines, p, w),
         anchor: state.anchor,
         linewise: state.linewise,
     }
 }
 
 /// shift+motion: seed the anchor at the current cursor (if none), then move.
-pub fn extend(state: &CopyState, lines: &[String], motion: Motion, page: usize) -> CopyState {
+pub fn extend(
+    state: &CopyState,
+    lines: &[String],
+    motion: Motion,
+    page: usize,
+    w: usize,
+) -> CopyState {
     let anchor = state.anchor.or(Some(state.cursor));
-    let moved = apply_motion(state, lines, motion, page);
+    let moved = apply_motion(state, lines, motion, page, w);
     CopyState {
         cursor: moved.cursor,
         anchor,
@@ -693,17 +774,18 @@ pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
     }
     let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
     let page = ui.screen_h.max(1) as usize;
+    let w = ui.screen_w.max(1) as usize;
     match classify_copy_key(key.code, key.modifiers) {
         CopyKey::Ignore => {}
         CopyKey::Exit => exit_copy(ui),
         CopyKey::ToggleAnchor => ui.copy = Some(toggle_anchor(&cp)),
         CopyKey::Linewise => ui.copy = Some(toggle_linewise(&cp)),
         CopyKey::Move(m) => {
-            ui.copy = Some(apply_motion(&cp, &lines, m, page));
+            ui.copy = Some(apply_motion(&cp, &lines, m, page, w));
             sync_copy_scroll(ui, lines.len());
         }
         CopyKey::Extend(m) => {
-            ui.copy = Some(extend(&cp, &lines, m, page));
+            ui.copy = Some(extend(&cp, &lines, m, page, w));
             sync_copy_scroll(ui, lines.len());
         }
         CopyKey::Yank => yank_copy(ui, &cp, &lines),
@@ -780,10 +862,11 @@ pub(crate) fn wheel(ui: &mut Ui, up: bool) {
     let Some(cp) = ui.copy else { return };
     let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
     let page = ui.screen_h.max(1) as usize;
+    let w = ui.screen_w.max(1) as usize;
     let m = if up { Motion::Up } else { Motion::Down };
     let mut state = cp;
     for _ in 0..3 {
-        state = apply_motion(&state, &lines, m, page);
+        state = apply_motion(&state, &lines, m, page, w);
     }
     ui.copy = Some(state);
     sync_copy_scroll(ui, lines.len());
@@ -1164,55 +1247,61 @@ mod tests {
         let l = lines(&["abc", "", "xy"]);
         // left at col 0 stays; right at line end stays on last char.
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::Left, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::Left, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
         assert_eq!(
-            apply_motion(&st(0, 2), &l, Motion::Right, 4).cursor,
+            apply_motion(&st(0, 2), &l, Motion::Right, 4, 150).cursor,
             Pos { row: 0, col: 2 }
         );
         assert_eq!(
-            apply_motion(&st(0, 1), &l, Motion::Right, 4).cursor,
+            apply_motion(&st(0, 1), &l, Motion::Right, 4, 150).cursor,
             Pos { row: 0, col: 2 }
         );
         // up at row 0 stays; down at last row stays.
         assert_eq!(
-            apply_motion(&st(0, 1), &l, Motion::Up, 4).cursor,
+            apply_motion(&st(0, 1), &l, Motion::Up, 4, 150).cursor,
             Pos { row: 0, col: 1 }
         );
         assert_eq!(
-            apply_motion(&st(2, 1), &l, Motion::Down, 4).cursor,
+            apply_motion(&st(2, 1), &l, Motion::Down, 4, 150).cursor,
             Pos { row: 2, col: 1 }
         );
         // moving onto a shorter/empty line re-clamps col.
         assert_eq!(
-            apply_motion(&st(0, 2), &l, Motion::Down, 4).cursor,
+            apply_motion(&st(0, 2), &l, Motion::Down, 4, 150).cursor,
             Pos { row: 1, col: 0 }
         );
         assert_eq!(
-            apply_motion(&st(1, 0), &l, Motion::Down, 4).cursor,
+            apply_motion(&st(1, 0), &l, Motion::Down, 4, 150).cursor,
             Pos { row: 2, col: 0 }
         );
         // page moves clamp; page size 0 treated as 1.
         assert_eq!(
-            apply_motion(&st(1, 0), &l, Motion::PageUp, 10).cursor.row,
+            apply_motion(&st(1, 0), &l, Motion::PageUp, 10, 150)
+                .cursor
+                .row,
             0
         );
         assert_eq!(
-            apply_motion(&st(1, 0), &l, Motion::PageDown, 10).cursor.row,
+            apply_motion(&st(1, 0), &l, Motion::PageDown, 10, 150)
+                .cursor
+                .row,
             2
         );
         assert_eq!(
-            apply_motion(&st(1, 0), &l, Motion::PageDown, 0).cursor.row,
+            apply_motion(&st(1, 0), &l, Motion::PageDown, 0, 150)
+                .cursor
+                .row,
             2
         );
         // g / G.
         assert_eq!(
-            apply_motion(&st(2, 1), &l, Motion::Top, 4).cursor,
+            apply_motion(&st(2, 1), &l, Motion::Top, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
         assert_eq!(
-            apply_motion(&st(0, 1), &l, Motion::Bottom, 4).cursor,
+            apply_motion(&st(0, 1), &l, Motion::Bottom, 4, 150).cursor,
             Pos { row: 2, col: 0 }
         );
     }
@@ -1220,11 +1309,114 @@ mod tests {
     #[test]
     fn empty_text_is_safe() {
         let l: Vec<String> = vec![];
-        let s = apply_motion(&st(3, 3), &l, Motion::Down, 4);
+        let s = apply_motion(&st(3, 3), &l, Motion::Down, 4, 150);
         assert_eq!(s.cursor, Pos { row: 0, col: 0 });
-        assert_eq!(apply_motion(&st(0, 0), &l, Motion::Bottom, 4).cursor.row, 0);
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::Bottom, 4, 150)
+                .cursor
+                .row,
+            0
+        );
         assert_eq!(clamp_to(&l, Pos { row: 9, col: 9 }), Pos { row: 0, col: 0 });
         assert_eq!(text_to_copy(&s, &l), "");
+    }
+
+    // --- the cursor lives in the visible columns (wave 932, BACKLOG #41) ---
+
+    /// The ceiling of a row's cursor space is its DISPLAY width, not its char
+    /// count: 100 CJK glyphs hold 200 columns, so inside a 148-column pane
+    /// (the standard 150×44 console minus borders) the visible columns end at
+    /// char 73. The old char-only ceiling let `l`/`$` walk to char 99 —
+    /// column 198, where `hslice_line` drops the cell: the cursor moved but
+    /// the screen said nothing.
+    #[test]
+    fn the_wide_row_ceiling_is_visible_columns_not_char_count() {
+        let wide = "日".repeat(100);
+        assert_eq!(row_window_end(&wide, 148), 73, "74 glyphs = 148 columns");
+        assert_eq!(
+            row_window_end(&wide, 150),
+            74,
+            "columns 148–149 earn glyph 75"
+        );
+        // A row that fits keeps its char end — ASCII behavior unchanged.
+        assert_eq!(row_window_end("abc", 148), 2);
+        assert_eq!(row_window_end("", 148), 0, "the empty row's floor");
+        // A glyph straddling the right edge is not paintable — it is past
+        // the ceiling (the hslice_line drop, now unreachable by motion).
+        assert_eq!(row_window_end(&wide, 147), 72, "147 columns hold 73 glyphs");
+    }
+
+    #[test]
+    fn viewport_motions_never_leave_the_visible_columns() {
+        let wide = "日".repeat(100);
+        let l = lines(&[wide.as_str(), "abc"]);
+        let w = 148;
+        // `l` walks to the visible end and STOPS — no invisible tail.
+        let end = apply_motion(&st(0, 72), &l, Motion::Right, 4, w).cursor;
+        assert_eq!(end, Pos { row: 0, col: 73 });
+        assert_eq!(
+            apply_motion(&st(0, 73), &l, Motion::Right, 4, w).cursor,
+            Pos { row: 0, col: 73 },
+            "the ceiling holds — the cell stays paintable"
+        );
+        // `$` is the line's last VISIBLE column (the cut says `x148+`).
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::LineEnd, 4, w).cursor,
+            Pos { row: 0, col: 73 }
+        );
+        // `0` is still the true line start.
+        assert_eq!(
+            apply_motion(&st(0, 73), &l, Motion::LineStart, 4, w).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        // Row motions re-clamp onto the new row's visible columns: walking
+        // down from char 90 on a short ASCII row must not strand the cursor
+        // past the wide row's window.
+        assert_eq!(
+            apply_motion(&st(1, 90), &l, Motion::Up, 4, w).cursor,
+            Pos { row: 0, col: 73 }
+        );
+    }
+
+    /// Search is the one honest way past the window: the landing is TEXT
+    /// truth (yank reads from the real position), while the paint parks the
+    /// cell on the last paintable glyph. The first viewport keypress then
+    /// re-enters the visible columns — the paint never moves (it was parked
+    /// on the edge glyph all along), so the operator never sees a jump.
+    #[test]
+    fn a_search_landing_stays_truthful_and_the_paint_parks_at_the_edge() {
+        let wide = "日".repeat(100);
+        let l = lines(&[format!("{wide} err").as_str()]);
+        let w = 148;
+        let j = search_jump(&st(0, 0), &l, "err", true);
+        assert_eq!(
+            j.cursor,
+            Pos { row: 0, col: 101 },
+            "100 glyphs + the space before `err` — the text, not the window"
+        );
+        // The paint parks: the visible cell is the last paintable glyph.
+        assert_eq!(cursor_cell(l[0].as_str(), 101, w), 73);
+        // The first keypress re-enters the visible columns (from either
+        // side — the parked edge glyph was the visible cell all along).
+        assert_eq!(
+            apply_motion(&j, &l, Motion::Left, 4, w).cursor,
+            Pos { row: 0, col: 73 }
+        );
+        assert_eq!(
+            apply_motion(&j, &l, Motion::Right, 4, w).cursor,
+            Pos { row: 0, col: 73 }
+        );
+        // From there the walk is honest again.
+        assert_eq!(
+            apply_motion(&j, &l, Motion::Left, 4, w)
+                .cursor
+                .col
+                .saturating_sub(1),
+            72,
+            "the next press walks the visible columns"
+        );
+        // A mid-window cursor paints its own glyph.
+        assert_eq!(cursor_cell(l[0].as_str(), 5, w), 5);
     }
 
     #[test]
@@ -1235,7 +1427,7 @@ mod tests {
             anchor: Some(Pos { row: 0, col: 1 }),
             linewise: false,
         };
-        assert_eq!(apply_motion(&s, &l, Motion::Down, 4).anchor, s.anchor);
+        assert_eq!(apply_motion(&s, &l, Motion::Down, 4, 150).anchor, s.anchor);
     }
 
     // --- word & line motions (P1.1 dobor) ---
@@ -1246,64 +1438,64 @@ mod tests {
         let l = lines(&["alpha beta gamma", "delta"]);
         // w: from a word start → start of the next word; mid-word → next word start.
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 6 }
         );
         assert_eq!(
-            apply_motion(&st(0, 2), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 2), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 6 }
         );
         assert_eq!(
-            apply_motion(&st(0, 6), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 6), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 11 }
         );
         // w on the last word: nothing after → line end.
         assert_eq!(
-            apply_motion(&st(0, 11), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 11), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 15 }
         );
         // b: mid-word → current word start; on a word start → previous; first → 0.
         assert_eq!(
-            apply_motion(&st(0, 2), &l, Motion::WordPrev, 4).cursor,
+            apply_motion(&st(0, 2), &l, Motion::WordPrev, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
         assert_eq!(
-            apply_motion(&st(0, 7), &l, Motion::WordPrev, 4).cursor,
+            apply_motion(&st(0, 7), &l, Motion::WordPrev, 4, 150).cursor,
             Pos { row: 0, col: 6 }
         );
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::WordPrev, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::WordPrev, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
         // e: end of current word; from whitespace → end of next word; last → end.
         assert_eq!(
-            apply_motion(&st(0, 2), &l, Motion::WordEnd, 4).cursor,
+            apply_motion(&st(0, 2), &l, Motion::WordEnd, 4, 150).cursor,
             Pos { row: 0, col: 4 }
         );
         assert_eq!(
-            apply_motion(&st(0, 5), &l, Motion::WordEnd, 4).cursor,
+            apply_motion(&st(0, 5), &l, Motion::WordEnd, 4, 150).cursor,
             Pos { row: 0, col: 9 }
         );
         assert_eq!(
-            apply_motion(&st(0, 15), &l, Motion::WordEnd, 4).cursor,
+            apply_motion(&st(0, 15), &l, Motion::WordEnd, 4, 150).cursor,
             Pos { row: 0, col: 15 }
         );
         // 0 / $: line start / line end.
         assert_eq!(
-            apply_motion(&st(0, 9), &l, Motion::LineStart, 4).cursor,
+            apply_motion(&st(0, 9), &l, Motion::LineStart, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::LineEnd, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::LineEnd, 4, 150).cursor,
             Pos { row: 0, col: 15 }
         );
         // "delta" line: max_col 4.
         assert_eq!(
-            apply_motion(&st(1, 0), &l, Motion::LineEnd, 4).cursor,
+            apply_motion(&st(1, 0), &l, Motion::LineEnd, 4, 150).cursor,
             Pos { row: 1, col: 4 }
         );
         assert_eq!(
-            apply_motion(&st(1, 0), &l, Motion::LineStart, 4).cursor,
+            apply_motion(&st(1, 0), &l, Motion::LineStart, 4, 150).cursor,
             Pos { row: 1, col: 0 }
         );
     }
@@ -1314,34 +1506,34 @@ mod tests {
         // punctuation (`/`, `.`, `-`) is non-whitespace = part of the word.
         let l = lines(&["foo/bar  baz.toml  x--y"]);
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 9 }
         );
         // from the second of the two spaces → the next word start.
         assert_eq!(
-            apply_motion(&st(0, 8), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 8), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 9 }
         );
         assert_eq!(
-            apply_motion(&st(0, 10), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 10), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 19 }
         );
         // e: end of "baz.toml" (col 16), end of last word "x--y" (col 22).
         assert_eq!(
-            apply_motion(&st(0, 10), &l, Motion::WordEnd, 4).cursor,
+            apply_motion(&st(0, 10), &l, Motion::WordEnd, 4, 150).cursor,
             Pos { row: 0, col: 16 }
         );
         assert_eq!(
-            apply_motion(&st(0, 19), &l, Motion::WordEnd, 4).cursor,
+            apply_motion(&st(0, 19), &l, Motion::WordEnd, 4, 150).cursor,
             Pos { row: 0, col: 22 }
         );
         // 0 / $ and b over the trailing word.
         assert_eq!(
-            apply_motion(&st(0, 19), &l, Motion::LineEnd, 4).cursor,
+            apply_motion(&st(0, 19), &l, Motion::LineEnd, 4, 150).cursor,
             Pos { row: 0, col: 22 }
         );
         assert_eq!(
-            apply_motion(&st(0, 22), &l, Motion::WordPrev, 4).cursor,
+            apply_motion(&st(0, 22), &l, Motion::WordPrev, 4, 150).cursor,
             Pos { row: 0, col: 19 }
         );
     }
@@ -1350,15 +1542,15 @@ mod tests {
     fn word_motions_stay_on_empty_lines() {
         let l = lines(&["", "", "abc"]);
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::WordNext, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::WordEnd, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::WordEnd, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
         assert_eq!(
-            apply_motion(&st(0, 0), &l, Motion::LineEnd, 4).cursor,
+            apply_motion(&st(0, 0), &l, Motion::LineEnd, 4, 150).cursor,
             Pos { row: 0, col: 0 }
         );
     }
@@ -1518,8 +1710,8 @@ mod tests {
         assert!(s0.linewise);
         assert_eq!(s0.anchor, Some(Pos { row: 0, col: 0 }));
         // …two rows down, the range spans whole lines…
-        let s2 = apply_motion(&s0, &l, Motion::Down, 4);
-        let s3 = apply_motion(&s2, &l, Motion::Down, 4);
+        let s2 = apply_motion(&s0, &l, Motion::Down, 4, 150);
+        let s3 = apply_motion(&s2, &l, Motion::Down, 4, 150);
         let (a, b) = visual_range(&s3, &l).expect("selection");
         assert_eq!((a.row, a.col), (0, 0));
         assert_eq!((b.row, b.col), (2, 2), "end row's last char");
@@ -1567,7 +1759,7 @@ mod tests {
             Some((Pos { row: 0, col: 1 }, Pos { row: 0, col: 1 }))
         );
         // move cursor BEFORE the anchor: still ordered (start, end).
-        let s2 = apply_motion(&s1, &l, Motion::Left, 4);
+        let s2 = apply_motion(&s1, &l, Motion::Left, 4, 150);
         assert_eq!(
             selection_range(&s2),
             Some((Pos { row: 0, col: 0 }, Pos { row: 0, col: 1 }))
@@ -1583,10 +1775,10 @@ mod tests {
     fn extend_seeds_anchor_then_grows() {
         let l = lines(&["abcd", "efgh"]);
         let s0 = st(0, 1);
-        let s1 = extend(&s0, &l, Motion::Right, 4);
+        let s1 = extend(&s0, &l, Motion::Right, 4, 150);
         assert_eq!(s1.anchor, Some(Pos { row: 0, col: 1 }));
         assert_eq!(s1.cursor, Pos { row: 0, col: 2 });
-        let s2 = extend(&s1, &l, Motion::Down, 4);
+        let s2 = extend(&s1, &l, Motion::Down, 4, 150);
         assert_eq!(s2.anchor, Some(Pos { row: 0, col: 1 })); // anchor kept
         assert_eq!(
             selection_range(&s2),

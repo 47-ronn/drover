@@ -215,6 +215,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         let inner_h = screen_area.height.saturating_sub(2) as usize; // borders
         let inner_w = screen_area.width.saturating_sub(2) as usize;
         ui.screen_h = inner_h as u16;
+        ui.screen_w = inner_w as u16;
         let all: Vec<String> = ui.screen.lines().map(str::to_string).collect();
         let total = all.len();
         let max_scroll = total.saturating_sub(inner_h) as u16;
@@ -286,7 +287,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                     let row = start + i;
                     let ranges = copy_mode::match_ranges_for_row(&hits, needle_chars, row);
                     crate::detail::hslice_line(
-                        &styled_copy_line(l, row, copy_cursor, copy_sel, &ranges),
+                        &styled_copy_line(l, row, copy_cursor, copy_sel, &ranges, inner_w),
                         0,
                         inner_w,
                     )

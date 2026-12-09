@@ -1332,6 +1332,13 @@ pub(crate) struct Ui {
     /// Screen viewport height in lines, set by the renderer — `PageUp` and the
     /// scrollbar need it, and the renderer is the only one that knows it.
     pub(crate) screen_h: u16,
+    /// Screen viewport width in display columns, set by the renderer (the
+    /// screen_h pattern) — copy mode's cursor motions clamp to it (wave 932:
+    /// the cursor lives in the visible columns). Defaults to the standard
+    /// console's width, not 0: a width ceiling of 1 would pin the cursor to
+    /// column 0 before the first paint (a page degrades gracefully, a width
+    /// does not).
+    pub(crate) screen_w: u16,
     /// Tree viewport height in ROWS, set by the renderer — the fleet tree's
     /// `PageUp`/`PageDown` page by it (the screen_h pattern: the renderer is
     /// the only one that knows how tall the tree panel is right now).
@@ -4142,6 +4149,7 @@ fn app(
         screen: String::new(),
         scroll: 0,
         screen_h: 0,
+        screen_w: 150,
         tree_h: 0,
         history: 0,
         input: crate::text_editor::TextEditor::new("", false),
@@ -7258,13 +7266,18 @@ use crate::geometry::{centered, centered_abs};
 // --- detail overlay ======================================================
 
 /// One pane line in copy mode: selection background + reversed cursor cell.
-/// Columns are char indices (matches `copy_mode::Pos`); UTF-8 safe.
+/// Columns are char indices (matches `copy_mode::Pos`); UTF-8 safe. `w` is
+/// the pane's inner width in display columns: the cursor's cell is
+/// `copy_mode::cursor_cell` — its own glyph while it fits, parked on the last
+/// paintable glyph when the cursor walked past the cut (wave 932: a dropped
+/// cell read as dead keys at the tail of a wide row).
 pub(crate) fn styled_copy_line(
     text: &str,
     row: usize,
     cursor: Option<Pos>,
     sel: Option<(Pos, Pos)>,
     hits: &[(usize, usize)],
+    w: usize,
 ) -> Line<'static> {
     use ratatui::style::Modifier;
     let len = text.chars().count();
@@ -7283,7 +7296,7 @@ pub(crate) fn styled_copy_line(
     };
     let cursor_col = cursor
         .filter(|c| c.row == row)
-        .map(|c| c.col.min(len.saturating_sub(1)));
+        .map(|c| crate::copy_mode::cursor_cell(text, c.col, w));
     let sel_style = Style::new().bg(PAL.accent).fg(PAL.on_accent);
     // Every match of the live query, not just the one under the cursor:
     // underlined accent — distinct from the selection's solid bg.
@@ -7318,6 +7331,51 @@ pub(crate) fn simple_block(title: &str) -> Block<'_> {
         .borders(Borders::ALL)
         .border_style(Style::new().fg(PAL.border))
         .title(title)
+}
+
+#[cfg(test)]
+mod copy_cursor_paint_tests {
+    //! The copy cursor's visible cell (wave 932, BACKLOG #41): the paint
+    //! reverses `copy_mode::cursor_cell` — the cursor's own glyph while it
+    //! fits the pane, the LAST paintable glyph when a search landed past the
+    //! cut. The old paint reversed the raw char and let `hslice_line` drop
+    //! the cell: `h/l` at the tail of a wide row moved a cursor nobody saw.
+
+    use super::*;
+
+    /// The index of the one span carrying REVERSED (the cursor cell).
+    fn reversed_span(line: &Line<'_>) -> Option<usize> {
+        use ratatui::style::Modifier;
+        line.spans
+            .iter()
+            .position(|s| s.style.add_modifier.contains(Modifier::REVERSED))
+    }
+
+    #[test]
+    fn the_painted_cell_parks_at_the_edge_of_a_wide_row() {
+        // 100 CJK glyphs + ` err`: the match (char 101) paints at column
+        // 202 — past the 148-column pane. The cell parks on glyph 73.
+        let text = format!("{} err", "日".repeat(100));
+        let line = styled_copy_line(&text, 0, Some(Pos { row: 0, col: 101 }), None, &[], 148);
+        assert_eq!(reversed_span(&line), Some(73), "the parked edge glyph");
+        // Mid-window the cell is the cursor's own glyph.
+        let line = styled_copy_line(&text, 0, Some(Pos { row: 0, col: 5 }), None, &[], 148);
+        assert_eq!(reversed_span(&line), Some(5));
+        // A fitting (ASCII) row keeps the plain contract: the cell is the
+        // cursor's char, even at the line's end.
+        let line = styled_copy_line(
+            "plain text",
+            0,
+            Some(Pos { row: 0, col: 9 }),
+            None,
+            &[],
+            148,
+        );
+        assert_eq!(reversed_span(&line), Some(9));
+        // Other rows are untouched by this row's cursor.
+        let line = styled_copy_line(&text, 1, Some(Pos { row: 0, col: 5 }), None, &[], 148);
+        assert_eq!(reversed_span(&line), None);
+    }
 }
 
 #[cfg(test)]
@@ -7575,6 +7633,7 @@ mod freeze_tests {
             screen: "the last screen we had".into(),
             scroll: 0,
             screen_h: 10,
+            screen_w: 150,
             tree_h: 10,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -8145,6 +8204,7 @@ mod job_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -10224,6 +10284,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -12571,6 +12632,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -12718,6 +12780,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -13097,6 +13160,7 @@ mod key_close_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -13692,6 +13756,7 @@ pub(crate) mod direct_mode_tests {
             scroll: 0,
             screen_h: 10,
             tree_h: 10,
+            screen_w: 150,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
             hist: crate::input_history::InputHistory::default(),
@@ -15909,6 +15974,7 @@ mod workflow_filter_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -16468,6 +16534,7 @@ mod journal_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
@@ -16675,6 +16742,7 @@ mod journal_tests {
             screen: String::new(),
             scroll: 0,
             screen_h: 0,
+            screen_w: 150,
             tree_h: 0,
             history: 0,
             input: crate::text_editor::TextEditor::new("", false),
