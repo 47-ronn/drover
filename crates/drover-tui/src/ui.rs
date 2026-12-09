@@ -3366,7 +3366,7 @@ impl Ui {
                 // workflow that is ALREADY parked on a human between two
                 // snapshots is news — say it.
                 if w.is_needs_human() {
-                    events.push((format!("!! {} needs you — [2] then y", w.name), true));
+                    events.push((format!("!! {} needs you — [2] then n·y", w.name), true));
                 }
                 continue;
             };
@@ -3374,7 +3374,7 @@ impl Ui {
                 continue;
             }
             if w.is_needs_human() {
-                events.push((format!("!! {} needs you — [2] then y", w.name), true));
+                events.push((format!("!! {} needs you — [2] then n·y", w.name), true));
             } else if let Some(state) = w.state_of() {
                 match state {
                     WfState::Ended { ending } => {
@@ -5799,8 +5799,8 @@ fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'stat
             "ctrl+q quit",
         ),
         (View::Workflows, _) => (
-            "j/k move · PgUp/PgDn page · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript",
-            "j/k · PgUp/PgDn · y approve · x cancel · a arm · s msg · ⏎ details",
+            "j/k move · PgUp/PgDn page · n needs-you · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript",
+            "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · a arm · s msg · ⏎ details",
             "y approve · a arm",
             "esc screen",
         ),
@@ -16730,6 +16730,121 @@ mod src_picker_tests {
         ui.detail = Some(Detail::Workflow("w-detail".into()));
         handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(ui.detail.is_none(), "esc still backs out");
+    }
+
+    /// The board's last mile (wave 878): `n` walks the questions — from a
+    /// parked cursor the walk lands on the first NEEDS YOU row, a second
+    /// `n` moves to the next (wrap), and `y` approves EXACTLY the row the
+    /// walk landed on (real store — the approve transitions the stored
+    /// row). An empty walk speaks and leaves the cursor alone.
+    #[test]
+    fn n_walks_the_needs_you_rows_and_y_approves_the_landed_row() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let gated = |name: &str, ui: &mut Ui| {
+            let w = drover_core::workflow::Workflow {
+                id: format!("w-{name}"),
+                name: name.into(),
+                sources: Vec::new(),
+                join: drover_core::workflow::Join::All,
+                dst_agent: "local".into(),
+                prompt: "p".into(),
+                verify: None,
+                max_iterations: 1,
+                require_gate: true,
+                state: "needs_human:no sources — the join is vacuously met".into(),
+                iterations: 0,
+                fired_task: None,
+                note: None,
+                created_at: 0,
+                state_changed_at: 0,
+                wake_at: None,
+                fired_task_status: None,
+            };
+            let _ = ui.store.insert(&w); // the approve transitions the STORED row
+            w
+        };
+        let (a, b) = (gated("one", &mut ui), gated("two", &mut ui));
+        let ended = {
+            let w = drover_core::workflow::Workflow {
+                id: "w-old".into(),
+                name: "old".into(),
+                sources: Vec::new(),
+                join: drover_core::workflow::Join::All,
+                dst_agent: "local".into(),
+                prompt: "p".into(),
+                verify: None,
+                max_iterations: 1,
+                require_gate: false,
+                state: "ended:done".into(),
+                iterations: 1,
+                fired_task: None,
+                note: None,
+                created_at: 0,
+                state_changed_at: 0,
+                wake_at: None,
+                fired_task_status: None,
+            };
+            let _ = ui.store.insert(&w);
+            w
+        };
+        {
+            let mut board = ui.board.blocking_write();
+            board.workflows = vec![ended.clone(), a, b];
+        }
+        ui.view = View::Workflows;
+        let board = ui.board.blocking_read().clone();
+        // The cursor parks on the ENDED row (board order puts NEEDS YOU
+        // first, so the ended row sorts last) via the real movement verb.
+        let rows = crate::workflows::wf_rows(&board, &ui);
+        assert_eq!(rows[rows.len() - 1].1, "ended", "the ended row sorts last");
+        ui.record_wf_sel(&board, rows.len() - 1);
+        // `n`: the walk wraps to the first question.
+        handle_key(&mut ui, &board, key(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(
+            rows[ui.wf_idx].0.name, "one",
+            "the walk landed on the first question"
+        );
+        // A second `n`: the NEXT question (a self-land would trap the loop).
+        handle_key(&mut ui, &board, key(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(
+            rows[ui.wf_idx].0.name, "two",
+            "the walk moved to the second question"
+        );
+        // `y` approves EXACTLY the row the walk landed on.
+        handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+        let stored = ui
+            .store
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.name == "two")
+            .expect("the walked-to workflow recorded");
+        assert_eq!(stored.state, "approved", "y approved the landed row");
+        assert!(ui.toasts.iter().any(|t| t.text.contains("approved two")));
+        // The honest empty (the 841 rule): "two" is ANSWERED (the snapshot
+        // holds it as fired), "one" still waits — the walk first LEAVES the
+        // running row for the remaining question (its legitimate job), then
+        // with the cursor ON the only question it speaks instead of moving.
+        {
+            let mut board = ui.board.blocking_write();
+            board.workflows[2].state = "fired".into(); // "two" runs now
+        }
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, key(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+        let rows = crate::workflows::wf_rows(&board, &ui);
+        assert_eq!(
+            rows[ui.wf_idx].0.name, "one",
+            "the walk left the answered row for the remaining question"
+        );
+        let before = ui.wf_idx;
+        handle_key(&mut ui, &board, key(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(ui.wf_idx, before, "no move without another question");
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("the only needs-you row is under your cursor")),
+            "the walk names the row it could not leave"
+        );
     }
 
     /// The inbox everywhere: `M` opens it from a HOSTS view (not just the

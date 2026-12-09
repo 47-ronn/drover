@@ -82,6 +82,11 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             key: k(KeyCode::Char('t')),
         },
         Cmd {
+            label: "jump to next needs-you",
+            hint: "n",
+            key: k(KeyCode::Char('n')),
+        },
+        Cmd {
             label: "approve / continue",
             hint: "y",
             key: k(KeyCode::Char('y')),
@@ -91,11 +96,9 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "enter",
             key: k(KeyCode::Enter),
         },
-        Cmd {
-            label: "jump to screen",
-            hint: "1",
-            key: k(KeyCode::Char('1')),
-        },
+        // The board's own footer exit already names `esc screen` on every
+        // frame — the palette keeps `jump to hosts` (Tab) and spends its
+        // one-screen budget on the question walk instead (wave 878).
         Cmd {
             label: "jump to hosts",
             hint: "3",

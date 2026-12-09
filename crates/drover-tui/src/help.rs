@@ -58,7 +58,10 @@ drover — the console
                 y yank (OSC52) · esc exit
 
 [2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
-              j/k move · PgUp/PgDn page · y approve · x cancel · a arm ·
+              j/k move · PgUp/PgDn page · n next NEEDS YOU (wraps; the
+              walk rides the SHOWN rows — a narrowed board walks its own;
+              landing is the feedback, y then approves) · y approve ·
+              x cancel · a arm ·
               R re-arm an ENDED workflow (pre-fills the arm form) ·
               s message — the form refuses an empty payload/to (an empty
               prompt would waste an agent run); the payload is a letter:

@@ -307,6 +307,18 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
             );
             ui.record_wf_sel(board, cur);
         }
+        KeyCode::Char('n') => {
+            // The last mile for the header's shout (wave 878): `!! N needs
+            // you` says `[2] then n·y` — `n` IS the "then". The cursor rides
+            // the walk (record_wf_sel — the only cursor writer), the landing
+            // is its own feedback (the red row under `▸`), and an empty walk
+            // speaks instead of moving. The walk runs over the SHOWN rows —
+            // a narrowed board walks its own questions.
+            match next_needs_you(&rows, ui.wf_idx) {
+                Some(i) => ui.record_wf_sel(board, i),
+                None => toast(ui, needs_you_walk_words(board, &rows, ui.wf_idx), false),
+            }
+        }
         KeyCode::Enter => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
                 ui.detail = Some(Detail::Workflow(wf.id.clone()));
@@ -415,6 +427,46 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
 /// list the renderer paints (never the mismatch bug).
 pub(crate) fn wf_rows(board: &Board, ui: &Ui) -> Vec<(Workflow, &'static str)> {
     crate::wf_filter::filter_rows(&board_rows(board), ui.wf_filter.text())
+}
+
+/// The next question on the SHOWN board (wave 878): the first NEEDS YOU
+/// row strictly AFTER the cursor, wrapping — `n n n` walks several waiting
+/// workflows, and `y` then approves whatever row the walk landed on (the
+/// same predicate the approve verb reads, so `n` can never point where `y`
+/// refuses). `None` = the shown rows hold no other question; the key
+/// speaks instead of moving (the 841 rule — an advertised verb never
+/// swallows).
+pub(crate) fn next_needs_you(rows: &[(Workflow, &'static str)], cursor: usize) -> Option<usize> {
+    let n = rows.len();
+    if n == 0 {
+        return None;
+    }
+    let start = cursor.min(n - 1);
+    (1..n)
+        .map(|step| (start + step) % n)
+        .find(|&i| rows[i].0.is_needs_human())
+}
+
+/// The words `n` speaks when the walk comes home empty — three situations,
+/// three fixed phrases (the fixed-phrase class: one situation, one string).
+/// A question hidden by the applied filter is NOT "nothing waits": the
+/// header shouts `!! N needs you` while the shown rows hide it, and the
+/// words must say so (the filter's own esc contract clears it).
+pub(crate) fn needs_you_walk_words(
+    board: &Board,
+    rows: &[(Workflow, &'static str)],
+    cursor: usize,
+) -> String {
+    let under = rows
+        .get(cursor.min(rows.len().saturating_sub(1)))
+        .is_some_and(|(w, _)| w.is_needs_human());
+    if under {
+        "the only needs-you row is under your cursor".into()
+    } else if board_rows(board).iter().any(|(w, _)| w.is_needs_human()) {
+        FILTER_HIDES_EVERY_ROW.into()
+    } else {
+        "no needs-you rows — nothing waits on you".into()
+    }
 }
 
 /// The words the board speaks and RENDERS when the filter hides every row —
@@ -575,6 +627,76 @@ mod tests {
             wake_at: None,
             fired_task_status: None,
         }
+    }
+
+    fn gated_wf(name: &str) -> Workflow {
+        let mut w = test_wf(name);
+        w.require_gate = true;
+        w.state = "needs_human:no sources — the join is vacuously met".into();
+        w
+    }
+
+    /// The walk rides the SAME rows `y` approves (board order — NEEDS YOU
+    /// first) — the pure leg of the 878 contract: `n` never points where
+    /// `y` refuses, wraps across the whole board, and speaks when the only
+    /// question is already under the cursor.
+    #[test]
+    fn the_walk_lands_where_y_approves_and_wraps() {
+        let rows = vec![
+            (gated_wf("a"), "NEEDS YOU"),
+            (gated_wf("b"), "NEEDS YOU"),
+            (test_wf("c"), "running"),
+            (test_wf("d"), "ended"),
+        ];
+        // From an ended row: the first question ahead — strictly after the
+        // cursor, so the walk moves forward and wraps for the rest.
+        assert_eq!(next_needs_you(&rows, 3), Some(0), "wraps to the first");
+        // On the first question: the walk moves to the NEXT one (n n n
+        // walks several questions; a self-land would trap the loop).
+        assert_eq!(next_needs_you(&rows, 0), Some(1), "strictly after");
+        assert_eq!(next_needs_you(&rows, 1), Some(0), "wrap skips running rows");
+        // A cursor past the last row (a shrinking filtered board) clamps.
+        assert_eq!(next_needs_you(&rows, 99), Some(0));
+    }
+
+    #[test]
+    fn the_walk_speaks_when_it_cannot_move() {
+        // The sole question is under the cursor: moving would lie about
+        // "next" — the words say where the question IS.
+        let rows = vec![(gated_wf("a"), "NEEDS YOU"), (test_wf("d"), "ended")];
+        let board = Board {
+            workflows: rows.iter().map(|(w, _)| w.clone()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(next_needs_you(&rows, 0), None, "no OTHER question ahead");
+        assert_eq!(
+            needs_you_walk_words(&board, &rows, 0),
+            "the only needs-you row is under your cursor"
+        );
+        // Nothing waits anywhere: the words say the board is quiet.
+        let quiet = vec![(test_wf("d"), "ended")];
+        let board = Board {
+            workflows: quiet.iter().map(|(w, _)| w.clone()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(next_needs_you(&quiet, 0), None);
+        assert_eq!(
+            needs_you_walk_words(&board, &quiet, 0),
+            "no needs-you rows — nothing waits on you"
+        );
+        // A question the filter HIDES is not "nothing waits": the header
+        // shouts `!! 1 needs you` while the shown rows hide it — the words
+        // name the filter (esc clears it).
+        let shown = vec![(test_wf("d"), "ended")];
+        let board = Board {
+            workflows: vec![gated_wf("hidden"), test_wf("d")],
+            ..Default::default()
+        };
+        assert_eq!(next_needs_you(&shown, 0), None);
+        assert_eq!(
+            needs_you_walk_words(&board, &shown, 0),
+            FILTER_HIDES_EVERY_ROW
+        );
     }
 
     #[test]
