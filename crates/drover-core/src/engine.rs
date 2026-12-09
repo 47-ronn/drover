@@ -846,8 +846,51 @@ async fn step_dispatch<F: Fleet>(
             "drover: workflow {}: lost fire race (state moved elsewhere)",
             wf.id
         );
+        stray_fire_cleanup(store, fleet, wf, &task_id, "fire").await;
     }
     Ok(())
+}
+
+/// The fire lost the verdict race (the 966 wave): the dispatch is a wire
+/// call — a verdict (the operator's cancel, an engine ending) lands while
+/// it stands in the host, the guarded write refuses, and the task it just
+/// created would run ORPHANED on the dst: its id is nowhere (the cancel
+/// sweep hooks `fired_task`, which the refused write left NULL), nobody
+/// stops it, its spend is real. The stray gets its stop AT ONCE (bounded
+/// like every cancel), and the journal carries both facts — the stray
+/// existed, and whether the stop actually landed (the 744 honesty: a down
+/// host keeps the task running and the operator must hear that).
+async fn stray_fire_cleanup<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    wf: &Workflow,
+    task_id: &str,
+    what: &str,
+) {
+    let cancel = tokio::time::timeout(
+        crate::peer::PROBE_TIMEOUT,
+        fleet.task_cancel(&wf.dst_agent, task_id),
+    )
+    .await;
+    let words = match cancel {
+        Ok(Ok(())) => format!(
+            "the {what} lost the verdict race — stray task {} on {} cancelled",
+            crate::engine::short_id(task_id),
+            wf.dst_agent
+        ),
+        Ok(Err(e)) => format!(
+            "the {what} lost the verdict race — stray task {} on {} KEEPS RUNNING ({e})",
+            crate::engine::short_id(task_id),
+            wf.dst_agent
+        ),
+        Err(_) => format!(
+            "the {what} lost the verdict race — stray task {} on {} KEEPS RUNNING (the stop timed out)",
+            crate::engine::short_id(task_id),
+            wf.dst_agent
+        ),
+    };
+    let _ = store.record_new_only("state", &wf.id, &words);
+    tracing::warn!("drover: workflow {}: {words}", wf.id);
 }
 
 /// A task status as one lowercase word (for notes).
@@ -1149,6 +1192,7 @@ async fn step_redispatch<F: Fleet>(
             "drover: workflow {}: lost re-fire race (state moved)",
             wf.id
         );
+        stray_fire_cleanup(store, fleet, wf, &task_id, "re-fire").await;
     }
     Ok(())
 }
@@ -2117,8 +2161,7 @@ mod tests {
         }
     }
 
-    /// The reply-side twin of [`GatedDispatchFleet`] (the wave-964 race):
-    /// the dispatch succeeds at once, but the probe WAITS on a gate — the
+    /// The reply-side twin of [`GatedDispatchFleet`] (the wave-964 race):    /// the dispatch succeeds at once, but the probe WAITS on a gate — the
     /// collection round trip stands in the wire while the test withdraws
     /// the letter. When the gate opens, the task is DONE (the answer the
     /// operator just refused by withdrawing).
@@ -2151,6 +2194,48 @@ mod tests {
         }
         async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
             Err(anyhow::anyhow!("nothing cancels here"))
+        }
+    }
+
+    /// The stray-dispatch race, held in a hand (the 966 wave): the fire's
+    /// dispatch WAITS on a gate, so the test can end the workflow while
+    /// the dispatch stands in the wire. `task_cancel` records what it was
+    /// asked to stop — the stray's stop is the fix's whole point.
+    struct GatedFireFleet {
+        gate: std::sync::Arc<tokio::sync::Notify>,
+        in_dispatch: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cancelled: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    }
+
+    impl GatedFireFleet {
+        fn new() -> Self {
+            Self {
+                gate: std::sync::Arc::new(tokio::sync::Notify::new()),
+                in_dispatch: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancelled: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl Fleet for GatedFireFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            Ok(None)
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            self.in_dispatch
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.gate.notified().await;
+            Ok("8a2f11cc-0000-4000-8000-000000000003".to_string())
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, agent: &str, task_id: &str) -> Result<()> {
+            self.cancelled
+                .lock()
+                .unwrap()
+                .push((agent.to_string(), task_id.to_string()));
+            Ok(())
         }
     }
 
@@ -4073,6 +4158,82 @@ mod tests {
         assert!(
             !details.iter().any(|d| d.starts_with("reply:")),
             "no transition line about a verdict that stood, got {details:?}"
+        );
+    }
+
+    /// The stray-dispatch race, pinned (the 966 wave): the fire's dispatch
+    /// stands in the wire while the workflow is cancelled; the guarded
+    /// write then refuses — and the task it just created used to be
+    /// DROPPED (a warn, no id anywhere): it ran orphaned on the dst, its
+    /// spend real, unreachable by the cancel sweep (which hooks
+    /// `fired_task`, left NULL by the refused write). The stray gets its
+    /// stop at once and the journal carries both facts; no fire line is
+    /// spoken for a workflow whose verdict already stands.
+    #[tokio::test]
+    async fn a_fire_that_lost_the_verdict_race_kills_its_stray_task() {
+        let s = tmp_store("fire-race");
+        let mut wf = wf_all(&[]); // no sources: the timer IS the contract
+        wf.require_gate = false;
+        wf.wake_at = Some(crate::now_ms().saturating_sub(5_000)); // due now
+        s.insert(&wf).unwrap();
+        let fleet = GatedFireFleet::new();
+        let gate = fleet.gate.clone();
+        let in_dispatch = fleet.in_dispatch.clone();
+        let cancelled = fleet.cancelled.clone();
+        let store = std::sync::Arc::new(s);
+        let handle = {
+            let store = store.clone();
+            tokio::spawn(async move { tick(&store, &fleet, "drover").await })
+        };
+        while !in_dispatch.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // The verdict lands while the dispatch stands in the wire.
+        store.cancel("w1").unwrap();
+        gate.notify_one();
+        let notes = handle.await.unwrap();
+        // The stray got its stop.
+        assert_eq!(
+            cancelled.lock().unwrap().as_slice(),
+            [(
+                "dst".to_string(),
+                "8a2f11cc-0000-4000-8000-000000000003".to_string()
+            )],
+            "the stray task is cancelled, not dropped"
+        );
+        // The row keeps the operator's verdict and never grows a task id.
+        let row = store.get("w1").unwrap().unwrap();
+        assert_eq!(row.state, "ended:cancelled");
+        assert_eq!(
+            row.fired_task, None,
+            "a refused fire never hooks the cancel sweep's handle"
+        );
+        // The journal carries the stray's both facts; the trail ends with
+        // it (the last word is the honest one).
+        let details: Vec<String> = store
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("the fire lost the verdict race")
+                    && d.contains("stray task 8a2f11cc")
+                    && d.contains("cancelled")),
+            "the stray speaks its existence and its stop, got {details:?}"
+        );
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some("the fire lost the verdict race — stray task 8a2f11cc on dst cancelled"),
+            "the stray line closes the trail, got {details:?}"
+        );
+        // No fire line is spoken for a verdict that already stood.
+        assert!(
+            notes.iter().all(|n| !n.line.contains("fired · iter")),
+            "a refused fire never announces itself: {:?}",
+            notes.iter().map(|n| n.line.as_str()).collect::<Vec<_>>()
         );
     }
 
