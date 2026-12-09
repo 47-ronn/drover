@@ -10097,7 +10097,7 @@ mod key_close_tests {
     /// log applied them.
     #[test]
     fn yank_through_the_real_door_feeds_the_sink_never_the_terminal() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = "PINBODY".into();
         ui.screen_h = 10;
@@ -10136,7 +10136,7 @@ mod key_close_tests {
     /// is proven live in tmux (BROWSER stub), never spawned by tests.
     #[test]
     fn o_on_a_linkless_line_says_so_and_copy_mode_stays() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = "no url on this line".into();
         ui.screen_h = 10;
@@ -10186,7 +10186,7 @@ mod key_close_tests {
     /// its own OSC52 member).
     #[test]
     fn the_needs_you_edge_notification_feeds_the_sink_never_the_terminal() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.notify_mode = crate::notify::NotifyMode::Osc9;
         ui.term_caps.osc9 = true;
         let wf = |state: &str| drover_core::Workflow {
@@ -10234,7 +10234,7 @@ mod key_close_tests {
     /// `announce_transition`'s, pinned there — here the WIRE is pinned.
     #[test]
     fn the_waiting_announce_notification_feeds_the_sink_never_the_terminal() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.notify_mode = crate::notify::NotifyMode::Osc9;
         ui.term_caps.osc9 = true;
         ui.view = View::Hosts; // nobody watches this pane
@@ -10332,7 +10332,7 @@ mod key_close_tests {
 
     #[test]
     fn note_pane_text_tracks_change_and_detects_state() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         // silent shell command, no prompt → working
         ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
         assert_eq!(
@@ -10372,7 +10372,7 @@ mod key_close_tests {
     fn a_waiting_transition_announces_one_quiet_toast() {
         // The view is Hosts in bare_ui — the operator is not watching the
         // pane, so the transition into waiting may speak.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.note_pane_text("id-kkk", "ra:bash.0", "bash", "kkk@host$ sleep 5", false);
         let n = ui.toasts.len();
         ui.note_pane_text(
@@ -10409,7 +10409,7 @@ mod key_close_tests {
     fn the_first_sighting_of_a_waiting_pane_stays_silent() {
         // A pane that was already waiting before the first peek shows its
         // ◐ from the first frame — announcing it would re-tell history.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.note_pane_text("id-kkk", "ra:q.0", "bash", "Continue? [y/n]", false);
         assert_eq!(ui.pane_state("id-kkk", "ra:q.0"), Some(AgentState::Waiting));
         assert!(
@@ -10421,7 +10421,7 @@ mod key_close_tests {
 
     #[test]
     fn the_watched_pane_takes_its_question_silently_and_a_sibling_speaks() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         {
             let mut b = ui.board.blocking_write();
@@ -10497,7 +10497,7 @@ mod key_close_tests {
         // prompt (the answered question in the history no longer holds it)
         // — and a NEW question announces again. Live before the fix: ◐
         // stuck until /clear, and no announce could ever fire twice.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.note_pane_text(
             "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:bash.0",
@@ -10545,7 +10545,7 @@ mod key_close_tests {
     fn a_death_announces_loud_and_never_repeats() {
         // Wave 789: the transition into dead speaks LOUD — a workflow
         // waiting on that pane would otherwise stall silently for hours.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.note_pane_text("id-kkk", "ra:x.0", "bash", "kkk@host$ sleep 5", false);
         assert!(ui.toasts.is_empty(), "the working seed is not news");
         ui.note_pane_text("id-kkk", "ra:x.0", "bash", "whatever", true);
@@ -10567,7 +10567,7 @@ mod key_close_tests {
         // The pane-list's dead pins used to set prev=Dead SILENTLY, which
         // swallowed the death forever — the peek would then see dead→dead
         // and say nothing. Wave 789: both writers feed the one announcer.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         {
             let mut b = ui.board.blocking_write();
             b.agents.push(crate::ui::direct_mode_tests::agent("kkk"));
@@ -10618,7 +10618,7 @@ mod key_close_tests {
         // never reports dead=true, it just LEAVES the list. The prune used
         // to drop its state silently (found live: the kill announced
         // nothing); wave 789: the vanish IS a death and speaks.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         {
             let mut b = ui.board.blocking_write();
             b.agents.push(crate::ui::direct_mode_tests::agent("kkk"));
@@ -10654,7 +10654,7 @@ mod key_close_tests {
         // inside the typed line is not a question, and the announce never
         // speaks for it (found live: `grep 'approve' …` held ◐ and
         // announced while the command ran silently).
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.note_pane_text(
             "id-kkk", // the notes speak the id keyspace (wave 912)
             "ra:sh.0",
@@ -10704,7 +10704,7 @@ mod key_close_tests {
     /// ctrl+e and never leaks into the agent's input line.
     #[test]
     fn end_snaps_the_screen_to_live_and_never_leaks_into_the_input() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = (1..=30)
             .map(|i| format!("line {i}"))
@@ -10740,7 +10740,7 @@ mod key_close_tests {
     /// they jump views (the unchanged contract).
     #[test]
     fn digits_type_into_the_board_filter_instead_of_switching_views() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         ui.wf_filter.typing = true;
         let board = ui.board.blocking_read().clone();
@@ -11583,7 +11583,7 @@ mod key_close_tests {
         let board = drover_core::board::shared();
         let board = board.blocking_read().clone();
         for (name, modal) in modals() {
-            let mut ui = bare_ui();
+            let mut ui = crate::ui::key_close_tests::bare_ui();
             ui.modal = Some(modal);
             let m = ui.modal.clone().unwrap();
             modal_key(&mut ui, &board, m, &esc()).unwrap();
@@ -11612,7 +11612,7 @@ mod key_close_tests {
     fn esc_exits_copy_mode_for_real() {
         // Same guard class as modals: a copy-mode state that survives Esc
         // would eat every key on the screen view ("dead keyboard").
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = "hello world\nsecond line".into();
         ui.screen_h = 10;
@@ -11651,7 +11651,7 @@ mod key_close_tests {
 
     #[test]
     fn copy_search_jumps_repeats_and_esc_cancels_the_prompt_not_copy_mode() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = "alpha err beta\nmid err tail\nplain".into();
         ui.screen_h = 10;
@@ -11721,7 +11721,7 @@ mod key_close_tests {
 
     #[test]
     fn copy_search_without_a_query_toasts_and_exit_clears_the_state() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = "one err two".into();
         ui.screen_h = 10;
@@ -11763,7 +11763,7 @@ mod key_close_tests {
 
     #[test]
     fn copy_mode_yank_copies_and_exits() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = "alpha\nbeta".into();
         ui.screen_h = 10;
@@ -11792,7 +11792,7 @@ mod key_close_tests {
     /// while `V` again leaves selection. On the real handler.
     #[test]
     fn capital_v_selects_whole_lines_and_yanks_them() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.screen = "first row here\nsecond row\nthird".into();
         ui.screen_h = 10;
@@ -11852,7 +11852,7 @@ mod key_close_tests {
         // the picker. Enter here would touch the wire (set_model) — so pin the
         // shape instead: the picker must not be re-created when the handler
         // reported a close. Esc covers the same code path (closed flag).
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         let modal = Modal::ModelPicker(crate::model_picker::ModelPickerState {
             query: crate::text_editor::TextEditor::new("", false),
             typing: false,
@@ -11874,7 +11874,7 @@ mod key_close_tests {
 
     #[test]
     fn ctrl_k_opens_the_palette_on_the_workflows_view() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         let board = board.blocking_read().clone();
@@ -11902,7 +11902,7 @@ mod key_close_tests {
     fn ctrl_k_still_means_kill_pane_on_the_screen_view() {
         // The palette is management-views-only: on the agent's terminal
         // ctrl+k must keep its live meaning (kill the pane), not open a menu.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Screen;
         ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
             target: "ra:1.0".into(),
@@ -11929,7 +11929,7 @@ mod key_close_tests {
 
     #[test]
     fn palette_typing_filters_and_enter_runs_the_action() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         let board = board.blocking_read().clone();
@@ -11955,7 +11955,7 @@ mod key_close_tests {
 
     #[test]
     fn palette_esc_closes_for_real() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         let board = board.blocking_read().clone();
@@ -11994,7 +11994,7 @@ mod key_close_tests {
 
     #[test]
     fn t_on_unfired_workflow_toasts_and_opens_nothing() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         {
@@ -12015,7 +12015,7 @@ mod key_close_tests {
     /// row keeps the question — a real outcome exists there.
     #[test]
     fn x_speaks_an_ended_verdict_without_asking_and_an_active_row_still_confirms() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         {
@@ -12060,7 +12060,7 @@ mod key_close_tests {
     /// stays (the 800 rule: a reading surface never closes itself).
     #[test]
     fn the_details_x_speaks_an_ended_verdict_without_asking() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         ui.detail = Some(Detail::Workflow("w-done".into()));
         {
@@ -12096,7 +12096,7 @@ mod key_close_tests {
     /// itself).
     #[test]
     fn the_x_confirm_rides_on_top_of_the_detail_and_both_answers_return_to_it() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         ui.detail = Some(Detail::Workflow("w1".into()));
         let b = Board::default();
@@ -12151,7 +12151,7 @@ mod key_close_tests {
     /// this pin renders BOTH and requires the modal's title in the frame.
     #[test]
     fn the_transcript_modal_paints_over_the_detail_overlay() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         {
@@ -12199,7 +12199,7 @@ mod key_close_tests {
     /// painted after the toast, its Clear would eat the marker's rows.
     #[test]
     fn toasts_paint_over_the_detail_and_the_modal() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         {
@@ -12259,7 +12259,7 @@ mod key_close_tests {
     /// the real `handle_key`.
     #[test]
     fn esc_over_detail_transcript_walks_modal_then_detail() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let board = drover_core::board::shared();
         {
@@ -12944,7 +12944,7 @@ mod key_close_tests {
     /// polling — only the INITIAL fill answers hard with the toast.
     #[test]
     fn transcript_refresh_not_found_keeps_the_snapshot() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         let mut held = sample_task();
         held.status = drover_core::remote_agents_shared::TaskStatus::Running;
         ui.modal = Some(Modal::TaskTranscript {
@@ -12985,7 +12985,7 @@ mod key_close_tests {
     /// snapshot stays (the initial fill still answers hard).
     #[test]
     fn transcript_refresh_error_keeps_snapshot_initial_fill_still_closes() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         let mut held = sample_task();
         held.status = drover_core::remote_agents_shared::TaskStatus::Running;
         // Mid-read error: keep the snapshot, stop polling.
@@ -13037,7 +13037,7 @@ mod key_close_tests {
     /// sees ended) used to stay invisible for the whole read.
     #[test]
     fn verify_journal_lands_in_the_open_transcript_when_the_board_moves() {
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Workflows;
         let id = "w799-verify-heartbeat";
         // The store holds the pass (as the engine records it: command,
@@ -13259,7 +13259,7 @@ mod key_close_tests {
     fn f4_opens_the_settings_modal_on_the_real_handler() {
         // P3 #11: F4 must open (and Esc re-close) the settings modal from any
         // view — the "settings != nothing" guarantee. F1 stays help.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         let board = drover_core::board::shared();
         let b = board.blocking_read().clone();
         handle_key(&mut ui, &b, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
@@ -13286,7 +13286,7 @@ mod key_close_tests {
     fn f4_carries_the_resolved_config_into_the_modal() {
         // The modal must report the EFFECTIVE values: a configured scrollback
         // survives the trip through the real handler.
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.cfg = drover_core::config::UiConfig {
             scrollback: 1500,
             poll_ms: 500,
@@ -13351,7 +13351,7 @@ mod key_close_tests {
                 dead: false,
             })
             .collect();
-        let mut ui = bare_ui();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
         ui.view = View::Hosts;
         ui.agent_idx = 0;
         ui.panes = panes;
@@ -19407,7 +19407,7 @@ mod hosts_card_tests {
 
     use super::*;
 
-    fn agent(id: &str, name: &str, accepts: bool) -> drover_core::AgentInfo {
+    pub(crate) fn agent(id: &str, name: &str, accepts: bool) -> drover_core::AgentInfo {
         drover_core::AgentInfo {
             id: id.into(),
             name: name.into(),
@@ -19532,7 +19532,7 @@ mod hosts_card_tests {
     /// 18 logical rows, taller than a low terminal's pane. The exact
     /// fixture math: 5 info + CLIs header + 2 CLIs + dialogs header +
     /// 8 shown dialogs + the more-line.
-    fn busy_board() -> Board {
+    pub(crate) fn busy_board() -> Board {
         let mut b = Board::default();
         b.agents.push(agent("a1", "kkk", true));
         b.detected.insert(
@@ -19576,7 +19576,7 @@ mod hosts_card_tests {
         b
     }
 
-    fn draw(ui: &mut Ui, b: &Board, w: u16, h: u16) -> String {
+    pub(crate) fn draw(ui: &mut Ui, b: &Board, w: u16, h: u16) -> String {
         let backend = ratatui::backend::TestBackend::new(w, h);
         let mut term = ratatui::Terminal::new(backend).unwrap();
         term.draw(|f| crate::hosts::render_hosts(f, b, ui, ratatui::layout::Rect::new(0, 0, w, h)))
@@ -19743,6 +19743,106 @@ mod hosts_card_tests {
         crate::mouse::handle_mouse(&mut ui, &b, ev(5, 8, true));
         assert_eq!(ui.tree_idx, 1, "the tree cursor stepped");
         assert_eq!(ui.card_scroll, 0, "the card did not scroll");
+    }
+}
+
+#[cfg(test)]
+mod tree_cursor_tests {
+    //! The tree cursor's STEP and PAGE contracts (waves 779/803, pinned
+    //! wave 936): one step serves j/k AND the wheel (the 779 router pin
+    //! above), and it must clamp at both ends, re-key the aim to the row
+    //! it landed on (the 784 reshape contract) and carry the focus with
+    //! it (the 649 class — the card and the verbs follow the cursor,
+    //! never the reverse). The page rides the RENDERER-published height
+    //! (tree_h — the screen_h pattern) and re-seats exactly like a step;
+    //! before the first paint (tree_h 0) the page is ONE row — not a
+    //! const, not zero.
+
+    use super::hosts_card_tests::{agent, busy_board, draw};
+    use super::*;
+
+    #[test]
+    fn the_step_clamps_at_both_ends_and_rekeys_the_landed_row() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut b = busy_board();
+        b.agents.push(agent("a2", "loc", true));
+        ui.view = View::Hosts;
+        draw(&mut ui, &b, 110, 16);
+        let rows = hosts_tree(&b, &ui);
+        let n = rows.len();
+        assert!(n >= 2, "two host rows to walk: {n}");
+        for _ in 0..n {
+            crate::hosts::step_tree_cursor(&mut ui, &b, true);
+        }
+        assert_eq!(ui.tree_idx, n - 1, "j clamps at the last row");
+        assert_eq!(
+            ui.tree_sel.as_deref(),
+            Some(tree_key(&rows[n - 1], &b).as_str()),
+            "the aim re-keyed to the landed row"
+        );
+        for _ in 0..n {
+            crate::hosts::step_tree_cursor(&mut ui, &b, false);
+        }
+        assert_eq!(ui.tree_idx, 0, "k clamps at the first row");
+        assert_eq!(
+            ui.tree_sel.as_deref(),
+            Some(tree_key(&rows[0], &b).as_str()),
+            "and back at the top the aim is the first row's key"
+        );
+    }
+
+    #[test]
+    fn the_step_carries_the_focus_with_the_cursor() {
+        // The 649 class: the cursor is the single source of truth. One
+        // step onto the second host's row moves agent_idx with it — the
+        // card, the verbs and the tree shape all follow ONE field. The
+        // focus reads the UI'S OWN board (the live path keeps it synced
+        // with the engine's), so the pin syncs it the same way.
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut b = busy_board();
+        b.agents.push(agent("a2", "loc", true));
+        ui.view = View::Hosts;
+        *ui.board.blocking_write() = b.clone();
+        draw(&mut ui, &b, 110, 16);
+        assert_eq!(ui.agent_idx, 0, "starts on the first host");
+        crate::hosts::step_tree_cursor(&mut ui, &b, true);
+        let idx = ui.agent_idx;
+        assert_eq!(
+            b.agents[idx].id, "a2",
+            "the focus moved onto the row's host"
+        );
+    }
+
+    #[test]
+    fn the_page_rides_the_painted_height_and_reseats_like_a_step() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut b = busy_board();
+        b.agents.push(agent("a2", "loc", true));
+        b.agents.push(agent("a3", "third", true));
+        ui.view = View::Hosts;
+        *ui.board.blocking_write() = b.clone();
+        draw(&mut ui, &b, 110, 16);
+        let n = hosts_tree(&b, &ui).len();
+        assert!(n >= 3, "three host rows to page: {n}");
+        // Before the first paint (tree_h 0): the page is ONE row.
+        ui.tree_h = 0;
+        crate::hosts::page_tree_cursor(&mut ui, &b, true);
+        assert_eq!(ui.tree_idx, 1, "tree_h 0 pages by one, not by zero");
+        // The painted height IS the page (the screen_h pattern): PgDn
+        // rides tree_h, clamped at the last row.
+        ui.tree_h = 2;
+        crate::hosts::page_tree_cursor(&mut ui, &b, true);
+        assert_eq!(ui.tree_idx, (1 + 2).min(n - 1), "PgDn rides tree_h");
+        // PgUp rides the same page back: two rows up from the clamp.
+        crate::hosts::page_tree_cursor(&mut ui, &b, false);
+        assert_eq!(ui.tree_idx, 0, "PgUp rides the same page back");
+        let rows = hosts_tree(&b, &ui);
+        let sel = ui.tree_sel.clone();
+        assert_eq!(
+            sel.as_deref(),
+            Some(tree_key(&rows[ui.tree_idx], &b).as_str()),
+            "the page re-seats like a step: the aim is the landed row"
+        );
     }
 }
 
