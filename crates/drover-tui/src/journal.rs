@@ -249,31 +249,43 @@ pub fn line_workflow_name(line: &str) -> Option<&str> {
 /// The selected row's door — [`resume_row_target`]/[`workflow_row_target`]
 /// for the reachables plus the name leg for the parked/ended/stalled
 /// lines. The workflow list is the STORE's full history (a parked gate
-/// row never fired — a fired-task filter would never hold it). Pure
-/// (unit-tested).
+/// row never fired — a fired-task filter would never hold it). The name
+/// leg speaks the resolver's truth (the wave-909 rule, the display
+/// edition): a name that answers to SEVERAL workflows is not an address —
+/// `Err` with honest words, never a silent first-row ride (two runs of
+/// the same name sit in the store's history; the first match would open a
+/// run the journal row never spoke about). `Ok(None)` = the row speaks
+/// about nothing a surface holds (connection noise, scans, roster churn)
+/// — ⏎ says so and stays. Pure (unit-tested).
 pub fn row_door(
     resume_rows: &[ResumeTask],
     wfs: &[drover_core::workflow::Workflow],
     row: &JournalLine,
-) -> Option<RowJump> {
+) -> Result<Option<RowJump>, String> {
     if let Some(rt) = resume_row_target(resume_rows, row) {
-        return Some(RowJump::Host(rt.agent.clone()));
+        return Ok(Some(RowJump::Host(rt.agent.clone())));
     }
     if let Some(wf) = workflow_row_target(wfs, row) {
-        return Some(RowJump::Workflow {
+        return Ok(Some(RowJump::Workflow {
             id: wf.id.clone(),
             name: wf.name.clone(),
-        });
+        }));
     }
     if let Some(name) = line_workflow_name(&row.line) {
-        if let Some(wf) = wfs.iter().find(|wf| wf.name == name) {
-            return Some(RowJump::Workflow {
-                id: wf.id.clone(),
-                name: wf.name.clone(),
-            });
-        }
+        let hits: Vec<&drover_core::workflow::Workflow> =
+            wfs.iter().filter(|wf| wf.name == name).collect();
+        return match hits.len() {
+            0 => Ok(None),
+            1 => Ok(Some(RowJump::Workflow {
+                id: hits[0].id.clone(),
+                name: hits[0].name.clone(),
+            })),
+            n => Err(format!(
+                "'{name}' names {n} workflows — the name is ambiguous, open the row from the board"
+            )),
+        };
     }
-    None
+    Ok(None)
 }
 
 /// Whether the footer may advertise `⏎ open` for the row under the
@@ -285,7 +297,7 @@ pub(crate) fn row_can_open(store: &drover_core::store::Store, row: Option<&Journ
     };
     let all = store.all_resume_tasks().unwrap_or_default();
     let wfs = store.list().unwrap_or_default();
-    row_door(&all, &wfs, row).is_some()
+    matches!(row_door(&all, &wfs, row), Ok(Some(_)))
 }
 
 /// The workflow's journal door (wave 881, shared in 882): the F3 journal
@@ -633,7 +645,7 @@ pub(crate) fn journal_key(
             let resume_rows = ui.store.all_resume_tasks().unwrap_or_default();
             let wfs = ui.store.list().unwrap_or_default();
             match row_door(&resume_rows, &wfs, selected) {
-                Some(RowJump::Workflow { id, name }) => {
+                Ok(Some(RowJump::Workflow { id, name })) => {
                     let board = ui.board.blocking_read().clone();
                     let rows = crate::workflows::wf_rows(&board, ui);
                     match rows.iter().position(|(w, _)| w.id == id) {
@@ -662,7 +674,7 @@ pub(crate) fn journal_key(
                         }
                     }
                 }
-                Some(RowJump::Host(name)) => {
+                Ok(Some(RowJump::Host(name))) => {
                     let board = ui.board.blocking_read().clone();
                     if crate::hosts::aim_hosts_at(ui, &board, &name) {
                         ui.modal = None;
@@ -672,12 +684,20 @@ pub(crate) fn journal_key(
                         reopen(ui, entries, query, cursor, hx);
                     }
                 }
-                None => {
+                Ok(None) => {
                     toast(
                         ui,
                         "⏎ opens the row's workflow or host — this row names neither".into(),
                         true,
                     );
+                    reopen(ui, entries, query, cursor, hx);
+                }
+                Err(words) => {
+                    // The name answers to several workflows — an address it
+                    // is not (the wave-909 rule, the display edition): the
+                    // words say so and the journal STAYS (the dispatcher
+                    // already took the modal; esc remains the close).
+                    toast(ui, words, true);
                     reopen(ui, entries, query, cursor, hx);
                 }
             }
@@ -1376,7 +1396,7 @@ mod tests {
             &wfs,
             &ev(Some("local"), &format!("task {res_short} running on local")),
         ) {
-            Some(RowJump::Host(host)) => assert_eq!(host, "local", "the dialog's host"),
+            Ok(Some(RowJump::Host(host))) => assert_eq!(host, "local", "the dialog's host"),
             other => panic!("resume row opens the host, got {other:?}"),
         }
         // A fired line: the book's task id names the workflow.
@@ -1388,7 +1408,7 @@ mod tests {
                 &format!("workflow wf-book fired · iter 1/1 → {book_short} on local"),
             ),
         ) {
-            Some(RowJump::Workflow { id, name }) => {
+            Ok(Some(RowJump::Workflow { id, name })) => {
                 assert_eq!((id.as_str(), name.as_str()), ("wf-book", "booked"))
             }
             other => panic!("fired row opens the workflow, got {other:?}"),
@@ -1404,7 +1424,7 @@ mod tests {
                 "workflow w879-parked parked at gate: no sources — the join is vacuously met: approve to dispatch",
             ),
         ) {
-            Some(RowJump::Workflow { id, name }) => {
+            Ok(Some(RowJump::Workflow { id, name })) => {
                 assert_eq!((id.as_str(), name.as_str()), (uuid, "w879-parked"))
             }
             other => panic!("parked row opens the workflow, got {other:?}"),
@@ -1415,19 +1435,87 @@ mod tests {
             &wfs,
             &ev(Some("local"), "workflow w879-parked ended done"),
         ) {
-            Some(RowJump::Workflow { name, .. }) => assert_eq!(name, "w879-parked"),
+            Ok(Some(RowJump::Workflow { name, .. })) => assert_eq!(name, "w879-parked"),
             other => panic!("ended row opens the workflow, got {other:?}"),
         }
         // A line that NAMES no workflow of ours is no door — even with the
         // prefix (a name the store never held must not jump somewhere).
-        assert!(row_door(
-            &[],
-            &wfs,
-            &ev(Some("relay"), "workflow stranger parked at gate")
-        )
-        .is_none());
+        assert!(matches!(
+            row_door(
+                &[],
+                &wfs,
+                &ev(Some("relay"), "workflow stranger parked at gate")
+            ),
+            Ok(None)
+        ));
         // Connection noise names nothing a surface holds.
-        assert!(row_door(&resume, &wfs, &ev(Some("relay"), "host joined")).is_none());
+        assert!(matches!(
+            row_door(&resume, &wfs, &ev(Some("relay"), "host joined")),
+            Ok(None)
+        ));
+    }
+
+    /// The wave-909 rule, the display edition: the store's history may hold
+    /// SEVERAL runs of one name (a cancelled run re-armed under the same
+    /// name), and the lifecycle line speaks only the NAME. A first-match
+    /// ride would open a run the row never spoke about — the door refuses
+    /// with honest words instead, and the footer sells no `⏎ open` for it.
+    /// The id8 leg (fired lines) is untouched: the task id is an address.
+    #[test]
+    fn a_duplicated_workflow_name_is_not_an_address_the_door_says_so() {
+        let wf = |id: &str, name: &str| drover_core::workflow::Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let older = wf("wf-old", "dup");
+        let newer = wf("wf-new", "dup");
+        let wfs = vec![older, newer];
+        let err = row_door(&[], &wfs, &ev(Some("relay"), "workflow dup parked at gate"))
+            .expect_err("a duplicated name is refused, never a silent first-row ride");
+        assert!(
+            err.contains("'dup' names 2 workflows") && err.contains("ambiguous"),
+            "the words mirror the wire's: {err}"
+        );
+        assert!(
+            !err.contains("wf-old") && !err.contains("wf-new"),
+            "neither uuid is silently picked: {err}"
+        );
+        // The footer does not sell a door that refuses (the store's own
+        // history is what the paint-time check reads).
+        let (ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        for w in &wfs {
+            ui.store.insert(w).unwrap();
+        }
+        let line = ev(Some("relay"), "workflow dup parked at gate");
+        assert!(
+            !row_can_open(&ui.store, Some(&line)),
+            "no ⏎ open hint on an ambiguous row"
+        );
+        // A unique name still opens (the id8 leg would too — the pin above).
+        let solo = vec![wf("wf-new", "dup")];
+        match row_door(
+            &[],
+            &solo,
+            &ev(Some("relay"), "workflow dup parked at gate"),
+        ) {
+            Ok(Some(RowJump::Workflow { id, .. })) => assert_eq!(id, "wf-new"),
+            other => panic!("a unique name is an address, got {other:?}"),
+        }
     }
 
     #[test]

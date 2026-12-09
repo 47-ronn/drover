@@ -10,6 +10,26 @@
 use crate::store::Store;
 use crate::{board::SharedBoard, remote_agents_shared::AutonomousTask, UiRequest};
 
+/// The doors' send-only verdict, the resolver's truth (the wave-909 rule,
+/// [`crate::engine`]'s `send_only_words` in the door edition): a UNIQUE
+/// name (or an exact id) answers its send-only host BEFORE the wire — the
+/// door refuses with the roster's words. An AMBIGUOUS name is not a
+/// proven send-only (one of the twins may run): no refusal — the wire
+/// judges and its words come back (`peer.command` resolves through the
+/// same [`crate::peer::resolve_target`]). An unknown name rides — the
+/// relay names the miss. Pure (unit-tested).
+fn send_only_refusal(
+    roster: &[crate::remote_agents_shared::AgentInfo],
+    agent: &str,
+) -> Option<String> {
+    let target = crate::peer::resolve_target(roster, agent).ok()?;
+    roster
+        .iter()
+        .find(|a| a.id == target)
+        .filter(|a| !crate::panes::pollable(a.accepts_commands))
+        .map(|a| format!("{} is send-only (it runs nothing)", a.name))
+}
+
 pub async fn wf_transcript(
     store: &Store,
     board: &SharedBoard,
@@ -25,14 +45,14 @@ pub async fn wf_transcript(
         .clone()
         .ok_or_else(|| "no fired task yet — nothing to show".to_string())?;
     // Send-only guard first (roster check, no wire): a peer that runs
-    // nothing is never asked. An unknown name is NOT refused here — the
-    // wire fails honestly offline (the console's own fall-through).
+    // nothing is never asked. The address is the resolver's truth — an
+    // ambiguous name is not a proven send-only (the wire judges), an
+    // unknown name is NOT refused here — the wire fails honestly offline
+    // (the console's own fall-through).
     {
         let b = board.read().await;
-        if let Some(a) = b.agents.iter().find(|a| a.name == wf.dst_agent) {
-            if !crate::panes::pollable(a.accepts_commands) {
-                return Err(format!("{} is send-only (it runs nothing)", a.name));
-            }
+        if let Some(words) = send_only_refusal(&b.agents, &wf.dst_agent) {
+            return Err(words);
         }
     }
     match crate::models::run_bounded_async(
@@ -78,10 +98,8 @@ pub async fn dialog_resume(
     }
     {
         let b = board.read().await;
-        if let Some(a) = b.agents.iter().find(|a| a.name == agent) {
-            if !crate::panes::pollable(a.accepts_commands) {
-                return Err(format!("{} is send-only (it runs nothing)", a.name));
-            }
+        if let Some(words) = send_only_refusal(&b.agents, agent) {
+            return Err(words);
         }
     }
     match crate::models::run_bounded_async(
@@ -141,10 +159,8 @@ pub async fn dialog_cancel(
 ) -> Result<(), String> {
     {
         let b = board.read().await;
-        if let Some(a) = b.agents.iter().find(|a| a.name == agent) {
-            if !crate::panes::pollable(a.accepts_commands) {
-                return Err(format!("{} is send-only (it runs nothing)", a.name));
-            }
+        if let Some(words) = send_only_refusal(&b.agents, agent) {
+            return Err(words);
         }
     }
     match crate::models::run_bounded_async(
@@ -188,10 +204,8 @@ pub async fn dialog_steer(
     }
     {
         let b = board.read().await;
-        if let Some(a) = b.agents.iter().find(|a| a.name == agent) {
-            if !crate::panes::pollable(a.accepts_commands) {
-                return Err(format!("{} is send-only (it runs nothing)", a.name));
-            }
+        if let Some(words) = send_only_refusal(&b.agents, agent) {
+            return Err(words);
         }
     }
     match crate::models::run_bounded_async(
@@ -373,6 +387,45 @@ mod tests {
         let err = wf_transcript(&store, &b, &tx, "w-s").await.unwrap_err();
         assert!(err.contains("send-only"), "{err}");
         assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    /// The wave-909 rule in the door edition: the twins share one name and
+    /// the FIRST twin runs nothing — a first-match guard would refuse
+    /// "send-only" on that witness alone. The resolver's truth: a name
+    /// that answers to several hosts proves nothing — no refusal, the wire
+    /// is asked and its words come back (`peer.command` resolves through
+    /// the same `resolve_target`).
+    #[tokio::test]
+    async fn an_ambiguous_name_in_a_door_guard_lets_the_wire_judge() {
+        let wf = fired_wf("w-amb", "amb-twin", Some("task-a"));
+        let store = store_with(&wf);
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("amb-a", "amb-twin", false));
+            w.agents.push(agent("amb-b", "amb-twin", true));
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::spawn(expect_task_get(rx, "amb-twin", "task-a"));
+        wf_transcript(&store, &b, &tx, "w-amb")
+            .await
+            .expect("an ambiguous name is not a proven send-only — the wire judges");
+        reader.await.expect("the responder must not panic");
+    }
+
+    /// An unknown name was never a refusal here (the doc's own contract):
+    /// the resolver passes it through and the wire fails honestly.
+    #[tokio::test]
+    async fn an_unknown_name_in_a_door_guard_rides_to_the_wire() {
+        let wf = fired_wf("w-ghost", "ghost-host", Some("task-g"));
+        let store = store_with(&wf);
+        let b = crate::board::shared();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::spawn(expect_task_get(rx, "ghost-host", "task-g"));
+        wf_transcript(&store, &b, &tx, "w-ghost")
+            .await
+            .expect("an unknown name rides — the relay names the miss");
+        reader.await.expect("the responder must not panic");
     }
 
     #[tokio::test]
