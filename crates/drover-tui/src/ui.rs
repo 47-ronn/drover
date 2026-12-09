@@ -10198,7 +10198,7 @@ mod modal_window_fact_tests {
 }
 
 #[cfg(test)]
-mod key_close_tests {
+pub(crate) mod key_close_tests {
 
     //! Escape must CLOSE every modal, on the real handler — not just in the
     //! routing sketch. Two live bugs came from forms that re-created

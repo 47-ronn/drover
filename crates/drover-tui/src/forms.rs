@@ -423,12 +423,18 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                 }
             }
             // CLI parity (`--wake-in`): seconds until the deadline;
-            // empty = no timer. Garbage stays in the form, honestly.
-            let mut wake_in: Option<u64> = Some(0);
+            // empty = NO TIMER (the field's own placeholder says `no
+            // timer`, and the CLI maps an absent --wake-in to None).
+            // The old `Some(0)` armed a deadline of NOW: with sources
+            // pending the wake loophole fired the join on the next tick —
+            // the sources' completions silently ignored while the form
+            // promised the join held (wave 958 live find). An explicit
+            // `0` stays the operator's word (deadline = now).
+            let mut wake_in: Option<u64> = None;
             if refused.is_none() {
                 let wake_secs = wk.to_string().trim().to_string();
                 if wake_secs.is_empty() {
-                    wake_in = Some(0);
+                    wake_in = None;
                 } else if let Ok(s) = wake_secs.parse::<u64>() {
                     wake_in = Some(s);
                 } else {
@@ -1508,6 +1514,65 @@ mod rows_tests {
             gate: false,
             src: TextEditor::new("", true),
         }
+    }
+
+    /// The form's submit maps an EMPTY wake to NO TIMER (the field's own
+    /// placeholder says `no timer`, and the CLI maps an absent --wake-in
+    /// to None). The old `Some(0)` armed a deadline of NOW: with sources
+    /// pending the wake loophole fired the join on the next tick — the
+    /// sources' completions silently ignored while the join row promised
+    /// `fire when EVERY source completes` (wave 958 live find).
+    #[test]
+    fn the_arm_submit_maps_an_empty_wake_to_no_timer() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut f = spine("w958w-none");
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        let wf = ui
+            .store
+            .list()
+            .expect("rows")
+            .into_iter()
+            .find(|w| w.name == "w958w-none")
+            .expect("the armed row");
+        assert!(
+            wf.wake_at.is_none(),
+            "empty wake = no timer, got {:?}",
+            wf.wake_at
+        );
+    }
+
+    /// An explicit wake keeps the operator's word: `90` = now + 90 s,
+    /// `0` = deadline now (the loophole on purpose — the wake is the
+    /// join's deadline, the §5 invariant).
+    #[test]
+    fn the_arm_submit_keeps_an_explicit_wake() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut f = spine("w958w-90");
+        f.wake_in = crate::text_editor::TextEditor::new("90", true);
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        let now = drover_core::now_ms();
+        let wf = ui
+            .store
+            .list()
+            .expect("rows")
+            .into_iter()
+            .find(|w| w.name == "w958w-90")
+            .expect("the armed row");
+        let t = wf.wake_at.expect("the timer the operator typed");
+        assert!(
+            (now + 89_000..=now + 91_000).contains(&t),
+            "90s → now+90s ±1s, got {t}"
+        );
     }
 
     #[test]
