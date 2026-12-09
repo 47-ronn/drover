@@ -62,15 +62,7 @@ pub trait Fleet {
 
 impl Fleet for crate::peer::Peer {
     async fn delivery_refusal(&self, agent: &str) -> Option<String> {
-        // The same roster words the manual re-scan speaks (rescan_gate):
-        // a send-only peer accepts no commands — a letter to it can never
-        // be delivered, and every knock burns PROBE_TIMEOUT of tick time.
-        let roster = self.roster().await;
-        roster
-            .iter()
-            .find(|a| a.id == agent || a.name == agent)
-            .filter(|a| !a.accepts_commands)
-            .map(|a| format!("{} is send-only (it runs nothing)", a.name))
+        send_only_words(&self.roster().await, agent)
     }
 
     async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>> {
@@ -1873,14 +1865,38 @@ async fn scan_agent(
     .await;
 }
 
+/// The letter path's send-only verdict: a UNIQUE send-only name (or an
+/// exact id) dies with the roster's words BEFORE the wire — a letter to it
+/// can never be delivered, and every knock burns PROBE_TIMEOUT of tick
+/// time. An AMBIGUOUS name is not a proven send-only (one of the twins may
+/// run): no refusal — the letter stays queued and the dispatch speaks the
+/// ambiguity words. Same rule as `rescan_gate`; the address resolution is
+/// [`crate::peer::resolve_target`], the one truth for every wire address.
+fn send_only_words(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> Option<String> {
+    let target = crate::peer::resolve_target(roster, agent).ok()?;
+    roster
+        .iter()
+        .find(|a| a.id == target)
+        .filter(|a| !a.accepts_commands)
+        .map(|a| format!("{} is send-only (it runs nothing)", a.name))
+}
+
 /// Answer one UI request through the live peer.
 /// SEND-ONLY gate for the manual re-scan (wave 28 lead): a peer that accepts
 /// no commands cannot be scanned — the scan's wire calls would ride that
 /// agent's lane for nothing (each up to the peer's command timeout). Hosts
-/// not in the roster keep the old path (the scan fails honestly on its own).
+/// not in the roster keep the old path (the scan fails honestly on its own),
+/// and an AMBIGUOUS name keeps it too — one of the twins may accept the
+/// scan; the wire judges, the same rule the letter path follows.
 /// `Ok` = scan it; `Err(text)` = fail the request with this text.
 fn rescan_gate(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> Result<(), String> {
-    match roster.iter().find(|a| a.id == agent || a.name == agent) {
+    // An AMBIGUOUS name is not a proven send-only (one of the twins may
+    // accept the scan) — the scan rides and the wire names the ambiguity,
+    // the same rule the letter path follows.
+    let Ok(target) = crate::peer::resolve_target(roster, agent) else {
+        return Ok(());
+    };
+    match roster.iter().find(|a| a.id == target) {
         Some(a) if !a.accepts_commands => Err(format!("{} is send-only (it runs nothing)", a.name)),
         _ => Ok(()),
     }
@@ -2735,6 +2751,59 @@ mod tests {
         assert!(
             rescan_gate(&roster, "ghost").is_ok(),
             "unknown hosts keep the old scan path"
+        );
+        // An AMBIGUOUS name is not a proven send-only (one of the twins may
+        // accept the scan): the gate passes it through and the wire names
+        // the ambiguity — never a refusal off the first match. The silent
+        // twin joins FIRST here: the old find() refused this address.
+        let mut twin1 = silent_roster_agent("t1", "twin");
+        twin1.accepts_commands = true;
+        let mut twin2 = silent_roster_agent("t2", "twin");
+        twin2.accepts_commands = false;
+        let twins = vec![twin2, twin1];
+        assert!(
+            rescan_gate(&twins, "twin").is_ok(),
+            "an ambiguous name rides — the wire judges"
+        );
+    }
+
+    /// The letter path's send-only verdict (pure core of
+    /// `delivery_refusal`): a UNIQUE send-only name (or an exact id) dies
+    /// with the roster's words BEFORE the wire; an AMBIGUOUS name is not
+    /// proven — one of the twins may run — the letter stays queued and the
+    /// dispatch speaks the ambiguity words; an unknown host is the wire's
+    /// honest miss, not a refusal.
+    #[test]
+    fn send_only_words_never_refuse_off_an_ambiguous_first_match() {
+        let mut drivable = silent_roster_agent("c1", "companion");
+        drivable.accepts_commands = true;
+        let mut silent = silent_roster_agent("s1", "drover");
+        silent.accepts_commands = false;
+        // A unique send-only name (and an exact id) refuses.
+        let roster = vec![drivable.clone(), silent];
+        let e = send_only_words(&roster, "drover").expect("unique send-only refuses");
+        assert!(e.contains("send-only") && e.contains("drover"), "{e}");
+        assert!(send_only_words(&roster, "s1").is_some(), "id refuses too");
+        assert!(
+            send_only_words(&roster, "companion").is_none(),
+            "a command-capable host runs"
+        );
+        assert!(
+            send_only_words(&roster, "ghost").is_none(),
+            "unknown = wire's miss"
+        );
+        // A name shared by a send-only twin and a drivable twin: the old
+        // first-match refused by roster order (the silent twin joined
+        // first here) — now nothing is proven and the address itself is
+        // the failure.
+        let mut twin_run = silent_roster_agent("t1", "twin");
+        twin_run.accepts_commands = true;
+        let mut twin_silent = silent_roster_agent("t2", "twin");
+        twin_silent.accepts_commands = false;
+        let twins = vec![twin_silent, twin_run];
+        assert!(
+            send_only_words(&twins, "twin").is_none(),
+            "an ambiguous name is not a proven send-only"
         );
     }
 

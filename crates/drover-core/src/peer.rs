@@ -250,15 +250,10 @@ impl Peer {
         if !self.alive() {
             bail!("not connected");
         }
-        // Name → id: the roster is authoritative. Exact id (or unknown) passes
-        // through untouched — the reply names the miss either way.
-        let target = match self.roster().await.iter().find(|a| a.id == agent) {
-            Some(_) => agent.to_string(), // already an id
-            None => match self.roster().await.iter().find(|a| a.name == agent) {
-                Some(hit) => hit.id.clone(),
-                None => agent.to_string(), // let the relay say "no matching"
-            },
-        };
+        // Name → id: the roster is authoritative, and a name that answers to
+        // several hosts is not an address — it fails here, honestly, instead
+        // of silently riding the first match.
+        let target = resolve_target(&self.roster().await, agent).map_err(anyhow::Error::msg)?;
         let agent = target.as_str();
         let request_id = uuid::Uuid::new_v4().to_string();
         let payload = cmd
@@ -292,6 +287,29 @@ impl Peer {
             Ok(Ok(Err(e))) => bail!("{agent}: {e}"),
             Ok(Ok(Ok(result))) => Ok(result),
         }
+    }
+}
+
+/// One name→address answer from the roster. Humans type names; the wire
+/// speaks ids. An exact id passes through (the relay names a miss either
+/// way); a UNIQUE name resolves to its host; a name that answers to
+/// SEVERAL hosts is not an address — `Err` with honest words, never a
+/// silent first-match ride (two consoles on one machine each spawn a
+/// companion named `local`: `--dst local` must refuse, not pick).
+/// Consumers that only need the send-only verdict (`delivery_refusal`,
+/// `rescan_gate`) treat `Err` as "not proven — the wire judges".
+pub fn resolve_target(roster: &[AgentInfo], agent: &str) -> Result<String, String> {
+    if roster.iter().any(|a| a.id == agent) {
+        return Ok(agent.to_string()); // already an id
+    }
+    let hits: Vec<&AgentInfo> = roster.iter().filter(|a| a.name == agent).collect();
+    match hits.len() {
+        0 => Ok(agent.to_string()), // let the relay say "no matching"
+        1 => Ok(hits[0].id.clone()),
+        _ => Err(format!(
+            "'{agent}' names {} hosts — the name is ambiguous, pass the full agent id",
+            hits.len()
+        )),
     }
 }
 
@@ -520,6 +538,41 @@ mod tests {
             .iter()
             .map(|e| (e.agent.clone(), e.line.clone()))
             .collect()
+    }
+
+    // === addressing: the roster answers, never a silent first-match ======
+
+    /// Two hosts answering to one name make the name unusable: `--dst local`
+    /// with two consoles' companions must REFUSE with honest words, never
+    /// ride the first match (the old `find(name == agent)` picked the first
+    /// roster row and sent the work to whoever joined earlier). An exact id
+    /// and a unique name keep their old paths, an unknown keeps the relay's
+    /// honest miss.
+    #[test]
+    fn a_duplicated_name_is_not_an_address_never_the_first_match() {
+        let roster = vec![
+            agent("uuid-a", "drover"),
+            agent("uuid-local-1", "local"),
+            agent("uuid-local-2", "local"),
+            agent("uuid-kkk", "kkk"),
+        ];
+        // An exact id passes through untouched.
+        assert_eq!(
+            super::resolve_target(&roster, "uuid-local-2").unwrap(),
+            "uuid-local-2"
+        );
+        // A unique name resolves to its own host.
+        assert_eq!(super::resolve_target(&roster, "kkk").unwrap(), "uuid-kkk");
+        // An unknown passes through (the relay names the miss).
+        assert_eq!(super::resolve_target(&roster, "ghost").unwrap(), "ghost");
+        // A duplicated name is not an address: the words name the count and
+        // the fix — never a uuid of "whichever joined first".
+        let e = super::resolve_target(&roster, "local").unwrap_err();
+        assert!(
+            e.contains("local") && e.contains("2 hosts") && e.contains("ambiguous"),
+            "names the ambiguity: {e}"
+        );
+        assert!(!e.contains("uuid"), "no silent first-match id rides: {e}");
     }
 
     /// The journal speaks names (wave 811): the LEFT row resolves the

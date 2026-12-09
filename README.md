@@ -204,8 +204,18 @@ drover --relay wss://relay.example:8080 --room dev --token <secret>
 # SAME identity (default `drover-<host>`), and the two local companions
 # battle for the one roster slot — silent ~20 s rejoin flaps, visible only as
 # repeated "host joined" rows in the journal (F3). Quit the extra console and
-# the survivor reclaims the slot on its own. Give a second instance its own
-# `--id`/`--name` (or a room.toml `[room] id`) if you really need two.
+# the survivor reclaims the slot on its own.
+#
+# Two consoles that really coexist need their own identities AND their own
+# database DIRECTORIES: `--id <unique> --name <unique> --db ~/drover-b/workflows.db`.
+# The companion's identity and private tmux live beside the db
+# (`<db dir>/local-agent/`) — two dbs in one directory share them, and the
+# old identity battle returns. Each console then spawns its OWN companion
+# named `local` (two roster rows, same name) — a duplicated name is not an
+# address: `--dst local` refuses with "the name is ambiguous — pass the
+# full agent id", it never rides the first match. Address hosts by their
+# full id in a two-console room, or run the extra console with
+# `--no-local-agent` (no second companion at all).
 
 # Headless (just the engine — daemon-style):
 drover --headless --room dev --token <secret>
