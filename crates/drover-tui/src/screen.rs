@@ -368,18 +368,15 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         } else {
             format!("→ {pane_target}")
         };
-        let hint = if ui.scroll > 0 {
-            format!(
-                "   scrolled -{} · end/ctrl+e live · type to send",
-                ui.scroll
-            )
-        } else if ui.hist.is_empty() {
-            "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll".to_string()
-        } else {
-            // The history exists: the input line's own new verb is worth a
-            // cell (the bottom bar keeps PgUp/PgDn scroll named always).
-            "   ⏎ send · esc clear · ↑↓ history · ctrl+t direct".to_string()
-        };
+        // The hint yields whole segments against the room LEFT of it: the
+        // prefix, the target, the caret and the window's floor keep their
+        // columns first (the target is WHERE the line goes — it never
+        // yields), the words drop from the tail (compose_hint, wave 939).
+        let hint = compose_hint(
+            ui.scroll,
+            !ui.hist.is_empty(),
+            compose_avail(input_area.width, &to),
+        );
         if ui.direct {
             // Direct mode: no local line — the agent has the keyboard.
             f.render_widget(
@@ -387,7 +384,13 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                     Span::styled("direct ▏ ", Style::new().fg(PAL.peach).bold()),
                     Span::styled(format!("keys → {pane_target}"), Style::new().fg(PAL.text)),
                     Span::styled(
-                        "   Tab/arrows/ctrl+c/Esc go to the agent · ctrl+t compose · ctrl+q quit",
+                        direct_hint(
+                            (input_area.width as usize)
+                                .saturating_sub("direct ▏ ".chars().count())
+                                .saturating_sub(unicode_width::UnicodeWidthStr::width(
+                                    format!("keys → {pane_target}").as_str(),
+                                )),
+                        ),
                         Style::new().fg(PAL.subtext),
                     ),
                 ]),
@@ -515,6 +518,69 @@ pub(crate) fn compose_input_spans(
     spans
 }
 
+/// The columns the compose hint's WORDS may paint (its 3-column gap rides
+/// outside): the row minus the prefix, the target, the caret's column, the
+/// editor window's floor (3) and the gap — without the floor+gap reserve
+/// the row overran its frame at narrow geometry and the frame clipped the
+/// hint's tail (`⏎ s` at 60×16 with the long no-pane target; wave 939's
+/// live pass). Pure — pinned.
+pub(crate) fn compose_avail(area_w: u16, to: &str) -> usize {
+    (area_w as usize)
+        .saturating_sub("input ▏ ".chars().count())
+        .saturating_sub(unicode_width::UnicodeWidthStr::width(
+            format!(" {to}").as_str(),
+        ))
+        // the caret's column + the editor window's 3-column floor
+        .saturating_sub(4)
+        // the hint's own leading gap (it rides outside the verb measure)
+        .saturating_sub(3)
+}
+
+/// The compose line's hint: ` · `-joined segments that YIELD WHOLE from the
+/// tail (`ui::verbs_line`, the 741 rule — a clipped hint is a lie about the
+/// keys; found live at 60×16: `⏎ send ·` on the row with `esc clear` cut
+/// off mid-segment, wave 939). `avail` is the columns the hint may paint
+/// (the row minus the prefix, the target and the caret); the standard
+/// frame rides the full list byte-for-byte, a narrow frame drops the least
+/// important words first — never a half. The leading three spaces are the
+/// hint's own gap and ride every level.
+pub(crate) fn compose_hint(scroll: u16, has_hist: bool, avail: usize) -> String {
+    let segments: Vec<String> = if scroll > 0 {
+        vec![
+            format!("scrolled -{scroll}"),
+            "end/ctrl+e live".to_string(),
+            "type to send".to_string(),
+        ]
+    } else if has_hist {
+        vec![
+            "⏎ send".to_string(),
+            "esc clear".to_string(),
+            "↑↓ history".to_string(),
+            "ctrl+t direct".to_string(),
+        ]
+    } else {
+        vec![
+            "⏎ send".to_string(),
+            "esc clear".to_string(),
+            "ctrl+t direct".to_string(),
+            "PgUp scroll".to_string(),
+        ]
+    };
+    format!("   {}", crate::ui::verbs_line(avail, &segments, 0))
+}
+
+/// The direct-mode hint yields by the same rule (its first segment — how
+/// the keys route — is the essential and is monolithic on purpose: a half
+/// sentence routes nowhere).
+pub(crate) fn direct_hint(avail: usize) -> String {
+    let segments = [
+        "Tab/arrows/ctrl+c/Esc go to the agent".to_string(),
+        "ctrl+t compose".to_string(),
+        "ctrl+q quit".to_string(),
+    ];
+    format!("   {}", crate::ui::verbs_line(avail, &segments, 0))
+}
+
 /// One row of the screen view's needs-you box: `!! <name>` plus the gloss
 /// "(2: workflows, y)" — WHERE to go and WHAT to press. The gloss rides only
 /// WHOLE within `budget` (the box's inner width): a clipped "(2: workflows,"
@@ -565,6 +631,99 @@ mod render_tests {
     use super::*;
     use crate::copy_mode::CopyState;
     use crate::ui::direct_mode_tests::{agent, ui_with_engine};
+
+    /// The hint leaves the window its floor (wave 939's live pass): at the
+    /// no-pane 60×16 geometry the old avail let the hint paint into the
+    /// editor window's 3-column minimum and the FRAME clipped the row's
+    /// tail (`⏎ s`). With the floor reserved the words that do not fit
+    /// yield to nothing — the row fits its frame by construction.
+    #[test]
+    fn the_hint_leaves_the_window_its_floor() {
+        // 60×16: area 35 wide, the long no-pane target 17 columns — only
+        // 3 word-columns remain, `⏎ send` (6) yields to nothing.
+        assert_eq!(compose_avail(35, "no pane — ctrl+p"), 3);
+        assert_eq!(
+            compose_hint(0, false, 3),
+            "   ",
+            "the verb does not fit — nothing paints, no half"
+        );
+        // 60×16 with a pane target: the verb fits whole, gap and all.
+        assert_eq!(compose_avail(35, "→ ra:bash.0"), 8);
+        assert_eq!(compose_hint(0, false, 8), "   ⏎ send");
+        // The standard 150×44 frame: the full list (unchanged display).
+        assert_eq!(
+            compose_avail(125, "→ ra:bash.0"),
+            98,
+            "the full hint (51) rides whole"
+        );
+    }
+
+    /// The compose hint rides WHOLE at the standard frame (wave 939): the
+    /// yielding must not move a word on the habitual 150-wide row.
+    #[test]
+    fn the_compose_hint_rides_whole_at_the_standard_frame() {
+        assert_eq!(
+            compose_hint(0, false, 200),
+            "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll"
+        );
+        assert_eq!(
+            compose_hint(0, true, 200),
+            "   ⏎ send · esc clear · ↑↓ history · ctrl+t direct"
+        );
+    }
+
+    /// The hint yields whole segments when narrow (the 741 rule on the
+    /// compose row, wave 939): every visible piece is one of the hint's
+    /// own segments — `⏎ send ·` with the rest cut off mid-word was the
+    /// live find. The floor is the primary verb; nothing fits, nothing
+    /// paints (honest empty).
+    #[test]
+    fn the_compose_hint_yields_whole_segments_when_narrow() {
+        let full = ["⏎ send", "esc clear", "ctrl+t direct", "PgUp scroll"];
+        let mid = compose_hint(0, false, 20);
+        assert_eq!(mid, "   ⏎ send · esc clear", "the tail yields first: {mid}");
+        for piece in mid.trim().split(" · ") {
+            assert!(
+                full.contains(&piece),
+                "no half segments on the row: `{piece}`"
+            );
+        }
+        assert_eq!(
+            compose_hint(0, false, 8),
+            "   ⏎ send",
+            "the floor: the verb"
+        );
+        assert_eq!(
+            compose_hint(0, false, 2),
+            "   ",
+            "nothing fits — nothing paints (honest empty)"
+        );
+    }
+
+    /// The scrolled hint's first segment carries the NUMBER: `scrolled -40`
+    /// rides whole with the live verb, the least important words yield.
+    #[test]
+    fn the_scrolled_hint_carries_its_number_whole() {
+        let hint = compose_hint(40, false, 30);
+        assert_eq!(hint, "   scrolled -40 · end/ctrl+e live", "{hint}");
+    }
+
+    /// The direct-mode hint yields by the same rule (wave 939): the full
+    /// list byte-for-byte at the standard frame; narrow keeps the routing
+    /// sentence or nothing — never a half of it.
+    #[test]
+    fn the_direct_hint_yields_whole_too() {
+        assert_eq!(
+            direct_hint(200),
+            "   Tab/arrows/ctrl+c/Esc go to the agent · ctrl+t compose · ctrl+q quit"
+        );
+        assert_eq!(
+            direct_hint(40),
+            "   Tab/arrows/ctrl+c/Esc go to the agent",
+            "the routing sentence stays whole"
+        );
+        assert_eq!(direct_hint(20), "   ", "a half sentence routes nowhere");
+    }
 
     /// The compose row holds its width ON a wide line (wave 938): a CJK
     /// target name counts two cells per glyph — the old char-counted
