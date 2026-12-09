@@ -407,17 +407,18 @@ pub(crate) enum Modal {
     HostPicker(HostPickerState),
 
     /// Send a message into a WORKING agent's context. `inbox_return`
-    /// carries the reader's place (the row + the filter) when the form
-    /// is armed FROM the inbox (the 930 mirror of the 838 arm): the
-    /// submit and esc tails return the reader to their row — the same
-    /// contract the envelope detail's esc keeps (the filter and the
-    /// place ride along).
+    /// carries the reader's place (the envelope's id + the row fallback +
+    /// the filter) when the form is armed FROM the inbox (the 930 mirror
+    /// of the 838 arm): the submit and esc tails return the reader to
+    /// their envelope — the same contract the envelope detail's esc
+    /// keeps (the filter and the place ride along; the id is the
+    /// identity, rows shift under an open form).
     SendForm {
         field: usize,
         to: TextEditor,
         topic: TextEditor,
         payload: TextEditor,
-        inbox_return: Option<(usize, TextEditor)>,
+        inbox_return: Option<crate::inbox::InboxReturn>,
     },
     /// Set the model of (agent, kind): pick from the CLI's LIVE model list
     /// (`opencode models`), not type blind. Empty list = free-text fallback.
@@ -1133,7 +1134,7 @@ pub(crate) enum PickerTarget {
         to: TextEditor,
         topic: TextEditor,
         payload: TextEditor,
-        inbox_return: Option<(usize, TextEditor)>,
+        inbox_return: Option<crate::inbox::InboxReturn>,
     },
 }
 

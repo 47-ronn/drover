@@ -115,6 +115,43 @@ pub fn inbox_filtered(envelopes: &[Envelope], query: &str) -> Vec<Envelope> {
         .collect()
 }
 
+/// The reader's place when a surface arms FROM the inbox (the #39
+/// contract): the row they came from, the filter to rebuild, and — wave
+/// 960 — the SELECTED ENVELOPE's id. Every return door re-derives the
+/// list from the board, and positions shift when a newer envelope lands
+/// while the form or the detail is open; the id is the identity the
+/// live refresh already rides (the 639 contract). The row stays as the
+/// fallback for an envelope gone from the view.
+#[derive(Clone)]
+pub(crate) struct InboxReturn {
+    pub row: usize,
+    pub id: Option<String>,
+    pub query: crate::text_editor::TextEditor,
+}
+
+impl std::fmt::Debug for InboxReturn {
+    /// The reader's place: the row fallback and the envelope id — the
+    /// filter editor's inner text is noise in a modal dump.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InboxReturn")
+            .field("row", &self.row)
+            .field("id", &self.id)
+            .finish()
+    }
+}
+
+/// The cursor a return door lands on: the envelope's id decides (the
+/// 639 identity — positions shift, ids don't), the saved row is the
+/// honest fallback, clamped to the view the way `refresh` clamps (a
+/// list that moved under the reader never puts the cursor off-list).
+pub(crate) fn cursor_for_return(visible: &[Envelope], back: &InboxReturn) -> usize {
+    back.id
+        .as_deref()
+        .and_then(|id| visible.iter().position(|e| e.id == id))
+        .unwrap_or(back.row)
+        .min(visible.len().saturating_sub(1))
+}
+
 /// The words an inbox row verb speaks when its row is missing (the 841
 /// rule — a verb the modal's hints advertise never swallows): `⏎` opens
 /// the detail, `y` yanks, `x` withdraws, and on an empty list (or a filter
@@ -219,10 +256,24 @@ pub(crate) fn detail_key(
     let mut scroll = scroll;
     match key.code {
         KeyCode::Esc => {
-            ui.modal = Some(Modal::Inbox {
-                mail: sorted_newest_first(&board.envelopes),
-                cursor: row,
+            // The reader returns to THEIR envelope, not to a number: the
+            // mail re-derives from the board below, and a letter that
+            // landed while the detail was open shifted every row (the
+            // live detail even swapped the reply in under the reader).
+            // The id is the identity (the 639 contract on the return
+            // doors), the saved row is the fallback.
+            let mail = sorted_newest_first(&board.envelopes);
+            let visible = inbox_filtered(&mail, query.as_str());
+            let back = InboxReturn {
+                row,
+                id: Some(env.id.clone()),
                 query,
+            };
+            let cursor = cursor_for_return(&visible, &back);
+            ui.modal = Some(Modal::Inbox {
+                mail,
+                cursor,
+                query: back.query,
                 typing: false,
             });
             return Ok(());
@@ -584,16 +635,26 @@ pub(crate) fn modal_key(
         // READER'S PLACE (#39): submit and esc return to this row, the
         // way the envelope detail's esc does.
         KeyCode::Char('s') if !typing => {
-            let to = match visible.get(cursor) {
-                Some(e) => crate::text_editor::TextEditor::new(e.to_agent.as_str(), true),
-                None => crate::text_editor::TextEditor::new("", true),
+            // The place rides as IDENTITY (the 960 wave): the selected
+            // envelope's id, not just its row — rows shift when a letter
+            // lands while the form is open, the return resolves the id.
+            let (to, id) = match visible.get(cursor) {
+                Some(e) => (
+                    crate::text_editor::TextEditor::new(e.to_agent.as_str(), true),
+                    Some(e.id.clone()),
+                ),
+                None => (crate::text_editor::TextEditor::new("", true), None),
             };
             ui.modal = Some(Modal::SendForm {
                 field: 0,
                 to,
                 topic: crate::text_editor::TextEditor::new("", true),
                 payload: crate::text_editor::TextEditor::new("", true),
-                inbox_return: Some((cursor, query)),
+                inbox_return: Some(InboxReturn {
+                    row: cursor,
+                    id,
+                    query,
+                }),
             });
             // The tail re-puts the Inbox snapshot unconditionally — an arm
             // that swaps the modal must return through it (Esc/Enter do).
@@ -1343,10 +1404,16 @@ mod tests {
         let Some(Modal::SendForm { inbox_return, .. }) = &ui.modal else {
             panic!("the form is open, got {:?}", ui.modal);
         };
+        let back = inbox_return.as_ref().expect("the reader's place rides");
         assert_eq!(
-            inbox_return.as_ref().map(|(row, q)| (*row, q.as_str())),
-            Some((1, "review")),
+            (back.row, back.query.as_str()),
+            (1, "review"),
             "the form carries the reader's place"
+        );
+        assert_eq!(
+            back.id.as_deref(),
+            Some("e-100"),
+            "the place rides as identity — the reader's envelope, not a bare row"
         );
         // Fill the letter and submit through the REAL dispatch: the to
         // is prefilled, Tab skips the topic, the payload is typed, Enter
@@ -1411,6 +1478,163 @@ mod tests {
         }
     }
 
+    /// The 960 wave — the return doors ride the ENVELOPE, not the row
+    /// number: a letter that lands while the form is open shifts every
+    /// row (newest first puts it on top), so the saved row names a
+    /// DIFFERENT envelope at return time. The id resolves through the
+    /// shift; the pre-fix world locked the wrong envelope in (the live
+    /// refresh then kept that wrong identity — the 639 contract broken
+    /// on the door).
+    #[test]
+    fn a_letter_landing_under_the_form_does_not_steal_the_readers_row() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mail = vec![env("delivered", None, 100), env("queued", None, 200)];
+        ui.board.blocking_write().envelopes = mail.clone();
+        ui.modal = Some(Modal::Inbox {
+            mail,
+            cursor: 1, // e-100, the reader's envelope
+            query: crate::text_editor::TextEditor::new("review", true),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('s')));
+        assert!(matches!(ui.modal, Some(Modal::SendForm { .. })));
+        // Mid-form, a NEWER matching letter lands on the board: on
+        // return the reader's envelope sits at position 2, not 1.
+        ui.board
+            .blocking_write()
+            .envelopes
+            .push(env("queued", None, 300));
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { mail, cursor, .. }) => {
+                assert_eq!(mail.len(), 3, "the mail re-derived from the board");
+                assert_eq!(*cursor, 2, "the reader is back on THEIR envelope");
+                assert_eq!(
+                    mail[*cursor].id, "e-100",
+                    "the cursor names the envelope the reader came from"
+                );
+            }
+            other => panic!("esc returns the inbox, got {other:?}"),
+        }
+    }
+
+    /// The submit-side twin: the drift must not survive a send either —
+    /// the verdict toast, the queued letter, and the reader's envelope
+    /// at its NEW position, not the stale row.
+    #[test]
+    fn a_letter_landing_under_the_form_does_not_steal_the_submits_return() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let mail = vec![env("delivered", None, 100), env("queued", None, 200)];
+        ui.board.blocking_write().envelopes = mail.clone();
+        ui.modal = Some(Modal::Inbox {
+            mail,
+            cursor: 1,
+            query: crate::text_editor::TextEditor::new("review", true),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('s')));
+        ui.board
+            .blocking_write()
+            .envelopes
+            .push(env("queued", None, 300));
+        let board = ui.board.blocking_read().clone();
+        for code in [
+            KeyCode::Tab,
+            KeyCode::Tab,
+            KeyCode::Char('h'),
+            KeyCode::Char('i'),
+            KeyCode::Enter,
+        ] {
+            crate::ui::handle_key(&mut ui, &board, plain(code)).unwrap();
+        }
+        match &ui.modal {
+            Some(Modal::Inbox { mail, cursor, .. }) => {
+                assert_eq!(*cursor, 2, "the reader is back on THEIR envelope");
+                assert_eq!(mail[*cursor].id, "e-100");
+            }
+            other => panic!("the submit returns the inbox, got {other:?}"),
+        }
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("message → local")),
+            "the send spoke its verdict"
+        );
+    }
+
+    /// The detail's esc door: the same identity — the envelope the
+    /// operator READ decides the landing row, even when the inbox moved
+    /// under the open detail (a reply/letter lands mid-read all the
+    /// time; the saved row would name the newcomer).
+    #[test]
+    fn esc_from_the_envelope_detail_lands_on_the_read_envelope_not_the_stale_row() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        // The board ALREADY moved: three letters, the read one (e-100)
+        // last. The detail was opened when e-100 sat at row 1.
+        ui.board.blocking_write().envelopes = vec![
+            env("queued", None, 300),
+            env("queued", None, 200),
+            env("delivered", None, 100),
+        ];
+        ui.modal = Some(Modal::EnvelopeDetail {
+            env: env("delivered", None, 100),
+            scroll: 0,
+            hx: 0,
+            row: 1,
+            query: crate::text_editor::TextEditor::new("review", true),
+        });
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { mail, cursor, .. }) => {
+                assert_eq!(*cursor, 2, "the read envelope's NEW position");
+                assert_eq!(mail[*cursor].id, "e-100");
+            }
+            other => panic!("esc returns the inbox, got {other:?}"),
+        }
+    }
+
+    /// The pure resolver: the id decides, the saved row is the fallback
+    /// for an envelope gone from the view (withdrawn elsewhere) —
+    /// clamped the way `refresh` clamps.
+    #[test]
+    fn the_return_cursor_rides_the_envelope_id_and_falls_back_to_the_row() {
+        let list = vec![env("queued", None, 300), env("delivered", None, 100)];
+        let back_for = |row: usize, id: Option<&str>| crate::inbox::InboxReturn {
+            row,
+            id: id.map(str::to_string),
+            query: crate::text_editor::TextEditor::default(),
+        };
+        // Found: the envelope's position, however far the row drifted.
+        assert_eq!(
+            crate::inbox::cursor_for_return(&list, &back_for(0, Some("e-100"))),
+            1,
+            "the id wins over the stale row"
+        );
+        // Gone: the saved row, clamped to the view.
+        assert_eq!(
+            crate::inbox::cursor_for_return(&list, &back_for(1, Some("e-gone"))),
+            1,
+            "the fallback row"
+        );
+        assert_eq!(
+            crate::inbox::cursor_for_return(&list, &back_for(9, Some("e-gone"))),
+            1,
+            "an off-list fallback clamps"
+        );
+        assert_eq!(
+            crate::inbox::cursor_for_return(&list, &back_for(9, None)),
+            1,
+            "no id — the row fallback, clamped"
+        );
+        assert_eq!(
+            crate::inbox::cursor_for_return(&[], &back_for(3, Some("e-100"))),
+            0,
+            "an empty view never puts the cursor off-list"
+        );
+    }
+
     #[test]
     fn paste_inside_the_inbox_armed_form_keeps_the_return_address() {
         // The paste re-puts the form field by field (paste.rs): the
@@ -1422,7 +1646,11 @@ mod tests {
             to: crate::text_editor::TextEditor::new("local", true),
             topic: crate::text_editor::TextEditor::default(),
             payload: crate::text_editor::TextEditor::default(),
-            inbox_return: Some((1, crate::text_editor::TextEditor::new("review", true))),
+            inbox_return: Some(crate::inbox::InboxReturn {
+                row: 1,
+                id: Some("e-100".into()),
+                query: crate::text_editor::TextEditor::new("review", true),
+            }),
         });
         crate::paste::paste_text(&mut ui, "line one\nline two").unwrap();
         match &ui.modal {
@@ -1433,7 +1661,7 @@ mod tests {
             }) => {
                 assert_eq!(payload.as_str(), "line one\nline two");
                 assert_eq!(
-                    inbox_return.as_ref().map(|(row, _)| *row),
+                    inbox_return.as_ref().map(|b| b.row),
                     Some(1),
                     "the paste does not drop the return address"
                 );

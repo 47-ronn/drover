@@ -135,7 +135,7 @@ pub(crate) fn send_form_key(
     mut t: TextEditor,
     mut tp: TextEditor,
     mut pl: TextEditor,
-    inbox_return: Option<(usize, TextEditor)>,
+    inbox_return: Option<crate::inbox::InboxReturn>,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut f = field;
@@ -181,12 +181,18 @@ pub(crate) fn send_form_key(
             // form is a reading surface; the filter and the place ride
             // along, the mail re-derives from the board).
             match inbox_return {
-                Some((row, query)) => {
+                Some(back) => {
                     let b = ui.board.blocking_read();
+                    // The reader's ENVELOPE decides where the cursor
+                    // lands (the 639 identity on the return doors): a
+                    // letter that landed while the form was open shifted
+                    // every row; the saved row is only the fallback.
+                    let visible = crate::inbox::inbox_filtered(&b.envelopes, back.query.as_str());
+                    let cursor = crate::inbox::cursor_for_return(&visible, &back);
                     ui.modal = Some(Modal::Inbox {
                         mail: crate::inbox::sorted_newest_first(&b.envelopes),
-                        cursor: row,
-                        query,
+                        cursor,
+                        query: back.query,
                         typing: false,
                     });
                 }
@@ -259,12 +265,19 @@ pub(crate) fn send_form_key(
             // the mirror of the 838 arm): the verdict is on the toast,
             // the inbox re-derives from the board — a queued letter
             // lands in it live (the follow rides the cursor from here).
-            if let Some((row, query)) = inbox_return {
+            if let Some(back) = inbox_return {
                 let b = ui.board.blocking_read();
+                // The submit's tail returns the READER to their
+                // ENVELOPE (#39, the 639 identity): the letter just
+                // queued — and any that landed while the form was open —
+                // shift the rows; the id resolves through the shift, the
+                // saved row is only the fallback.
+                let visible = crate::inbox::inbox_filtered(&b.envelopes, back.query.as_str());
+                let cursor = crate::inbox::cursor_for_return(&visible, &back);
                 ui.modal = Some(Modal::Inbox {
                     mail: crate::inbox::sorted_newest_first(&b.envelopes),
-                    cursor: row,
-                    query,
+                    cursor,
+                    query: back.query,
                     typing: false,
                 });
             }
