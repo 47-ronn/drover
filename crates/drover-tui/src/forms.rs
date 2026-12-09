@@ -1620,9 +1620,13 @@ mod rows_tests {
         let s = "a".repeat(60);
         let long = secret_line("", &TextEditor::from(s.as_str()), true);
         let long_text = line_text(&long);
+        // The #38 port: the caret sits at the value's END, so no tail
+        // column exists to fill the budget — the window paints … + 32
+        // = 33 bullets (one short of 34, herdr paints the same width
+        // at a line-end caret); the old edge-nailing painted 34.
         assert_eq!(
             long_text.matches('•').count(),
-            34,
+            33,
             "the viewport's width: {long_text}"
         );
         assert!(

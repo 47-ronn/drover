@@ -78,11 +78,18 @@ pub fn normalize_inline(text: &str) -> String {
     normalized
 }
 
-/// The herdr viewport follow, one source of truth: the visible slice of ONE
-/// line of text with the cursor kept at the edge (`┌…mid…▏`). `TextEditor::
-/// viewport` rides this for the whole field; the send form's payload rows
-/// ride it line-locally (the letter's cursor line windows, the rest ride
-/// whole and let the wrap math carry them).
+/// The herdr viewport, one source of truth: the visible slice of ONE
+/// line of text with the cursor kept IN the window — the reference's
+/// two passes (the #38 port): the backward pass takes pre-caret
+/// columns up to the budget minus one, and the forward pass fills the
+/// rest with the line's remainder. The caret is NOT nailed to the
+/// window's right edge: the tail stays visible whenever one exists
+/// (the 846 repro — Left x3 on a long cyrillic line used to jump the
+/// window left and hide everything right of the caret; a caret at the
+/// head of the line rides the whole tail). `TextEditor::viewport`
+/// rides this for the whole field; the send form's payload rows
+/// ride it line-locally (the letter's cursor line windows, the rest
+/// ride whole and let the wrap math carry them).
 ///
 /// The window is measured in COLUMNS (chars — cyrillic doubles the byte
 /// count, not the width). The old byte math painted ~half the budget on
@@ -106,21 +113,25 @@ pub fn viewport_slice(text: &str, cursor: usize, width: u16) -> (String, u16) {
     if cols <= w {
         return (text.to_owned(), caret as u16);
     }
-    // Char-column window: the WHOLE painted window — leading `…` included —
-    // holds the budget columns (the old byte math rode the ellipsis on top
-    // of the budget and overflowed every tight surface by one column).
-    // `w - 1` visible columns before the caret when the head is cut, `w`
-    // when nothing is hidden.
     let caret_col = text[..caret].chars().count();
-    let start_col = caret_col.saturating_sub(w - 1);
-    let visible = if start_col > 0 { w - 1 } else { w };
+    // The leading … rides INSIDE the painted budget (wave 114/813), so
+    // a cut head costs one column: the passes run on w-1 then. A cut
+    // head exists iff the pre-caret content cannot fit the budget
+    // (herdr's backward pass just runs out there).
+    let head_cut = caret_col >= w;
+    let budget = if head_cut { w - 1 } else { w };
+    // The caret's column in the text part: the backward pass leaves at
+    // least one budget column for the forward pass.
+    let cells = caret_col.min(budget - 1);
+    let start_col = caret_col - cells;
+    let end_col = (caret_col + (budget - cells)).min(cols);
     let mut start_byte = text.len();
     let mut end_byte = text.len();
     for (cnt, (i, _)) in text.char_indices().enumerate() {
         if cnt == start_col {
             start_byte = i;
         }
-        if cnt == start_col + visible {
+        if cnt == end_col {
             end_byte = i;
             break;
         }
@@ -445,8 +456,14 @@ mod tests {
         // Wave 792: the offset is the cursor's BYTE offset inside the
         // window — the ellipsis rides its real 3 bytes (the old +1 put the
         // caret block 2 bytes left of the true cursor in every ellipsised
-        // window). Cursor 59 = window tail byte 36 (… is 3, 33 x follow).
-        assert_eq!(cur, 36, "the caret sits on the true cursor: {vis}");
+        // window). Cursor 59 = window byte 35 (… is 3, 32 x before the
+        // caret, the tail's last x rides RIGHT of it — the #38 port).
+        assert_eq!(cur, 35, "the caret sits on the true cursor: {vis}");
+        // The #38 port (herdr's forward pass): the tail is not hidden —
+        // the line's column 59 (the char after the caret's column 58...
+        // the caret sits BEFORE it) rides in the window: exactly one
+        // budget column of the remainder is visible.
+        assert_eq!(&vis[cur as usize..], "x", "the tail stays visible: {vis}");
         // The offset SLICES the window: left + right (caret excluded)
         // reconstruct the visible text.
         assert_eq!(
@@ -487,12 +504,49 @@ mod tests {
     fn cyrillic_window_holds_columns_not_bytes() {
         let line = "ж".repeat(40); // 40 columns, 80 bytes
         let (vis, off) = viewport_slice(&line, line.len(), 20);
-        // `…` + 19 visible chars = the FULL 20-column budget (old: 1+10).
-        assert_eq!(vis.chars().count(), 20, "window: {vis}");
+        // The #38 port: `…` + 18 pre-caret chars (the backward pass
+        // keeps one budget column for the forward pass) — the caret
+        // sits at the line's END, so there is no tail to fill it: the
+        // painted window is honestly one short of 20 (herdr shows the
+        // same painted width at a line-end caret). Old: 1+19 with the
+        // caret nailed to the edge.
+        assert_eq!(vis.chars().count(), 19, "window: {vis}");
         assert!(vis.starts_with('…'), "the head is hidden: {vis}");
         assert!(vis.chars().skip(1).all(|c| c == 'ж'), "window: {vis}");
-        // The caret rides its true edge — the very end of the window.
+        // The caret rides its true edge — the very end of the window
+        // (nothing exists right of it).
         assert_eq!(off as usize, vis.len(), "caret at the edge: {vis}");
+    }
+
+    /// The #38 port of herdr's forward pass — the 846 live repro: the
+    /// caret is NOT nailed to the window's right edge. A long cyrillic
+    /// line with the caret three columns from the end (Left x3 from
+    /// the tail) keeps tail columns visible right of the caret; a
+    /// caret at the line's HEAD rides the whole remainder (no leading
+    /// ellipsis at all).
+    #[test]
+    fn the_viewport_keeps_the_tail_visible_right_of_the_caret() {
+        let line = "п".repeat(96); // the 846 shape: a long cyrillic prompt
+        let caret = line.len() - 3; // Left x3 from the end: column 93
+        let (vis, off) = viewport_slice(&line, caret, 34);
+        assert!(vis.starts_with('…'), "the head is cut: {vis}");
+        // … + 32 pre-caret + 1 tail column = the full 34-column budget:
+        // the backward pass reserved the tail its column.
+        assert_eq!(vis.chars().count(), 34, "window: {vis}");
+        // The caret's byte offset in the window: … (3 bytes) + 32
+        // cyrillic chars (2 bytes each) — the caret rides its TRUE
+        // spot (column 32 of the text part), not the edge.
+        assert_eq!(off as usize, 3 + 64, "the caret in the window: {vis}");
+        assert_eq!(
+            vis.chars().skip(1 + 32).count(),
+            1,
+            "one tail column rides right of the caret: {vis}"
+        );
+        // The caret at the HEAD: no ellipsis, the whole remainder.
+        let (vis, off) = viewport_slice(&line, 0, 34);
+        assert!(!vis.starts_with('…'), "nothing is hidden: {vis}");
+        assert_eq!(off, 0, "the caret is the window's head");
+        assert_eq!(vis.chars().count(), 34, "the whole budget is tail: {vis}");
     }
 
     /// A cyrillic query that FITS its budget rides whole: the old
@@ -646,10 +700,13 @@ mod tests {
         assert!(vis.starts_with('x') && !vis.starts_with('…'));
         e.cursor = long.len();
         let (vis, off) = e.viewport(10);
-        // The caret at the very end: the window rides "…"(3 bytes) + the
-        // tail — the caret sits AFTER the window (byte 12), not 2 bytes
-        // early (the old +1 ellipsis maths, corrected in wave 792).
-        assert_eq!(off, 12, "cursor at the last byte of the window");
+        // The #38 port (herdr's two passes): the backward pass keeps
+        // one budget column for the forward pass, so the caret rides
+        // its TRUE spot — byte 11 = …(3) + 8 x — one column short of
+        // the window's end because the caret IS the line's end (no
+        // tail exists to fill it; herdr paints the same width here).
+        // The old edge-nailing painted 9 x with the caret at byte 12.
+        assert_eq!(off, 11, "caret at its true spot: {vis}");
         assert!(vis.contains('…'));
     }
 
