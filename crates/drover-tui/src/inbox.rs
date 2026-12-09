@@ -645,6 +645,20 @@ pub(crate) fn render_inbox(
         area.width.saturating_sub(2),
         typing,
     )));
+    // The empty state SPEAKS (the 893 family: the journal's "no events
+    // match", the palette's "no commands match", the board's
+    // FILTER_HIDES_EVERY_ROW — the inbox was the last silent body: a
+    // filter matching nothing painted bare rows-less air, and the
+    // operator could not tell a hidden list from a broken one). ONE
+    // dictionary with the row verbs (`row_missing_words`): the situation
+    // decides the words — an empty mailbox teaches `s`, envelopes the
+    // filter hides teach `/` (esc clears the filter, not the inbox).
+    if visible.is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!(" {}", crate::inbox::row_missing_words(mail)),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
     // The rows window: keep the cursor visible, cap at 12 rows so the
     // detail below always has room (the journal's window_start).
     let row_start = crate::journal::window_start(cursor, 12);
@@ -910,6 +924,41 @@ mod render_smoke_tests {
         assert!(s.contains("x withdraw"), "the title speaks the verbs: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
+    }
+
+    /// The empty state SPEAKS at render (the 893 family — the journal's
+    /// "no events match", the palette's "no commands match", the board's
+    /// FILTER_HIDES_EVERY_ROW; the inbox was the last silent body: a
+    /// filter matching nothing painted bare air). ONE dictionary with the
+    /// row verbs (`row_missing_words`): a hiding filter speaks its own
+    /// words, a genuinely empty mailbox teaches `s`. Neutralize the empty
+    /// arm in render_inbox and both words vanish — the defect.
+    #[test]
+    fn the_inbox_speaks_when_the_filter_hides_every_row() {
+        let mail = vec![env()];
+        let mut q = crate::text_editor::TextEditor::default();
+        q.insert("zzz-none");
+        let s = frame_string(60, 14, |f, a| render_inbox(f, a, &mail, 0, &q, false));
+        assert!(
+            s.contains("no envelopes match the filter"),
+            "a hiding filter names itself: {s}"
+        );
+        assert!(s.contains("0 of 1"), "the counter agrees: {s}");
+        // A genuinely empty mailbox: the teach-`s` words, not the filter's.
+        let s = frame_string(60, 14, |f, a| {
+            render_inbox(
+                f,
+                a,
+                &[],
+                0,
+                &crate::text_editor::TextEditor::default(),
+                false,
+            )
+        });
+        assert!(
+            s.contains("no envelopes — s sends one"),
+            "an empty mailbox teaches the send verb: {s}"
+        );
     }
 
     #[test]
