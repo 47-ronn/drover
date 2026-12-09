@@ -6042,7 +6042,21 @@ pub(crate) fn board_rows(board: &Board) -> Vec<(Workflow, &'static str)> {
 /// `esc screen` on the board and fleet) were invisible. Every tier ends
 /// with its view's way out; tiers drop verbs (the middle filler glosses
 /// go first), never the exit. The full keys live in HELP (F1).
-fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'static str) {
+///
+/// `detail` = the full-screen contract holds the keyboard (wave 946, live
+/// find at 60×16): the footer paints under the detail at EVERY width, and
+/// while the contract swallows esc the view's `esc screen` was the only
+/// exit word on screen — a lie (esc returns to the board), and the
+/// contract's own `esc back` rode the title tail, which the 741 priority
+/// lets clip. The 941 lesson (a surface's exit words must survive its own
+/// fold) spoken where the detail has none: the footer becomes the
+/// contract's footer for the moment — its real verbs, exit `esc back`.
+fn footer_keys(
+    view: View,
+    direct: bool,
+    budget: usize,
+    detail: bool,
+) -> (&'static str, &'static str) {
     const SEP: usize = 3; // the "   " between keys and exit
     let (full, compact, min, exit): (&str, &str, &str, &str) = match (view, direct) {
         (View::Screen, true) => (
@@ -6056,6 +6070,12 @@ fn footer_keys(view: View, direct: bool, budget: usize) -> (&'static str, &'stat
             "↑↓ agent · ←→ pane · ctrl+t direct · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
             "⏎ send · ctrl+t direct",
             "ctrl+q quit",
+        ),
+        (View::Workflows, _) if detail => (
+            "j/k · PgUp/PgDn · g/G ends · ←/→ slice   y approve · x cancel · t transcript · J journal · R re-arm",
+            "j/k · PgUp/PgDn · y approve · x cancel · t transcript · J journal",
+            "y approve · x cancel",
+            "esc back",
         ),
         (View::Workflows, _) => (
             "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript · J journal",
@@ -6244,7 +6264,12 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         // contracts (`ctrl+q quit`, `esc screen`) were invisible. The exit
         // rides last and is styled to stand out; a tier drops verbs, never
         // the way out (the full list lives in HELP, F1).
-        let (keys, exit) = footer_keys(ui.view, ui.direct, footer.width as usize);
+        let (keys, exit) = footer_keys(
+            ui.view,
+            ui.direct,
+            footer.width as usize,
+            ui.detail.is_some(),
+        );
         let spans = vec![
             Span::styled(keys, Style::new().fg(PAL.subtext)),
             Span::raw("   "),
@@ -12552,16 +12577,30 @@ mod key_close_tests {
                 (View::Workflows, false),
                 (View::Hosts, false),
             ] {
-                let (keys, exit) = footer_keys(view, direct, budget);
+                let (keys, exit) = footer_keys(view, direct, budget, false);
                 assert!(
                     keys.chars().count() + 3 + exit.chars().count() <= budget,
                     "{budget} cols, {view:?} direct={direct}: `{keys}   {exit}` clips"
                 );
                 assert!(!keys.is_empty(), "a tier never vanishes: {budget} {view:?}");
+                // The same tiers hold with the contract open (wave 946): the
+                // footer must FIT at every budget and never promise the
+                // view's exit while the detail swallows esc.
+                let (dkeys, dexit) = footer_keys(view, direct, budget, true);
+                assert!(
+                    dkeys.chars().count() + 3 + dexit.chars().count() <= budget,
+                    "{budget} cols, {view:?} direct={direct} detail: `{dkeys}   {dexit}` clips"
+                );
+                if view == View::Workflows {
+                    assert_eq!(
+                        dexit, "esc back",
+                        "the open contract's exit is the footer's exit: {budget} cols"
+                    );
+                }
             }
         }
         // The wide budget earns the full glossed list.
-        let (keys, _) = footer_keys(View::Screen, false, 150);
+        let (keys, _) = footer_keys(View::Screen, false, 150, false);
         assert!(
             keys.contains("type + ⏎ → send into the pane"),
             "150 cols keeps the full screen footer: {keys}"
@@ -12571,7 +12610,7 @@ mod key_close_tests {
         // Wave 858: the same class one sibling later — the tree got
         // PgUp/PgDn paging (wave 803), README and help say it, the footer
         // didn't.
-        let (hosts, _) = footer_keys(View::Hosts, false, 150);
+        let (hosts, _) = footer_keys(View::Hosts, false, 150, false);
         assert!(
             hosts.contains("S fleet")
                 && hosts.contains("/ search")
@@ -12579,17 +12618,95 @@ mod key_close_tests {
             "150 cols keeps the whole hosts verb set: {hosts}"
         );
         // The exits are the contracts.
-        let (k1, e1) = footer_keys(View::Screen, false, 92);
+        let (k1, e1) = footer_keys(View::Screen, false, 92, false);
         assert_eq!(e1, "ctrl+q quit");
         assert!(
             k1.contains("ctrl+k"),
             "the 92-col screen tier keeps kill: {k1}"
         );
-        let (k2, e2) = footer_keys(View::Workflows, false, 92);
+        let (k2, e2) = footer_keys(View::Workflows, false, 92, false);
         assert_eq!(e2, "esc screen");
         assert!(
             k2.contains("y approve"),
             "the 92-col board tier keeps approve: {k2}"
+        );
+    }
+
+    /// Wave 946 (live find at 60×16): while the full-screen contract holds
+    /// the keyboard, the footer painted the VIEW's exit (`esc screen`) —
+    /// the only exit word on the narrow frame, and a lie: esc returns to
+    /// the board. The contract's own `esc back` rode the title tail, which
+    /// the 741 priority lets clip — so the narrow frame carried NO true
+    /// exit at all. The footer speaks the moment's surface instead: the
+    /// contract's real verbs, exit `esc back` — and a verb it names is one
+    /// the detail answers (the 890 rule: a hint only where it acts).
+    #[test]
+    fn the_open_contracts_footer_speaks_the_contract_not_the_view() {
+        // Every tier ends in the contract's exit, never the view's.
+        for budget in [60, 92, 150] {
+            let (keys, exit) = footer_keys(View::Workflows, false, budget, true);
+            assert_eq!(exit, "esc back", "{budget} cols: {keys}   {exit}");
+            assert!(
+                !keys.contains("a arm") && !keys.contains("s msg"),
+                "verbs the contract does not answer stay out: {budget} `{keys}`"
+            );
+            assert!(
+                keys.contains("y approve") && keys.contains("x cancel"),
+                "the gate verbs survive every tier: {budget} `{keys}`"
+            );
+        }
+        // The wide budget earns the contract's full verb set — the same
+        // words the title carries at a width that fits them.
+        let (full, _) = footer_keys(View::Workflows, false, 150, true);
+        for verb in [
+            "j/k",
+            "PgUp/PgDn",
+            "g/G ends",
+            "←/→ slice",
+            "t transcript",
+            "J journal",
+            "R re-arm",
+        ] {
+            assert!(
+                full.contains(verb),
+                "150 cols keeps the contract's `{verb}`: {full}"
+            );
+        }
+        // The 60-col tier drops whole verbs, keeps the gate pair + exit.
+        let (min, exit) = footer_keys(View::Workflows, false, 60, true);
+        assert_eq!(
+            (min, exit),
+            ("y approve · x cancel", "esc back"),
+            "the narrow tier is the moment's truth: `{min}   {exit}`"
+        );
+        // Without the contract the footer stays the board's own.
+        let (_, view_exit) = footer_keys(View::Workflows, false, 92, false);
+        assert_eq!(view_exit, "esc screen");
+    }
+
+    /// The live repro as a render pin (60×16): with the contract open the
+    /// frame's footer names `esc back` — and never the view's `esc screen`
+    /// underneath a surface that swallows it.
+    #[test]
+    fn the_frame_footer_names_the_contract_exit_while_the_detail_is_open() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        // No contract: the board's own exit.
+        let frame = form_frame_at(&mut ui, 60, 16);
+        assert!(
+            frame.contains("esc screen"),
+            "the bare board keeps its exit:\n{frame}"
+        );
+        // The contract open: the footer speaks the contract.
+        ui.detail = Some(Detail::Workflow("w946".into()));
+        let frame = form_frame_at(&mut ui, 60, 16);
+        assert!(
+            frame.contains("esc back"),
+            "the open contract's exit is on the frame:\n{frame}"
+        );
+        assert!(
+            !frame.contains("esc screen"),
+            "the view's exit must not speak under the contract:\n{frame}"
         );
     }
 
