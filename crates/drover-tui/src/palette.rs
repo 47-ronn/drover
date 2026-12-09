@@ -212,6 +212,33 @@ pub fn clamp_cursor(cursor: usize, n: usize) -> usize {
     }
 }
 
+/// The list window's top row: the fold FOLLOWS the cursor. Stateless (the
+/// `viewport_slice` pattern, wave 931): the window is `[top, top + body_h)`
+/// with the cursor inside, clamped to the list — inert (`top = 0`) whenever
+/// the body paints every filtered row, which is the case at the standard
+/// size and whenever a filter narrows the list.
+///
+/// The 141/869 family closed everywhere but here: the palette's fold was a
+/// STATIC top-0 window, and at the dogfood narrow geometry (60×16 → body 14
+/// → popup 14 → inner 12 → `body_h` 10) the board's 12 commands painted 10
+/// while ↓ walked the cursor onto rows 10–11 that were NEVER painted — no
+/// highlight anywhere, ⏎ ran an invisible command (the "blind Enter" the
+/// 644 motivation names; `popup_height` only shrank the popup, it never
+/// moved the window). The forms carry their window around the focus
+/// (`form_window`), the pickers page by the painted rows, the journal and
+/// the inbox use `window_start` — the palette keeps up now.
+pub fn window_top(cursor: usize, body_h: usize, n: usize) -> usize {
+    if n == 0 || body_h == 0 {
+        return 0;
+    }
+    let body_h = body_h.min(n);
+    if cursor < body_h {
+        0
+    } else {
+        (cursor + 1 - body_h).min(n - body_h)
+    }
+}
+
 /// The footer hint — the palette's longest fixed row and the content side
 /// of the width floor (`popup_width`).
 pub const HINT: &str = "type to filter · ↑↓/j/k pick · ⏎ run · esc close";
@@ -361,8 +388,11 @@ pub(crate) fn render_palette(
     // The popup is sized from the content (`popup_height` — wave 644), so
     // paint every filtered item it was sized for; a clamped SHORT terminal
     // keeps the query and the hint visible first and folds the tail of the
-    // list (the same trade the forms' fold window makes).
+    // list — and the fold RIDES THE CURSOR (`window_top`, the 141/869
+    // family): a static top-0 window left the ↓-walked cursor on rows that
+    // were never painted (blind ⏎).
     let body_h = n.min(PAL_PAGE).min(inner_h.saturating_sub(2)).max(1);
+    let top = window_top(*cursor, body_h, n);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
     // The query line (wave 795 — the family renderer, `filter_line`): the
     // caret rides ITS position (the palette is always typing — every
@@ -375,7 +405,7 @@ pub(crate) fn render_palette(
         area.width.saturating_sub(2),
         true,
     )));
-    for (i, cmd) in filtered.iter().enumerate().take(body_h) {
+    for (i, cmd) in filtered.iter().enumerate().skip(top).take(body_h) {
         if i == *cursor {
             let mut spans = vec![
                 Span::styled(" ▸ ", Style::new().fg(PAL.accent)),
@@ -600,6 +630,95 @@ mod render_smoke_tests {
             .expect("the hint renders");
         assert_eq!(hint, lines.len() - 2, "the hint still hugs:\n{s}");
     }
+
+    /// Wave 942 (the 141/869 family's last member): at the dogfood narrow
+    /// geometry the popup is 50×14 (60×16 body minus header/footer, clamped
+    /// by `popup_height`) → inner 12 → `body_h` 10 of the board's 12
+    /// commands. The fold must RIDE THE CURSOR: the ↓-walked row is painted
+    /// and highlighted where the old static top-0 window left it blind (no
+    /// highlight anywhere, ⏎ ran an invisible command), the yielded head is
+    /// honestly gone, and the 644 chrome (query counter + hint) survives.
+    #[test]
+    fn the_folded_palette_keeps_the_cursor_in_its_window() {
+        let cmds = workflow_cmds();
+        assert_eq!(
+            cmds.len(),
+            12,
+            "the board palette: the 60×16 repro needs 12"
+        );
+        let mut cursor = 11usize;
+        let s = frame_string(50, 14, |f, a| {
+            render_palette(
+                f,
+                a,
+                &cmds,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
+        });
+        assert!(
+            s.contains("▸ help"),
+            "the folded row is painted and highlighted:\n{s}"
+        );
+        assert!(
+            !s.contains("arm workflow"),
+            "the window slid past the yielded head:\n{s}"
+        );
+        assert!(s.contains("12 of 12"), "the counter survives the fold: {s}");
+        assert!(
+            s.contains("type to filter"),
+            "the hint survives the fold: {s}"
+        );
+        // Back at the top the window anchors at the head: the first rows
+        // paint again and the tail is the folded side.
+        let mut cursor = 0usize;
+        let s = frame_string(50, 14, |f, a| {
+            render_palette(
+                f,
+                a,
+                &cmds,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
+        });
+        assert!(
+            s.contains("arm workflow"),
+            "the head anchors the window:\n{s}"
+        );
+        assert!(!s.contains("help"), "the tail is folded at the top:\n{s}");
+    }
+
+    /// Standard stability: the popup paints every filtered row (16 tall —
+    /// `popup_height(12, 42)` at the 150×44 body), so the window is INERT
+    /// with the cursor anywhere — the narrow fix must not move the
+    /// standard frame a row.
+    #[test]
+    fn the_standard_palette_still_paints_every_row() {
+        let cmds = workflow_cmds();
+        for &cursor in &[0usize, 5, 11] {
+            let mut cursor = cursor;
+            let s = frame_string(50, 16, |f, a| {
+                render_palette(
+                    f,
+                    a,
+                    &cmds,
+                    &crate::text_editor::TextEditor::default(),
+                    &mut cursor,
+                );
+            });
+            for label in [
+                "arm workflow",
+                "re-arm ended workflow",
+                "this workflow's journal",
+                "help",
+            ] {
+                assert!(
+                    s.contains(label),
+                    "cursor {cursor}: every row still paints at the standard size:\n{s}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -727,6 +846,70 @@ mod tests {
         assert!(
             host_cmds().len() <= PAL_PAGE,
             "host list must fit one screen"
+        );
+    }
+
+    /// Wave 942: the window arithmetic at the exact 60×16 body (`body_h`
+    /// 10 of 12) — follows one row at a time from row 10, clamps at the
+    /// tail, and stays inert whenever the body paints everything (the
+    /// standard size, a narrowed filter, the degenerate zeros).
+    #[test]
+    fn the_window_follows_the_cursor_and_clamps() {
+        for c in 0..10 {
+            assert_eq!(
+                window_top(c, 10, 12),
+                0,
+                "cursor {c}: inside the head window"
+            );
+        }
+        assert_eq!(window_top(10, 10, 12), 1, "one row past the fold");
+        assert_eq!(
+            window_top(11, 10, 12),
+            2,
+            "the last row: clamped at the tail"
+        );
+        // body_h ≥ n → inert everywhere (the standard size).
+        for c in 0..12 {
+            assert_eq!(window_top(c, 12, 12), 0, "cursor {c}: inert when all fit");
+        }
+        // A narrowed filter shrinks the body to the list → still inert.
+        for c in 0..5 {
+            assert_eq!(window_top(c, 12, 5), 0, "cursor {c}: inert on a short list");
+        }
+        // Degenerate zeros stay zeros.
+        assert_eq!(window_top(0, 0, 12), 0);
+        assert_eq!(window_top(0, 10, 0), 0);
+    }
+
+    /// The blind-Enter healing, driven through the REAL handler: at the
+    /// narrow body the cursor walks onto the folded "help" row and Enter
+    /// still opens help. (The render pins above hold the window; this
+    /// holds the dispatch — the old world ran the command invisibly.)
+    #[test]
+    fn enter_on_a_folded_row_runs_its_verb() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        // The palette is a list-view verb: on [1] `?` belongs to the agent
+        // (the compose line) — the walk happens where the palette opens.
+        ui.view = crate::ui::View::Workflows;
+        ui.modal = Some(Modal::Palette {
+            items: workflow_cmds(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+        });
+        for _ in 0..11 {
+            feed_key(&mut ui, &board, &k(KeyCode::Down));
+        }
+        match &ui.modal {
+            Some(Modal::Palette { cursor, .. }) => {
+                assert_eq!(*cursor, 11, "↓ walks onto the folded row");
+            }
+            other => panic!("the palette stays open for the walk, got {other:?}"),
+        }
+        feed_key(&mut ui, &board, &k(KeyCode::Enter));
+        assert!(
+            matches!(ui.modal, Some(Modal::Info { .. })),
+            "the folded row's verb ran for real"
         );
     }
 
