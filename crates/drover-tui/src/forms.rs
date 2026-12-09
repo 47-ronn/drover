@@ -1575,6 +1575,32 @@ mod rows_tests {
         );
     }
 
+    /// The send form's ⏎ pins the letter it writes (the arm submit's
+    /// 958 lesson: a form's Enter is a contract boundary — the mapping
+    /// to the store must be pinned on the inserted row, not trusted).
+    /// to/payload carry verbatim, an empty topic defaults to `msg`.
+    #[test]
+    fn the_send_submit_writes_the_letter_it_promises() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        send_form_key(
+            &mut ui,
+            2,
+            crate::text_editor::TextEditor::from("kkk"),
+            crate::text_editor::TextEditor::default(),
+            crate::text_editor::TextEditor::from("the letter the form promised"),
+            None,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        let mail = ui.store.envelopes().expect("rows");
+        let e = mail
+            .iter()
+            .find(|e| e.to_agent == "kkk")
+            .expect("the queued letter");
+        assert_eq!(e.topic, "msg", "an empty topic defaults honestly");
+        assert_eq!(e.payload, "the letter the form promised");
+    }
+
     #[test]
     fn arm_rows_carry_the_cursor_on_the_focused_row() {
         let mut f = spine("wf");
