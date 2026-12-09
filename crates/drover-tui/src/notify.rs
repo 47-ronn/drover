@@ -199,6 +199,7 @@ fn truncate_for_toast(s: &str, max: usize) -> String {
 pub fn envelope_transitions(
     prev: &std::collections::HashMap<String, String>,
     cur: &[drover_core::envelope::Envelope],
+    quiet_failed: &[String],
 ) -> (
     Vec<(String, bool)>,
     std::collections::HashMap<String, String>,
@@ -231,6 +232,15 @@ pub fn envelope_transitions(
                     .filter(|r| !r.is_empty())
                     .map_or_else(|| "M to read".into(), |r| truncate_for_toast(r, 48));
                 events.push((format!("mail → {} replied — {head}", e.to_agent), false));
+            }
+            "failed" if quiet_failed.contains(&e.id) => {
+                // The operator's OWN withdraw lands here as the board
+                // catching up (the press already spoke its verdict, and
+                // `locally_failed_mail` holds the id until the row
+                // agrees). Stale reads cannot rewind this: a publish
+                // between press and tick still shows `queued`, the map
+                // follows the board — the quiet set, not the map, is
+                // what keeps the recall silent (the 961 live ghost).
             }
             "failed" => events.push((format!("mail → {} FAILED", e.to_agent), true)),
             _ => {}
@@ -427,38 +437,38 @@ mod tests {
         };
         let prev = std::collections::HashMap::new();
         // First sight: seeds silently (history is not news).
-        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "queued")]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "queued")], &[]);
         assert!(events.is_empty(), "the seed is silent: {events:?}");
         // queued → delivered: informational.
-        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "delivered")]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "delivered")], &[]);
         assert_eq!(events.len(), 1);
         assert!(events[0].0.contains("delivered — proof") && !events[0].1);
         // delivered → replied: the toast carries the reply's head.
         let mut with_reply = mk("e1", "replied");
         with_reply.reply = Some("INBOXPROOF\nsecond line".into());
-        let (events, prev) = envelope_transitions(&prev, &[with_reply]);
+        let (events, prev) = envelope_transitions(&prev, &[with_reply], &[]);
         assert!(
             events[0].0.contains("INBOXPROOF line two") || events[0].0.contains("INBOXPROOF"),
             "the head rides: {events:?}"
         );
         assert!(!events[0].0.contains('\n'), "one line: {events:?}");
         // No change: silent.
-        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")], &[]);
         assert!(events.is_empty());
         // A long reply truncates with the ellipsis (e2 first seeds as
         // delivered silently, then transitions to replied).
-        let (events, prev) = envelope_transitions(&prev, &[mk("e2", "delivered")]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e2", "delivered")], &[]);
         assert!(events.is_empty(), "e2 seeds silently: {events:?}");
         let mut long = mk("e2", "replied");
         long.reply = Some("x".repeat(80));
-        let (events, prev) = envelope_transitions(&prev, &[long]);
+        let (events, prev) = envelope_transitions(&prev, &[long], &[]);
         assert_eq!(events.len(), 1);
         assert!(events[0].0.contains("…"), "truncated: {events:?}");
         // The empty-reply fallback (e2 again: replied → FAILED keeps prev).
-        let (events, _) = envelope_transitions(&prev, &[mk("e2", "failed")]);
+        let (events, _) = envelope_transitions(&prev, &[mk("e2", "failed")], &[]);
         assert!(events[0].1, "the failure stays loud: {events:?}");
         // → FAILED: loud.
-        let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")]);
+        let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")], &[]);
         assert!(events[0].1, "the failure is loud: {events:?}");
         assert!(events[0].0.contains("FAILED"));
     }

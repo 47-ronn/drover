@@ -561,6 +561,14 @@ pub(crate) fn modal_key(
                 if e.state == "queued" {
                     match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
                         Ok(()) => {
+                            // The row flip rides `locally_failed_mail`
+                            // (below) until the board agrees — and the
+                            // same set keeps the lifecycle toast quiet:
+                            // the board's queued → failed transition is
+                            // this very withdraw catching up, not news.
+                            // Without it the next publish stacked a loud
+                            // `mail → … FAILED` over the honest verdict
+                            // (the 961 live ghost frame).
                             toast(ui, "withdrawn — the delivery stops".into(), false);
                             let _ = ui.wake.try_send(());
                             // Patch the snapshot row: the ✗ shows NOW,
@@ -587,6 +595,16 @@ pub(crate) fn modal_key(
                     };
                     match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
                         Ok(()) => {
+                            // The quiet set joins AT THE PRESS (the
+                            // queued branch's rule): the board's
+                            // delivered → failed transition rides the
+                            // wake — faster than this cancel's round
+                            // trip — and the lifecycle toast must not
+                            // speak it (the 961 ghost window). The row
+                            // flip agrees with the store from now, the
+                            // cancel's own verdict arrives from the
+                            // drain (744/745).
+                            ui.locally_failed_mail.push(e.id.clone());
                             // Wake the engine (the queued branch does):
                             // the board catches up in one wake instead of
                             // a full TICK (the flip itself is held by
@@ -1668,6 +1686,169 @@ mod tests {
             }
             other => panic!("the form survives the paste, got {other:?}"),
         }
+    }
+
+    /// The 961 live frame: `x` on a queued letter spoke the honest
+    /// verdict ("withdrawn — the delivery stops") and the NEXT board
+    /// publish stacked a loud `mail → … FAILED` right above it — the
+    /// console recasting its own recall as an unheard failure. The
+    /// quiet set (`locally_failed_mail`, held until the board's row
+    /// agrees) keeps that transition silent — and it survives the
+    /// STALE-READ WINDOW: between the press and the engine's tick the
+    /// board still says `queued`, the dedup map follows the board (a
+    /// failed→queued rewind), so only the set — not any map seed —
+    /// keeps the recall quiet. A failure the console only WATCHED
+    /// stays loud — the audit contract holds.
+    #[test]
+    fn the_queued_withdraw_keeps_the_lifecycle_quiet_no_ghost_failed_toast() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let queued = ui
+            .store
+            .queue_envelope("nosuchhost", "ghostq", "sits queued forever", "me")
+            .unwrap();
+        assert_eq!(queued.state, "queued");
+        // First sight: the letter enters the seen map silently (the
+        // boot-quiet contract — no toast for what predates the frame).
+        let (_, seen) =
+            crate::notify::envelope_transitions(&ui.seen_env, std::slice::from_ref(&queued), &[]);
+        ui.seen_env = seen;
+        // The operator withdraws it through the REAL press (the modal's
+        // list carries a clone; `queued` stays for the stale-window leg).
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![queued.clone()],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('x')));
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("withdrawn — the delivery stops")),
+            "the verdict spoke: {:?}",
+            ui.toasts
+        );
+        assert_eq!(
+            ui.locally_failed_mail.len(),
+            1,
+            "the quiet set holds the withdrawn id"
+        );
+        let id = ui
+            .store
+            .envelopes()
+            .unwrap()
+            .iter()
+            .find(|e| e.state == "failed")
+            .map(|e| e.id.clone())
+            .expect("the withdrawn row is failed in the store");
+        // THE STALE WINDOW: a console iteration reads the board before
+        // the engine's tick landed — still `queued`. No toast, and the
+        // map's rewind must not matter (the set decides, not the map).
+        let (events, seen) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&queued),
+            &ui.locally_failed_mail,
+        );
+        ui.seen_env = seen;
+        assert!(
+            events.is_empty(),
+            "a stale queued read is silent: {events:?}"
+        );
+        // The tick lands: the board carries the withdraw's failed. The
+        // ghost must NOT speak.
+        let mut failed = env("failed", None, 100);
+        failed.id = id.clone();
+        let (events, seen) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&failed),
+            &ui.locally_failed_mail,
+        );
+        ui.seen_env = seen;
+        assert!(
+            events.is_empty(),
+            "our own recall is not a failure: {events:?}"
+        );
+        // The board's row agrees: refresh spends the quiet id (the
+        // modal's live refresh — wave 743's own mechanism).
+        let mut mail = vec![failed.clone()];
+        let mut cursor = 0usize;
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            &[failed],
+            &mut ui.locally_failed_mail,
+        );
+        assert!(
+            ui.locally_failed_mail.is_empty(),
+            "the board agreed — spent"
+        );
+        // Silence from then on is the map's own work: the failed state
+        // is the truth both sides share, quiet set or not.
+        let mut failed_now = env("failed", None, 100);
+        failed_now.id = id;
+        let (events, _) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&failed_now),
+            &[],
+        );
+        assert!(events.is_empty(), "no re-tell after the set is spent");
+        // The honest audit lives: a letter the console only WATCHED
+        // (delivered, then failed — no withdraw) still toasts loudly.
+        ui.seen_env.insert("e-watched".into(), "delivered".into());
+        let mut real = env("failed", None, 200);
+        real.id = "e-watched".into();
+        let (events, _) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&real),
+            &ui.locally_failed_mail,
+        );
+        assert_eq!(events.len(), 1, "a failure we did not cause stays loud");
+        assert!(events[0].1, "and loud means the error style");
+    }
+
+    /// The delivered-branch twin: `x` on a delivered letter (the cancel
+    /// detaches, 745) joins the same quiet set — the board's delivered
+    /// → failed transition is the withdraw catching up; the cancel's
+    /// OWN verdict rides the drain.
+    #[test]
+    fn the_delivered_withdraw_keeps_the_lifecycle_quiet_too() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let queued = ui
+            .store
+            .queue_envelope("local", "withdr", "withdraw me", "me")
+            .unwrap();
+        let mut delivered = queued.clone();
+        delivered.state = "delivered".into();
+        delivered.task_id = Some("task-961".into());
+        let (_, seen) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&delivered),
+            &[],
+        );
+        ui.seen_env = seen;
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![delivered],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('x')));
+        assert!(
+            !ui.locally_failed_mail.is_empty(),
+            "the quiet set holds the withdrawn id"
+        );
+        let mut failed = queued;
+        failed.state = "failed".into();
+        let (events, _) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&failed),
+            &ui.locally_failed_mail,
+        );
+        assert!(
+            events.is_empty(),
+            "the delivered withdraw is not a loud failure either: {events:?}"
+        );
     }
 
     /// Drive one key the way the dispatcher does: take the modal apart,

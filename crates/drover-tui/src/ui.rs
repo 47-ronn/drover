@@ -2194,7 +2194,10 @@ impl Ui {
                 row.state = "failed".into();
             }
         }
-        self.locally_failed_mail.push(envelope);
+        // The quiet-set membership was taken at the PRESS (the board's
+        // delivered → failed transition rides the wake, faster than this
+        // cancel's round trip — the 961 ghost window); this drain only
+        // speaks the cancel's verdict and flips the open row.
     }
 
     /// Deliver finished async user-verb jobs (BACKLOG #15) to the modal that
@@ -3618,9 +3621,19 @@ impl Ui {
 
     /// The mail lifecycle (queued → delivered → replied | failed) toasts
     /// once per transition — the FAILED one is loud (audit: envelope
-    /// failures were silent; the operator's message could vanish unheard).
+    /// failures were silent; the operator's message could vanish unheard)
+    /// — EXCEPT the transitions the operator caused themselves: a
+    /// withdrawn letter's `failed` is the withdraw catching up, its
+    /// verdict already spoke at the press (the 961 ghost).
     fn note_envelopes(&mut self, b: &Board) {
-        let (events, seen) = crate::notify::envelope_transitions(&self.seen_env, &b.envelopes);
+        let (events, seen) = crate::notify::envelope_transitions(
+            &self.seen_env,
+            &b.envelopes,
+            // The quiet set: transitions the operator's own withdraw
+            // caused (the 961 wiring pin guards this pass-through —
+            // dropping it resurrects the ghost FAILED toast).
+            &self.locally_failed_mail,
+        );
         self.seen_env = seen;
         for (text, err) in events {
             toast(self, text, err);
@@ -8965,6 +8978,12 @@ mod job_tests {
             query: crate::text_editor::TextEditor::default(),
             typing: false,
         });
+        // The PRESS side of the contract (the store write above is its
+        // doing): membership of the quiet set is taken at the press —
+        // the board's delivered → failed transition rides the wake and
+        // must stay quiet while this test drives only the LATE drain
+        // (the 961 split: press = membership + store, drain = verdict).
+        ui.locally_failed_mail.push(env.id.clone());
         ui.job_tx
             .send(sent_failure(SendKind::Withdraw {
                 task: "task-745".into(),
@@ -8999,6 +9018,10 @@ mod job_tests {
         );
         // A CLOSED inbox: the flip holds, no modal comes back.
         let mut ui2 = bare();
+        // The press (offscreen) took the quiet-set membership; it lives
+        // on the Ui, not in the modal — closing the inbox does not spend
+        // it, and the drain only speaks the verdict (the 961 split).
+        ui2.locally_failed_mail.push("e-closed".into());
         ui2.job_tx
             .send(sent_failure(SendKind::Withdraw {
                 task: "task-746".into(),
@@ -9014,6 +9037,83 @@ mod job_tests {
         );
         assert!(ui2.modal.is_none(), "no modal is resurrected");
         assert!(ui2.locally_failed_mail.contains(&"e-closed".to_string()));
+    }
+
+    /// The 961 wiring pin: the EMITTER passes the quiet set. The press
+    /// (the real `x`, through the dispatcher) joins `locally_failed_mail`;
+    /// the board's caught-up `failed` must arrive SILENT in
+    /// note_envelopes — while a failure the console only watched stays
+    /// loud. Dropping the pass-through resurrects the ghost toast
+    /// (`mail → … FAILED` stacked over the withdraw verdict); this pin
+    /// falls exactly there.
+    #[test]
+    fn the_emitter_quiets_the_withdraws_lifecycle_transition() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let queued = ui
+            .store
+            .queue_envelope("nosuchhost", "ghostw", "sits queued", "me")
+            .unwrap();
+        let board = drover_core::board::shared();
+        {
+            board.blocking_write().envelopes = vec![queued.clone()];
+        }
+        // First sight: silent (the boot-quiet contract).
+        ui.note_envelopes(&board.blocking_read());
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("FAILED")),
+            "a first-sight letter never toasts: {:?}",
+            ui.toasts
+        );
+        // The REAL press through the dispatcher.
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![queued.clone()],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        let snap = board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+        assert!(
+            ui.locally_failed_mail.contains(&queued.id),
+            "the press joined the quiet set"
+        );
+        // The board catches up (the wake made the tick fast): the
+        // emitter must NOT speak the ghost.
+        {
+            let mut failed = queued.clone();
+            failed.state = "failed".into();
+            board.blocking_write().envelopes = vec![failed];
+        }
+        ui.note_envelopes(&board.blocking_read());
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("FAILED")),
+            "our own recall is not a failure: {:?}",
+            ui.toasts
+        );
+        // The honest audit lives: a letter the console only WATCHED
+        // (delivered, then failed — no withdraw) still toasts loudly.
+        let mut watched = ui
+            .store
+            .queue_envelope("otherhost", "watched", "not mine", "me")
+            .unwrap();
+        watched.state = "delivered".into();
+        {
+            board.blocking_write().envelopes = vec![watched.clone()];
+        }
+        ui.note_envelopes(&board.blocking_read());
+        let mut watched_failed = watched;
+        watched_failed.state = "failed".into();
+        {
+            board.blocking_write().envelopes = vec![watched_failed];
+        }
+        ui.note_envelopes(&board.blocking_read());
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("mail → otherhost FAILED")),
+            "a failure we did not cause stays loud: {:?}",
+            ui.toasts
+        );
     }
 
     /// A host that stopped answering fills the bounded queue: the next
