@@ -125,7 +125,8 @@ ctrl+k        command palette (workflows & hosts — the management views):
               type to filter — a real editor: ←/→ move the caret,
               Home/End jump, ctrl+a/e/u/k/w/d/y edit mid-line (before,
               an arrow CLOSED the palette mid-typo) · ↑↓/j/k pick ·
-              ⏎ run · esc close. The agent's
+              ⏎ run · esc close — ctrl+k again closes it too (the
+              opener toggles). The agent's
               own terminal ([1] screen) keeps its keys — ctrl+k is still
               kill-pane there.
 
@@ -149,7 +150,7 @@ F3 event journal (from any view): what the engine/peer observed — the
               workflow's row lands the board cursor on it (a parked gate
               line is the NEEDS YOU row), a resumed dialog's row opens its
               host in the tree; a row that names neither speaks and stays ·
-              esc close.
+              esc close — F3 again closes it too (the opener toggles).
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a keyboard);
@@ -351,6 +352,22 @@ mod info_tests {
         assert!(
             HELP.contains("private tmux"),
             "the local companion's isolation is stated"
+        );
+    }
+
+    #[test]
+    fn help_speaks_the_opener_toggles_of_the_close_family() {
+        // Waves 891/892: the opener keys toggle their modals — F3 again
+        // closes the journal, ctrl+k again closes the palette (the
+        // footers hint only esc; the full keys live in HELP). A regression
+        // that drops a toggle hand must not orphan these words.
+        assert!(
+            HELP.contains("ctrl+k again closes it too"),
+            "the palette's opener toggle is in HELP"
+        );
+        assert!(
+            HELP.contains("F3 again closes it too"),
+            "the journal's opener toggle is in HELP"
         );
     }
 
