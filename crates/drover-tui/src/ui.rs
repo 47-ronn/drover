@@ -6526,9 +6526,17 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             .sum();
         let h = (est as u16).min(body.height.saturating_sub(1));
         if h > 0 {
+            // The Screen view's LAST body row is the operator's own line —
+            // the compose text, the direct keys, the copy `/` prompt. The
+            // box RESERVES it (the 941 family: a surface's own row yields to
+            // no overlay) and lands one row higher: live at 60×16 (wave 955)
+            // a needs-you toast painted over `input ▏ …ast▍` and the
+            // operator typed blind for the toast's whole 5 s. Other views
+            // have no input row — feedback keeps the bottom corner there.
+            let reserve: u16 = if ui.view == View::Screen { 1 } else { 0 };
             let area = Rect {
                 x: body.x + body.width.saturating_sub(w + 1),
-                y: body.y + body.height.saturating_sub(h),
+                y: body.y + body.height.saturating_sub(h + reserve),
                 width: w,
                 height: h,
             };
@@ -12493,6 +12501,37 @@ mod key_close_tests {
         assert!(
             !line.contains("you") && !line.contains("0/1"),
             "the toast box must clear the row it covers — no surviving row tail on the toast's line:\n{frame}"
+        );
+    }
+
+    /// The Screen view's LAST body row is the operator's own line — the
+    /// compose text, the direct keys, the copy `/` prompt. The toast box
+    /// RESERVES it (wave 955, live at 60×16: a needs-you toast painted over
+    /// `input ▏ …ast▍` and the operator typed blind for the toast's whole
+    /// 5 s) — the box lands one row higher, and the words and the typing
+    /// each keep a row of their own.
+    #[test]
+    fn the_toast_reserves_the_compose_row_on_the_screen_view() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        ui.view = View::Screen;
+        ui.input = crate::text_editor::TextEditor::from("w955compose");
+        toast(&mut ui, "TOAST_RESERVES the needs-you banner".into(), true);
+        let frame = form_frame_at(&mut ui, 60, 16);
+        assert!(
+            frame.contains("TOAST_RESERVES"),
+            "the feedback still paints (§5):\n{frame}"
+        );
+        let input_line = frame
+            .lines()
+            .find(|l| l.contains("input ▏ "))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the compose prefix survives the toast window (the box reserved the row):\n{frame}"
+                )
+            });
+        assert!(
+            !input_line.contains("TOAST_RESERVES"),
+            "the words and the typing live on different rows:\n{frame}"
         );
     }
 
