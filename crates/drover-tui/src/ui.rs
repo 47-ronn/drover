@@ -8773,6 +8773,35 @@ mod modal_window_fact_tests {
         );
     }
 
+    /// THE wave-874 render pin (BACKLOG #42): the confirm's height rides
+    /// the PAINT's wrap math — the journal's stop question with a wide
+    /// dialog title wraps into FOUR display rows at 60×16 and the y-hint
+    /// stays above the popup's own bottom border. The div-ceil estimate
+    /// sized the popup one row short and the hint clipped — the
+    /// invisible-y class on a decision surface.
+    #[test]
+    fn the_confirm_hint_survives_a_wide_word_question_at_60x16() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        let name = "测试工作流名字很长".repeat(6); // 54 glyphs = 108 columns
+        ui.modal = Some(Modal::Confirm {
+            question: format!("stop the resumed \"{name}\" task abcd1234 on kkk?"),
+            then_do: Box::new(Action::StopResumeTask {
+                task: "task-aaaa874-rest-of-it".into(),
+                host: "local".into(),
+            }),
+            restore: None,
+        });
+        let s = draw(&mut ui, 60, 16);
+        assert!(
+            s.contains("y yes · any other key no"),
+            "the confirm's hint stays in frame over a wide-word question: {s}"
+        );
+        assert!(
+            s.contains("stop the resumed"),
+            "the question head is in frame: {s}"
+        );
+    }
+
     /// THE wave-873 render pin: wide-glyph labels used to paint 80-column
     /// rows the window counted as one display row — at 60×16 each such row
     /// wrapped to 2 and the fold ate the keys line (rows nobody counted).

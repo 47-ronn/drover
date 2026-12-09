@@ -1286,11 +1286,22 @@ pub(crate) fn fleet_search_form_key(ui: &mut Ui, mut q: TextEditor, key: &KeyEve
 
 // === the fold: windowing around the focused line (BACKLOG #18) ============
 
-/// One line's DISPLAY height: its wrap math at `inner_w` (the same model
-/// ratatui's `Wrap` applies and the popup budget counts). Single source of
-/// truth for both the fold window and the content-sized popup heights.
+/// One line's DISPLAY height: the EXACT number of rows ratatui's
+/// `Wrap` paints at `inner_w` (the widths-only WordWrapper port from
+/// wave 873). Single source of truth for both the fold window and the
+/// content-sized popup heights. The old div-ceil-by-width estimate
+/// under-counted greedy word boundaries — a short prefix before a word
+/// wider than the row holds its row alone (the live toast clipped its
+/// fourth row on exactly this lie), and a popup sized by the estimate
+/// sank its keys line below its own bottom border. The popup heights
+/// ride the paint's own math now.
 pub(crate) fn wrap_rows(line: &Line<'_>, inner_w: usize) -> usize {
-    line.width().max(1).div_ceil(inner_w.max(1)).max(1)
+    let flat = line
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect::<String>();
+    crate::ui::wrapped_rows(&flat, inner_w)
 }
 
 /// A fixed-content popup's height for its OWN rows: every display row the
@@ -1560,6 +1571,30 @@ mod form_window_tests {
     }
 
     const WIDE: usize = 100; // no wrapping — one display row per line
+
+    /// THE wave-874 pin (BACKLOG #42): the wrap model is the PAINT's math,
+    /// not a div-ceil estimate. The journal's X-stop question with a wide
+    /// dialog title at a 58-wide inner: the prefix holds its row ALONE, the
+    /// 110-column word hard-breaks, and the tail takes a fourth row —
+    /// ground-truthed against ratatui's own Paragraph paint (4 rows);
+    /// div-ceil said 3 and a popup sized by the estimate sank its keys
+    /// line below its own bottom border (the wave-873 toast clipped its
+    /// fourth row live on exactly this lie).
+    #[test]
+    fn wrap_rows_counts_the_greedy_word_boundary_exactly() {
+        let name = "测试工作流名字很长".repeat(6); // 54 glyphs = 108 columns
+        let question = format!("stop the resumed \"{name}\" task abcd1234 on kkk?");
+        let l = line(&question);
+        assert_eq!(l.width(), 149, "fixture: 149 columns");
+        assert_eq!(
+            wrap_rows(&l, 58),
+            4,
+            "prefix alone + two hard-broken rows + the tail (the paint's own count)"
+        );
+        // The popup's height admits every painted row: 4 + blank + keys.
+        let rows = vec![l, line(""), line("y yes · any other key no")];
+        assert_eq!(form_height(&rows, 58, 44), 8, "4 + blank + keys + borders");
+    }
 
     /// Wave 640: the shared wrap model — one source of truth for the fold
     /// window and the content-sized popup heights.
