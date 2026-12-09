@@ -26,22 +26,30 @@
 //! the list, the cursor rides its host's NAME, the query survives the
 //! churn. A board-local read, zero wire.
 
-use crate::ui::{toast, ArmFormData, HostPickerState, Modal, Ui, PAL};
+use crate::ui::{toast, HostPickerState, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 
-/// Open the dst host picker over the roster. A roster with no
+/// Open the dst/receiver picker over the roster. A roster with no
 /// command-capable peer is honest: no modal that can't mean anything —
-/// a toast and the form stays (the dst row still accepts typed names,
-/// and the submit's spine check refuses an empty dst with words).
-pub(crate) fn open_host_picker(ui: &mut Ui, form: ArmFormData) {
+/// a toast and the form stays (the row still accepts typed names, and
+/// the submit's spine check refuses an empty one with words). The
+/// target says which form comes back (807's arm or 953's send).
+pub(crate) fn open_host_picker(ui: &mut Ui, target: crate::ui::PickerTarget) {
     let hosts = crate::src_picker::src_hosts(&ui.agents());
     if hosts.is_empty() {
         toast(
             ui,
-            "no command-capable hosts — type the host in the dst row".into(),
+            match &target {
+                crate::ui::PickerTarget::Arm(_) => {
+                    "no command-capable hosts — type the host in the dst row".into()
+                }
+                crate::ui::PickerTarget::Send { .. } => {
+                    "no command-capable hosts — type the receiver in the to row".into()
+                }
+            },
             true,
         );
         // The refusal keeps the FORM, not just the words: the caller's `p`
@@ -49,11 +57,11 @@ pub(crate) fn open_host_picker(ui: &mut Ui, form: ArmFormData) {
         // itself (today the clone dispatch leaves the original intact —
         // this makes the contract hold under either dispatch, the 864
         // guard).
-        ui.modal = Some(Modal::ArmForm(form));
+        ui.modal = Some(target.back());
         return;
     }
     ui.modal = Some(Modal::HostPicker(HostPickerState {
-        form,
+        target,
         hosts,
         cursor: 0,
         query: crate::text_editor::TextEditor::new("", true),
@@ -188,12 +196,9 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: HostPickerState, key: &KeyEvent) ->
         _ => {}
     }
     if let Some(host) = picked {
-        let mut f = p.form.clone();
-        f.dst = crate::text_editor::TextEditor::new(&host, true);
-        f.field = 1; // the dst row — Tab continues to the prompt
-        ui.modal = Some(Modal::ArmForm(f));
+        ui.modal = Some(p.target.filled(&host));
     } else if back {
-        ui.modal = Some(Modal::ArmForm(p.form));
+        ui.modal = Some(p.target.back());
     } else {
         ui.modal = Some(Modal::HostPicker(p));
     }
@@ -244,7 +249,7 @@ pub(crate) fn picker_rows(
     // N-of-M against the full list).
     let shown_idx = shown(&p.hosts, p.query.as_str());
     let n = shown_idx.len();
-    let current = p.form.dst.trim().to_string();
+    let current = p.target.current().to_string();
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
         " the fleet's command-capable hosts — ⏎ pick · j/k move · / filter · PgUp/PgDn page · esc cancel",
         Style::new().fg(PAL.subtext),
@@ -271,7 +276,7 @@ pub(crate) fn picker_rows(
             "(no command-capable hosts)",
             Style::new().fg(PAL.subtext),
         )));
-        return (" pick the dst host ", rows);
+        return (p.target.title(), rows);
     }
     if n == 0 {
         // Words, not rows (the wave-153 honesty class): a filter that
@@ -280,7 +285,7 @@ pub(crate) fn picker_rows(
             format!("(no hosts match {:?})", p.query.as_str()),
             Style::new().fg(PAL.subtext),
         )));
-        return (" pick the dst host ", rows);
+        return (p.target.title(), rows);
     }
     let rank = crate::wf_filter::shown_rank(&shown_idx, p.cursor).unwrap_or(0);
     let height = budget.min(n);
@@ -311,7 +316,7 @@ pub(crate) fn picker_rows(
             Style::new().fg(PAL.subtext),
         )));
     }
-    (" pick the dst host ", rows)
+    (p.target.title(), rows)
 }
 
 #[cfg(test)]
@@ -344,8 +349,8 @@ mod tests {
         }
     }
 
-    fn arm_form() -> ArmFormData {
-        ArmFormData {
+    fn arm_form() -> crate::ui::ArmFormData {
+        crate::ui::ArmFormData {
             field: 1,
             name: crate::text_editor::TextEditor::new("", true),
             dst: crate::text_editor::TextEditor::new("", true),
@@ -410,7 +415,7 @@ mod tests {
         let mut form = arm_form();
         form.name = crate::text_editor::TextEditor::new("w807", true);
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form: form.clone(),
+            target: crate::ui::PickerTarget::Arm(form.clone()),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 1, // "local"
             query: crate::text_editor::TextEditor::new("", true),
@@ -426,7 +431,7 @@ mod tests {
         assert_eq!(f.name.trim(), "w807", "the carried form's fields survive");
         // Esc from a fresh picker: the form comes back untouched.
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form,
+            target: crate::ui::PickerTarget::Arm(form),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 0,
             query: crate::text_editor::TextEditor::new("", true),
@@ -449,7 +454,7 @@ mod tests {
         let mut form = arm_form();
         form.dst = crate::text_editor::TextEditor::new("local", true);
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form,
+            target: crate::ui::PickerTarget::Arm(form),
             hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
             cursor: 0,
             query: crate::text_editor::TextEditor::new("", true),
@@ -501,7 +506,7 @@ mod tests {
     fn slash_starts_typing_and_letters_filter_not_move() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
             cursor: 0, // "kkk"
             query: crate::text_editor::TextEditor::new("", true),
@@ -544,7 +549,7 @@ mod tests {
     fn enter_applies_the_filter_and_never_picks_from_the_filter_line() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 0,
             query: crate::text_editor::TextEditor::new("local", true),
@@ -558,7 +563,7 @@ mod tests {
         assert!(!p.typing, "the caret left the filter");
         assert_eq!(p.query.as_str(), "local", "the filter is kept");
         assert_eq!(
-            p.form.dst.trim(),
+            p.target.current(),
             "",
             "Enter on the filter line fills nothing"
         );
@@ -571,7 +576,7 @@ mod tests {
     fn picking_after_apply_takes_the_shown_row() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
             cursor: 1,
             query: crate::text_editor::TextEditor::new("local", true), // shown = [1]
@@ -592,7 +597,7 @@ mod tests {
     fn esc_mid_typing_returns_to_the_arm_form() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["local".into()],
             cursor: 0,
             query: crate::text_editor::TextEditor::new("lo", true),
@@ -613,7 +618,7 @@ mod tests {
     #[test]
     fn render_speaks_the_filter_honestly() {
         let state = |query: &str, typing: bool| HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
             cursor: 1,
             query: crate::text_editor::TextEditor::new(query, true),
@@ -667,7 +672,7 @@ mod tests {
         let kkk = agent("k1", "kkk", true);
         let local = agent("l1", "local", true);
         ui.modal = Some(Modal::HostPicker(HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: crate::src_picker::src_hosts(&[kkk.clone(), local.clone()]),
             cursor: 1, // "local"
             query: crate::text_editor::TextEditor::new("", true),
@@ -703,7 +708,7 @@ mod tests {
         let local = agent("l1", "local", true);
         // The cursor rides a SURVIVOR: it follows the survivor's new row.
         let mut p = HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 1, // "local"
             query: crate::text_editor::TextEditor::new("", true),
@@ -715,7 +720,7 @@ mod tests {
         assert_eq!(p.cursor, 0, "the cursor followed its host to the new row");
         // The cursor rides the LEAVER itself: clamped in bounds.
         let mut p = HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 0, // "kkk" — about to leave
             query: crate::text_editor::TextEditor::new("", true),
@@ -746,7 +751,7 @@ mod tests {
         let kkk = agent("k1", "kkk", true);
         let local = agent("l1", "local", true);
         let mut p = HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 1,
             query: crate::text_editor::TextEditor::new("loc", true),
@@ -837,7 +842,7 @@ mod tests {
 
     fn host_state(hosts: Vec<String>, cursor: usize) -> HostPickerState {
         HostPickerState {
-            form: arm_form(),
+            target: crate::ui::PickerTarget::Arm(arm_form()),
             hosts,
             cursor,
             query: crate::text_editor::TextEditor::new("", true),
@@ -919,6 +924,232 @@ mod tests {
             host_rows(&rows).len(),
             HOSTS_VISIBLE,
             "the const keeps the standard"
+        );
+    }
+
+    // --- the send target (wave 953): the letter's to row sees the fleet ---
+
+    fn send_target() -> crate::ui::PickerTarget {
+        crate::ui::PickerTarget::Send {
+            to: crate::text_editor::TextEditor::new("", true),
+            topic: crate::text_editor::TextEditor::from("status"),
+            payload: crate::text_editor::TextEditor::from("say hi"),
+            inbox_return: None,
+        }
+    }
+
+    /// ⏎ fills the LETTER's to row: the picked receiver rides `to` (the
+    /// family prefill), the caret stays on the to row, and the carried
+    /// topic and payload survive — the letter continues where it was.
+    #[test]
+    fn the_send_target_picks_into_the_to_row_and_the_letter_survives() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::HostPicker(HostPickerState {
+            target: send_target(),
+            hosts: vec!["kkk".into(), "local".into()],
+            cursor: 1, // "local"
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+            win: 0,
+        }));
+        press(&mut ui, KeyCode::Enter);
+        let Some(Modal::SendForm {
+            field,
+            to,
+            topic,
+            payload,
+            ..
+        }) = &ui.modal
+        else {
+            panic!("the letter form must come back, got {:?}", ui.modal)
+        };
+        assert_eq!(to.trim(), "local", "the picked receiver rides to");
+        assert_eq!(*field, 0, "the caret stays on the to row");
+        assert_eq!(topic.as_str(), "status", "the carried topic survives");
+        assert_eq!(payload.as_str(), "say hi", "the carried payload survives");
+    }
+
+    /// Esc returns the VISIBLE letter form — typed fields ride unchanged
+    /// (the key_close contract: the picker can never eat keys).
+    #[test]
+    fn esc_from_the_send_target_returns_the_letter_form_whole() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::HostPicker(HostPickerState {
+            target: crate::ui::PickerTarget::Send {
+                to: crate::text_editor::TextEditor::from("typo-id"),
+                topic: crate::text_editor::TextEditor::from("status"),
+                payload: crate::text_editor::TextEditor::from("say hi"),
+                inbox_return: None,
+            },
+            hosts: vec!["kkk".into()],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", true),
+            typing: false,
+            win: 0,
+        }));
+        press(&mut ui, KeyCode::Esc);
+        let Some(Modal::SendForm {
+            to, topic, payload, ..
+        }) = &ui.modal
+        else {
+            panic!("the form must come back, got {:?}", ui.modal)
+        };
+        assert_eq!(to.as_str(), "typo-id", "the typed receiver rides");
+        assert_eq!(topic.as_str(), "status", "the carried topic survives");
+        assert_eq!(payload.as_str(), "say hi", "the carried payload survives");
+    }
+
+    /// The ✓ marker reads the TARGET's own editor — dst for the arm, `to`
+    /// for the letter (the 807 render rule on both rows).
+    #[test]
+    fn the_mark_reads_the_targets_own_editor() {
+        let arm = crate::ui::PickerTarget::Arm(arm_form());
+        assert_eq!(arm.current(), "", "an empty dst marks nothing");
+        let send = send_target();
+        assert_eq!(send.current(), "", "an empty to marks nothing");
+        assert_eq!(
+            crate::ui::PickerTarget::Send {
+                to: crate::text_editor::TextEditor::from("local"),
+                topic: crate::text_editor::TextEditor::from(""),
+                payload: crate::text_editor::TextEditor::from(""),
+                inbox_return: None,
+            }
+            .current(),
+            "local"
+        );
+    }
+
+    /// The title names the row the picker fills: `pick the receiver` on
+    /// the letter (the arm's `pick the dst host` word stays byte-stable —
+    /// the live frame of 953 found the letter wearing the dst word).
+    #[test]
+    fn the_title_names_the_row_the_picker_fills() {
+        assert_eq!(send_target().title(), " pick the receiver ");
+        assert_eq!(
+            crate::ui::PickerTarget::Arm(arm_form()).title(),
+            " pick the dst host "
+        );
+    }
+
+    /// `p` on the send form's to row opens the picker through the form's
+    /// own key path; on the topic row `p` TYPED (the field owns the
+    /// letter 'p' — the verb lives on its row only, the 890 rule).
+    #[test]
+    fn p_on_the_to_row_opens_the_picker_and_p_on_the_topic_row_types() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("l1", "local", true)];
+        }
+        ui.modal = Some(Modal::SendForm {
+            field: 0,
+            to: crate::text_editor::TextEditor::new("", true),
+            topic: crate::text_editor::TextEditor::new("", true),
+            payload: crate::text_editor::TextEditor::new("", true),
+            inbox_return: None,
+        });
+        if let Some(Modal::SendForm {
+            field,
+            to,
+            topic,
+            payload,
+            inbox_return,
+        }) = ui.modal.take()
+        {
+            crate::forms::send_form_key(
+                &mut ui,
+                field,
+                to,
+                topic,
+                payload,
+                inbox_return,
+                &key(KeyCode::Char('p')),
+            )
+            .unwrap();
+        }
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker opens, got {:?}", ui.modal)
+        };
+        assert_eq!(p.hosts, vec!["local".to_string()], "the roster's receivers");
+        // The topic row: `p` is a letter there.
+        ui.modal = Some(Modal::SendForm {
+            field: 1,
+            to: crate::text_editor::TextEditor::from("kkk"),
+            topic: crate::text_editor::TextEditor::new("", true),
+            payload: crate::text_editor::TextEditor::new("", true),
+            inbox_return: None,
+        });
+        if let Some(Modal::SendForm {
+            field,
+            to,
+            topic,
+            payload,
+            inbox_return,
+        }) = ui.modal.take()
+        {
+            crate::forms::send_form_key(
+                &mut ui,
+                field,
+                to,
+                topic,
+                payload,
+                inbox_return,
+                &key(KeyCode::Char('p')),
+            )
+            .unwrap();
+        }
+        let Some(Modal::SendForm { topic, .. }) = &ui.modal else {
+            panic!("the form stays, got {:?}", ui.modal)
+        };
+        assert_eq!(topic.as_str(), "p", "the letter 'p' types on the topic row");
+    }
+
+    /// A roster with no receiver refuses the letter pick honestly and
+    /// keeps the FORM (the 864 guard on the send target): no modal that
+    /// can't mean anything, the words lead by the hand.
+    #[test]
+    fn an_empty_roster_refuses_the_letter_pick_and_keeps_the_form() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("d1", "drover", false)]; // send-only only
+        }
+        ui.modal = Some(Modal::SendForm {
+            field: 0,
+            to: crate::text_editor::TextEditor::new("", true),
+            topic: crate::text_editor::TextEditor::new("", true),
+            payload: crate::text_editor::TextEditor::new("", true),
+            inbox_return: None,
+        });
+        if let Some(Modal::SendForm {
+            field,
+            to,
+            topic,
+            payload,
+            inbox_return,
+        }) = ui.modal.take()
+        {
+            crate::forms::send_form_key(
+                &mut ui,
+                field,
+                to,
+                topic,
+                payload,
+                inbox_return,
+                &key(KeyCode::Char('p')),
+            )
+            .unwrap();
+        }
+        let Some(Modal::SendForm { to, .. }) = &ui.modal else {
+            panic!("the form stays, got {:?}", ui.modal)
+        };
+        assert!(to.as_str().is_empty(), "nothing was picked");
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("type the receiver in the to row")),
+            "the honest words: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
         );
     }
 }

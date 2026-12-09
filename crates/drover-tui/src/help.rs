@@ -109,6 +109,9 @@ drover — the console
               / filters by name — a real editor, esc returns the form;
               the list follows the fleet live (a join/leave under the
               open picker lands in it, the cursor rides its host)
+              to row (p) = pick the receiver from the fleet —
+              the same command-capable rule (a send-only peer gets
+              no letter); M → s opens the form, the caret leads
               src row (p) = pick LIVE tasks — starts on dst,
               Tab cycles all command-capable hosts
               / filter (a real editor — prompt/id) ·

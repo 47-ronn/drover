@@ -320,7 +320,7 @@ fn sample_modal(name: &str) -> Modal {
             cursor: 0,
         }),
         "HostPicker" => Modal::HostPicker(crate::ui::HostPickerState {
-            form: crate::ui::ArmFormData {
+            target: crate::ui::PickerTarget::Arm(crate::ui::ArmFormData {
                 verify_on: TextEditor::new("", true),
                 max_iter: TextEditor::new("", true),
                 join_any: false,
@@ -332,7 +332,7 @@ fn sample_modal(name: &str) -> Modal {
                 verify: TextEditor::new("", true),
                 gate: false,
                 src: TextEditor::new("", true),
-            },
+            }),
             hosts: vec!["local".into()],
             cursor: 0,
             query: TextEditor::new("", true),

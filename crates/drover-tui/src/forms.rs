@@ -156,6 +156,23 @@ pub(crate) fn send_form_key(
     }
 
     let mut fields: [&mut TextEditor; 3] = [&mut t, &mut tp, &mut pl];
+    // Wave 953 (the 807 rule completed): the `to` row sees the fleet —
+    // `p` picks the receiver from the command-capable roster (a send-only
+    // peer runs nothing, so it is not a receiver — the same rule the
+    // submit's 808 refusal speaks). The 807 trade applies here too: on
+    // the `to` row `p` does not type.
+    if f == 0 && key.code == KeyCode::Char('p') {
+        crate::host_picker::open_host_picker(
+            ui,
+            crate::ui::PickerTarget::Send {
+                to: t,
+                topic: tp,
+                payload: pl,
+                inbox_return,
+            },
+        );
+        return Ok(());
+    }
     match form3(&mut f, &mut fields[..], key) {
         None => {
             // Esc backs out of the form. From the board it lands on the
@@ -311,7 +328,7 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
         KeyCode::Char('p') if fld == 1 => {
             crate::host_picker::open_host_picker(
                 ui,
-                ArmFormData {
+                crate::ui::PickerTarget::Arm(ArmFormData {
                     field: fld,
                     name: nm,
                     dst: ds,
@@ -323,7 +340,7 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                     join_any: ja,
                     gate: g,
                     src: sr,
-                },
+                }),
             );
             return Ok(());
         }
@@ -1065,10 +1082,36 @@ pub(crate) fn send_form_rows(
     payload: &TextEditor,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
     let lines = payload_lines(payload.as_str(), payload.cursor());
-    let mut rows = vec![
-        form_line("to", to, field == 0),
-        form_line("topic", topic, field == 1),
-    ];
+    // The `to` row hand-built (the dst row's 807 shape): the row carries
+    // its own hint — `p` picks the receiver from the fleet (wave 953).
+    let to_line = Line::from(vec![
+        Span::styled(
+            "to        ",
+            if field == 0 {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        Span::styled(
+            if to.trim().is_empty() {
+                "(none yet)".to_string()
+            } else {
+                to.viewport(34).0
+            },
+            if field == 0 {
+                Style::new().fg(PAL.text)
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        cursor_mark(field == 0),
+        Span::styled(
+            "  (p pick receiver · type the name)",
+            Style::new().fg(PAL.subtext),
+        ),
+    ]);
+    let mut rows = vec![to_line, form_line("topic", topic, field == 1)];
     let mut focus = field.min(1);
     for (i, (text, cur)) in lines.iter().enumerate() {
         let focused_line = field == 2 && cur.is_some();
@@ -1497,6 +1540,28 @@ mod rows_tests {
             "the editor row: {}",
             rows[2]
         );
+    }
+
+    /// Wave 953 (the 807 shape on the letter): the `to` row carries its
+    /// own hint — `p` picks the receiver from the fleet, the value row
+    /// speaks its empty state.
+    #[test]
+    fn the_to_row_names_its_picker() {
+        let (_, rows, _) = send_form_rows(
+            0,
+            &TextEditor::new("", true),
+            &TextEditor::new("", true),
+            &TextEditor::new("", true),
+        );
+        let to = rows[0].to_string();
+        assert!(
+            to.contains("(p pick receiver · type the name)"),
+            "the hint: {to}"
+        );
+        assert!(to.contains("(none yet)"), "the empty state: {to}");
+        // Focused or not, the value is the row's fact (741: hints clip
+        // first); the label leads.
+        assert!(to.starts_with("to"), "the label leads: {to}");
     }
 
     /// The 914 dictionary reaches the forms: a form opened FROM a host row

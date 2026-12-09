@@ -1091,13 +1091,13 @@ pub(crate) struct SrcPickerState {
 
 /// The dst-host picker's state (wave 807): the command-capable hosts of
 /// the roster (send-only peers can't run the workflow's tasks — they are
-/// not destinations), and the arm form it returns to. The arm form had no
+/// not destinations), and the form it returns to. The arm form had no
 /// way to SEE the fleet: a fresh `a` opens an empty dst row and the
 /// operator typed the host blind (live friction, wave 806, twice).
 #[derive(Debug, Clone)]
 pub(crate) struct HostPickerState {
     /// The form this picker was opened from — returned to on ⏎/Esc.
-    pub form: ArmFormData,
+    pub target: PickerTarget,
     /// Command-capable hosts to pick from (sorted, deduped — the
     /// `src_picker::src_hosts` rule).
     pub hosts: Vec<String>,
@@ -1112,6 +1112,96 @@ pub(crate) struct HostPickerState {
     /// shrinks and the page rides what was actually visible, not the
     /// HOSTS_VISIBLE const. 0 = not painted yet → the const applies.
     pub win: u16,
+}
+
+/// Whom the host picker serves (wave 953 — the 807 rule completed): the
+/// arm form's dst row picked hosts since 807, while the send form's `to`
+/// row stayed blind — and a typo'd receiver is WORSE than a typo'd dst:
+/// the submit's roster check can only refuse PROVABLE impossibilities
+/// (send-only, 808), a wrong-but-command-capable id queues a letter that
+/// never lands. The same fleet list (`src_picker::src_hosts` — a
+/// send-only peer runs nothing, so it is not a receiver either), the
+/// same pick/Esc contract; the target carries the form home.
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // the carried forms ARE the payload (Modal's own precedent)
+pub(crate) enum PickerTarget {
+    /// The arm form's dst row (807): the pick fills dst, focus rides it.
+    Arm(ArmFormData),
+    /// The send form's `to` row: the pick fills `to`, the caret stays —
+    /// Tab continues to the topic (the letter's next field).
+    Send {
+        to: TextEditor,
+        topic: TextEditor,
+        payload: TextEditor,
+        inbox_return: Option<(usize, TextEditor)>,
+    },
+}
+
+impl PickerTarget {
+    /// The editor the picker would fill — the ✓ marker reads it (the
+    /// row the form already names is marked, the 807 render rule).
+    pub(crate) fn current(&self) -> &str {
+        match self {
+            PickerTarget::Arm(f) => f.dst.trim(),
+            PickerTarget::Send { to, .. } => to.trim(),
+        }
+    }
+
+    /// The form the picker returns to on Esc — unchanged, whatever path
+    /// led here (the esc contract: the VISIBLE form comes back).
+    pub(crate) fn back(&self) -> Modal {
+        match self {
+            PickerTarget::Arm(f) => Modal::ArmForm(f.clone()),
+            PickerTarget::Send {
+                to,
+                topic,
+                payload,
+                inbox_return,
+            } => Modal::SendForm {
+                field: 0,
+                to: to.clone(),
+                topic: topic.clone(),
+                payload: payload.clone(),
+                inbox_return: inbox_return.clone(),
+            },
+        }
+    }
+
+    /// The popup's title word (wave 953): the picker serves two rows —
+    /// the arm form's dst (807) and the letter's to; the title names the
+    /// row it fills (a dst-host title on a letter names a row it never
+    /// touches).
+    pub(crate) fn title(&self) -> &'static str {
+        match self {
+            PickerTarget::Arm(_) => " pick the dst host ",
+            PickerTarget::Send { .. } => " pick the receiver ",
+        }
+    }
+
+    /// The form with the picked host written in — the family prefill
+    /// semantics (typing replaces it, BSpace edits; the 136 wave).
+    pub(crate) fn filled(&self, host: &str) -> Modal {
+        match self {
+            PickerTarget::Arm(f) => {
+                let mut f = f.clone();
+                f.dst = crate::text_editor::TextEditor::new(host, true);
+                f.field = 1; // the dst row — Tab continues to the prompt
+                Modal::ArmForm(f)
+            }
+            PickerTarget::Send {
+                topic,
+                payload,
+                inbox_return,
+                ..
+            } => Modal::SendForm {
+                field: 0, // the to row — Tab continues to the topic
+                to: crate::text_editor::TextEditor::new(host, true),
+                topic: topic.clone(),
+                payload: payload.clone(),
+                inbox_return: inbox_return.clone(),
+            },
+        }
+    }
 }
 
 /// Pane CLI templates: what a "wrap an agent" pane runs. The first that
@@ -9708,7 +9798,7 @@ mod modal_window_fact_tests {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
         let hosts: Vec<String> = (0..40).map(|i| format!("host-{i:02}")).collect();
         let p = crate::ui::HostPickerState {
-            form: crate::ui::ArmFormData {
+            target: crate::ui::PickerTarget::Arm(crate::ui::ArmFormData {
                 field: 1,
                 name: crate::text_editor::TextEditor::new("", true),
                 dst: crate::text_editor::TextEditor::new("", true),
@@ -9720,7 +9810,7 @@ mod modal_window_fact_tests {
                 join_any: false,
                 gate: false,
                 src: crate::text_editor::TextEditor::new("", true),
-            },
+            }),
             hosts: hosts.clone(),
             cursor: 39, // the far end
             query: crate::text_editor::TextEditor::new("", true),
@@ -9800,7 +9890,7 @@ mod modal_window_fact_tests {
         }
         let hosts: Vec<String> = (0..40).map(|i| format!("host-{i:02}")).collect();
         ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
-            form: crate::ui::ArmFormData {
+            target: crate::ui::PickerTarget::Arm(crate::ui::ArmFormData {
                 field: 1,
                 name: crate::text_editor::TextEditor::new("", true),
                 dst: crate::text_editor::TextEditor::new("", true),
@@ -9812,7 +9902,7 @@ mod modal_window_fact_tests {
                 join_any: false,
                 gate: false,
                 src: crate::text_editor::TextEditor::new("", true),
-            },
+            }),
             hosts,
             cursor: 0,
             query: crate::text_editor::TextEditor::new("", true),
@@ -19460,7 +19550,7 @@ mod dialogs_picker_live_tests {
             src: TextEditor::new("", true),
         };
         ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
-            form,
+            target: crate::ui::PickerTarget::Arm(form),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 1, // "local"
             query: TextEditor::new("", true),
@@ -21043,7 +21133,7 @@ mod paste_tests {
         // The dst host picker (wave 809, the family's newest member),
         // typing — the pasted filter hides the row the cursor named.
         ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
-            form: crate::ui::ArmFormData {
+            target: crate::ui::PickerTarget::Arm(crate::ui::ArmFormData {
                 field: 1,
                 name: TextEditor::new("", true),
                 dst: TextEditor::new("", true),
@@ -21055,7 +21145,7 @@ mod paste_tests {
                 join_any: false,
                 gate: false,
                 src: TextEditor::new("", true),
-            },
+            }),
             hosts: vec!["kkk".into(), "local".into()],
             cursor: 0, // names "kkk" — the paste hides it
             query: TextEditor::new("", true),
@@ -21139,7 +21229,7 @@ mod paste_tests {
         // Same contract for the dst host picker (wave 809).
         ui.toasts.clear();
         ui.modal = Some(Modal::HostPicker(crate::ui::HostPickerState {
-            form: crate::ui::ArmFormData {
+            target: crate::ui::PickerTarget::Arm(crate::ui::ArmFormData {
                 field: 1,
                 name: TextEditor::new("", true),
                 dst: TextEditor::new("", true),
@@ -21151,7 +21241,7 @@ mod paste_tests {
                 join_any: false,
                 gate: false,
                 src: TextEditor::new("", true),
-            },
+            }),
             hosts: vec!["local".into()],
             cursor: 0,
             query: TextEditor::new("", true),
