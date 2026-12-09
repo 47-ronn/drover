@@ -76,6 +76,20 @@ where
 /// PgUp/PgDn page size (the journal's `JOURNAL_PAGE`).
 pub const INBOX_PAGE: usize = 10;
 
+/// The rows window's STANDARD cap (the detail-reserve bound at the
+/// standard size). The render derives the painted cap through
+/// [`inbox_rows_cap`] — the window rides what the popup actually paints.
+const INBOX_ROWS_CAP: usize = 12;
+
+/// The rows window cap for a popup whose body is `inner_h` rows: the
+/// standard cap, but never more than paints alongside the detail's
+/// minimum (filter + blank + one detail row + the tail word — the 648
+/// contract: a glimpse or words, never silence). Pure — the render and
+/// the pins share it.
+pub(crate) fn inbox_rows_cap(inner_h: usize) -> usize {
+    INBOX_ROWS_CAP.min(inner_h.saturating_sub(4).max(1))
+}
+
 /// Type-to-filter (the journal's pattern): case-insensitive substring over
 /// `to_agent`, topic, payload and reply. Empty query = everything.
 pub fn inbox_matches(e: &Envelope, query: &str) -> bool {
@@ -662,13 +676,21 @@ pub(crate) fn render_inbox(
             Style::new().fg(PAL.subtext),
         )));
     }
-    // The rows window: keep the cursor visible, cap at 12 rows so the
-    // detail below always has room (the journal's window_start).
-    let row_start = crate::journal::window_start(cursor, 12);
+    // The rows window: keep the cursor visible, capped so the detail
+    // below always has room (the journal's window_start). The cap RIDES
+    // THE PAINTED HEIGHT (the journal windows by body_h): the const 12
+    // only ever bound at the standard size — on a short popup (60×16 ≈ 7
+    // painted rows) rows 8+ clipped below the border while j/G/PgDn
+    // walked the whole list, so the selection lived on a row nobody
+    // could see and the detail below followed an invisible row (the 869
+    // class: a const window against the painted truth; wave 957 live).
+    let inner_h = area.height.saturating_sub(2) as usize;
+    let rows_cap = inbox_rows_cap(inner_h);
+    let row_start = crate::journal::window_start(cursor, rows_cap);
     // Build ONLY the windowed rows: a long inbox (hundreds) must not
     // render every line every frame.
     let window: Vec<&drover_core::envelope::Envelope> =
-        visible.iter().skip(row_start).take(12).collect();
+        visible.iter().skip(row_start).take(rows_cap).collect();
     let inner_w = area.width.saturating_sub(2) as usize;
     for (i, l) in crate::inbox::inbox_lines_ref(window, now)
         .iter()
@@ -698,7 +720,6 @@ pub(crate) fn render_inbox(
         // the fold — a long payload swallowed the modal and the reply
         // area never showed. Now it paints what fits and names the verb
         // that reads the rest.
-        let inner_h = area.height.saturating_sub(2) as usize;
         let avail = inner_h.saturating_sub(lines.len());
         if avail > 0 {
             let detail = crate::inbox::inbox_detail(e, now);
@@ -927,6 +948,89 @@ mod render_smoke_tests {
         assert!(s.contains("x withdraw"), "the title speaks the verbs: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
+    }
+
+    fn env_n(n: usize) -> String {
+        format!("w957-env{n}")
+    }
+
+    /// The rows window rides the PAINTED height (the journal's body_h
+    /// rule; the const 12 only ever bound at the standard size — wave
+    /// 957: on a short popup rows 8+ clipped while j/G walked the whole
+    /// list, the selection lived on a row nobody could see and the
+    /// detail followed an invisible row). At the 60×16 popup (body 9,
+    /// inner 7) the window is 3 rows and SLIDES with the cursor: the
+    /// last row's envelope paints, the head yields, the tail word stays.
+    #[test]
+    fn the_inbox_window_slides_with_the_cursor_on_a_short_popup() {
+        let mail: Vec<Envelope> = (1..=8)
+            .map(|i| Envelope {
+                topic: env_n(i),
+                ..env()
+            })
+            .collect();
+        // Cursor on the LAST row (G's landing): the window slides so the
+        // selection paints — the head rows yield honestly.
+        let s = frame_string(60, 9, |f, a| {
+            render_inbox(
+                f,
+                a,
+                &mail,
+                7,
+                &crate::text_editor::TextEditor::default(),
+                false,
+            )
+        });
+        assert!(s.contains(env_n(8).as_str()), "the cursor row paints: {s}");
+        assert!(
+            !s.contains(env_n(1).as_str()),
+            "the yielded head is gone, not clipped mid-list: {s}"
+        );
+        assert!(
+            s.contains("… ⏎ reads the whole letter"),
+            "the detail's tail word survives narrow: {s}"
+        );
+        // Mid-list: the cursor row paints and the rows around it ride.
+        let s = frame_string(60, 9, |f, a| {
+            render_inbox(
+                f,
+                a,
+                &mail,
+                3,
+                &crate::text_editor::TextEditor::default(),
+                false,
+            )
+        });
+        assert!(s.contains(env_n(4).as_str()), "the cursor row paints: {s}");
+    }
+
+    /// The standard size is byte-stable: the cap stays 12 — the same
+    /// rows painted as before the painted-height rule, no slide for a
+    /// list that fits.
+    #[test]
+    fn the_inbox_window_keeps_the_standard_cap() {
+        assert_eq!(inbox_rows_cap(26), 12, "standard: the const binds");
+        assert_eq!(inbox_rows_cap(7), 3, "60×16 popup: 7 − 4");
+        assert_eq!(inbox_rows_cap(4), 1, "the floor: one row always");
+        assert_eq!(inbox_rows_cap(0), 1, "degenerate: never zero");
+        let mail: Vec<Envelope> = (1..=8)
+            .map(|i| Envelope {
+                topic: env_n(i),
+                ..env()
+            })
+            .collect();
+        let s = frame_string(92, 28, |f, a| {
+            render_inbox(
+                f,
+                a,
+                &mail,
+                7,
+                &crate::text_editor::TextEditor::default(),
+                false,
+            )
+        });
+        assert!(s.contains(env_n(1).as_str()), "the head still paints");
+        assert!(s.contains(env_n(8).as_str()), "so does the cursor row");
     }
 
     /// The empty state SPEAKS at render (the 893 family — the journal's
