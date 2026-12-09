@@ -17033,7 +17033,7 @@ mod src_picker_tests {
             assert!(
                 ui.toasts
                     .iter()
-                    .any(|t| t.text.contains("no workflows — a arms one")),
+                    .any(|t| t.text.contains(crate::workflows::BOARD_EMPTY_WORDS)),
                 "{verb} on an empty board speaks the situation's words: {:?}",
                 ui.toasts
             );
@@ -17043,7 +17043,7 @@ mod src_picker_tests {
         assert!(
             ui.toasts
                 .iter()
-                .any(|t| t.text.contains("no workflows — a arms one")),
+                .any(|t| t.text.contains(crate::workflows::BOARD_EMPTY_WORDS)),
             "⏎ on an empty board speaks: {:?}",
             ui.toasts
         );
@@ -17146,7 +17146,8 @@ mod src_picker_tests {
             !body.contains("no workflows — a to arm one"),
             "a hiding filter is not an empty board"
         );
-        // The truly empty board keeps its own words (a arms one).
+        // The truly empty board keeps its own words — the same dictionary the
+        // row verbs' toasts speak (BOARD_EMPTY_WORDS, one sentence).
         {
             let mut b = ui.board.blocking_write();
             b.workflows.clear();

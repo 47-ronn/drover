@@ -192,7 +192,7 @@ fn wf_items(
         // A hiding filter is not an empty board: the words are the row
         // verbs' own (row_missing_words), esc clears.
         let words = if board_empty {
-            "no workflows — a to arm one"
+            BOARD_EMPTY_WORDS
         } else {
             FILTER_HIDES_EVERY_ROW
         };
@@ -528,6 +528,14 @@ pub(crate) fn needs_you_walk_words(
 /// speaks one string everywhere, the 855 lesson — one verb, one scope).
 pub(crate) const FILTER_HIDES_EVERY_ROW: &str = "the filter hides every row — esc clears it";
 
+/// The empty board's words — ONE dictionary for two mouths: the body's
+/// zero line and every row verb's toast (`y/x/t/J/s/R` on a board with no
+/// rows). They used to be two spellings of one sentence — the body said
+/// "a to arm one", the toasts said "a arms one" (wave 925, live: the toast
+/// hid inside the contract panel's bottom border, so the split survived
+/// every read of the frame's top).
+pub(crate) const BOARD_EMPTY_WORDS: &str = "no workflows — a to arm one";
+
 /// The words a row verb speaks when its row is missing (the 841 rule —
 /// an advertised verb never swallows silently): the footer names
 /// `y approve · x cancel · ⏎ details · t transcript · R re-arm`, and on an
@@ -538,7 +546,7 @@ pub(crate) const FILTER_HIDES_EVERY_ROW: &str = "the filter hides every row — 
 /// own esc contract, BACKLOG #6).
 pub(crate) fn row_missing_words(board: &Board) -> String {
     if board_rows(board).is_empty() {
-        "no workflows — a arms one".into()
+        BOARD_EMPTY_WORDS.into()
     } else {
         FILTER_HIDES_EVERY_ROW.into()
     }
@@ -894,5 +902,24 @@ mod tests {
                 "clipped to {budget}: {slice}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod empty_words_tests {
+    /// The empty board is spoken by TWO mouths — the body's zero line and
+    /// every row verb's toast. Wave 925 caught them spelling one sentence
+    /// two ways ("a to arm one" in the body, "a arms one" in the toasts —
+    /// the toast hides inside the contract panel's bottom border, so the
+    /// split survived every read of the frame's top). The guard pins the
+    /// SHARED sentence by its literal, so un-sharing either side falls.
+    #[test]
+    fn the_body_and_the_row_verbs_speak_one_sentence_on_an_empty_board() {
+        let board = drover_core::Board::default();
+        assert_eq!(
+            super::row_missing_words(&board),
+            "no workflows — a to arm one",
+            "the row verbs' toast says the body's sentence, not its own dialect"
+        );
     }
 }
