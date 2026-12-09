@@ -595,7 +595,12 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
             }
             ui.modal = Some(Modal::KeyForm {
-                agent: a.name.clone(),
+                // The row is the ADDRESS (the 913/914 family): the hybrid
+                // aim_prefill — the name when it resolves to exactly this
+                // host, the id on a same-named fleet — so the write lands
+                // on THE host the row points at, and the form speaks the
+                // same word.
+                agent: crate::ui::aim_prefill(&board.agents, &a.name, &a.id),
                 kind,
                 provider: providers
                     .first()
@@ -621,7 +626,10 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 return Ok(());
             }
             ui.modal = Some(Modal::SearchForm {
-                agent: a.name.clone(),
+                // The row is the ADDRESS (see the K arm): the hybrid
+                // aim_prefill — the search and its hits speak and wire the
+                // same host the row pointed at.
+                agent: crate::ui::aim_prefill(&board.agents, &a.name, &a.id),
                 query: TextEditor::new("", true),
             });
         }
@@ -665,7 +673,10 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 match board.sessions.get(&a.id) {
                     Some(hs) if !hs.list.is_empty() => {
                         ui.modal = Some(Modal::DialogPicker {
-                            agent: a.name.clone(),
+                            // The row is the ADDRESS (see the K arm): the
+                            // word rides the title and the resume door —
+                            // the resume dispatches to THE host picked.
+                            agent: crate::ui::aim_prefill(&board.agents, &a.name, &a.id),
                             agent_id: a.id.clone(),
                             sessions: hs.list.clone(),
                             active: hs.active.clone(),

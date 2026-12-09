@@ -6489,12 +6489,12 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             )
         }
         Modal::KeyForm {
+            agent,
             kind,
             provider,
             value,
-            ..
         } => {
-            let (_, rows, _) = crate::forms::key_form_rows(kind, provider, value);
+            let (_, rows, _) = crate::forms::key_form_rows(agent, kind, provider, value);
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -6502,8 +6502,13 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
                 crate::forms::form_height(&rows, inner_w, area.height),
             )
         }
-        Modal::ResumeForm { title, prompt, .. } => {
-            let (_, rows, _) = crate::forms::resume_form_rows(title, prompt);
+        Modal::ResumeForm {
+            agent,
+            title,
+            prompt,
+            ..
+        } => {
+            let (_, rows, _) = crate::forms::resume_form_rows(agent, title, prompt);
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -6550,8 +6555,8 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
                 crate::forms::form_height(&rows, inner_w, area.height),
             )
         }
-        Modal::SearchForm { query, .. } => {
-            let (_, rows, _) = crate::forms::search_form_rows(query);
+        Modal::SearchForm { agent, query } => {
+            let (_, rows, _) = crate::forms::search_form_rows(agent, query);
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -6582,6 +6587,7 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             picker_popup(area, &rows)
         }
         Modal::DialogPicker {
+            agent,
             sessions,
             active,
             cursor,
@@ -6593,11 +6599,12 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             // The renderer publishes the painted window (the screen_h
             // pattern, the 868/869 contract): the page rides what was
             // drawn.
-            let budget = crate::dialogs::rows_budget(area.height, area.width);
+            let budget = crate::dialogs::rows_budget(area.height, area.width, agent);
             let n = crate::dialogs::shown(sessions, query.as_str()).len();
             *win = (budget.min(n)) as u16;
-            let (_, rows) =
-                crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing, budget);
+            let (_, rows) = crate::dialogs::picker_rows(
+                sessions, active, *cursor, query, *typing, budget, agent,
+            );
             picker_popup(area, &rows)
         }
         Modal::SrcPicker(p) => {
@@ -6828,15 +6835,16 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
             (t, l, None)
         }
         Modal::KeyForm {
+            agent,
             kind,
             provider,
             value,
-            ..
         } => {
-            let (t, l, f) = crate::forms::key_form_rows(kind, provider, value);
+            let (t, l, f) = crate::forms::key_form_rows(agent, kind, provider, value);
             (t, l, Some(f))
         }
         Modal::DialogPicker {
+            agent,
             sessions,
             active,
             cursor,
@@ -6846,17 +6854,23 @@ fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, modal: &mut Mod
         } => {
             // The geometry arm already published `win` — the budget is
             // the same fact (same area, same frame).
-            let budget = crate::dialogs::rows_budget(area.height, area.width);
-            let (t, l) =
-                crate::dialogs::picker_rows(sessions, active, *cursor, query, *typing, budget);
+            let budget = crate::dialogs::rows_budget(area.height, area.width, agent);
+            let (t, l) = crate::dialogs::picker_rows(
+                sessions, active, *cursor, query, *typing, budget, agent,
+            );
             (t, l, None)
         }
-        Modal::ResumeForm { title, prompt, .. } => {
-            let (t, l, f) = crate::forms::resume_form_rows(title, prompt);
+        Modal::ResumeForm {
+            agent,
+            title,
+            prompt,
+            ..
+        } => {
+            let (t, l, f) = crate::forms::resume_form_rows(agent, title, prompt);
             (t, l, Some(f))
         }
-        Modal::SearchForm { query, .. } => {
-            let (t, l, f) = crate::forms::search_form_rows(query);
+        Modal::SearchForm { agent, query } => {
+            let (t, l, f) = crate::forms::search_form_rows(agent, query);
             (t, l, Some(f))
         }
         Modal::FleetSearchForm { query } => {
@@ -7140,6 +7154,7 @@ pub(crate) fn verbs_line<S: AsRef<str> + Clone>(
 /// sessions rendered as 85 identical "(без названия)" rows — nothing to
 /// pick by. The age makes the rows distinguishable and speaks the SAME
 /// format as the host card's dialog rows.
+#[allow(clippy::too_many_arguments)] // the picker's full state + the host's word
 pub(crate) fn dialog_picker_rows(
     sessions: &[drover_core::remote_agents_shared::SessionMeta],
     active: &[String],
@@ -7148,10 +7163,11 @@ pub(crate) fn dialog_picker_rows(
     typing: bool,
     now: u64,
     budget: usize,
+    agent: &str,
 ) -> Vec<Line<'static>> {
     let shown = crate::dialogs::shown(sessions, query.as_str());
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        " indexed dialogs — / filter · j/k move · PgUp/PgDn page · g/G ends · ⏎ resume · esc cancel ",
+        crate::dialogs::header_text(agent),
         Style::new().fg(PAL.subtext),
     ))];
     // The filter line (the 795 family): the caret rides ITS position while
@@ -9736,7 +9752,7 @@ mod modal_window_fact_tests {
         draw(&mut ui, 60, 16); // the renderer publishes the painted budget
         match &ui.modal {
             Some(Modal::DialogPicker { win, .. }) => {
-                let want = crate::dialogs::rows_budget(16, 60) as u16;
+                let want = crate::dialogs::rows_budget(16, 60, "kkk") as u16;
                 assert_eq!(*win, want, "the paint publishes the SHORT budget");
                 assert!(*win < 14, "60×16 shrinks below the const: {win}");
             }
@@ -15161,6 +15177,82 @@ mod detached_verb_tests {
         }
     }
 
+    /// The host-row forms address the ROW (the 913/914 family's last
+    /// surfaces): `/` (the host's history search) and `K` (the provider
+    /// key) open with the aimed twin's ID — the bare NAME would collect
+    /// the query and the secret into forms that could never send (the
+    /// resolver refuses "names 2 hosts" at the submit). Neutralize the
+    /// open-sites back to `a.name` and both read "local" — the defect.
+    #[test]
+    fn the_host_row_forms_address_the_aimed_twins_id() {
+        let (mut ui, _cap) = twins_ui();
+        {
+            let mut b = ui.board.blocking_write();
+            for id in ["id-local", "twin-b"] {
+                b.detected.insert(
+                    id.into(),
+                    vec![drover_core::models::Detected {
+                        kind: drover_core::AgentKind::Opencode,
+                        home: "/home/kkk".into(),
+                        config_root: String::new(),
+                        data_root: String::new(),
+                    }],
+                );
+            }
+        }
+        ui.view = View::Hosts;
+        ui.tree_idx = 1; // the SECOND twin is the row
+        let board = ui.board.blocking_read().clone();
+        crate::hosts::host_keys(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        match &ui.modal {
+            Some(Modal::SearchForm { agent, .. }) => {
+                assert_eq!(
+                    agent, "twin-b",
+                    "the search addresses the aimed twin, not the shared name"
+                );
+            }
+            other => panic!("the search form opened, got {other:?}"),
+        }
+        ui.modal = None;
+        crate::hosts::host_keys(&mut ui, &board, press(KeyCode::Char('K'))).unwrap();
+        match &ui.modal {
+            Some(Modal::KeyForm { agent, .. }) => {
+                assert_eq!(
+                    agent,
+                    "twin-b",
+                    "the key write addresses the aimed twin — the secret never lands in a doomed form"
+                );
+            }
+            other => panic!("the key form opened, got {other:?}"),
+        }
+    }
+
+    /// The same open-sites on a UNIQUE roster speak the clean name (the
+    /// aim_prefill hybrid): the name IS the address, so the words stay
+    /// human. Neutralize the hybrid back to the raw id and this reads
+    /// "id-local" — the 914 regression on the common path.
+    #[test]
+    fn the_host_row_forms_speak_the_clean_name_when_it_is_the_address() {
+        let (mut ui, _cap) = ui_with_engine(); // roster: one `local`
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![agent("kkk")];
+        }
+        ui.view = View::Hosts;
+        ui.tree_idx = 0;
+        let board = ui.board.blocking_read().clone();
+        crate::hosts::host_keys(&mut ui, &board, press(KeyCode::Char('/'))).unwrap();
+        match &ui.modal {
+            Some(Modal::SearchForm { agent, .. }) => {
+                assert_eq!(
+                    agent, "kkk",
+                    "a unique name IS the address — the words stay human"
+                );
+            }
+            other => panic!("the search form opened, got {other:?}"),
+        }
+    }
+
     // === wave 822: the last keys that waited on the wire ====================
 
     /// The ctrl+p form opens INSTANTLY with shell offered — the CLI probe
@@ -18521,6 +18613,7 @@ mod src_picker_tests {
             false,
             now,
             crate::dialogs::DIALOGS_VISIBLE,
+            "kkk",
         );
         assert_eq!(rows.len(), 4, "header + filter + 2 sessions");
         let fresh = rows[2]
@@ -18556,6 +18649,7 @@ mod src_picker_tests {
             false,
             now,
             crate::dialogs::DIALOGS_VISIBLE,
+            "kkk",
         );
         assert_eq!(
             rows.len(),
@@ -18581,6 +18675,7 @@ mod src_picker_tests {
             false,
             now,
             crate::dialogs::DIALOGS_VISIBLE,
+            "kkk",
         );
         assert!(
             rows.last()
@@ -18629,6 +18724,7 @@ mod src_picker_tests {
             false,
             now,
             crate::dialogs::DIALOGS_VISIBLE,
+            "kkk",
         );
         let s = flat(&rows);
         assert!(
@@ -18648,6 +18744,7 @@ mod src_picker_tests {
             false,
             now,
             crate::dialogs::DIALOGS_VISIBLE,
+            "kkk",
         );
         let s = flat(&rows);
         assert!(

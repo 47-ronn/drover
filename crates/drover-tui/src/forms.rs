@@ -1096,6 +1096,7 @@ pub(crate) fn model_form_rows(
 /// caret rides its real position. The chars never render; only their
 /// count does.
 pub(crate) fn key_form_rows(
+    agent: &str,
     kind: &AgentKind,
     provider: &str,
     value: &TextEditor,
@@ -1103,8 +1104,11 @@ pub(crate) fn key_form_rows(
     (
         " set api key ",
         vec![
+            // The host's word rides the row (the 914 dictionary): the form
+            // says WHOSE key it writes — a bare `opencode · provider …`
+            // named nobody, and on a same-named fleet nobody is a lie.
             Line::from(format!(
-                "{} · provider {} — ⏎ writes:",
+                "{} on {agent} · provider {} — ⏎ writes:",
                 kind.as_str(),
                 provider
             )),
@@ -1146,6 +1150,7 @@ pub(crate) fn secret_line(label: &str, value: &TextEditor, focused: bool) -> Lin
 /// The resume form's rows: the dialog title, the focused prompt editor
 /// and the resume hint.
 pub(crate) fn resume_form_rows(
+    agent: &str,
     title: &str,
     prompt: &TextEditor,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
@@ -1164,7 +1169,10 @@ pub(crate) fn resume_form_rows(
             form_line("prompt", prompt, true),
             Line::from(""),
             Line::from(Span::styled(
-                "⏎ resumes on the host (an autonomous task) · esc cancel",
+                // The host's word, not a bare "the host" (the 914 dictionary):
+                // the resume dispatches to a NAMED host — on a same-named
+                // fleet the id-word is the honest one.
+                format!("⏎ resumes on {agent} · esc cancel"),
                 Style::new().fg(PAL.subtext),
             )),
         ],
@@ -1173,12 +1181,17 @@ pub(crate) fn resume_form_rows(
 }
 
 /// The search form's rows: the BM25 header and the focused query editor.
-pub(crate) fn search_form_rows(query: &TextEditor) -> (&'static str, Vec<Line<'static>>, usize) {
+/// The host's word rides the header line (the 914 dictionary) — "the host"
+/// named nobody; on a same-named fleet nobody is a lie.
+pub(crate) fn search_form_rows(
+    agent: &str,
+    query: &TextEditor,
+) -> (&'static str, Vec<Line<'static>>, usize) {
     (
-        " search this host's history ",
+        " search history ",
         vec![
             Line::from(Span::styled(
-                "BM25 over every dialog the host ever ran (its own index):",
+                format!("BM25 over every dialog {agent} ever ran (its own index):"),
                 Style::new().fg(PAL.subtext),
             )),
             Line::from(""),
@@ -1407,11 +1420,45 @@ mod rows_tests {
     #[test]
     fn search_rows_focus_the_query_editor() {
         let query = TextEditor::new("rust", true);
-        let (_, rows, _) = search_form_rows(&query);
+        let (_, rows, _) = search_form_rows("kkk", &query);
         assert!(
             rows[2].to_string().contains("rust"),
             "the editor row: {}",
             rows[2]
+        );
+    }
+
+    /// The 914 dictionary reaches the forms: a form opened FROM a host row
+    /// says WHOSE thing it edits — "the host" named nobody, and on a
+    /// same-named fleet nobody is a lie. The id-hybrid word (aim_prefill)
+    /// rides the same string the wire does.
+    #[test]
+    fn the_host_row_forms_speak_the_hosts_word() {
+        // Search: the BM25 header names the host.
+        let (_, rows, _) = search_form_rows("kkk", &TextEditor::new("", true));
+        assert!(
+            rows[0].to_string().contains("kkk"),
+            "the search names its host: {}",
+            rows[0]
+        );
+        // Key: the provider line names the host.
+        let (_, rows, _) = key_form_rows(
+            "local (0f089154)",
+            &AgentKind::Opencode,
+            "openrouter",
+            &TextEditor::new("", true),
+        );
+        assert!(
+            rows[0].to_string().contains("local (0f089154)"),
+            "the key form names its host: {}",
+            rows[0]
+        );
+        // Resume: the hint names the host the dialog continues on.
+        let (_, rows, _) = resume_form_rows("kkk", "session s1", &TextEditor::new("", true));
+        let hint = rows.iter().map(|l| l.to_string()).collect::<String>();
+        assert!(
+            hint.contains("resumes on kkk"),
+            "the resume names its host: {hint}"
         );
     }
 

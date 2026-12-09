@@ -26,9 +26,11 @@ pub(crate) const DIALOGS_VISIBLE: usize = 14;
 /// constant; the `borders` term is honest about the CLAMP (a popup that
 /// hits the terminal's edge keeps its own 2 border rows inside the same
 /// area). The const stays the ceiling on roomy terminals.
-pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
+pub(crate) fn rows_budget(area_h: u16, area_w: u16, agent: &str) -> usize {
     let iw = usize::from(area_w * 60 / 100).max(20);
-    let header = 92usize.div_ceil(iw); // `indexed dialogs — / filter · …`
+    // The header row carries the host's word (the 914 dictionary) — the
+    // wrap is counted on the REAL text (a uuid word wraps wider).
+    let header = header_text(agent).chars().count().div_ceil(iw); // the picker's keys line
     let filter = 2; // the query line (grows while typing — pads wide)
     let counter = 1; // `… N of M`, when it appears
     let borders = 2; // the clamped popup's own border rows
@@ -36,6 +38,14 @@ pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
     (usize::from(area_h).saturating_sub(2))
         .saturating_sub(overhead)
         .clamp(1, DIALOGS_VISIBLE)
+}
+
+/// The picker's header row: the keys and THE HOST'S WORD (the 914
+/// dictionary) — "indexed dialogs" named nobody; on a same-named fleet
+/// nobody is a lie. ONE dictionary: the rows builder renders it and the
+/// budget counts its wrap (`rows_budget`).
+pub(crate) fn header_text(agent: &str) -> String {
+    format!(" {agent}'s dialogs — / filter · j/k move · PgUp/PgDn page · g/G ends · ⏎ resume · esc cancel ")
 }
 
 /// The peer's untitled marker speaks the console's language: the host
@@ -254,9 +264,10 @@ pub(crate) fn picker_rows(
     query: &TextEditor,
     typing: bool,
     budget: usize,
+    agent: &str,
 ) -> (&'static str, Vec<Line<'static>>) {
     (
-        " dialogs on this host ",
+        " dialogs ",
         crate::ui::dialog_picker_rows(
             sessions,
             active,
@@ -265,6 +276,7 @@ pub(crate) fn picker_rows(
             typing,
             drover_core::now_ms(),
             budget,
+            agent,
         ),
     )
 }
@@ -344,9 +356,13 @@ mod behavior_tests {
     #[test]
     fn enter_on_a_resumable_dialog_opens_the_resume_form() {
         let (mut ui, _cap) = ui_with_engine();
+        // The picker's agent word rides UNCHANGED (the 914 dictionary): the
+        // hosts view opens the picker with the id-hybrid word and the
+        // resume door speaks exactly that word — no re-derivation, one
+        // dictionary from row to form.
         picker_key(
             &mut ui,
-            "local".into(),
+            "local (0f089154)".into(),
             "aid".into(),
             vec![ses("s-resume", true)],
             vec![],
@@ -359,7 +375,7 @@ mod behavior_tests {
         .unwrap();
         match ui.modal {
             Some(Modal::ResumeForm { agent, id, .. }) => {
-                assert_eq!(agent, "local");
+                assert_eq!(agent, "local (0f089154)", "the word rides unchanged");
                 assert_eq!(id, "s-resume");
             }
             other => panic!("⏎ opens the resume form, got {other:?}"),
@@ -943,13 +959,36 @@ mod window_tests {
     #[test]
     fn budget_keeps_the_const_at_the_standard_geometry_and_shrinks_low() {
         // 150×44: the popup fits whole — the const page everyone knows.
-        assert_eq!(rows_budget(44, 150), DIALOGS_VISIBLE);
-        // 60×16: the popup clamps AND the ~92-char header wraps — the
-        // honest budget is a fraction of the const, never 0.
-        let short = rows_budget(16, 60);
+        assert_eq!(rows_budget(44, 150, "kkk"), DIALOGS_VISIBLE);
+        // 60×16: the popup clamps AND the header wraps — the honest
+        // budget is a fraction of the const, never 0.
+        let short = rows_budget(16, 60, "kkk");
         assert!(short < DIALOGS_VISIBLE, "60×16 shrinks: {short}");
         assert!(short >= 1);
-        assert_eq!(rows_budget(6, 40), 1, "one row is the floor");
+        assert_eq!(rows_budget(6, 40, "kkk"), 1, "one row is the floor");
+    }
+
+    #[test]
+    fn budget_counts_the_hosts_word_in_the_header() {
+        // The header carries the host's word (the 914 dictionary): a long
+        // uuid word wraps wider than a short name — the budget must
+        // shrink with it, never clip the popup's own tail.
+        let name = rows_budget(16, 60, "kkk");
+        let uuid = rows_budget(16, 60, "0f089154-15dc-4e31-90f7-0581528ccf93");
+        assert!(
+            uuid < name,
+            "a longer word wraps into fewer dialog rows: {uuid} < {name}"
+        );
+    }
+
+    #[test]
+    fn the_picker_header_speaks_the_hosts_word() {
+        // The 914 dictionary: the header carries the host's word —
+        // "indexed dialogs" named nobody, and on a same-named fleet
+        // nobody is a lie.
+        let t = header_text("kkk");
+        assert!(t.contains("kkk"), "the word rides the header: {t}");
+        assert!(!t.contains("indexed"), "the nobody-word is gone: {t}");
     }
 
     #[test]
@@ -1007,7 +1046,7 @@ mod window_tests {
         let q = TextEditor::new("", false);
         // A short terminal's budget: 4 dialog rows painted, the tail
         // names what the window covers.
-        let rows = crate::ui::dialog_picker_rows(&sessions, &[], 0, &q, false, 1, 4);
+        let rows = crate::ui::dialog_picker_rows(&sessions, &[], 0, &q, false, 1, 4, "kkk");
         let painted = rows
             .iter()
             .filter(|l| l.to_string().contains("session s"))
@@ -1019,7 +1058,8 @@ mod window_tests {
             "the tail counts the window: {tail:?}"
         );
         // The const budget: 14 rows, the familiar standard paint.
-        let rows = crate::ui::dialog_picker_rows(&sessions, &[], 0, &q, false, 1, DIALOGS_VISIBLE);
+        let rows =
+            crate::ui::dialog_picker_rows(&sessions, &[], 0, &q, false, 1, DIALOGS_VISIBLE, "kkk");
         let painted = rows
             .iter()
             .filter(|l| l.to_string().contains("session s"))
