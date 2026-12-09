@@ -29,8 +29,12 @@ pub(crate) const DIALOGS_VISIBLE: usize = 14;
 pub(crate) fn rows_budget(area_h: u16, area_w: u16, agent: &str) -> usize {
     let iw = usize::from(area_w * 60 / 100).max(20);
     // The header row carries the host's word (the 914 dictionary) — the
-    // wrap is counted on the REAL text (a uuid word wraps wider).
-    let header = header_text(agent).chars().count().div_ceil(iw); // the picker's keys line
+    // wrap is counted on the REAL text (a uuid word wraps wider). The
+    // count is DISPLAY COLUMNS via the WordWrapper port (the 874
+    // family): a wide-glyph name carries two columns per char, and a
+    // chars-per-width ceil under-counted the header's rows — the budget
+    // grew one row too big and the popup's own tail sank under the fold.
+    let header = crate::ui::wrapped_rows(&header_text(agent), iw);
     let filter = 2; // the query line (grows while typing — pads wide)
     let counter = 1; // `… N of M`, when it appears
     let borders = 2; // the clamped popup's own border rows
@@ -979,6 +983,32 @@ mod window_tests {
             uuid < name,
             "a longer word wraps into fewer dialog rows: {uuid} < {name}"
         );
+    }
+
+    #[test]
+    fn the_budget_counts_the_wraps_in_display_columns_not_chars() {
+        // The 874-family tail: the header's wrap is a word-wrap over
+        // DISPLAY columns. The chars-per-width ceil ignores the slack a
+        // greedy word-wrap leaves on every row — the 914 live class (a
+        // uuid word in the header) wraps into one row MORE than the ceil
+        // sees, so the naive budget spent that row and the popup rode
+        // h−2 instead of the contract's h−3. The budget rides the
+        // wrapped truth.
+        let name = "0f089154-15dc-4e31-90f7-0581528ccf93";
+        let naive = header_text(name).chars().count().div_ceil(36);
+        let honest = crate::ui::wrapped_rows(&header_text(name), 36);
+        assert!(
+            honest > naive,
+            "the greedy wrap's slack exceeds the char-ceil: {honest} > {naive}"
+        );
+        assert_eq!(
+            rows_budget(16, 60, name),
+            14usize.saturating_sub(honest + 2 + 1 + 2),
+            "the budget rides the wrapped truth, not the char-ceil"
+        );
+        // And the short real names both maths agree on — the 869
+        // geometry contract stands untouched.
+        assert_eq!(rows_budget(16, 60, "kkk"), 6);
     }
 
     #[test]
