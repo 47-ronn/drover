@@ -4686,8 +4686,16 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Up if ui.input.as_str().is_empty() => {
             let n = ui.agents().len();
             if n > 0 {
-                ui.agent_idx = ui.agent_idx.saturating_sub(1).min(n - 1);
-                ui.select_agent(ui.agent_idx);
+                let next = ui.agent_idx.saturating_sub(1).min(n - 1);
+                // A verb that cannot move switches nothing (live find,
+                // wave 917): at the TOP of the roster the re-pick ran the
+                // whole select_agent — the pane snapped to the first one
+                // and the screen cleared, for an arrow that changed
+                // neither the agent nor anything else. The ↓ arm's end
+                // guard was already honest; the twin arms now match it.
+                if next != ui.agent_idx {
+                    ui.select_agent(next);
+                }
             }
         }
         KeyCode::Down if ui.input.as_str().is_empty() => {
@@ -4721,7 +4729,13 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         KeyCode::Left => {
             if ui.input.as_str().is_empty() {
                 if !ui.panes.is_empty() {
-                    ui.select_pane(ui.pane_idx.saturating_sub(1));
+                    // The ← twin of the ↑ guard: at the FIRST pane the
+                    // re-pick cleared the screen and reset the scroll for
+                    // an arrow that moved nothing (wave 917).
+                    let next = ui.pane_idx.saturating_sub(1);
+                    if next != ui.pane_idx {
+                        ui.select_pane(next);
+                    }
                 }
             } else {
                 ui.input.handle_key(&key);
@@ -22380,6 +22394,76 @@ mod compose_line_tests {
         }
         handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
         assert_eq!(ui.input.as_str(), "echo DRAFT-ONLY", "↑ recalls the send");
+    }
+
+    /// A browse verb that cannot move switches nothing (wave 917, live
+    /// find): ↑ at the top of the roster and ← at the first pane used to
+    /// run the whole select anyway — the pane snapped to the first one,
+    /// the screen cleared, the scroll reset, for an arrow that moved
+    /// nothing. The ↓/→ end guards were already honest; every arm now
+    /// matches them, and a REAL move still switches.
+    #[test]
+    fn a_browse_verb_that_cannot_move_switches_nothing() {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = board_of(&ui);
+        ui.panes = vec![pane("ra:one.0", "0"), pane("ra:two.0", "2")];
+        ui.select_pane(0);
+        ui.screen = "the last screen we had".into();
+        ui.scroll = 7;
+        // ↑ at the top agent (the fixture roster is one): the pane keeps
+        // its aim, the screen and the scroll keep their place.
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.agent_idx, 0, "the top agent has no ↑ to take");
+        assert_eq!(ui.pane_idx, 0, "the pane did NOT snap to the first");
+        assert_eq!(
+            ui.pane().as_ref().map(|p| p.target.as_str()),
+            Some("ra:one.0"),
+            "the aim stayed on the pane the operator read"
+        );
+        assert_eq!(ui.scroll, 7, "↑ that cannot move keeps the scroll");
+        assert_eq!(
+            ui.screen, "the last screen we had",
+            "↑ that cannot move does not clear the screen"
+        );
+        // ← at the first pane: the same honesty.
+        handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+        assert_eq!(ui.pane_idx, 0, "← past the first pane stays put");
+        assert_eq!(ui.scroll, 7, "← that cannot move keeps the scroll");
+        assert_eq!(
+            ui.screen, "the last screen we had",
+            "← that cannot move does not clear the screen"
+        );
+        // A REAL → still switches: the screen clears (the switch's own
+        // semantics — the fresh pane's text must not sit under this one).
+        handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+        assert_eq!(ui.pane_idx, 1, "a real → moves to the next pane");
+        assert!(
+            ui.screen.is_empty(),
+            "a real switch clears for the new pane"
+        );
+        // → at the LAST pane: the honest no-op — and the scroll/screen it
+        // regains stay untouched.
+        ui.screen = "the last screen we had".into();
+        ui.scroll = 7;
+        handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+        assert_eq!(ui.pane_idx, 1, "the last pane has no → to take");
+        assert_eq!(ui.scroll, 7);
+        assert_eq!(ui.screen, "the last screen we had");
+        // ↓ at the last agent (the fixture roster is one): the same.
+        handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+        assert_eq!(ui.agent_idx, 0);
+        assert_eq!(ui.screen, "the last screen we had");
+        // And a real ↑ agent move still switches (two agents on the board).
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents = vec![
+                direct_mode_tests::agent("local"),
+                direct_mode_tests::agent("van"),
+            ];
+        }
+        ui.select_agent(1);
+        handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+        assert_eq!(ui.agent_idx, 0, "a real ↑ still moves to the older agent");
     }
 
     #[test]
