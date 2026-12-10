@@ -22,6 +22,9 @@ struct FakeFleet {
     cancelled: Mutex<Vec<(String, String)>>, // (agent, task_id)
     /// The exec NEVER answers (a frozen verify host) when set.
     hang_exec: bool,
+    /// The exec answers only after this stall — a REAL verify command
+    /// runs for seconds while the inline tick holds it (ms in tests).
+    exec_stall_ms: u64,
 }
 
 use std::collections::VecDeque;
@@ -691,6 +694,9 @@ impl Fleet for FakeFleet {
             std::future::pending::<()>().await;
             unreachable!()
         }
+        if self.exec_stall_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(self.exec_stall_ms)).await;
+        }
         let code = self.exec_results.lock().unwrap().pop_front().unwrap_or(0);
         Ok(ExecOut {
             exit_code: code,
@@ -721,6 +727,12 @@ impl FakeFleet {
     /// The verify exec NEVER answers (a frozen verify host).
     fn with_hanging_exec(mut self) -> Self {
         self.hang_exec = true;
+        self
+    }
+    /// The verify exec answers only after a stall (a real command runs
+    /// while the inline tick holds it — the 1040 display window).
+    fn with_stalled_exec(mut self, ms: u64) -> Self {
+        self.exec_stall_ms = ms;
         self
     }
     /// Complete a follow-up task (simulate the host finishing). Any
@@ -1397,6 +1409,86 @@ async fn verify_pass_ends_done_same_tick() {
         }
     );
     assert_eq!(fleet.execs.lock().unwrap().len(), 1);
+}
+
+/// Wave 1040: the verifying state is VISIBLE while the verify exec still
+/// runs. The tick is serial and the exec rides inline (bounded by the
+/// wire budget, not a blink) — a publish only after the pass hides
+/// `verifying` for the whole exec, and the board kept saying
+/// `fired → local` until the row was already done (the live find: the
+/// board jumped `fired → done` across the entire verify window). With
+/// the publish-on-cadence pass the board reads the store's truth while
+/// the tick is in flight.
+#[tokio::test]
+async fn the_board_paints_verifying_while_the_verify_exec_still_runs() {
+    let s = tmp_store("tick-published");
+    let mut wf = wf_all(&[("a", "t1")]);
+    wf.dst_agent = "dst".into();
+    wf.verify = Some(VerifyStep {
+        agent: "dst".into(),
+        command: "a real check takes seconds".into(),
+    });
+    s.insert(&wf).unwrap();
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+    tick(&s, &fleet, "drover").await; // join → fired
+    let ft = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
+    let mut fleet = fleet;
+    fleet.finish("dst", &ft, TaskStatus::Done);
+    fleet.exec_results.lock().unwrap().push_back(0);
+    let fleet = fleet.with_stalled_exec(150); // the exec outlives several paints
+
+    // The board + a painter that records what it saw: the runtime's real
+    // publish needs a peer — the store-only painter is the offline path's
+    // own product code and moves the same workflows section the board
+    // carries. The stall (150 ms) vs the cadence (20 ms) makes at least
+    // one paint land BETWEEN the store's `verifying` transition and the
+    // exec's answer — deterministic, no timing luck.
+    let board = crate::board::shared();
+    let paints = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let events = {
+        let paints = paints.clone();
+        let seen = seen.clone();
+        tick_published(
+            &s,
+            &fleet,
+            "drover",
+            STALL_AFTER_MS,
+            &mut DeliveryCooldown::default(),
+            std::time::Duration::from_millis(20),
+            || {
+                let board = board.clone();
+                let paints = paints.clone();
+                let seen = seen.clone();
+                let s = &s;
+                async move {
+                    super::refresh_store_sections(&board, s).await;
+                    paints.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(w) = board.read().await.workflows.first() {
+                        seen.lock().unwrap().push(w.state.clone());
+                    }
+                }
+            },
+        )
+        .await
+    };
+    let _ = events;
+    assert!(
+        paints.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+        "the cadence paints fired while the tick was pending"
+    );
+    assert!(
+        seen.lock().unwrap().iter().any(|st| st == "verifying"),
+        "the board carried verifying DURING the exec: {:?}",
+        seen.lock().unwrap()
+    );
+    // The pass itself completed — the state machine is untouched.
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Ended {
+            ending: Ending::Done
+        }
+    );
 }
 
 #[tokio::test]

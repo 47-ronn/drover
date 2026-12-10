@@ -404,6 +404,49 @@ pub(crate) async fn tick_at<F: Fleet>(
     events
 }
 
+/// One engine pass with the board kept live DURING it (wave 1040): the
+/// tick runs INLINE — a verify exec is bounded by the wire budget, not
+/// by a blink — and a publish only after the pass would hide whatever
+/// the store learned meanwhile. The live find: the board kept saying
+/// `fired → local · task running` for the whole verify window while the
+/// engine was verifying (the store said `verifying` from the transition
+/// on) — the holder vocabulary (`→ verify`) was unreachable for any
+/// verify longer than the publish gap. While the tick future is still
+/// pending, `publish()` fires on `cadence`; the caller's own post-tick
+/// publish stays (it is idempotent and carries the pass's aftermath).
+/// The closure form keeps the room's publish (roster + journal) out of
+/// tests: they pass a store-only painter instead.
+pub(crate) async fn tick_published<F, P, Fut>(
+    store: &Store,
+    fleet: &F,
+    initiator: &str,
+    stall_after: u64,
+    cooldown: &mut DeliveryCooldown,
+    cadence: std::time::Duration,
+    mut publish: P,
+) -> Vec<WfNote>
+where
+    F: Fleet,
+    P: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let tick_fut = tick_at(
+        store,
+        fleet,
+        initiator,
+        crate::now_ms(),
+        stall_after,
+        cooldown,
+    );
+    tokio::pin!(tick_fut);
+    loop {
+        tokio::select! {
+            events = &mut tick_fut => return events,
+            () = tokio::time::sleep(cadence) => publish().await,
+        }
+    }
+}
+
 /// Deliver every queued envelope: message-wrapped prompt → `TaskDispatch` on the
 /// destination. A dispatch failure keeps it queued (retry next tick); a
 /// success marks it delivered with its task id.
@@ -2123,13 +2166,18 @@ pub async fn run(
                 break;
             }
             let mut cooldown: DeliveryCooldown = DeliveryCooldown::default();
-            let events = tick_at(
+            // Wave 1040: the board paints what the store knows WHEN the
+            // store knows it — the verify exec rides inside the tick, and
+            // the `verifying` state reaches the board while it runs (the
+            // live find: `fired → local` for the whole verify window).
+            let events = tick_published(
                 &store,
                 &peer,
                 &cfg.id,
-                crate::now_ms(),
                 STALL_AFTER_MS,
                 &mut cooldown,
+                TICK,
+                || publish(&board, &peer, &store),
             )
             .await;
             // Ends this console did not cause (the CLI's cancel, another
