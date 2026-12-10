@@ -1513,14 +1513,19 @@ fn the_info_title_speaks_the_crop_at_narrow_geometry() {
         scroll: 0,
     });
     let wide = form_frame_at(&mut ui, 150, 44);
+    let total = crate::help::HELP.lines().count();
     assert!(
-        wide.contains("┌ help ─"),
-        "the standard help honors the contract (≤72 ≤ slice 73) — bare:\n{wide}"
+        wide.contains(&format!("┌ help  ▕ 1-18 of {total}─")),
+        "the standard help honors the wrap contract (≤72 ≤ slice 73) and speaks \
+         its reading position (the 884 family — the window is named):\n{wide}"
     );
     let narrow = form_frame_at(&mut ui, 60, 16);
+    // The full render's modal body is the frame minus the rails (60×14):
+    // the popup clamps to 12 (inner 10), the body window is 9 + footer.
     assert!(
-        narrow.contains(" help  x55+"),
-        "below contract the cut is named with the family x-word:\n{narrow}"
+        narrow.contains(&format!(" help  ▕ 1-9 of {total} x55+")),
+        "below contract the cut is named with the family x-word, the position \
+         rides the shrunken window:\n{narrow}"
     );
     // A body that fits both ways reads bare — the badge never lies.
     ui.modal = Some(Modal::Info {

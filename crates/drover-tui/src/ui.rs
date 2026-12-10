@@ -3551,7 +3551,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             body,
             scroll,
             key,
-            usize::from(ui.modal_h),
+            // The body budget: the painted inner height minus the footer
+            // row (the footer is chrome, never a body row — the window
+            // math must agree with the painter, the 868 contract).
+            crate::help::body_budget(usize::from(ui.modal_h)),
         ),
         Modal::Settings { .. } => crate::settings::settings_key(ui),
         Modal::PaneForm {

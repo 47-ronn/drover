@@ -2290,9 +2290,9 @@ fn the_help_scrolls_and_esc_still_closes() {
     let lines = body.lines().count();
     assert!(lines > 20, "the help is long enough to need scrolling");
     // The const-geometry unit: the renderer publishes the popup's
-    // inner height each frame (wave 868) — seed the full INFO_VISIBLE
-    // window the standard terminal gets.
-    ui.modal_h = crate::help::INFO_VISIBLE as u16;
+    // inner height each frame (wave 868) — seed the full window the
+    // standard terminal gets: INFO_VISIBLE body rows + the footer row.
+    ui.modal_h = (crate::help::INFO_VISIBLE + 1) as u16;
     handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
     match &ui.modal {
         Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 1, "j scrolls"),

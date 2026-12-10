@@ -325,6 +325,41 @@ pub(crate) fn info_rows<'a>(
     (title, lines.into_iter().skip(s).take(vis).collect())
 }
 
+/// The footer's share of the popup's inner height: the body budget is
+/// what remains. The footer is ALWAYS painted — esc's promise is the
+/// modal invariant — so the body gives up exactly one row.
+pub(crate) fn body_budget(inner: usize) -> usize {
+    inner.saturating_sub(1).max(1)
+}
+
+/// The reading position spoken in the title (` ▕ 1-18 of 255`): the
+/// windowed rows' range. Honest zero (the 153 rule — counters without
+/// clamps): a body that fits the window names no counter at all.
+pub(crate) fn info_pos(total: usize, scroll: usize, vis: usize) -> String {
+    if total <= vis {
+        return String::new();
+    }
+    let top = scroll.min(total.saturating_sub(vis));
+    format!(" ▕ {}-{} of {}", top + 1, top + vis, total)
+}
+
+/// The footer's words: only the hands that act (the 773/884 rule). The
+/// scroll verbs live only where the body overflows the window — j/k MOVE
+/// here (an info has no filter, the letters are not typing hands) — and
+/// esc closes always (the modal invariant).
+pub(crate) fn info_footer_segs(total: usize, vis: usize) -> Vec<String> {
+    let mut segs: Vec<String> = Vec::new();
+    if total > vis {
+        segs.extend([
+            "↑↓/j/k move".to_string(),
+            "PgUp/PgDn page".to_string(),
+            "g/G top/end".to_string(),
+        ]);
+    }
+    segs.push("esc close".to_string());
+    segs
+}
+
 #[cfg(test)]
 mod info_tests {
     use super::*;
@@ -628,5 +663,47 @@ mod info_tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
+    }
+
+    /// The 884 family on the LAST silent surface: the info popup's own
+    /// words. A fitting body gets ONLY the esc promise; a scrollable one
+    /// sells every arm info_key binds — and no other.
+    #[test]
+    fn the_info_footer_sells_only_the_hands_that_act() {
+        assert_eq!(info_footer_segs(5, 18), vec!["esc close".to_string()]);
+        assert_eq!(
+            info_footer_segs(40, 18),
+            vec![
+                "↑↓/j/k move".to_string(),
+                "PgUp/PgDn page".to_string(),
+                "g/G top/end".to_string(),
+                "esc close".to_string(),
+            ]
+        );
+    }
+
+    /// The 153 honesty in the title word: a fitting body names no counter
+    /// (no clamped 1-of-1); a scrollable one speaks the WINDOW's range,
+    /// clamped exactly like the rows themselves.
+    #[test]
+    fn the_info_position_counts_the_window_honestly() {
+        assert_eq!(info_pos(5, 0, 18), "", "a fitting body reads bare");
+        assert_eq!(info_pos(40, 0, 18), " ▕ 1-18 of 40");
+        assert_eq!(info_pos(40, 5, 18), " ▕ 6-23 of 40");
+        assert_eq!(
+            info_pos(40, 999, 18),
+            " ▕ 23-40 of 40",
+            "clamped like the window (info_rows' slice)"
+        );
+    }
+
+    /// The footer row is reserved from the popup's inner height — the
+    /// body never wraps under it, and a degenerate window keeps one body
+    /// row instead of underflowing.
+    #[test]
+    fn body_budget_reserves_the_footer_row() {
+        assert_eq!(body_budget(19), 18, "the standard inner: 18 body + footer");
+        assert_eq!(body_budget(12), 11, "the short-terminal inner");
+        assert_eq!(body_budget(0), 1, "no underflow: the window never vanishes");
     }
 }

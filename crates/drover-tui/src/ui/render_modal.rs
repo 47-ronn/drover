@@ -39,11 +39,14 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         Modal::Settings { cfg } => crate::settings::settings_rect(area, cfg),
         // The help: wide enough for its hand-wrapped 72-char lines (no
         // re-wrap — the scroll window counts LOGICAL lines, so display
-        // wrapping would push the tail below the fold again).
+        // wrapping would push the tail below the fold again). The height
+        // is body rows + borders + ONE footer row: the footer is painted
+        // always (esc's promise), the body budget gives up that row
+        // (help::body_budget) so the window's own tail stays in frame.
         Modal::Info { .. } => centered_abs(
             area,
             78.min(area.width.saturating_sub(2)),
-            ((crate::help::INFO_VISIBLE + 2) as u16).min(area.height.saturating_sub(2)),
+            ((crate::help::INFO_VISIBLE + 3) as u16).min(area.height.saturating_sub(2)),
         ),
         // The forms: CONTENT-SIZED geometry (the wave-86 lesson, completed
         // for the forms): the popup height comes from the rows' own wrap
@@ -327,12 +330,22 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
     }
     // The third element: the FOCUSED LINE index (forms only) — the
     // renderer windows the rows around it on a short terminal (BACKLOG #18).
-    // The info crop word (wave 944 — the screen's x-word reaching the info
-    // reader): the hand-wrapped lines SLICE at narrow widths (no re-wrap),
-    // and an unstated cut hides the tails forever — the help has no
-    // horizontal reader. When any info row exceeds the slice width, the
-    // title names the cut (` x{N}+`), the screen's badge word.
-    let info_crop: String = if let Modal::Info { body, .. } = modal {
+    // The info chrome (the modal's own words — the 884 family reaching its
+    // last silent surface): the reading position ` ▕ 1-18 of 255` (a body
+    // that fits reads bare — the 153 honesty) and the crop word (wave 944
+    // — the screen's x-word reaching the info reader): the hand-wrapped
+    // lines SLICE at narrow widths (no re-wrap), and an unstated cut hides
+    // the tails forever — the help has no horizontal reader. When any info
+    // row exceeds the slice width, the title names the cut (` x{N}+`).
+    let mut info_vis = crate::help::INFO_VISIBLE;
+    let mut info_pos = String::new();
+    let info_crop: String = if let Modal::Info { body, scroll, .. } = modal {
+        // The window this frame's popup actually shows (modal_h was
+        // published above): the footer row is reserved (body_budget),
+        // the clamp mirrors info_rows'.
+        info_vis =
+            crate::help::INFO_VISIBLE.min(crate::help::body_budget(usize::from(ui.modal_h)).max(1));
+        info_pos = crate::help::info_pos(body.lines().count(), *scroll, info_vis);
         let iw = (78usize.min(area.width as usize).saturating_sub(2)).saturating_sub(3);
         if body
             .lines()
@@ -356,7 +369,12 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             body,
             scroll,
         } => {
-            let (t, l) = crate::help::info_rows(title, body, *scroll, usize::from(ui.modal_h));
+            let (t, l) = crate::help::info_rows(
+                title,
+                body,
+                *scroll,
+                crate::help::body_budget(usize::from(ui.modal_h)),
+            );
             // The hand-wrapped lines are wider than a narrow popup: CROP,
             // never re-wrap — a wrapped line eats display rows and pushes
             // the window's own tail below the fold (the reading family:
@@ -364,10 +382,21 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             // (borders off) with a margin below ratatui's wrap boundary —
             // a crop exactly AT the boundary still wraps the tail word.
             let iw = (78usize.min(area.width as usize).saturating_sub(2)).saturating_sub(3);
-            let l = l
+            let mut l = l
                 .into_iter()
                 .map(|ln| crate::detail::hslice_line(&ln, 0, iw))
-                .collect();
+                .collect::<Vec<_>>();
+            // The footer: the modal's own words (the hands exist in
+            // info_key — the 884 family sells them here; on a fitting body
+            // only esc's promise). The LAST inner row — the body budget
+            // already gave up this row (help::body_budget), so the
+            // window's own tail stays in frame.
+            let segs = crate::help::info_footer_segs(body.lines().count(), info_vis);
+            let footer = crate::ui::verbs_line(area.width.saturating_sub(2) as usize, &segs, 1);
+            l.push(Line::from(Span::styled(
+                footer,
+                Style::new().fg(PAL.subtext),
+            )));
             (t, l, None)
         }
         Modal::PaneForm {
@@ -547,7 +576,7 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         Block::new()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(PAL.accent))
-            .title(format!("{title}{info_crop}")),
+            .title(format!("{title}{info_pos}{info_crop}")),
     );
     f.render_widget(p, popup);
 }
