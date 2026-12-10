@@ -99,6 +99,10 @@ describe("the cut modules carry every binding the seams import", () => {
       expect(palette.status, "palette answers through routePalette").toBe(200);
       const loop = await droverFetch("http://local/api/loop-requests");
       expect(loop.status, "loop-requests answer through routeObserve").toBe(200);
+      const computers = await droverFetch("http://local/api/computers");
+      expect(computers.status, "computers answer through routeFleet").toBe(200);
+      const terminals = await droverFetch("http://local/api/terminals");
+      expect(terminals.status, "terminals answer through routeTerminals").toBe(200);
       const unmapped = await droverFetch("http://local/api/definitely-not-mapped");
       expect(unmapped.status, "the honest tail still refuses").toBe(503);
     } finally {

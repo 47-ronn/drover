@@ -1,8 +1,9 @@
 // The fleet's read mappers: computers, instances, the agent catalog, profiles, the honest empties.
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
-import type { Snapshot } from "./bridge-core";
-import { BOOTED_AT, instanceRows, iso, json, nowIso, tauri } from "./bridge-core";
+import type { RouteCtx, Snapshot } from "./bridge-core";
+import { BOOTED_AT, errorPayload, instanceRows, iso, json, nowIso, report, snapshot, sseFrame, tauri } from "./bridge-core";
 import { SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID, sessionDetailOf, sessionRows } from "./bridge-sessions";
+import { emptyAgents, emptyWorkspaceFolders } from "./bridge-terminals";
 
 
 export function computerRows(snap: Snapshot) {
@@ -241,4 +242,350 @@ export function fleetModelSources(rows: FleetCatalogRow[]): Array<Record<string,
     row_count: row.models.length,
     stale: false,
   }));
+}
+export type CatalogRow = {
+  name: string; // "provider@host-id" — the row's id, round-trips the detail URL
+  provider: string;
+  host: string; // the roster's display name
+  host_id: string;
+  command_available: boolean;
+  authenticated: boolean; // the auth slot holds a key
+  default_model: string | null; // the host's configured model, when it rides this provider
+  models: string[]; // "provider/…" lines, as `opencode models` printed them
+};
+
+export type Catalog = {
+  updated_at: number;
+  providers: CatalogRow[];
+};
+
+// The app's catalog memory (invoke "provider_catalog"). Null = no shell —
+// the caller answers their honest 503, like the snapshot doors.
+export async function providerCatalog(): Promise<Catalog | null> {
+  const t = tauri();
+  if (!t) return null;
+  try {
+    return (await t.core.invoke("provider_catalog")) as Catalog;
+  } catch {
+    return null;
+  }
+}
+
+// Their provider row, from the fleet's words. The vocabulary is theirs:
+// `runtime_strategy: "provider_managed"` (the CLI owns its models/keys),
+// `runtime_provider` carries the brand (their own alias mechanism —
+// providerLogoKey falls back to it), auth_status.state is their enum
+// ("authenticated" / "missing_credential"), effective_source.agent_name
+// is the host. The scan stamp rides as last_probe_at — a stamp that
+// moves only when a real probe happened (the 678 rule).
+export function providerItemOf(row: CatalogRow, probedAt: number): Record<string, unknown> {
+  const signedIn = row.authenticated === true;
+  return {
+    name: row.name,
+    command_available: row.command_available === true,
+    default: row.default_model !== null && row.default_model !== "",
+    runtime_strategy: "provider_managed",
+    settings: {
+      enabled: true,
+      display_name: `${row.provider} · ${row.host}`,
+      auth_mode: "native_cli",
+      runtime_provider: row.provider,
+      models: {
+        ...(row.default_model !== null && row.default_model !== ""
+          ? { default: row.default_model }
+          : {}),
+        curated: Array.isArray(row.models) ? row.models.map(id => ({ id })) : [],
+      },
+    },
+    auth_status: {
+      mode: "native_cli",
+      env_policy: "filtered",
+      home_policy: "operator",
+      last_probe_at: new Date(probedAt).toISOString(),
+      state: signedIn ? "authenticated" : "missing_credential",
+      message: signedIn
+        ? `the host's own CLI holds the key — ${Array.isArray(row.models) ? row.models.length : 0} models in its catalog`
+        : "no key in the host's auth slot — sign in on the host's CLI (the fleet has no key door of its own)",
+      login: {
+        configured: true,
+        executable: "opencode",
+        presence: row.command_available === true ? "present" : "missing",
+        recommended_action: "inspect",
+      },
+    },
+    source_metadata: {
+      available_targets: ["global-config"],
+      effective_source: { kind: "global-config", scope: "user", agent_name: row.host },
+    },
+  };
+}
+
+// Their collection envelope (SettingsProvidersResponse). Empty before the
+// first scan lands — the honest "not scanned yet", never a placeholder row.
+export function providersCollectionOf(catalog: Catalog | null): Record<string, unknown> {
+  return {
+    scope: "user",
+    available_scopes: ["user"],
+    collection: "providers",
+    providers: (catalog?.providers ?? []).map(row => providerItemOf(row, catalog?.updated_at ?? 0)),
+  };
+}
+
+// Their detail door's payload: the SAME row the collection served (their
+// own rule — a refetch updates the open dialog from the collection).
+// Null = unknown name → the caller answers their 404 word.
+export function providerDetailOf(catalog: Catalog | null, name: string): Record<string, unknown> | null {
+  const found = (catalog?.providers ?? []).find(row => row.name === name);
+  return found ? { provider: providerItemOf(found, catalog?.updated_at ?? 0) } : null;
+}
+
+export function usageProfileOr(asked: string): string {
+  const name = asked.trim();
+  return name === "" ? "default" : name;
+}
+
+// The fleet's one profile answers to its id (drover — /api/profiles) and
+// its name (default — their fixture word); anything else is an unknown
+// profile, and their daemon's word for that is the nested 404.
+export function usageProfileKnown(asked: string): boolean {
+  const name = asked.trim();
+  return name === "" || name === "default" || name === SESSION_PROFILE_ID;
+}
+
+export function providerUsageEnvelopeOf(profile: string): Record<string, unknown> {
+  return {
+    profile_id: usageProfileOr(profile),
+    revision: 0,
+    generated_at: BOOTED_AT,
+    enabled: false, // the fleet meters no tokens — the whole truth
+    keychain_supported: false, // not macOS: no Keychain consent exists here
+    tray: null,
+    targets: [],
+  };
+}
+
+// Explicit refresh asks for a collector that does not exist here — their
+// daemon's own refusal when the feature is off (their test fixture's
+// exact words; their adapter parses the flat {error, code} shape).
+export function providerUsageDisabled(): Response {
+  return json(409, { error: "provider usage is turned off", code: "provider_usage_disabled" });
+}
+
+// A filtered read names a provider row; the fleet has no rows at all —
+// their own 404 word (their mock's exact body).
+export function providerUsageProviderMissing(providerId: string): Response {
+  return json(404, { error: `provider "${providerId}" not found`, code: "provider_not_found" });
+}
+
+// An unknown profile — their nested profile error (their fixture's shape).
+export function providerUsageProfileMissing(name: string): Response {
+  return json(404, {
+    error: { code: "profile_not_found", message: `profile "${name}" not found` },
+  });
+}
+
+// The settings section: their fixture shape, the fleet's truth — the
+// master toggle off, no per-provider config, their daemon's default
+// cadence word (inert while off: nothing collects to space out).
+// keychain_supported false: not macOS. PATCH stays unmapped (slice 15:
+// the fleet's settings live in config.toml).
+export function settingsProviderUsageSection(): Response {
+  return json(200, {
+    section: "provider-usage",
+    scope: "user",
+    available_scopes: ["user"],
+    keychain_supported: false,
+    config: {
+      enabled: false,
+      refresh_interval: "5m0s",
+      providers: {},
+    },
+  });
+}
+
+// The usage stream rides the WS facade like the catalogs (transport
+// "websocket", one SSE frame per WS text). Their daemon sends `ready` on
+// every connect ("every connect, reconnects included") and
+// `provider_usage_changed` when the revision advances. Under this shell
+// the revision never advances — the envelope is the boot truth — so the
+// stream says ready once and then stays quiet: a quiet fleet sends no
+// frames (the 676 rule), and their poll beat stays theirs. Unmapped, the
+// native socket would burn their reconnect curve forever (error → 8s
+// retry, never a frame) — the noise this mapping removes.
+export function usageStreamScope(pathname: string): boolean {
+  return pathname === "/api/provider-usage/stream";
+}
+
+export function isUsageStreamUrl(url: string): boolean {
+  try {
+    return usageStreamScope(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function usageReadyFrame(): string {
+  return sseFrame("ready", { revision: 0, boot_id: `drover-${BOOTED_AT}` });
+}
+
+export class DroverUsageSocket {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  // Once constructed it is open — the caller wires handlers right after.
+  readyState = 1;
+
+  private closed = false;
+
+  constructor() {
+    queueMicrotask(() => this.open());
+  }
+
+  private open(): void {
+    if (this.closed) return;
+    this.fire(this.onopen, new Event("open"));
+    this.deliver(usageReadyFrame());
+  }
+
+  private deliver(frame: string): void {
+    this.fire(
+      this.onmessage as ((event: Event) => void) | null,
+      new MessageEvent("message", { data: frame }),
+    );
+  }
+
+  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+    if (handler !== null) handler(event);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    this.fire(
+      this.onclose,
+      typeof CloseEvent === "function"
+        ? new CloseEvent("close", { code: 1000 })
+        : (new Event("close") as CloseEvent),
+    );
+  }
+}
+
+/** The fleet's read doors: computers, instances, profiles, catalog, providers, usage, honest empties. */
+export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
+  const { method, path, key, query } = ctx;
+  if (method === "GET" && path === "/api/computers") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapComputers(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  if (method === "GET" && path === "/api/agent-instances") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapInstances(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  if (method === "GET" && path === "/api/profiles") {
+    // The fleet's one permanent profile — their launcher's gate.
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapProfiles(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  if (method === "GET" && path === "/api/profiles/selection") {
+    // No profile selections — the shell's own default applies.
+    report(key, "mapped");
+    return Promise.resolve(json(200, []));
+  }
+  const wsDetail = /^\/api\/workspaces\/([^/]+)$/.exec(path);
+  if (wsDetail && method === "GET") {
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? json(200, workspaceDetailOf(s)) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+  if (method === "GET" && path === "/api/agents/catalog") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapAgentCatalog(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  // The providers catalog (0.6 slice 20): the fleet's model truth from
+  // the app's memory — per-host rows in their words. The write doors
+  // (PUT/DELETE/enabled) stay unmapped on purpose: keys live in each
+  // host's own auth.json, and a lying 200 would pretend a save that
+  // never happened (the PATCH rule).
+  if (method === "GET" && path === "/api/settings/providers") {
+    report(key, "mapped");
+    return providerCatalog().then((catalog) =>
+      catalog
+        ? json(200, providersCollectionOf(catalog))
+        : errorPayload(503, "drover: no catalog"),
+    );
+  }
+  const providerDetail = /^\/api\/settings\/providers\/([^/]+)$/.exec(path);
+  if (providerDetail && method === "GET") {
+    const name = decodeURIComponent(providerDetail[1] ?? "");
+    report(key, "mapped");
+    return providerCatalog().then((catalog) => {
+      if (!catalog) return errorPayload(503, "drover: no catalog");
+      const detail = providerDetailOf(catalog, name);
+      return detail
+        ? json(200, detail)
+        : json(404, { error: `Provider not found: ${name}` });
+    });
+  }
+
+  // The provider-usage doors (0.6 slice 16): the fleet meters no tokens.
+  // The envelope says so (their own math hides the tray), an explicit
+  // refresh asks for a collector that does not exist (their 409 word), a
+  // filtered read names a row that does not exist (their 404 word), an
+  // unknown profile is their nested 404, and the settings section is
+  // their fixture shape with the toggle off.
+  if (method === "GET" && path === "/api/provider-usage") {
+    report(key, "mapped");
+    const asked = query.get("profile") ?? "";
+    return Promise.resolve(
+      usageProfileKnown(asked)
+        ? json(200, providerUsageEnvelopeOf(asked))
+        : providerUsageProfileMissing(asked.trim()),
+    );
+  }
+  const usageProvider = /^\/api\/provider-usage\/providers\/([^/]+)$/.exec(path);
+  if (usageProvider && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(providerUsageProviderMissing(decodeURIComponent(usageProvider[1] ?? "")));
+  }
+  if (method === "POST" && path === "/api/provider-usage/refresh") {
+    report(key, "mapped");
+    return Promise.resolve(providerUsageDisabled());
+  }
+  if (method === "GET" && path === "/api/settings/provider-usage") {
+    report(key, "mapped");
+    return Promise.resolve(settingsProviderUsageSection());
+  }
+  if (method === "GET" && path === "/api/agents") {
+    report(key, "mapped");
+    return Promise.resolve(emptyAgents());
+  }
+  if (method === "GET" && path === "/api/workspace-folders") {
+    report(key, "mapped");
+    return Promise.resolve(emptyWorkspaceFolders());
+  }
+  // ---- the model catalog (0.9): the fleet's provider rows ARE the ----
+  // ---- catalog their New agent picker eats. ----
+  // Unmapped, the picker answered 503 twice per open and the form said
+  // «No providers are configured for this scope» while the fleet had six
+  // scanned rows (found live). One catalog row (provider × host) speaks
+  // its `provider/…` lines as model entries; the auth slot is the
+  // availability word — an unauthenticated row stays VISIBLE and
+  // disabled (their picker's own needs-auth pattern), never hidden.
+  // The provider id is the row's own `provider@host` (the
+  // settings/providers mapping's id — 694).
+  if (method === "GET" && path === "/api/model-catalog/models") {
+    report(key, "mapped");
+    return fleetCatalogRows().then((rows) => json(200, { models: fleetModelEntries(rows) }));
+  }
+  if (method === "GET" && path === "/api/model-catalog/sources/status") {
+    report(key, "mapped");
+    return fleetCatalogRows().then((rows) => json(200, { sources: fleetModelSources(rows) }));
+  }
+  // The window-manager routes: /api/workspaces/{id}/window-manager[...].
+  // The workspace id is echoed back wherever the wire names one — their
+  // shell may bind "global" or any id it resolved, the fleet has one truth.
+  return null;
 }
