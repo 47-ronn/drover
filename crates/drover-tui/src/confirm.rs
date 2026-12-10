@@ -80,6 +80,32 @@ fn do_action(ui: &mut Ui, action: Action) {
                     // nothing — no transition, no set.
                     ui.locally_cancelled_wf.push(id.clone());
                     let _ = ui.wake.try_send(());
+                    // The verdict lands in the JOURNAL too (the 884
+                    // lifecycle family, live find, wave 1015): the engine's
+                    // own endings speak there (`end_line` — "did it fire, how
+                    // did it end"), but the operator's cancel bypasses the
+                    // engine — a direct store write — and the F3 journal
+                    // never heard the end. The narrowed J-door then showed a
+                    // life that never ended: the store knew
+                    // `ended:cancelled — cancelled by operator`, the journal
+                    // kept the workflow parked forever. One row, the engine's
+                    // own words, the console's own decision (agent `None`,
+                    // the stall precedent): the toast is instant, the journal
+                    // is durable, and both say the same thing.
+                    let row = crate::board::JournalLine {
+                        t: drover_core::now_ms(),
+                        agent: None,
+                        line: drover_core::engine::end_line(
+                            &name,
+                            drover_core::workflow::Ending::Cancelled.as_str(),
+                        ),
+                    };
+                    let mut b = ui.board.blocking_write();
+                    b.journal = drover_core::board::merge_journal(
+                        &b.journal,
+                        &[row],
+                        drover_core::board::JOURNAL_BOARD_CAP,
+                    );
                 }
                 Ok(false) if gone => toast(
                     ui,
@@ -257,6 +283,67 @@ mod behavior_tests {
             }),
             "the repeated yes speaks the standing verdict: {:?}",
             ui.toasts
+        );
+    }
+
+    /// Wave 1015 (live find): the operator's cancel bypasses the engine —
+    /// a direct store write — so the engine's `end_line` never spoke for
+    /// it, and the F3 journal never heard the end. The narrowed J-door
+    /// (881) then showed a life that never ended: the store knew
+    /// `ended:cancelled — cancelled by operator`, the journal kept the
+    /// workflow parked forever. The verdict lands in the journal AT the
+    /// press, the engine's own words (`end_line`), the console's own
+    /// decision (agent `None`, the stall precedent). No-op arms speak in
+    /// words only — no verdict happened, no row exists (884: the verdict
+    /// stands, it is not re-announced).
+    #[test]
+    fn the_operators_cancel_lands_in_the_journal_the_life_ends_there_too() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.store.insert(&wf()).unwrap();
+        let action = Action::CancelWorkflow {
+            id: "confirm-wf".into(),
+            name: "confirm proof".into(),
+        };
+        // `n` refuses: no verdict, no journal row.
+        confirm_key(&mut ui, action.clone(), None, &key('n')).unwrap();
+        assert!(
+            ui.board
+                .blocking_read()
+                .journal
+                .iter()
+                .all(|l| !l.line.contains("confirm proof")),
+            "a refused cancel is silent in the journal"
+        );
+        // `y` on the live row: the verdict lands.
+        confirm_key(&mut ui, action.clone(), None, &key('y')).unwrap();
+        let journal = ui.board.blocking_read().journal.clone();
+        let rows: Vec<_> = journal
+            .iter()
+            .filter(|l| l.line.contains("confirm proof"))
+            .collect();
+        assert_eq!(rows.len(), 1, "exactly one row: {:?}", journal);
+        assert_eq!(
+            rows[0].line, "workflow confirm proof ended cancelled",
+            "the engine's own ending words: {}",
+            rows[0].line
+        );
+        assert!(
+            rows[0].agent.is_none(),
+            "the console's own decision — no host holds it"
+        );
+        // The second yes is a no-op (`already ended:cancelled — the verdict
+        // stands`): words, not a second row.
+        ui.toasts.clear();
+        confirm_key(&mut ui, action, None, &key('y')).unwrap();
+        let journal = ui.board.blocking_read().journal.clone();
+        assert_eq!(
+            journal
+                .iter()
+                .filter(|l| l.line.contains("confirm proof"))
+                .count(),
+            1,
+            "the standing verdict is not re-announced: {:?}",
+            journal
         );
     }
 
