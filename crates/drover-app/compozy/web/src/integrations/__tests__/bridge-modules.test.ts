@@ -75,7 +75,14 @@ describe("the cut modules carry every binding the seams import", () => {
       core: {
         invoke: async (cmd: string) => {
           if (cmd !== "state") return null;
-          return { room: "drover", connected: true, me: "drover", agents: [], workflows: [] };
+          return {
+            room: "drover",
+            connected: true,
+            me: "drover",
+            updated_at: Date.now(),
+            agents: [],
+            workflows: [],
+          };
         },
       },
     };
@@ -86,6 +93,12 @@ describe("the cut modules carry every binding the seams import", () => {
       expect(account.status, "account answers through routeAccount").toBe(200);
       const sessions = await droverFetch("http://local/api/sessions");
       expect(sessions.status, "sessions answer through routeSessions").toBe(200);
+      const dashboard = await droverFetch("http://local/api/observe/tasks/dashboard");
+      expect(dashboard.status, "dashboard answers through routeObserve").toBe(200);
+      const palette = await droverFetch("http://local/api/cmd-palette/commands");
+      expect(palette.status, "palette answers through routePalette").toBe(200);
+      const loop = await droverFetch("http://local/api/loop-requests");
+      expect(loop.status, "loop-requests answer through routeObserve").toBe(200);
       const unmapped = await droverFetch("http://local/api/definitely-not-mapped");
       expect(unmapped.status, "the honest tail still refuses").toBe(503);
     } finally {

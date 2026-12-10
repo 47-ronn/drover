@@ -1,7 +1,7 @@
 // The fleet's read mappers: computers, instances, the agent catalog, profiles, the honest empties.
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
 import type { Snapshot } from "./bridge-core";
-import { BOOTED_AT, instanceRows, iso, json, nowIso } from "./bridge-core";
+import { BOOTED_AT, instanceRows, iso, json, nowIso, tauri } from "./bridge-core";
 import { SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID, sessionDetailOf, sessionRows } from "./bridge-sessions";
 
 
@@ -182,3 +182,63 @@ export function mapProfiles(snap: Snapshot): Response {
 // verbs ride slice 18 below: the composer send is the console's
 // resume (`dialog_resume`), their stop is TaskCancel on the queued
 // task (`dialog_cancel`).
+// ---- the model catalog's fleet half (0.9) ----
+
+/** One row of the app's provider catalog (serde-CatalogProvider's shape). */
+export type FleetCatalogRow = {
+  name: string;
+  provider: string;
+  host: string;
+  host_id: string;
+  command_available: boolean;
+  authenticated: boolean;
+  default_model: string | null;
+  models: string[];
+};
+
+/** The catalog's memory door (`provider_catalog`) — answered from MEMORY,
+ * a poll never burns the wire (the 676 rule; the 60 s tick warms it). */
+export async function fleetCatalogRows(): Promise<FleetCatalogRow[]> {
+  const t = tauri();
+  if (!t) return [];
+  try {
+    const cat = (await t.core.invoke("provider_catalog")) as {
+      providers?: FleetCatalogRow[];
+    };
+    return cat.providers ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export function fleetModelEntries(rows: FleetCatalogRow[]): Array<Record<string, unknown>> {
+  return rows.flatMap((row) =>
+    row.models.map((m) => ({
+      model_id: m,
+      provider_id: row.name,
+      display_name: m.includes("/") ? m.slice(m.indexOf("/") + 1) : m,
+      availability_state: row.authenticated ? "available_live" : "unavailable_live",
+      available: row.authenticated,
+      curated: row.default_model === m,
+      featured: false,
+      hidden: false,
+      deprecated: false,
+      stale: false,
+      sources: [
+        { source_id: row.host_id, source_kind: "opencode", priority: 1, stale: false },
+      ],
+    })),
+  );
+}
+
+export function fleetModelSources(rows: FleetCatalogRow[]): Array<Record<string, unknown>> {
+  return rows.map((row) => ({
+    provider_id: row.name,
+    source_id: row.host_id,
+    source_kind: "opencode",
+    refresh_state: "ready",
+    priority: 1,
+    row_count: row.models.length,
+    stale: false,
+  }));
+}
