@@ -76,8 +76,23 @@ today.)
 ## Operating
 
 ```bash
+drover arm --name checks --dst web-1 --prompt 'bump the version and commit' \
+    [--gate] [--verify 'cargo test --workspace'] [--src web-1:t1]... \
+    [--join all|any] [--max-iter 3] [--wake-in 3600] [--from-file f.toml]
+                                 # arm one from the command line — stored
+                                 #   immediately, the running console picks
+                                 #   it up; --from-file takes the TOML shape
+                                 #   from the schema above, flags override it
 drover list                      # states + notes
 drover log <workflow-id|name>    # recorded events: every fire, verify, ending
+drover log <task-id>             # a fired or resumed task's own log — a
+                                 #   resumed dialog's task prints what the
+                                 #   work actually said (the full output
+                                 #   the end-line gist clips)
+drover log <handle>              # the 8-char handle the journal lines and
+                                 #   board cards speak (4+ chars; a unique
+                                 #   prefix resolves, an ambiguous one
+                                 #   refuses naming the rows — never guesses)
 drover send --to web-2 --topic review --payload '…'   # message a WORKING agent
 drover inbox                     # the message conversation + replies
 drover approve <id|name>         # release a gated workflow (or y in the console)
@@ -317,6 +332,37 @@ mod tests {
             .into_workflow()
             .unwrap_or_else(|e| panic!("the fragment must build: {e}"));
         assert_eq!(wf.sources.len(), 2);
+    }
+
+    /// Wave 1024 (the 1000 sweep's rule on the agents' own file): the doc
+    /// must speak the machine verbs an agent can act on — `drover arm` (the
+    /// one-shot CLI arm, 706-era) and `drover log`'s TASK + handle legs
+    /// (815/814-era: the journal hands out task ids and id8 handles; an
+    /// agent reading only this file never learned it could read the task's
+    /// full output). Words stale = verbs invisible to the audience the file
+    /// exists for.
+    #[test]
+    fn the_agents_md_speaks_the_machine_verbs_the_agent_can_act() {
+        let doc = AGENTS_MD;
+        assert!(doc.contains("drover arm --name"), "the arm verb is spoken");
+        assert!(
+            doc.contains("--from-file"),
+            "the file-shape arm rides the same verb"
+        );
+        assert!(
+            doc.contains("drover log <task-id>"),
+            "a task's own log is reachable from the doc"
+        );
+        assert!(
+            doc.contains("8-char handle"),
+            "the board/journal currency is named"
+        );
+        assert!(
+            doc.contains("refuses naming the rows"),
+            "the ambiguity contract is the honest one (never guesses)"
+        );
+        // And the OLD legs stay spoken (no regression to a shorter promise).
+        assert!(doc.contains("drover log <workflow-id|name>"));
     }
 
     use super::*;

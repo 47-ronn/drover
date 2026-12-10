@@ -177,7 +177,8 @@ enum Cmd {
     /// The recorded events of a run: every arm, park, approve, fire, wake,
     /// verify, ending, delivery, reply — the run's evidence.
     Log {
-        /// Workflow or envelope id (or a workflow name)
+        /// Workflow, task, or envelope id — a workflow name — or the 8-char
+        /// handle the journal lines and board cards speak
         id: String,
     },
     /// Approve a parked workflow (releases its gate)
