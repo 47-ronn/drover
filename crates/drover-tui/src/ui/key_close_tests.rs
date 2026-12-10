@@ -6,6 +6,7 @@
 //! themselves after the Esc arm had set `ui.modal = None`, so the console
 //! looked normal while the invisible modal ate every key.
 
+use super::render::{footer_keys, header_hints};
 use super::*;
 /// Wave 32-добор: yank inside tmux rides BOTH transports — the raw
 /// OSC52 (modern tmux forwards it with `set-clipboard external`) AND

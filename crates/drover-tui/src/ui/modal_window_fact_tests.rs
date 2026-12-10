@@ -21,7 +21,12 @@ fn draw(ui: &mut Ui, w: u16, h: u16) -> String {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     let mut modal = ui.modal.take().expect("the pin drives an open modal");
     term.draw(|f| {
-        crate::ui::render_modal(f, ratatui::layout::Rect::new(0, 0, w, h), ui, &mut modal)
+        crate::ui::render_modal::render_modal(
+            f,
+            ratatui::layout::Rect::new(0, 0, w, h),
+            ui,
+            &mut modal,
+        )
     })
     .unwrap();
     ui.modal = Some(modal);

@@ -3,6 +3,7 @@
 //! routing on the REAL handler so a new layer can't regrow the "dead key"
 //! class: the filter owns letters while typing, and board actions (`y`,
 //! `x`, `t`, `a`) are frozen until it closes.
+use super::render::header_spans;
 use super::*;
 
 fn press(code: KeyCode) -> KeyEvent {
