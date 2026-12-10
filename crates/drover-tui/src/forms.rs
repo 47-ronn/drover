@@ -16,10 +16,12 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 
 /// One roster-words row (wave 1042): the engine's early words ON the
-/// form itself, in the toast's own peach — a snapshot warning, not the
-/// red NEEDS YOU (the workflow arms, the wire judges; the display is
-/// honest about which is which). One sentence, wrapped by the form's
-/// content geometry (form_height) when it outgrows the width.
+/// surface itself — the arm form's fields (1042) and the workflow
+/// detail's contract lines (1043) — in the toast's own peach, a
+/// snapshot warning, not the red NEEDS YOU (the workflow arms, the wire
+/// judges; the display is honest about which is which). One sentence,
+/// wrapped by the carrier's own geometry (form_height / the exact-line
+/// slice) when it outgrows the width.
 pub(crate) fn words_row(w: &str) -> Line<'static> {
     Line::from(Span::styled(format!("  ⚠ {w}"), Style::new().fg(PAL.peach)))
 }

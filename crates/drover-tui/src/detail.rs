@@ -166,6 +166,24 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
             crate::workflows::dst_word(&w.dst_agent, &board.agents)
         )),
     ];
+    // The approval decision's EARLY words (wave 1043 — the 1042 family
+    // reaches the reading surface): the roster is re-judged at PAINT time
+    // (the 1041 snapshot's own caveat — the roster may change between the
+    // arm and the approve), so a contract that cannot complete says so
+    // where the contract READS — the surface the human stares at when
+    // their y releases the burn (the 1039 live find: a whole follow-up
+    // burned to learn what the room already knew). An ACTIVE row only:
+    // an ended row's verdict already landed (the wire judged — a "will
+    // refuse" on a corpse is the 735 lie). The fire word rides under the
+    // line that names the dst (the join line), the verify word under the
+    // verify line — the form's under-the-field law (1042).
+    let active = !w.state.starts_with("ended");
+    if active {
+        if let Some(word) = drover_core::engine::dst_roster_words(&board.agents, w.dst_agent.trim())
+        {
+            lines.push(crate::forms::words_row(&word));
+        }
+    }
     // The host's own word for the fired task (`queued`/`running`), from the
     // `fired` poll. Only on a live `fired` row — a terminal row's stale word
     // is history, the note and the log already tell it.
@@ -196,6 +214,16 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     }
     if let Some(v) = &w.verify {
         lines.push(Line::from(format!("verify  {} $ {}", v.agent, v.command)));
+        // The verify word under ITS line (the 1042 law on the reading
+        // surface): the half already mutes itself when the dst spoke —
+        // the fire refusal makes every later step moot.
+        if active {
+            if let Some(word) =
+                drover_core::engine::verify_roster_words(&board.agents, w.dst_agent.trim(), Some(v))
+            {
+                lines.push(crate::forms::words_row(&word));
+            }
+        }
     }
     lines.push(Line::from(format!(
         "iter    {}/{}",
@@ -584,6 +612,29 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
 mod detail_tests {
     use super::*;
 
+    /// Minimal contract for the roster-words pins (the confirm.rs shape).
+    fn confirm_wf() -> Workflow {
+        Workflow {
+            id: "detail-wf".into(),
+            name: "detail proof".into(),
+            sources: Vec::new(),
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        }
+    }
+
     /// Wave 862: the horizontal slice of a STYLED line keeps the styles
     /// (the gate's red is information — flattening the contract to plain
     /// strings would mute the loud state), is char-safe (multibyte never
@@ -615,6 +666,153 @@ mod detail_tests {
             .map(|c| c.content.to_string())
             .collect();
         assert_eq!(s, "верка");
+    }
+
+    /// Wave 1043 (the 1042 family reaches the reading surface): the
+    /// contract's detail re-judges the roster at PAINT time — a PROVEN
+    /// send-only verifier on an ACTIVE row grows the peach word right
+    /// under the verify line (the form's under-the-field law), with the
+    /// 1007 advice. A capable roster stays silent (byte-stable detail).
+    /// This is the y decision: the human reads the contract and approves
+    /// — the words must be THERE, not only on the arm form (the roster
+    /// may change between the arm and the approve — the 1041 caveat).
+    #[test]
+    fn the_contract_reads_the_rosters_verify_word_at_the_approval() {
+        let mut silent = crate::ui::direct_mode_tests::agent("gatekeeper");
+        silent.accepts_commands = false;
+        let capable = crate::ui::direct_mode_tests::agent("local");
+        let mut w = confirm_wf();
+        w.state = "needs_human".into();
+        w.dst_agent = "local".into();
+        w.verify = Some(drover_core::VerifyStep {
+            agent: "gatekeeper".into(),
+            command: "echo ok".into(),
+        });
+        let board = Board {
+            agents: vec![silent, capable],
+            ..Default::default()
+        };
+        let text = wf_detail(&w, &board);
+        let painted: Vec<String> = text
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.clone()).collect())
+            .collect();
+        let vi = painted
+            .iter()
+            .position(|r| r.contains("verify  gatekeeper $ echo ok"))
+            .expect("the verify line");
+        assert!(
+            painted[vi + 1].contains("⚠")
+                && painted[vi + 1].contains("gatekeeper is send-only")
+                && painted[vi + 1].contains("the verify will refuse there")
+                && painted[vi + 1].contains("pick a command-capable verifier"),
+            "the word rides under the verify line: {}",
+            painted[vi + 1]
+        );
+        let word_line = &text.lines[vi + 1];
+        assert_eq!(
+            word_line.spans.len(),
+            1,
+            "one span — the row is the sentence"
+        );
+        assert_eq!(
+            word_line.spans[0].style.fg,
+            Some(PAL.peach),
+            "the toast's own peach — same words, same carrier"
+        );
+        assert_eq!(
+            painted.iter().filter(|r| r.contains("send-only")).count(),
+            1,
+            "one word, not a lecture"
+        );
+
+        // The same contract with a capable roster: silent, byte-stable.
+        let capable_board = Board {
+            agents: vec![crate::ui::direct_mode_tests::agent("gatekeeper")],
+            ..Default::default()
+        };
+        let text = wf_detail(&w, &capable_board);
+        assert!(
+            text.lines
+                .iter()
+                .all(|l| !l.to_string().contains("send-only")),
+            "capable roster speaks nothing"
+        );
+    }
+
+    /// The fire word rides under the JOIN line (the one that names the
+    /// dst) and MUTES the verify word: a send-only dst's refusal makes
+    /// every later step moot — one warning on the earliest impossibility
+    /// (the half's own rule, the composer's grammar).
+    #[test]
+    fn the_fire_word_rides_under_the_join_line_and_mutes_the_verify_word() {
+        let mut silent = crate::ui::direct_mode_tests::agent("drover");
+        silent.accepts_commands = false;
+        let mut w = confirm_wf();
+        w.state = "needs_human".into();
+        w.dst_agent = "drover".into();
+        w.verify = Some(drover_core::VerifyStep {
+            agent: "drover".into(),
+            command: "echo ok".into(),
+        });
+        let board = Board {
+            agents: vec![silent],
+            ..Default::default()
+        };
+        let text = wf_detail(&w, &board);
+        let painted: Vec<String> = text
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.clone()).collect())
+            .collect();
+        let ji = painted
+            .iter()
+            .position(|r| r.contains("join    all over") && r.contains("→ dst"))
+            .expect("the join line");
+        assert!(
+            painted[ji + 1].contains("⚠") && painted[ji + 1].contains("the fire will refuse there"),
+            "the fire word under the join line: {}",
+            painted[ji + 1]
+        );
+        assert!(
+            painted
+                .iter()
+                .all(|r| !r.contains("the verify will refuse")),
+            "the moot step says nothing"
+        );
+        assert_eq!(
+            painted.iter().filter(|r| r.contains("send-only")).count(),
+            1,
+            "the fire word speaks alone"
+        );
+    }
+
+    /// An ended row never says "will refuse": the verdict already landed,
+    /// the wire judged — a warning on a corpse is the 735 lie (a done
+    /// contract that said "wake fires now" once taught that).
+    #[test]
+    fn an_ended_row_never_says_will_refuse() {
+        let mut silent = crate::ui::direct_mode_tests::agent("gatekeeper");
+        silent.accepts_commands = false;
+        let mut w = confirm_wf();
+        w.state = "ended:failed".into();
+        w.dst_agent = "gatekeeper".into();
+        w.verify = Some(drover_core::VerifyStep {
+            agent: "gatekeeper".into(),
+            command: "echo ok".into(),
+        });
+        let board = Board {
+            agents: vec![silent],
+            ..Default::default()
+        };
+        let text = wf_detail(&w, &board);
+        assert!(
+            text.lines
+                .iter()
+                .all(|l| !l.to_string().contains("send-only")),
+            "the corpse keeps its verdict, not a prophecy"
+        );
     }
 
     /// The title words (the 773 rule): the scroll position only where it
