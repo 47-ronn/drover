@@ -35,6 +35,11 @@ impl Fleet for DeadProbeFleet {
     async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
         Err(anyhow::anyhow!("not connected"))
     }
+    // The list road (the short-token resolution) rides the same dead link —
+    // the witness word stays "not connected" (the 969 pin).
+    async fn task_list(&self, _a: &str) -> Result<Vec<AutonomousTask>> {
+        Err(anyhow::anyhow!("not connected"))
+    }
     async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
         Err(anyhow::anyhow!("nothing dispatches here"))
     }
@@ -57,6 +62,11 @@ impl Fleet for PeerNotFoundFleet {
         Err(anyhow::anyhow!(
             "9477dcc9-d505-4645-95b8-af8fdd0f683c: no autonomous task '{t}'"
         ))
+    }
+    // The REAL peer's list answers even when the named task is gone —
+    // the short-token road sees an empty list, the not-found witness.
+    async fn task_list(&self, _a: &str) -> Result<Vec<AutonomousTask>> {
+        Ok(Vec::new())
     }
     async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
         Err(anyhow::anyhow!("nothing dispatches here"))
@@ -641,6 +651,23 @@ impl Fleet for FakeFleet {
             .unwrap()
             .get(&(agent.to_string(), task_id.to_string()))
             .cloned())
+    }
+    async fn task_list(&self, agent: &str) -> Result<Vec<AutonomousTask>> {
+        // The wire's tasks carry their TRUE ids — here, the map key (the
+        // `task()` helper stamps `.id` with a constant; the key is the
+        // identity the tests mean).
+        Ok(self
+            .tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((a, _), _)| a == agent)
+            .map(|((_, id), t)| {
+                let mut t = t.clone();
+                t.id = id.clone();
+                t
+            })
+            .collect())
     }
     async fn dispatch(&self, agent: &str, prompt: &str, _i: Option<String>) -> Result<String> {
         let id = format!("ft-{}", self.dispatched.lock().unwrap().len() + 1);
@@ -3105,6 +3132,119 @@ async fn the_healthy_progress_note_stays_byte_stable() {
     );
 }
 
+// === the short-token source resolution (the wave-1038 live find) ========
+
+/// The console's id vocabulary is the id8 — notes, `drover log`,
+/// transcript titles all speak `4fbd9df1` — but the wire matches FULL ids
+/// exactly, so a free-typed short source probed Missing forever on a LIVE
+/// task ("not found on the host", and with no wake deadline the wait had
+/// no escape). The short token now resolves against the host's list: the
+/// join releases exactly as it does for the full id, and the context the
+/// follow-up carries keeps the OPERATOR's token.
+#[tokio::test]
+async fn a_short_source_token_resolves_and_the_join_releases() {
+    let s = tmp_store("short-src");
+    s.insert(&wf_all(&[("local", "4fbd9df1")])).unwrap();
+    let full = "4fbd9df1-c461-4c9d-bc04-6a353e374da3";
+    let fleet = FakeFleet::default();
+    let mut t = task("", TaskStatus::Running);
+    t.id = full.into();
+    fleet
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(("local".into(), full.into()), t);
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Armed,
+        "a live source holds the join — under its SHORT token now"
+    );
+
+    // The task ends → the join releases → the ungated workflow fires.
+    let mut done = task("done work", TaskStatus::Done);
+    done.id = full.into();
+    fleet
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(("local".into(), full.into()), done);
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(state(&s, "w1").await, WfState::Fired, "the join released");
+    let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+    assert!(
+        prompt.contains("local#4fbd9df1 finished: done"),
+        "the context speaks the operator's token, not the resolved uuid: {prompt}"
+    );
+}
+
+/// A short token that names SEVERAL tasks is unclear — the honest word
+/// rides the note and the join holds (never a silent first-pick).
+#[tokio::test]
+async fn an_ambiguous_short_source_speaks_and_stays_pending() {
+    let s = tmp_store("short-ambig");
+    s.insert(&wf_all(&[("local", "t1")])).unwrap();
+    let fleet = FakeFleet::default();
+    for id in ["t1", "t10"] {
+        let mut t = task("", TaskStatus::Running);
+        t.id = id.into();
+        fleet
+            .tasks
+            .lock()
+            .unwrap()
+            .insert(("local".into(), id.into()), t);
+    }
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(state(&s, "w1").await, WfState::Armed);
+    assert_eq!(
+        fleet.dispatched.lock().unwrap().len(),
+        0,
+        "unclear id — nothing fires"
+    );
+    let row = s.get("w1").unwrap().unwrap();
+    assert_eq!(
+        row.note.as_deref(),
+        Some("waiting: 0/1 sources terminal — src local#t1 names 2 tasks — name the full id"),
+        "the ambiguity rides the witness, got {:+?}",
+        row.note
+    );
+}
+
+/// The approve path rides the SAME lookup: a gated workflow whose short
+/// source went terminal parks at the gate, the human approves — and the
+/// re-check must RESOLVE the token (not re-park forever on the exact
+/// probe's Missing), firing like a full-id source does.
+#[tokio::test]
+async fn an_approved_short_source_fires_not_re_parks() {
+    let s = tmp_store("short-approve");
+    let mut wf = wf_all(&[("local", "4fbd9df1")]);
+    wf.require_gate = true;
+    s.insert(&wf).unwrap();
+    let full = "4fbd9df1-c461-4c9d-bc04-6a353e374da3";
+    let fleet = FakeFleet::default();
+    let mut t = task("done work", TaskStatus::Done);
+    t.id = full.into();
+    fleet
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(("local".into(), full.into()), t);
+
+    tick(&s, &fleet, "drover").await;
+    assert!(
+        matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }),
+        "the join is met — parked at the gate under the short token"
+    );
+    assert!(s.approve("w1").unwrap());
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Fired,
+        "the approval survives the short token — never re-parked"
+    );
+    assert_eq!(fleet.dispatched.lock().unwrap().len(), 1);
+}
+
 // === the wave-1008 refused-source witness (the letters' honesty at the
 // === READ carrier: the armed wait speaks the roster's proof) ==========
 
@@ -3114,6 +3254,7 @@ async fn the_healthy_progress_note_stays_byte_stable() {
 struct RefusedSourceFleet {
     dispatched: Mutex<Vec<String>>,
     task_gets: Mutex<Vec<String>>,
+    task_lists: Mutex<Vec<String>>,
 }
 
 impl RefusedSourceFleet {
@@ -3121,6 +3262,7 @@ impl RefusedSourceFleet {
         Self {
             dispatched: Mutex::new(Vec::new()),
             task_gets: Mutex::new(Vec::new()),
+            task_lists: Mutex::new(Vec::new()),
         }
     }
 }
@@ -3129,6 +3271,10 @@ impl Fleet for RefusedSourceFleet {
     async fn task_get(&self, agent: &str, t: &str) -> Result<Option<AutonomousTask>> {
         self.task_gets.lock().unwrap().push(format!("{agent}#{t}"));
         Ok(None)
+    }
+    async fn task_list(&self, agent: &str) -> Result<Vec<AutonomousTask>> {
+        self.task_lists.lock().unwrap().push(agent.into());
+        Ok(Vec::new())
     }
     async fn delivery_refusal(&self, agent: &str) -> Option<String> {
         (agent == "drover").then(|| "drover is send-only (it runs nothing)".to_string())
@@ -3259,9 +3405,11 @@ async fn an_unknown_source_host_stays_the_wire_s_judge() {
         row.note
     );
     assert_eq!(
-        fleet.task_gets.lock().unwrap().len(),
+        fleet.task_lists.lock().unwrap().len(),
         1,
-        "the wire judged the unknown host"
+        "the wire judged the unknown host — ONE bounded list call for the \
+         short token (the same single-call verdict the exact probe had; no \
+         flood amplification on a typo)"
     );
 }
 

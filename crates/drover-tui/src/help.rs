@@ -128,8 +128,9 @@ drover — the console
               Tab cycles all command-capable hosts
               / filter (a real editor — prompt/id) ·
               ⏎ toggle · g merge into the workflow · esc cancel ·
-              or type agent:task pairs free; malformed tokens (no ':')
-              are
+              or type agent:task pairs free — a short id (the one the
+              console speaks) resolves against the host's list; the
+              full id is always exact · malformed tokens (no ':') are
               dropped WITH a warning toast, never silently
               verify on = the host the verify command runs on
               (empty = dst — the CLI's --verify-on)

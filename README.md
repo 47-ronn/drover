@@ -246,7 +246,9 @@ drover dump          # everything as JSON (for scripts)
 # host and `Tab` cycles ALL command-capable hosts; pick one or more with ⏎,
 # `g` merges them into the workflow (the same `--src host:task` list you'd
 # type on the CLI, minus the guessing). You can
-# also just TYPE `agent:task` pairs in the src row; tokens without a `:` are
+# also just TYPE `agent:task` pairs in the src row — a short id (the one the
+# console speaks everywhere) resolves against the host's list; the full id
+# is always exact. Tokens without a `:` are
 # dropped on submit but reported in a warning toast — never silently.
 
 # Message a WORKING agent mid-flight (its reply is collected back):

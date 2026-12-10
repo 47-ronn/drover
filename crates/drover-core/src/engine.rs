@@ -39,6 +39,14 @@ impl ExecOut {
 pub trait Fleet {
     /// One task on one host, by id. `Ok(None)` = no such task.
     async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>>;
+    /// The host's task list (the short-token source resolution reads it:
+    /// the wire matches FULL ids exactly, the console's id vocabulary is
+    /// the id8). The default does not serve it — a fleet that cannot list
+    /// says so, and the short token degrades to the honest unreachable
+    /// witness instead of a silent miss.
+    async fn task_list(&self, _agent: &str) -> Result<Vec<AutonomousTask>> {
+        bail!("task_list is not served by this fleet");
+    }
     /// Dispatch an autonomous prompt; returns the queued task id.
     async fn dispatch(
         &self,
@@ -78,6 +86,14 @@ impl Fleet for crate::peer::Peer {
             Ok(CommandResult::Task { task }) => Ok(Some(task)),
             Ok(CommandResult::Ok) => Ok(None),
             Ok(other) => bail!("unexpected TaskGet answer from {agent}: {other:?}"),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn task_list(&self, agent: &str) -> Result<Vec<AutonomousTask>> {
+        match self.command(agent, Command::TaskList).await {
+            Ok(CommandResult::TaskList { tasks }) => Ok(tasks),
+            Ok(other) => bail!("unexpected TaskList answer from {agent}: {other:?}"),
             Err(e) => Err(e),
         }
     }
@@ -629,12 +645,13 @@ async fn step_armed<F: Fleet>(
     // rides it (no flood, the 81 rule).
     let mut unreachable: Option<(String, String)> = None; // (agent, err)
     let mut not_found: Option<(String, String)> = None; // (agent, id8)
-                                                        // The read carrier of the letters' honesty (wave 1008): the roster
-                                                        // PROVES a send-only host can never answer a probe — the wire is
-                                                        // skipped for it and the witness says why. The wait is still the
-                                                        // truth (a join may out-wait a roster: the host may rejoin
-                                                        // command-capable, and the wake deadline keeps its escape — pending
-                                                        // sources ride as timeout rows), so this is words, not a verdict.
+    let mut ambiguous: Option<(String, String, usize)> = None; // (agent, id8, n)
+                                                               // The read carrier of the letters' honesty (wave 1008): the roster
+                                                               // PROVES a send-only host can never answer a probe — the wire is
+                                                               // skipped for it and the witness says why. The wait is still the
+                                                               // truth (a join may out-wait a roster: the host may rejoin
+                                                               // command-capable, and the wake deadline keeps its escape — pending
+                                                               // sources ride as timeout rows), so this is words, not a verdict.
     let mut refused: Option<(String, String)> = None; // (agent, why)
     for src in &wf.sources {
         if let Some(why) = fleet.delivery_refusal(&src.agent).await {
@@ -644,9 +661,8 @@ async fn step_armed<F: Fleet>(
             }
             continue;
         }
-        let task = probe(fleet, &src.agent, &src.task).await;
-        match task {
-            Probe::Task(t) => match t.status {
+        match lookup_source(fleet, &src.agent, &src.task).await {
+            Ok(SrcHit::Task(t)) => match t.status {
                 TaskStatus::Done => {
                     joined.push((src.clone(), "done".into(), t.result.unwrap_or_default()));
                 }
@@ -657,13 +673,19 @@ async fn step_armed<F: Fleet>(
                 }
                 _ => pending.push(src.clone()),
             },
-            Probe::Missing => {
+            Ok(SrcHit::Missing) => {
                 pending.push(src.clone());
                 if not_found.is_none() {
                     not_found = Some((src.agent.clone(), short_id(&src.task)));
                 }
             }
-            Probe::Unreachable(e) => {
+            Ok(SrcHit::Ambiguous(n)) => {
+                pending.push(src.clone());
+                if ambiguous.is_none() {
+                    ambiguous = Some((src.agent.clone(), short_id(&src.task), n));
+                }
+            }
+            Err(e) => {
                 pending.push(src.clone());
                 if unreachable.is_none() {
                     unreachable = Some((src.agent.clone(), e));
@@ -798,6 +820,11 @@ async fn step_armed<F: Fleet>(
                         .as_ref()
                         .map(|(agent, id8)| format!(" — src {agent}#{id8} not found on the host"))
                 })
+                .or_else(|| {
+                    ambiguous.as_ref().map(|(agent, id8, n)| {
+                        format!(" — src {agent}#{id8} names {n} tasks — name the full id")
+                    })
+                })
                 .unwrap_or_default();
             let _ = store.set_note(
                 &wf.id,
@@ -880,8 +907,11 @@ async fn step_approved<F: Fleet>(
     let mut sources: Vec<(SourceRef, String, String)> = Vec::new();
     let mut pending: Vec<SourceRef> = Vec::new();
     for src in &wf.sources {
-        match probe(fleet, &src.agent, &src.task).await {
-            Probe::Task(t) => match t.status {
+        // The SAME lookup the armed wait rode (the short-token fix): an
+        // approval of a short-id source must not re-park because the
+        // exact probe cannot see what the list resolves.
+        match lookup_source(fleet, &src.agent, &src.task).await {
+            Ok(SrcHit::Task(t)) => match t.status {
                 TaskStatus::Done => {
                     sources.push((src.clone(), "done".into(), t.result.unwrap_or_default()));
                 }
@@ -890,7 +920,10 @@ async fn step_approved<F: Fleet>(
                 }
                 _ => pending.push(src.clone()),
             },
-            Probe::Missing | Probe::Unreachable(_) => pending.push(src.clone()),
+            // An ambiguous short id names several tasks — "changed shape"
+            // is the honest family: unclear, never fire blind.
+            Ok(SrcHit::Missing) | Ok(SrcHit::Ambiguous(_)) => pending.push(src.clone()),
+            Err(_) => pending.push(src.clone()),
         }
     }
     if !pending.is_empty() {
@@ -1391,6 +1424,51 @@ enum Probe {
     Task(AutonomousTask),
     Missing,
     Unreachable(String),
+}
+
+/// The source lookup's verdict: a task in hand, an authoritative miss,
+/// or a short token that names several tasks at once.
+enum SrcHit {
+    Task(AutonomousTask),
+    Missing,
+    Ambiguous(usize),
+}
+
+/// Resolve ONE source against its host. The wire matches FULL ids
+/// exactly (`WHERE id = ?` in the peer's task store), but the console's
+/// id vocabulary is the id8 — notes, `drover log`, transcript titles all
+/// speak `4fbd9df1` — and a free-typed short token probed Missing
+/// forever on a LIVE task (the wave-1038 live find: the letter's own
+/// task, its id8 in the log, named as a source → "not found on the
+/// host", and with no wake deadline the wait had no escape). A token
+/// shorter than any full id is a prefix by intent: it resolves against
+/// the host's task list — ONE bounded TaskList per tick per short
+/// source, the same single-call cost the exact TaskGet had, so a typo
+/// does not amplify the wire. The unique prefix wins; several matches
+/// speak (`Ambiguous`) and stay pending. `Err` = the host could not be
+/// asked (the unreachable witness, the 969 family). Both roads ride
+/// `probe`'s short deadline — one dead host must not stall a tick.
+async fn lookup_source<F: Fleet>(fleet: &F, agent: &str, token: &str) -> Result<SrcHit, String> {
+    if token.len() >= 32 {
+        // A full id: the wire's exact match, the old road.
+        return match probe(fleet, agent, token).await {
+            Probe::Task(t) => Ok(SrcHit::Task(t)),
+            Probe::Missing => Ok(SrcHit::Missing),
+            Probe::Unreachable(e) => Err(e),
+        };
+    }
+    let listed = tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fleet.task_list(agent)).await;
+    let tasks = match listed {
+        Ok(Ok(tasks)) => tasks,
+        Ok(Err(e)) => return Err(e.to_string()),
+        Err(_) => return Err("probe timed out".into()),
+    };
+    let hits: Vec<&AutonomousTask> = tasks.iter().filter(|t| t.id.starts_with(token)).collect();
+    match hits.len() {
+        1 => Ok(SrcHit::Task(hits[0].clone())),
+        0 => Ok(SrcHit::Missing),
+        n => Ok(SrcHit::Ambiguous(n)),
+    }
 }
 
 /// Human-readable age ("7h 12m", "2d 3h", "45m") for stall notes and the board.
