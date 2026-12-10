@@ -294,10 +294,15 @@ pub(crate) fn picker_rows(
     let rank = crate::wf_filter::shown_rank(&shown, cursor).unwrap_or(0);
     let height = budget.min(shown.len());
     let start = rank.saturating_sub(height / 2);
-    let mut rows: Vec<Line> = vec![Line::from(format!(
-        " {} models — / filter · j/k move · PgUp/PgDn page · ⏎ set · esc cancel",
-        kind.as_str()
-    ))];
+    // The keys SPEAK THE STATE (the journal's typed footer grammar):
+    // while the caret holds the filter, j/k/page/⏎-set are dead (they
+    // gate on `!typing`) — the words name what acts NOW.
+    let keys = if typing {
+        "letters filter · ←/→ caret · ⏎ keep · esc cancel"
+    } else {
+        "/ filter · j/k move · PgUp/PgDn page · ⏎ set · esc cancel"
+    };
+    let mut rows: Vec<Line> = vec![Line::from(format!(" {} models — {keys}", kind.as_str()))];
     if let Some(cur) = current {
         rows.push(Line::from(Span::styled(
             format!("current: {cur}"),
@@ -347,8 +352,17 @@ pub(crate) fn picker_rows(
         )));
     }
     rows.push(Line::from(""));
+    // The hint speaks the state too (one dictionary with the title): at
+    // idle a letter jumps and `/` opens the filter; under the caret the
+    // letters FEED the filter (the letter-jump gates on `!typing`) — the
+    // typing words name the editor's truth (the live find: the idle hint
+    // promised the jump while the caret held the filter).
     rows.push(Line::from(Span::styled(
-        "a letter jumps to its first match · / filters the list",
+        if typing {
+            "letters feed the filter · ⏎ keep · esc cancel"
+        } else {
+            "a letter jumps to its first match · / filters the list"
+        },
         Style::new().fg(PAL.subtext),
     )));
     (" pick a model ", rows)
@@ -777,5 +791,52 @@ mod window_tests {
         let st = state(models, 0, None);
         let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
         assert_eq!(model_rows(&rows).len(), 12, "the const keeps the standard");
+    }
+
+    #[test]
+    fn the_title_speaks_the_typing_state_not_the_idle_verbs() {
+        // The 841 grammar on the picker's own title (the journal's typed
+        // footer, the copy-mode search hint): while the caret holds the
+        // filter j/k/page/⏎-set are DEAD (they gate on `!typing`) — the
+        // words name what acts NOW (live: paging keys under a typed
+        // filter did nothing while the title kept promising them).
+        let mut st = state(many(30), 0, None);
+        st.typing = true;
+        let (t, rows) = picker_rows(&st, MODELS_VISIBLE);
+        assert_eq!(t, " pick a model ");
+        let lines = flat(&rows);
+        let title = lines
+            .iter()
+            .find(|l| l.contains("models —"))
+            .expect("title");
+        assert!(
+            title.contains("letters filter · ←/→ caret · ⏎ keep"),
+            "the typing words: {title}"
+        );
+        for dead in ["j/k move", "PgUp/PgDn page", "⏎ set"] {
+            assert!(!title.contains(dead), "idle verb under the caret: {title}");
+        }
+        // The hint speaks the state too (the live find): no letter-jump
+        // word under the caret — the letters FEED the filter there.
+        let lines = flat(&rows);
+        let hint = lines
+            .iter()
+            .find(|l| l.contains("letters feed the filter"))
+            .expect("the typed hint");
+        assert!(
+            !lines.iter().any(|l| l.contains("a letter jumps")),
+            "the idle jump word under the caret: {hint}"
+        );
+        // The idle title returns when the caret leaves.
+        let st = state(many(30), 0, None);
+        let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
+        let title = flat(&rows)
+            .into_iter()
+            .find(|l| l.contains("models —"))
+            .expect("title");
+        assert!(
+            title.contains("j/k move") && title.contains("⏎ set"),
+            "the idle words survive the caret's leave: {title}"
+        );
     }
 }

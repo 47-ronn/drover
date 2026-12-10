@@ -1053,22 +1053,33 @@ pub(crate) fn render_inbox(
                 },
                 // Wave 773: the title speaks the inbox's verbs, yielding
                 // whole segments when narrow (the fixed 92-col modal gives
-                // a title line of ~90).
-                crate::ui::verbs_line(
-                    72,
-                    [
-                        "⏎ open",
-                        "s send",
-                        "R resend",
-                        "x withdraw",
-                        "y yank",
-                        "/ filter",
-                        "j/k move",
-                        "esc close",
-                    ]
-                    .as_slice(),
-                    1,
-                )
+                // a title line of ~90). The verbs SPEAK THE STATE (the
+                // journal's typed footer grammar): while the caret holds
+                // the filter s/R/x/y/j/k are dead (they gate on
+                // `!typing`) — the words name what acts NOW.
+                if typing {
+                    crate::ui::verbs_line(
+                        72,
+                        ["letters filter", "←/→ caret", "⏎ keep", "esc close"].as_slice(),
+                        1,
+                    )
+                } else {
+                    crate::ui::verbs_line(
+                        72,
+                        [
+                            "⏎ open",
+                            "s send",
+                            "R resend",
+                            "x withdraw",
+                            "y yank",
+                            "/ filter",
+                            "j/k move",
+                            "esc close",
+                        ]
+                        .as_slice(),
+                        1,
+                    )
+                }
             )),
     );
     f.render_widget(p, area);
@@ -1275,6 +1286,40 @@ mod render_smoke_tests {
         assert!(s.contains("R resend"), "the title speaks the verbs: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
+    }
+
+    /// The title speaks the TYPING state (the journal's typed footer
+    /// grammar, the 841 rule): while the caret holds the filter s/R/x/y/
+    /// j/k are DEAD (they gate on `!typing`) — the words name what acts
+    /// NOW and the idle verbs return when the caret leaves.
+    #[test]
+    fn the_inbox_title_speaks_the_typing_state_not_the_idle_verbs() {
+        let mail = vec![env()];
+        let s = frame_string(92, 14, |f, a| {
+            render_inbox(
+                f,
+                a,
+                &mail,
+                0,
+                &crate::text_editor::TextEditor::default(),
+                true,
+            );
+        });
+        assert!(
+            s.contains("letters filter · ←/→ caret · ⏎ keep"),
+            "the typing words: {s}"
+        );
+        for dead in [
+            "⏎ open",
+            "s send",
+            "R resend",
+            "x withdraw",
+            "y yank",
+            "j/k move",
+        ] {
+            assert!(!s.contains(dead), "idle verb under the caret: {dead}: {s}");
+        }
+        assert!(s.contains("esc close"), "the way out never yields: {s}");
     }
 
     fn env_n(n: usize) -> String {

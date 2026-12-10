@@ -250,8 +250,15 @@ pub(crate) fn picker_rows(
     let shown_idx = shown(&p.hosts, p.query.as_str());
     let n = shown_idx.len();
     let current = p.target.current().to_string();
+    // The keys SPEAK THE STATE (the journal's typed footer grammar):
+    // under the caret pick/move/page are dead (they gate on `!typing`).
+    let keys = if p.typing {
+        "letters filter · ←/→ caret · ⏎ keep · esc cancel"
+    } else {
+        "⏎ pick · j/k move · / filter · PgUp/PgDn page · esc cancel"
+    };
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        " the fleet's command-capable hosts — ⏎ pick · j/k move · / filter · PgUp/PgDn page · esc cancel",
+        format!(" the fleet's command-capable hosts — {keys}"),
         Style::new().fg(PAL.subtext),
     ))];
     // The filter line (the family): the caret rides ITS position while
@@ -658,6 +665,37 @@ mod tests {
         assert!(
             !joined.iter().any(|l| l.contains("local")),
             "no host rows under an empty shown set: {joined:?}"
+        );
+    }
+
+    /// The title speaks the typing state, not the idle verbs (the 841
+    /// grammar — the journal's typed footer): under the caret
+    /// pick/move/page are DEAD (they gate on `!typing`); the words name
+    /// what acts NOW and the idle words return when the caret leaves.
+    #[test]
+    fn the_title_speaks_the_typing_state_not_the_idle_verbs() {
+        let state = |query: &str, typing: bool| HostPickerState {
+            target: crate::ui::PickerTarget::Arm(arm_form()),
+            hosts: vec!["kkk".into(), "local".into(), "remote-1".into()],
+            cursor: 1,
+            query: crate::text_editor::TextEditor::new(query, true),
+            typing,
+            win: 0,
+        };
+        let (_, rows) = picker_rows(&state("", true), HOSTS_VISIBLE);
+        let title = rows[0].to_string();
+        assert!(
+            title.contains("letters filter · ←/→ caret · ⏎ keep"),
+            "the typing words: {title}"
+        );
+        for dead in ["⏎ pick", "j/k move", "PgUp/PgDn page"] {
+            assert!(!title.contains(dead), "idle verb under the caret: {title}");
+        }
+        let (_, rows) = picker_rows(&state("", false), HOSTS_VISIBLE);
+        let title = rows[0].to_string();
+        assert!(
+            title.contains("⏎ pick") && title.contains("j/k move"),
+            "the idle words survive the caret's leave: {title}"
         );
     }
 

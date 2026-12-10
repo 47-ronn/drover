@@ -51,7 +51,10 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         let spans = crate::filter_line::filter_line_spans(
             " filter · ",
             &ui.wf_filter.edit,
-            &format!("· {shown} of {total} "),
+            // The counter keeps its OWN gap (the 795 family's suffix —
+            // `  ·  N of M`): glued to the query it read `w98· 0 of 0`
+            // (the live find — one word, the query and the counter).
+            &format!("  ·  {shown} of {total} "),
             inner_w,
             ui.wf_filter.typing,
         );

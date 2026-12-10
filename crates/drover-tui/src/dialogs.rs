@@ -34,7 +34,11 @@ pub(crate) fn rows_budget(area_h: u16, area_w: u16, agent: &str) -> usize {
     // family): a wide-glyph name carries two columns per char, and a
     // chars-per-width ceil under-counted the header's rows — the budget
     // grew one row too big and the popup's own tail sank under the fold.
-    let header = crate::ui::wrapped_rows(&header_text(agent), iw);
+    let header = crate::ui::wrapped_rows(&header_text(agent, false), iw);
+    // The wrap counts the IDLE header — the typed header is SHORTER (the
+    // typing words yield the idle verbs), so the idle count over-counts
+    // by at most one spare row while typing: heights must never
+    // under-count (the tail-under-fold class, 874), a spare row is safe.
     let filter = 2; // the query line (grows while typing — pads wide)
     let counter = 1; // `… N of M`, when it appears
     let borders = 2; // the clamped popup's own border rows
@@ -47,9 +51,20 @@ pub(crate) fn rows_budget(area_h: u16, area_w: u16, agent: &str) -> usize {
 /// The picker's header row: the keys and THE HOST'S WORD (the 914
 /// dictionary) — "indexed dialogs" named nobody; on a same-named fleet
 /// nobody is a lie. ONE dictionary: the rows builder renders it and the
-/// budget counts its wrap (`rows_budget`).
-pub(crate) fn header_text(agent: &str) -> String {
-    format!(" {agent}'s dialogs — / filter · j/k move · PgUp/PgDn page · g/G ends · ⏎ resume · esc cancel ")
+/// budget counts its wrap (`rows_budget`). The keys SPEAK THE STATE
+/// (the journal's typed footer, the 841 grammar): while the caret holds
+/// the filter the idle verbs are dead (they gate on `!typing`) — the
+/// words name what acts NOW, not what acts when the caret leaves.
+pub(crate) fn header_text(agent: &str, typing: bool) -> String {
+    let keys = if typing {
+        // The editor owns the keyboard: letters feed the filter, the
+        // arrows move its caret, ⏎ keeps the query and releases the
+        // caret (the 794 rule), esc cancels the whole picker.
+        "letters filter · ←/→ caret · ⏎ keep · esc cancel"
+    } else {
+        "/ filter · j/k move · PgUp/PgDn page · g/G ends · ⏎ resume · esc cancel"
+    };
+    format!(" {agent}'s dialogs — {keys} ")
 }
 
 /// The peer's untitled marker speaks the console's language: the host
@@ -995,8 +1010,8 @@ mod window_tests {
         // h−2 instead of the contract's h−3. The budget rides the
         // wrapped truth.
         let name = "0f089154-15dc-4e31-90f7-0581528ccf93";
-        let naive = header_text(name).chars().count().div_ceil(36);
-        let honest = crate::ui::wrapped_rows(&header_text(name), 36);
+        let naive = header_text(name, false).chars().count().div_ceil(36);
+        let honest = crate::ui::wrapped_rows(&header_text(name, false), 36);
         assert!(
             honest > naive,
             "the greedy wrap's slack exceeds the char-ceil: {honest} > {naive}"
@@ -1016,9 +1031,43 @@ mod window_tests {
         // The 914 dictionary: the header carries the host's word —
         // "indexed dialogs" named nobody, and on a same-named fleet
         // nobody is a lie.
-        let t = header_text("kkk");
+        let t = header_text("kkk", false);
         assert!(t.contains("kkk"), "the word rides the header: {t}");
         assert!(!t.contains("indexed"), "the nobody-word is gone: {t}");
+    }
+
+    #[test]
+    fn the_header_speaks_the_typing_state_not_the_idle_verbs() {
+        // The 841 grammar on the picker's own header (the journal's typed
+        // footer, the copy-mode search hint): while the caret holds the
+        // filter the idle verbs are DEAD (every arm gates on `!typing`) —
+        // promising `⏎ resume` there was the 975-class words-without-hand.
+        // The typing words name what acts NOW; the idle words return when
+        // the caret leaves.
+        let typed = header_text("kkk", true);
+        assert!(
+            typed.contains("letters filter · ←/→ caret · ⏎ keep"),
+            "the typing words: {typed}"
+        );
+        assert!(
+            typed.contains("esc cancel"),
+            "the way out never yields: {typed}"
+        );
+        for dead in ["j/k move", "PgUp/PgDn page", "g/G ends", "⏎ resume"] {
+            assert!(
+                !typed.contains(dead),
+                "idle verb under the caret: {dead}: {typed}"
+            );
+        }
+        let idle = header_text("kkk", false);
+        assert!(
+            idle.contains("j/k move") && idle.contains("⏎ resume"),
+            "the idle words survive the caret's leave: {idle}"
+        );
+        assert!(
+            !idle.contains("letters filter"),
+            "no typing words at idle: {idle}"
+        );
     }
 
     #[test]

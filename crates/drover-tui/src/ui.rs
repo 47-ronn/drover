@@ -6285,47 +6285,66 @@ fn footer_keys(
     direct: bool,
     budget: usize,
     detail: bool,
+    typing: bool,
 ) -> (&'static str, &'static str) {
     const SEP: usize = 3; // the "   " between keys and exit
-    let (full, compact, min, exit): (&str, &str, &str, &str) = match (view, direct) {
-        (View::Screen, true) => (
-            "DIRECT · ctrl+t compose   type + ⏎ → send into the pane   PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
-            "DIRECT · ctrl+t compose · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
-            "DIRECT · ctrl+t compose",
-            "ctrl+q quit",
-        ),
-        (View::Screen, false) => (
-            "↑↓ agent · ←→ pane · ctrl+t direct   type + ⏎ → send into the pane   PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
-            "↑↓ agent · ←→ pane · ctrl+t direct · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
-            "⏎ send · ctrl+t direct",
-            "ctrl+q quit",
-        ),
-        (View::Workflows, _) if detail => (
-            "j/k · PgUp/PgDn · g/G ends · ←/→ slice   y approve · x cancel · t transcript · J journal · R re-arm",
-            "j/k · PgUp/PgDn · y approve · x cancel · t transcript · J journal",
-            "y approve · x cancel",
-            "esc back",
-        ),
-        (View::Workflows, _) => (
-            "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript · J journal",
-            "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · a arm · s msg · ⏎ details",
-            "y approve · a arm",
-            "esc screen",
-        ),
-        (View::Hosts, _) => (
-            "j/k move · PgUp/PgDn page · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key · g/G card",
-            "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan",
-            "j/k · ⏎ open",
-            "esc screen",
-        ),
-    };
-    let fits = |s: &str| s.chars().count() + SEP + exit.chars().count() <= budget;
-    if fits(full) {
-        (full, exit)
-    } else if fits(compact) {
-        (compact, exit)
+                          // The board's filter OWNS the keyboard while it is being typed (the
+                          // 794 freeze): every board verb the idle footer promises — j/k (they
+                          // TYPE), n/y/x/a/R/s/⏎/t/J — is frozen until ⏎ (keep) or Esc (clear).
+                          // The footer becomes the FILTER's footer for the moment (the 946
+                          // precedent: a surface's words speak its momentary owner), with its
+                          // own exit — Esc here clears, it does not leave the view.
+    if typing && view == View::Workflows {
+        const TYPED: &str = "letters type · ↑↓ move · PgUp/PgDn page · ⏎ keep";
+        const TYPED_MIN: &str = "letters type · ⏎ keep";
+        let exit = "esc clear";
+        let fits = |s: &str| s.chars().count() + SEP + exit.chars().count() <= budget;
+        if fits(TYPED) {
+            (TYPED, exit)
+        } else {
+            (TYPED_MIN, exit)
+        }
     } else {
-        (min, exit)
+        let (full, compact, min, exit): (&str, &str, &str, &str) = match (view, direct) {
+            (View::Screen, true) => (
+                "DIRECT · ctrl+t compose   type + ⏎ → send into the pane   PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
+                "DIRECT · ctrl+t compose · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
+                "DIRECT · ctrl+t compose",
+                "ctrl+q quit",
+            ),
+            (View::Screen, false) => (
+                "↑↓ agent · ←→ pane · ctrl+t direct   type + ⏎ → send into the pane   PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
+                "↑↓ agent · ←→ pane · ctrl+t direct · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
+                "⏎ send · ctrl+t direct",
+                "ctrl+q quit",
+            ),
+            (View::Workflows, _) if detail => (
+                "j/k · PgUp/PgDn · g/G ends · ←/→ slice   y approve · x cancel · t transcript · J journal · R re-arm",
+                "j/k · PgUp/PgDn · y approve · x cancel · t transcript · J journal",
+                "y approve · x cancel",
+                "esc back",
+            ),
+            (View::Workflows, _) => (
+                "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · / filter   a arm · R re-arm · s msg · ⏎ details · t transcript · J journal",
+                "j/k · PgUp/PgDn · n needs-you · y approve · x cancel · a arm · s msg · ⏎ details",
+                "y approve · a arm",
+                "esc screen",
+            ),
+            (View::Hosts, _) => (
+                "j/k move · PgUp/PgDn page · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key · g/G card",
+                "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan",
+                "j/k · ⏎ open",
+                "esc screen",
+            ),
+        };
+        let fits = |s: &str| s.chars().count() + SEP + exit.chars().count() <= budget;
+        if fits(full) {
+            (full, exit)
+        } else if fits(compact) {
+            (compact, exit)
+        } else {
+            (min, exit)
+        }
     }
 }
 
@@ -6498,6 +6517,7 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ui.direct,
             footer.width as usize,
             ui.detail.is_some(),
+            ui.view == View::Workflows && ui.wf_filter.typing,
         );
         let spans = vec![
             Span::styled(keys, Style::new().fg(PAL.subtext)),
@@ -7477,7 +7497,7 @@ pub(crate) fn dialog_picker_rows(
 ) -> Vec<Line<'static>> {
     let shown = crate::dialogs::shown(sessions, query.as_str());
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        crate::dialogs::header_text(agent),
+        crate::dialogs::header_text(agent, typing),
         Style::new().fg(PAL.subtext),
     ))];
     // The filter line (the 795 family): the caret rides ITS position while
@@ -13652,7 +13672,7 @@ pub(crate) mod key_close_tests {
                 (View::Workflows, false),
                 (View::Hosts, false),
             ] {
-                let (keys, exit) = footer_keys(view, direct, budget, false);
+                let (keys, exit) = footer_keys(view, direct, budget, false, false);
                 assert!(
                     keys.chars().count() + 3 + exit.chars().count() <= budget,
                     "{budget} cols, {view:?} direct={direct}: `{keys}   {exit}` clips"
@@ -13661,7 +13681,7 @@ pub(crate) mod key_close_tests {
                 // The same tiers hold with the contract open (wave 946): the
                 // footer must FIT at every budget and never promise the
                 // view's exit while the detail swallows esc.
-                let (dkeys, dexit) = footer_keys(view, direct, budget, true);
+                let (dkeys, dexit) = footer_keys(view, direct, budget, true, false);
                 assert!(
                     dkeys.chars().count() + 3 + dexit.chars().count() <= budget,
                     "{budget} cols, {view:?} direct={direct} detail: `{dkeys}   {dexit}` clips"
@@ -13675,7 +13695,7 @@ pub(crate) mod key_close_tests {
             }
         }
         // The wide budget earns the full glossed list.
-        let (keys, _) = footer_keys(View::Screen, false, 150, false);
+        let (keys, _) = footer_keys(View::Screen, false, 150, false, false);
         assert!(
             keys.contains("type + ⏎ → send into the pane"),
             "150 cols keeps the full screen footer: {keys}"
@@ -13685,7 +13705,7 @@ pub(crate) mod key_close_tests {
         // Wave 858: the same class one sibling later — the tree got
         // PgUp/PgDn paging (wave 803), README and help say it, the footer
         // didn't.
-        let (hosts, _) = footer_keys(View::Hosts, false, 150, false);
+        let (hosts, _) = footer_keys(View::Hosts, false, 150, false, false);
         assert!(
             hosts.contains("S fleet")
                 && hosts.contains("/ search")
@@ -13693,13 +13713,13 @@ pub(crate) mod key_close_tests {
             "150 cols keeps the whole hosts verb set: {hosts}"
         );
         // The exits are the contracts.
-        let (k1, e1) = footer_keys(View::Screen, false, 92, false);
+        let (k1, e1) = footer_keys(View::Screen, false, 92, false, false);
         assert_eq!(e1, "ctrl+q quit");
         assert!(
             k1.contains("ctrl+k"),
             "the 92-col screen tier keeps kill: {k1}"
         );
-        let (k2, e2) = footer_keys(View::Workflows, false, 92, false);
+        let (k2, e2) = footer_keys(View::Workflows, false, 92, false, false);
         assert_eq!(e2, "esc screen");
         assert!(
             k2.contains("y approve"),
@@ -13719,7 +13739,7 @@ pub(crate) mod key_close_tests {
     fn the_open_contracts_footer_speaks_the_contract_not_the_view() {
         // Every tier ends in the contract's exit, never the view's.
         for budget in [60, 92, 150] {
-            let (keys, exit) = footer_keys(View::Workflows, false, budget, true);
+            let (keys, exit) = footer_keys(View::Workflows, false, budget, true, false);
             assert_eq!(exit, "esc back", "{budget} cols: {keys}   {exit}");
             assert!(
                 !keys.contains("a arm") && !keys.contains("s msg"),
@@ -13732,7 +13752,7 @@ pub(crate) mod key_close_tests {
         }
         // The wide budget earns the contract's full verb set — the same
         // words the title carries at a width that fits them.
-        let (full, _) = footer_keys(View::Workflows, false, 150, true);
+        let (full, _) = footer_keys(View::Workflows, false, 150, true, false);
         for verb in [
             "j/k",
             "PgUp/PgDn",
@@ -13748,14 +13768,14 @@ pub(crate) mod key_close_tests {
             );
         }
         // The 60-col tier drops whole verbs, keeps the gate pair + exit.
-        let (min, exit) = footer_keys(View::Workflows, false, 60, true);
+        let (min, exit) = footer_keys(View::Workflows, false, 60, true, false);
         assert_eq!(
             (min, exit),
             ("y approve · x cancel", "esc back"),
             "the narrow tier is the moment's truth: `{min}   {exit}`"
         );
         // Without the contract the footer stays the board's own.
-        let (_, view_exit) = footer_keys(View::Workflows, false, 92, false);
+        let (_, view_exit) = footer_keys(View::Workflows, false, 92, false, false);
         assert_eq!(view_exit, "esc screen");
     }
 
@@ -13782,6 +13802,43 @@ pub(crate) mod key_close_tests {
         assert!(
             !frame.contains("esc screen"),
             "the view's exit must not speak under the contract:\n{frame}"
+        );
+    }
+
+    /// The typed filter's footer speaks the FREEZE (the 794 grammar, the
+    /// 946 precedent — the footer becomes the moment's owner's footer):
+    /// every board verb the idle footer promises is frozen under the
+    /// caret, and Esc's meaning changes from "leave the view" to "clear
+    /// the filter" — the exit word must say so.
+    #[test]
+    fn the_frame_footer_speaks_the_typed_filter_freeze_and_exit() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        let frame = form_frame_at(&mut ui, 92, 16);
+        assert!(
+            frame.contains("y approve"),
+            "the idle footer promises the row verbs:\n{frame}"
+        );
+        assert!(frame.contains("esc screen"), "the idle exit:\n{frame}");
+        ui.wf_filter.typing = true;
+        let frame = form_frame_at(&mut ui, 92, 16);
+        assert!(
+            frame.contains("letters type · ↑↓ move · PgUp/PgDn page · ⏎ keep"),
+            "the typing words:\n{frame}"
+        );
+        assert!(frame.contains("esc clear"), "the filter's exit:\n{frame}");
+        for dead in ["y approve", "a arm", "⏎ details", "esc screen", "j/k ·"] {
+            assert!(
+                !frame.contains(dead),
+                "frozen verb promised under the caret: {dead}:\n{frame}"
+            );
+        }
+        // ⏎ releases the freeze: the idle footer and its exit return.
+        ui.wf_filter.typing = false;
+        let frame = form_frame_at(&mut ui, 92, 16);
+        assert!(
+            frame.contains("y approve") && frame.contains("esc screen"),
+            "the idle footer returns after the keep:\n{frame}"
         );
     }
 
@@ -18497,6 +18554,32 @@ mod src_picker_tests {
         assert!(
             !matches!(ui.modal, Some(Modal::Confirm { .. })),
             "no row — no cancel question"
+        );
+    }
+
+    /// The filter bar's counter keeps its OWN gap (the live find): glued
+    /// to the query it read `w98· 0 of 0` — one word where the query ends
+    /// and the counter begins. The 795 family's suffix (`  ·  N of M`)
+    /// holds here too.
+    #[test]
+    fn the_board_filter_bar_keeps_the_counters_gap() {
+        let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+        ui.view = View::Workflows;
+        ui.wf_filter.edit = crate::text_editor::TextEditor::new("w98", true);
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        term.draw(|f| render(f, &board, &mut ui)).unwrap();
+        let buf = term.backend().buffer();
+        let frame: String = (0..44)
+            .flat_map(|y| (0..150).map(move |x| buf[(x, y)].symbol()))
+            .collect();
+        assert!(
+            frame.contains("w98  ·  0 of 0"),
+            "the counter rides its gap: {frame}"
+        );
+        assert!(
+            !frame.contains("w98·"),
+            "no glue between the query and the counter:\n{frame}"
         );
     }
 

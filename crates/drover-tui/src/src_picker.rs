@@ -430,8 +430,15 @@ pub(crate) fn picker_rows_in(
     // something to cycle (wave 153's honesty class).
     let host_total = p.hosts.len();
     let host_now = if host_total == 0 { 0 } else { p.host_idx + 1 };
+    // The keys SPEAK THE STATE (the journal's typed footer grammar):
+    // under the caret tab/toggle/g are dead (they gate on `!typing`).
+    let keys = if p.typing {
+        "letters filter · ←/→ caret · ⏎ keep · esc cancel"
+    } else {
+        "/ filter · tab next host · ⏎ toggle · g done · esc cancel"
+    };
     let mut rows: Vec<Line> = vec![Line::from(format!(
-        " pick sources from {} ({}/{}) — / filter · tab next host · ⏎ toggle · g done · esc cancel",
+        " pick sources from {} ({}/{}) — {keys}",
         p.agent, host_now, host_total
     ))];
     // The filter line (the 792–806 family): the caret rides ITS position
@@ -511,8 +518,14 @@ pub(crate) fn picker_rows_in(
         }
     }
     rows.push(Line::from(""));
+    // The hint speaks the state too (one dictionary with the header):
+    // under the caret only the editor's verbs act.
     rows.push(Line::from(Span::styled(
-        "⏎ toggle a task · g merge into src · PgUp/PgDn page · esc cancel",
+        if p.typing {
+            "letters feed the filter · ⏎ keep · esc cancel".to_string()
+        } else {
+            "⏎ toggle a task · g merge into src · PgUp/PgDn page · esc cancel".to_string()
+        },
         Style::new().fg(PAL.subtext),
     )));
     (" pick sources ", rows)
@@ -609,6 +622,59 @@ mod tests {
 
     fn pg(c: KeyCode) -> KeyEvent {
         KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn the_header_and_hint_speak_the_typing_state_not_the_idle_verbs() {
+        // The 841 grammar on the picker's own mouths (the journal's typed
+        // footer): under the caret tab/toggle/g are DEAD (they gate on
+        // `!typing`) — the words name what acts NOW, the idle words
+        // return when the caret leaves.
+        let mut p = picker_state(vec![task(
+            "t1",
+            "build",
+            drover_core::remote_agents_shared::TaskStatus::Running,
+        )]);
+        p.typing = true;
+        let (_, rows) = picker_rows_in(&p, TASKS_VISIBLE);
+        let header = rows[0].to_string();
+        assert!(
+            header.contains("letters filter · ←/→ caret · ⏎ keep"),
+            "the typing words: {header}"
+        );
+        for dead in ["tab next host", "⏎ toggle", "g done"] {
+            assert!(
+                !header.contains(dead),
+                "idle verb under the caret: {header}"
+            );
+        }
+        let hint = rows
+            .iter()
+            .map(|l| l.to_string())
+            .find(|l| l.contains("letters feed the filter"))
+            .expect("the hint line");
+        assert!(
+            hint.contains("⏎ keep") && hint.contains("esc cancel"),
+            "the hint speaks the state too: {hint}"
+        );
+        // The idle mouths return when the caret leaves.
+        let p = picker_state(vec![task(
+            "t1",
+            "build",
+            drover_core::remote_agents_shared::TaskStatus::Running,
+        )]);
+        let (_, rows) = picker_rows_in(&p, TASKS_VISIBLE);
+        let header = rows[0].to_string();
+        assert!(
+            header.contains("tab next host") && header.contains("⏎ toggle"),
+            "the idle words survive the caret's leave: {header}"
+        );
+        let hint = rows
+            .iter()
+            .map(|l| l.to_string())
+            .find(|l| l.contains("PgUp/PgDn page"))
+            .expect("the idle hint");
+        assert!(hint.contains("g merge into src"), "the idle hint: {hint}");
     }
 
     #[test]
