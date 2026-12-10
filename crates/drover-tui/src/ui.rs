@@ -4707,10 +4707,13 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             return Ok(());
         }
         // `M` (mail): the inbox from ANY list view (the screen view is a
-        // typing context — `M` types there).
+        // typing context — `M` types there). The opener reads the STORE
+        // (the 963 rule on the read side): the board's envelope mirror
+        // repaints on the engine's 5-s tick, and `M → ⏎` inside that
+        // window opened the NEIGHBOR's detail (the wave-979 live race).
         KeyCode::Char('M') if ui.view != View::Screen && !ui.wf_filter.typing => {
             ui.modal = Some(Modal::Inbox {
-                mail: crate::inbox::sorted_newest_first(&board.envelopes),
+                mail: crate::inbox::store_mail(ui.store.envelopes(), &board.envelopes),
                 cursor: 0,
                 query: crate::text_editor::TextEditor::default(),
                 typing: false,
@@ -6525,8 +6528,11 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             *can_read = r;
         }
         // The inbox lives the same way (wave 639): an open inbox re-reads
-        // the board each frame — replies land and marks flip while you
-        // watch, no Esc+M reopen. Cursor rides the selected envelope's id.
+        // the truth each frame — replies land and marks flip while you
+        // watch, no Esc+M reopen. The truth is the STORE (the 963 rule on
+        // the read side, the wave-979 live race): the board's mirror is a
+        // tick old, the store read is not. Cursor rides the selected
+        // envelope's id.
         if let Modal::Inbox {
             mail,
             cursor,
@@ -6534,20 +6540,22 @@ fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
             ..
         } = &mut modal
         {
+            let live = crate::inbox::store_mail(ui.store.envelopes(), &board.envelopes);
             crate::inbox::refresh(
                 mail,
                 cursor,
                 query.as_str(),
-                &board.envelopes,
+                &live,
                 &mut ui.locally_failed_mail,
             );
         }
         // The envelope DETAIL lives too (wave 797 — the list's sibling):
         // the reply you opened it for shows up when it lands, and `y`
-        // yanks what exists now. Gone from the board → the last known
+        // yanks what exists now. Gone from the store → the last known
         // snapshot stays (a reading surface never closes itself).
         if let Modal::EnvelopeDetail { env, .. } = &mut modal {
-            crate::inbox::refresh_detail(env, &board.envelopes);
+            let live = crate::inbox::store_mail(ui.store.envelopes(), &board.envelopes);
+            crate::inbox::refresh_detail(env, &live);
         }
         // The dialogs PICKER lives too (wave 802 — the class's last
         // snapshot surface): the board's dialog cache is scan-refreshed
@@ -14518,6 +14526,34 @@ pub(crate) mod direct_mode_tests {
 
     use super::*;
 
+    /// Seed a letter the way the world does — through the STORE's own arc
+    /// (the 963 rule's path: queue, then delivered, then the reply). The
+    /// id comes back for identity assertions. A small pause keeps the
+    /// newest-first order honest (created_at is now_ms; ties would make
+    /// the order unspecified).
+    pub(crate) fn seed_letter(
+        ui: &Ui,
+        to: &str,
+        topic: &str,
+        payload: &str,
+        reply: Option<&str>,
+    ) -> String {
+        let env = ui
+            .store
+            .queue_envelope(to, topic, payload, "drover-kkk")
+            .expect("the letter queues");
+        if let Some(reply) = reply {
+            ui.store
+                .set_envelope_delivered(&env.id, "task-seed")
+                .expect("delivered");
+            ui.store
+                .set_envelope_replied(&env.id, reply)
+                .expect("replied");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        env.id
+    }
+
     fn esc_key() -> KeyEvent {
         let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
         k.kind = KeyEventKind::Press;
@@ -15423,6 +15459,37 @@ mod roster_reaim_tests {
         assert!(ui.modal.is_none(), "Esc closes the inbox");
         handle_key(&mut ui, &board, press(KeyCode::Char('3'))).unwrap();
         assert_eq!(ui.view, View::Hosts, "the keyboard is alive again");
+    }
+
+    #[test]
+    fn the_m_open_reads_the_letter_the_board_mirror_misses() {
+        // The wave-979 live race, fixed at the source: a letter landed in
+        // the store (the CLI writes the shared db directly) while the
+        // engine's board mirror was still a tick old — `M → ⏎` inside the
+        // window opened the NEIGHBOR's detail. The opener reads the STORE
+        // (the 963 rule on the read side): the letter is in the open
+        // inbox the moment it exists, not on the next publish.
+        let (mut ui, _cap) = ui_with_engine();
+        ui.record_sel(0);
+        ui.view = View::Screen;
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap(); // → [2]
+        ui.store
+            .queue_envelope("local", "w980", "body", "me")
+            .expect("the letter queued");
+        assert!(
+            ui.board.blocking_read().envelopes.is_empty(),
+            "the board mirror is stale — the engine has not published"
+        );
+        let board = ui.board.blocking_read().clone();
+        handle_key(&mut ui, &board, press(KeyCode::Char('M'))).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { mail, .. }) => {
+                assert_eq!(mail.len(), 1, "the store's letter is in the open inbox");
+                assert_eq!(mail[0].topic, "w980", "the right letter, not a neighbor");
+            }
+            other => panic!("M opens the inbox, got {other:?}"),
+        }
     }
 
     #[test]
@@ -19509,28 +19576,17 @@ mod src_picker_tests {
     /// Esc closes. On the real handler with two seeded envelopes.
     #[test]
     fn m_opens_the_inbox_from_hosts_and_typing_filters() {
-        use drover_core::envelope::Envelope;
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
-        let mk = |state: &str, to: &str, topic: &str, reply: Option<&str>, at: u64| Envelope {
-            id: format!("e-{at}"),
-            to_agent: to.into(),
-            topic: topic.into(),
-            payload: "the payload".into(),
-            from: "drover-kkk".into(),
-            state: state.into(),
-            task_id: None,
-            reply: reply.map(std::convert::Into::into),
-            created_at: at,
-            delivered_at: None,
-            delivery_note: None,
-        };
-        {
-            let mut b = ui.board.blocking_write();
-            b.envelopes = vec![
-                mk("replied", "local", "proof", Some("INBOXPROOF"), 100),
-                mk("queued", "kkk", "handoff", None, 200),
-            ];
-        }
+        // The mail truth is the STORE (the 963 rule on the read side):
+        // the dispatch seeds it the way the world does.
+        super::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "proof",
+            "the payload",
+            Some("INBOXPROOF"),
+        );
+        super::direct_mode_tests::seed_letter(&ui, "kkk", "handoff", "the payload", None);
         let board = ui.board.blocking_read().clone();
         ui.view = View::Hosts;
         handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
@@ -19608,27 +19664,17 @@ mod src_picker_tests {
     /// Wave 797 (the list's wave-639 rule reaches the detail): a reply that
     /// lands while the detail is open shows up on the next frame — and `y`
     /// in the detail yanks what exists NOW, not the open-time snapshot.
+    /// The landing is the STORE's (the 963 rule on the read side, wave
+    /// 980): the companion writes the store, the open detail follows it
+    /// without waiting for the engine's publish tick.
     #[test]
-    fn the_open_envelope_detail_follows_the_board_and_y_yanks_fresh() {
-        use drover_core::envelope::Envelope;
+    fn the_open_envelope_detail_follows_the_store_and_y_yanks_fresh() {
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
-        let mk = |state: &str, reply: Option<&str>, at: u64| Envelope {
-            id: format!("e-{at}"),
-            to_agent: "local".into(),
-            topic: "wave797".into(),
-            payload: "the payload".into(),
-            from: "drover-kkk".into(),
-            state: state.into(),
-            task_id: None,
-            reply: reply.map(str::to_string),
-            created_at: at,
-            delivered_at: None,
-            delivery_note: None,
-        };
-        {
-            let mut b = ui.board.blocking_write();
-            b.envelopes = vec![mk("delivered", None, 100)];
-        }
+        let id =
+            super::direct_mode_tests::seed_letter(&ui, "local", "wave797", "the payload", None);
+        ui.store
+            .set_envelope_delivered(&id, "task-797")
+            .expect("delivered");
         let board = ui.board.blocking_read().clone();
         ui.view = View::Hosts;
         handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
@@ -19639,14 +19685,14 @@ mod src_picker_tests {
             }
             other => panic!("the detail is open, got {other:?}"),
         }
-        // The reply lands while you read.
-        {
-            let mut b = ui.board.blocking_write();
-            b.envelopes = vec![mk("replied", Some("THE WAVE797 REPLY"), 100)];
-        }
-        // One frame: the render pre-step refreshes the open detail from the
-        // board (the snapshot is gone). The board clone must be FRESH —
-        // render reads the envelopes from the board it is handed.
+        // The reply lands while you read — on the STORE (the companion's
+        // own write; the board mirror may stay a tick behind).
+        ui.store
+            .set_envelope_replied(&id, "THE WAVE797 REPLY")
+            .expect("replied");
+        // One frame: the render pre-step refreshes the open detail from
+        // the STORE (the snapshot is gone). The board may be a tick
+        // behind — the read does not wait for the publish.
         let board = ui.board.blocking_read().clone();
         let backend = ratatui::backend::TestBackend::new(150, 44);
         let mut term = ratatui::Terminal::new(backend).unwrap();
@@ -19677,38 +19723,33 @@ mod src_picker_tests {
     /// "cursor kept" was hardcoded 0; it is true for every row now).
     #[test]
     fn envelope_detail_yanks_and_esc_returns_to_the_row_you_came_from() {
-        use drover_core::envelope::Envelope;
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
-        let mk = |state: &str, to: &str, topic: &str, reply: Option<&str>, at: u64| Envelope {
-            id: format!("e-{at}"),
-            to_agent: to.into(),
-            topic: topic.into(),
-            payload: "the payload".into(),
-            from: "drover-kkk".into(),
-            state: state.into(),
-            task_id: None,
-            reply: reply.map(std::convert::Into::into),
-            created_at: at,
-            delivered_at: None,
-            delivery_note: None,
-        };
-        {
-            let mut b = ui.board.blocking_write();
-            b.envelopes = vec![
-                mk("replied", "local", "first", Some("REPLY ONE"), 100),
-                mk("replied", "kkk", "second", Some("REPLY TWO"), 200),
-            ];
-        }
+        // The store is the mail truth; the seeds ride its real arc and
+        // the 5-ms pauses keep newest-first honest.
+        let id_first = super::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "first",
+            "the payload",
+            Some("REPLY ONE"),
+        );
+        super::direct_mode_tests::seed_letter(
+            &ui,
+            "kkk",
+            "second",
+            "the payload",
+            Some("REPLY TWO"),
+        );
         let board = ui.board.blocking_read().clone();
         ui.view = View::Hosts;
         handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();
-        // Newest first: cursor 0 = e-200. Move to the OLDER row (j) and
-        // open ITS detail.
+        // Newest first: cursor 0 = "second". Move to the OLDER row (j)
+        // and open ITS detail.
         handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
         handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         match &ui.modal {
             Some(Modal::EnvelopeDetail { env, .. }) => {
-                assert_eq!(env.id, "e-100", "the detail of the row under the cursor");
+                assert_eq!(env.id, id_first, "the detail of the row under the cursor");
             }
             other => panic!("expected the detail, got {other:?}"),
         }
@@ -19736,7 +19777,7 @@ mod src_picker_tests {
             Some(Modal::EnvelopeDetail {
                 env, row, query, ..
             }) => {
-                assert_eq!(env.id, "e-100");
+                assert_eq!(env.id, id_first);
                 assert_eq!(*row, 1);
                 assert!(query.is_empty(), "the filter rides along");
             }
@@ -19751,25 +19792,8 @@ mod src_picker_tests {
     /// Driven through the REAL handle_key.
     #[test]
     fn left_right_slice_the_letter_and_a_fresh_open_starts_at_the_head() {
-        use drover_core::envelope::Envelope;
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
-        let mk = |state: &str, to: &str, topic: &str, reply: Option<&str>, at: u64| Envelope {
-            id: format!("e-{at}"),
-            to_agent: to.into(),
-            topic: topic.into(),
-            payload: "the payload".into(),
-            from: "drover-kkk".into(),
-            state: state.into(),
-            task_id: None,
-            reply: reply.map(std::convert::Into::into),
-            created_at: at,
-            delivered_at: None,
-            delivery_note: None,
-        };
-        {
-            let mut b = ui.board.blocking_write();
-            b.envelopes = vec![mk("replied", "local", "w865", Some("REPLY"), 100)];
-        }
+        super::direct_mode_tests::seed_letter(&ui, "local", "w865", "the payload", Some("REPLY"));
         let board = ui.board.blocking_read().clone();
         ui.view = View::Hosts;
         handle_key(&mut ui, &board, key(KeyCode::Char('M'), KeyModifiers::NONE)).unwrap();

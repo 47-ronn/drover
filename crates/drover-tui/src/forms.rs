@@ -179,18 +179,26 @@ pub(crate) fn send_form_key(
             // view; from the inbox it returns the READER to their row —
             // the detail's esc contract (#39: the surface that armed the
             // form is a reading surface; the filter and the place ride
-            // along, the mail re-derives from the board).
+            // along, the mail re-derives live — the door's board read
+            // seeds this frame's paint, the render pre-step reads the
+            // store truth before anything paints).
             match inbox_return {
                 Some(back) => {
-                    let b = ui.board.blocking_read();
+                    // The mail is the STORE truth (the 963 rule on the
+                    // read side); the board is only the read-error
+                    // fallback.
+                    let mail = crate::inbox::store_mail(
+                        ui.store.envelopes(),
+                        &ui.board.blocking_read().envelopes,
+                    );
                     // The reader's ENVELOPE decides where the cursor
                     // lands (the 639 identity on the return doors): a
                     // letter that landed while the form was open shifted
                     // every row; the saved row is only the fallback.
-                    let visible = crate::inbox::inbox_filtered(&b.envelopes, back.query.as_str());
+                    let visible = crate::inbox::inbox_filtered(&mail, back.query.as_str());
                     let cursor = crate::inbox::cursor_for_return(&visible, &back);
                     ui.modal = Some(Modal::Inbox {
-                        mail: crate::inbox::sorted_newest_first(&b.envelopes),
+                        mail,
                         cursor,
                         query: back.query,
                         typing: false,
@@ -263,19 +271,27 @@ pub(crate) fn send_form_key(
             }
             // The submit's tail returns the READER to their row (#39,
             // the mirror of the 838 arm): the verdict is on the toast,
-            // the inbox re-derives from the board — a queued letter
-            // lands in it live (the follow rides the cursor from here).
+            // the inbox re-derives live — the just-queued letter is in
+            // the STORE already; the door's board read seeds this
+            // frame's paint and the render pre-step (store truth, the
+            // 963 rule) lands the letter before anything paints.
             if let Some(back) = inbox_return {
-                let b = ui.board.blocking_read();
                 // The submit's tail returns the READER to their
                 // ENVELOPE (#39, the 639 identity): the letter just
                 // queued — and any that landed while the form was open —
                 // shift the rows; the id resolves through the shift, the
-                // saved row is only the fallback.
-                let visible = crate::inbox::inbox_filtered(&b.envelopes, back.query.as_str());
+                // saved row is only the fallback. The mail is the STORE
+                // truth (the 963 rule on the read side): the just-queued
+                // letter is here the moment it exists, not on the next
+                // publish.
+                let mail = crate::inbox::store_mail(
+                    ui.store.envelopes(),
+                    &ui.board.blocking_read().envelopes,
+                );
+                let visible = crate::inbox::inbox_filtered(&mail, back.query.as_str());
                 let cursor = crate::inbox::cursor_for_return(&visible, &back);
                 ui.modal = Some(Modal::Inbox {
-                    mail: crate::inbox::sorted_newest_first(&b.envelopes),
+                    mail,
                     cursor,
                     query: back.query,
                     typing: false,

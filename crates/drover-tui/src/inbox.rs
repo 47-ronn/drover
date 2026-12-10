@@ -33,6 +33,22 @@ pub fn sorted_newest_first(envelopes: &[Envelope]) -> Vec<Envelope> {
     out
 }
 
+/// The mail rows a READ surface trusts: the STORE's truth (the 963 rule on
+/// the read side — the verbs already decided by the store row; the reads
+/// did not). The board's `envelopes` is a mirror the engine repaints on its
+/// 5-s tick, and inside that window the store's truth was invisible to the
+/// reader: `M → ⏎` opened the NEIGHBOR's letter (the wave-979 live race),
+/// a reply arrived on the open detail up to one tick late. A failed store
+/// read keeps the board's last known picture — a reading surface never
+/// blanks on a transient error. Sorted newest-first: every caller paints
+/// that order.
+pub(crate) fn store_mail(
+    rows: anyhow::Result<Vec<Envelope>>,
+    fallback: &[Envelope],
+) -> Vec<Envelope> {
+    sorted_newest_first(&rows.unwrap_or_else(|_| fallback.to_vec()))
+}
+
 /// One list row: `mark to·topic — preview` (the reply when it exists, else
 /// the payload's head). Char-safe truncation.
 fn inbox_line(e: &Envelope, now: u64) -> String {
@@ -467,12 +483,13 @@ pub(crate) fn detail_key(
     match key.code {
         KeyCode::Esc => {
             // The reader returns to THEIR envelope, not to a number: the
-            // mail re-derives from the board below, and a letter that
-            // landed while the detail was open shifted every row (the
-            // live detail even swapped the reply in under the reader).
-            // The id is the identity (the 639 contract on the return
-            // doors), the saved row is the fallback.
-            let mail = sorted_newest_first(&board.envelopes);
+            // mail re-derives below from the STORE truth (the 963 rule on
+            // the read side — the board is only the read-error fallback),
+            // and a letter that landed while the detail was open shifted
+            // every row (the live detail even swapped the reply in under
+            // the reader). The id is the identity (the 639 contract on the
+            // return doors), the saved row is the fallback.
+            let mail = store_mail(ui.store.envelopes(), &board.envelopes);
             let visible = inbox_filtered(&mail, query.as_str());
             let back = InboxReturn {
                 row,
@@ -1125,6 +1142,33 @@ mod render_smoke_tests {
     }
 
     #[test]
+    fn store_mail_reads_the_letter_the_board_mirror_misses() {
+        // The 963 rule on the READ side (the wave-979 live race): the
+        // board's envelope mirror repaints on the engine's 5-s tick; a
+        // letter that landed inside the window lives in the store only.
+        // The read surfaces must see it — not the board's stale world.
+        let board_world = vec![with_id(env(), "e1", 0, "queued", None)];
+        let landed = with_id(env(), "e2", 5_000, "queued", None);
+        let mail = store_mail(
+            Ok(vec![landed, with_id(env(), "e1", 0, "queued", None)]),
+            &board_world,
+        );
+        assert_eq!(mail.len(), 2, "the store's truth stands");
+        assert_eq!(mail[0].id, "e2", "newest first — the landed letter on top");
+    }
+
+    #[test]
+    fn store_mail_keeps_the_last_picture_when_the_store_read_fails() {
+        // A transient store error must not blank the reader's list: the
+        // board's last known picture stands (a reading surface never
+        // closes itself — and never lies by vanishing).
+        let board_world = vec![with_id(env(), "e1", 0, "queued", None)];
+        let mail = store_mail(Err(anyhow::anyhow!("disk busy")), &board_world);
+        assert_eq!(mail.len(), 1, "the fallback keeps the known picture");
+        assert_eq!(mail[0].id, "e1");
+    }
+
+    #[test]
     fn refresh_keeps_a_local_withdraw_until_the_board_confirms() {
         // Wave 743 live find: `x` withdraws, the toast says "withdrawn",
         // and the row flipped BACK to the stale mark — the live refresh
@@ -1628,12 +1672,31 @@ mod tests {
         // INBOX at that row with the filter riding along (the envelope
         // detail's esc contract, submit-side). From the board the form
         // still lands on the view — the key_close family pins that side.
+        // The mail truth is the STORE (the 963 rule on the read side):
+        // the seeds ride the store's own arc.
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        let mail = vec![env("delivered", None, 100), env("queued", None, 200)];
-        ui.board.blocking_write().envelopes = mail.clone();
+        let id_a = crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        ui.store
+            .set_envelope_delivered(&id_a, "task-seed-a")
+            .expect("delivered");
+        // The newer letter (position 0); the reader's id_a stays pinned.
+        crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        let mail = store_mail(ui.store.envelopes(), &[]);
         ui.modal = Some(Modal::Inbox {
             mail,
-            cursor: 1,
+            cursor: 1, // id_a, the reader's envelope (newest first)
             query: crate::text_editor::TextEditor::new("review", true),
             typing: false,
         });
@@ -1649,7 +1712,7 @@ mod tests {
         );
         assert_eq!(
             back.id.as_deref(),
-            Some("e-100"),
+            Some(id_a.as_str()),
             "the place rides as identity — the reader's envelope, not a bare row"
         );
         // Fill the letter and submit through the REAL dispatch: the to
@@ -1666,9 +1729,24 @@ mod tests {
             crate::ui::handle_key(&mut ui, &board, plain(code)).unwrap();
         }
         match &ui.modal {
-            Some(Modal::Inbox { cursor, query, .. }) => {
+            Some(Modal::Inbox {
+                mail,
+                cursor,
+                query,
+                ..
+            }) => {
+                // The cursor's currency is the FILTERED view (the keys and
+                // the render both walk `inbox_filtered`); the modal's mail
+                // is the whole store truth — the submitted letter (topic
+                // "msg") rides on top without matching the filter.
+                let visible = inbox_filtered(mail, query.as_str());
                 assert_eq!(*cursor, 1, "the reader is back on their row");
+                assert_eq!(visible[*cursor].id, id_a, "the cursor names THEIR envelope");
                 assert_eq!(query.as_str(), "review", "the filter rides along");
+                assert!(
+                    mail.iter().any(|e| e.topic == "msg"),
+                    "the letter just submitted is in the inbox (the store's truth)"
+                );
             }
             other => panic!("the submit returns the inbox, got {other:?}"),
         }
@@ -1687,12 +1765,27 @@ mod tests {
         // form INTO the reading surface that armed it — the row and the
         // filter ride along (from the board, esc still lands on the
         // view: the key_close family constructs the form with no place).
+        // The door reads the STORE truth (the 963 rule on the read side).
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        let mail = vec![env("queued", None, 100), env("delivered", None, 200)];
-        ui.board.blocking_write().envelopes = mail.clone();
+        let id_a = crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        // The newer letter (position 0); the reader's id_a stays pinned.
+        crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        let mail = store_mail(ui.store.envelopes(), &[]);
         ui.modal = Some(Modal::Inbox {
             mail,
-            cursor: 1,
+            cursor: 1, // id_a, the reader's envelope (newest first)
             query: crate::text_editor::TextEditor::new("review", true),
             typing: false,
         });
@@ -1702,12 +1795,14 @@ mod tests {
         crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
         match &ui.modal {
             Some(Modal::Inbox {
+                mail,
                 cursor,
                 query,
                 typing,
                 ..
             }) => {
                 assert_eq!(*cursor, 1, "back on the reader's row");
+                assert_eq!(mail[*cursor].id, id_a, "the cursor names THEIR envelope");
                 assert_eq!(query.as_str(), "review", "the filter rides along");
                 assert!(!*typing, "the filter is applied, not typing");
             }
@@ -1725,30 +1820,42 @@ mod tests {
     #[test]
     fn a_letter_landing_under_the_form_does_not_steal_the_readers_row() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        let mail = vec![env("delivered", None, 100), env("queued", None, 200)];
-        ui.board.blocking_write().envelopes = mail.clone();
+        let id_a = crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        // The newer letter (position 0); the reader's id_a stays pinned.
+        crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        let mail = store_mail(ui.store.envelopes(), &[]);
         ui.modal = Some(Modal::Inbox {
             mail,
-            cursor: 1, // e-100, the reader's envelope
+            cursor: 1, // id_a, the reader's envelope (newest first)
             query: crate::text_editor::TextEditor::new("review", true),
             typing: false,
         });
         feed_key(&mut ui, &plain(KeyCode::Char('s')));
         assert!(matches!(ui.modal, Some(Modal::SendForm { .. })));
-        // Mid-form, a NEWER matching letter lands on the board: on
-        // return the reader's envelope sits at position 2, not 1.
-        ui.board
-            .blocking_write()
-            .envelopes
-            .push(env("queued", None, 300));
+        // Mid-form, a NEWER matching letter lands — in the STORE (the
+        // real world's path): on return the reader's envelope sits at
+        // position 2, not 1.
+        crate::ui::direct_mode_tests::seed_letter(&ui, "local", "review", "the newcomer", None);
         let board = ui.board.blocking_read().clone();
         crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
         match &ui.modal {
             Some(Modal::Inbox { mail, cursor, .. }) => {
-                assert_eq!(mail.len(), 3, "the mail re-derived from the board");
+                assert_eq!(mail.len(), 3, "the mail re-derived from the store");
                 assert_eq!(*cursor, 2, "the reader is back on THEIR envelope");
                 assert_eq!(
-                    mail[*cursor].id, "e-100",
+                    mail[*cursor].id, id_a,
                     "the cursor names the envelope the reader came from"
                 );
             }
@@ -1762,19 +1869,31 @@ mod tests {
     #[test]
     fn a_letter_landing_under_the_form_does_not_steal_the_submits_return() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        let mail = vec![env("delivered", None, 100), env("queued", None, 200)];
-        ui.board.blocking_write().envelopes = mail.clone();
+        let id_a = crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        // The newer letter (position 0); the reader's id_a stays pinned.
+        crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        let mail = store_mail(ui.store.envelopes(), &[]);
         ui.modal = Some(Modal::Inbox {
             mail,
-            cursor: 1,
+            cursor: 1, // id_a, the reader's envelope (newest first)
             query: crate::text_editor::TextEditor::new("review", true),
             typing: false,
         });
         feed_key(&mut ui, &plain(KeyCode::Char('s')));
-        ui.board
-            .blocking_write()
-            .envelopes
-            .push(env("queued", None, 300));
+        // Mid-form, a NEWER matching letter lands in the STORE.
+        crate::ui::direct_mode_tests::seed_letter(&ui, "local", "review", "the newcomer", None);
         let board = ui.board.blocking_read().clone();
         for code in [
             KeyCode::Tab,
@@ -1787,8 +1906,11 @@ mod tests {
         }
         match &ui.modal {
             Some(Modal::Inbox { mail, cursor, .. }) => {
+                // The same currency rule: the reader's envelope under the
+                // FILTERED view; the "msg" letter rides unfiltered.
+                let visible = inbox_filtered(mail, "review");
                 assert_eq!(*cursor, 2, "the reader is back on THEIR envelope");
-                assert_eq!(mail[*cursor].id, "e-100");
+                assert_eq!(visible[*cursor].id, id_a);
             }
             other => panic!("the submit returns the inbox, got {other:?}"),
         }
@@ -1807,15 +1929,39 @@ mod tests {
     #[test]
     fn esc_from_the_envelope_detail_lands_on_the_read_envelope_not_the_stale_row() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        // The board ALREADY moved: three letters, the read one (e-100)
-        // last. The detail was opened when e-100 sat at row 1.
-        ui.board.blocking_write().envelopes = vec![
-            env("queued", None, 300),
-            env("queued", None, 200),
-            env("delivered", None, 100),
-        ];
+        // Three letters in the STORE, the read one (id_a) oldest — the
+        // detail was opened when it sat at row 1.
+        let id_a = crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        ui.store
+            .set_envelope_delivered(&id_a, "task-seed-a")
+            .expect("delivered");
+        // Two newer letters (positions 0 and 1); the read one lands last.
+        crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        crate::ui::direct_mode_tests::seed_letter(
+            &ui,
+            "local",
+            "review",
+            "take another look",
+            None,
+        );
+        let read = store_mail(ui.store.envelopes(), &[])
+            .into_iter()
+            .find(|e| e.id == id_a)
+            .expect("the read envelope is in the store");
         ui.modal = Some(Modal::EnvelopeDetail {
-            env: env("delivered", None, 100),
+            env: read,
             scroll: 0,
             hx: 0,
             row: 1,
@@ -1825,8 +1971,9 @@ mod tests {
         crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
         match &ui.modal {
             Some(Modal::Inbox { mail, cursor, .. }) => {
+                assert_eq!(mail.len(), 3, "the store's truth");
                 assert_eq!(*cursor, 2, "the read envelope's NEW position");
-                assert_eq!(mail[*cursor].id, "e-100");
+                assert_eq!(mail[*cursor].id, id_a);
             }
             other => panic!("esc returns the inbox, got {other:?}"),
         }
