@@ -15,3 +15,7 @@ Cargo.lock.orig
 crates/drover-app/compozy/**/node_modules/
 crates/drover-app/compozy/web/dist/
 crates/drover-app/compozy/web/.vite/
+
+# Local operator tooling (the waves loop, health check, console boot) —
+# NEVER committed: it names the owner's hosts and rooms. On disk only.
+/scripts/
