@@ -279,8 +279,14 @@ pub fn window_top(cursor: usize, body_h: usize, n: usize) -> usize {
 }
 
 /// The footer hint — the palette's longest fixed row and the content side
-/// of the width floor (`popup_width`).
-pub const HINT: &str = "type to filter · ↑↓/j/k pick · ⏎ run · esc close";
+/// of the width floor (`popup_width`). The hands it sells are the hands
+/// that act (the 884/890 rule — the journal's typed footer dropped its
+/// j/k words in 884, and the palette's static hint was the family's last
+/// member, live find, wave 1017: `j` typed `j▕ 2 of 11` under a hint that
+/// promised `j/k pick`): plain letters TYPE into the filter (the palette's
+/// point — every printable narrows the list), so the pick hands are the
+/// ARROWS alone.
+pub const HINT: &str = "type to filter · ↑↓ pick · ⏎ run · esc close";
 
 /// The popup's width: the elastic 44% is only the FLOOR — never narrower
 /// than its own longest fixed row. Wave 645 (live find at 100×26): the
@@ -827,6 +833,40 @@ mod tests {
                 assert_eq!(*cursor, 0, "the filter found new rows: top");
             }
             other => panic!("the plain letter keeps its verb, got {other:?}"),
+        }
+    }
+
+    /// The hint sells only the hands that act (the 884 family; live find,
+    /// wave 1017): plain letters TYPE into the filter — the live frame had
+    /// `j` print `j▕ 2 of 11` under a hint that promised `↑↓/j/k pick` —
+    /// so the pick hands are the ARROWS alone, and the static hint says
+    /// so. The behavior leg binds the words to the hand: j keeps the
+    /// palette open and grows the query (it never picks).
+    #[test]
+    fn the_hint_sells_only_hands_that_act() {
+        assert!(
+            !HINT.contains("j/k"),
+            "j/k type — they are not pick hands: {HINT}"
+        );
+        assert!(HINT.contains("↑↓ pick"), "the arrows pick: {HINT}");
+        assert!(HINT.contains("type to filter"), "{HINT}");
+        assert!(HINT.contains("⏎ run"), "{HINT}");
+        assert!(HINT.contains("esc close"), "{HINT}");
+        // And the hand agrees with the words: `j` is the filter's letter.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(Modal::Palette {
+            items: host_cmds(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+        });
+        feed_key(&mut ui, &board, &k(KeyCode::Char('j')));
+        match &ui.modal {
+            Some(Modal::Palette { query, cursor, .. }) => {
+                assert_eq!(query.as_str(), "j", "j typed — it does not pick");
+                assert_eq!(*cursor, 0, "the pick hand is not the letter");
+            }
+            other => panic!("j keeps the palette open, got {other:?}"),
         }
     }
 

@@ -160,7 +160,7 @@ ctrl+k        command palette (workflows & hosts — the management
               views):
               type to filter — a real editor: ←/→ move the caret,
               Home/End jump, ctrl+a/e/u/k/w/d/y edit mid-line (before,
-              an arrow CLOSED the palette mid-typo) · ↑↓/j/k pick ·
+              an arrow CLOSED the palette mid-typo) · ↑↓ pick ·
               ⏎ run · esc close — ctrl+k again closes it too (the
               opener toggles). The agent's
               own terminal ([1] screen) keeps its keys — ctrl+k is still
@@ -608,6 +608,21 @@ mod info_tests {
         assert!(
             over.is_empty(),
             "HELP lines over the 72-column contract (rewrap them):\n{over:#?}"
+        );
+    }
+
+    /// The 884 family sweep: HELP speaks the palette's hands the way the
+    /// palette's own hint does — plain letters TYPE into the filter (live
+    /// find, wave 1017: `j` printed `j▕ 2 of 11` under `↑↓/j/k pick`), so
+    /// neither surface may sell `j/k pick`. The 945 wave fixed the
+    /// journal's typed footer; the palette hint and this HELP row are the
+    /// family's last members.
+    #[test]
+    fn help_sells_the_palettes_hands_the_way_they_act() {
+        let lying: Vec<&str> = HELP.lines().filter(|l| l.contains("j/k pick")).collect();
+        assert!(
+            lying.is_empty(),
+            "HELP advertises j/k pick — letters type, they do not pick: {lying:?}"
         );
     }
 
