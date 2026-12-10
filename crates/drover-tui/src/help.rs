@@ -259,8 +259,9 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              exists now; x withdraws the letter you are reading (the
              same hand the list's x is: queued stops, a delivered one
              cancels its task on the host); s composes a NEW letter to
-             the same host, from where you read; esc returns to YOUR row
-             (the filter and the place ride along).
+             the same host, from where you read; o opens the
+             recipient's screen — the same door the row's o is; esc
+             returns to YOUR row (the filter and the place ride along).
   s in the inbox: the letter form opens where you read (the selected
              envelope's host prefills) — the submit and esc both return
              to YOUR row (the filter and the place ride along). The

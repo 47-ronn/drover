@@ -195,3 +195,94 @@ fn the_inbox_title_sells_the_door_and_keeps_the_way_out() {
         "the yield is the width's honesty — a wider paint clips the way out: {s}"
     );
 }
+
+/// THE pin, the detail edition (wave 1035): the reader sits INSIDE the
+/// letter to `local` — `o` lands the screen on the letter's recipient
+/// and BOTH windows are gone ([1] is where you now are; the
+/// authoritative switch resets panes/screen — the 748 class).
+#[test]
+fn o_in_the_detail_lands_the_screen_on_the_letters_recipient() {
+    let (mut ui, _cap) = ui_with_engine();
+    let roster = vec![agent("kkk"), agent("local")];
+    let b = board_with(roster);
+    *ui.board.blocking_write() = b.clone();
+    ui.view = View::Hosts;
+    ui.select_agent(0); // aimed at kkk before the door
+    ui.modal = Some(Modal::EnvelopeDetail {
+        env: letter("local"),
+        scroll: 3,
+        hx: 1,
+        row: 0,
+        query: crate::text_editor::TextEditor::default(),
+    });
+
+    handle_key(&mut ui, &b, key(KeyCode::Char('o'))).unwrap();
+    assert_eq!(ui.view, View::Screen, "the screen opens from the read");
+    assert_eq!(
+        ui.sel_id, "id-local",
+        "the selection IS the letter's recipient, not the place the cursor was"
+    );
+    assert!(ui.modal.is_none(), "the jump closes BOTH windows");
+}
+
+/// A letter whose recipient has left the roster: the door speaks the
+/// resolver's words and the detail STANDS with its scroll and slice
+/// intact (an advertised verb never swallows; a reading surface never
+/// closes itself on a refusal — the tail re-put carries the modal).
+#[test]
+fn o_in_the_detail_speaks_and_the_reading_place_stands_on_a_ghost() {
+    let (mut ui, _cap) = ui_with_engine();
+    let roster = vec![agent("kkk"), agent("local")];
+    let b = board_with(roster);
+    *ui.board.blocking_write() = b.clone();
+    ui.view = View::Hosts;
+    ui.select_agent(0);
+    ui.modal = Some(Modal::EnvelopeDetail {
+        env: letter("ghost"),
+        scroll: 3,
+        hx: 1,
+        row: 0,
+        query: crate::text_editor::TextEditor::default(),
+    });
+
+    handle_key(&mut ui, &b, key(KeyCode::Char('o'))).unwrap();
+    assert_eq!(ui.view, View::Hosts, "the surface stays");
+    assert!(
+        ui.toasts
+            .iter()
+            .any(|t| t.text.contains("ghost is not in the roster")),
+        "the words name the missing address: {:?}",
+        ui.toasts
+    );
+    match &ui.modal {
+        Some(Modal::EnvelopeDetail { scroll, hx, .. }) => {
+            assert_eq!(*scroll, 3, "the reader keeps their place");
+            assert_eq!(*hx, 1, "the slice keeps its window");
+        }
+        other => panic!("the detail stays open, got {other:?}"),
+    }
+}
+
+/// The detail's title sells the door before the way out (the 853 rule —
+/// the verb names itself where it acts), and the identity leads bare:
+/// the 1035 swap traded the `envelope — ` prefix for the door's
+/// advertisement (net-zero width — a wide identity clipped the tail
+/// before, it clips no more of the words now).
+#[test]
+fn the_detail_title_sells_the_door_and_leads_with_the_identity() {
+    let e = letter("local");
+    let t = crate::inbox::envelope_title(&e, false, false, 0, 9, 0);
+    assert!(
+        t.contains("drover-kkk → local · t1034"),
+        "identity first: {t}"
+    );
+    assert!(
+        t.contains("y yank · o screen · esc inbox"),
+        "the door sells before the way out: {t}"
+    );
+    assert!(
+        t.contains("s send · x withdraw · R resend"),
+        "the verbs stay: {t}"
+    );
+    assert!(!t.contains("envelope —"), "the prefix is spent: {t}");
+}

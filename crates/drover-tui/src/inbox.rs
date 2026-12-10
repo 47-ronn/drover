@@ -535,10 +535,31 @@ pub(crate) fn detail_key(
         KeyCode::Char('x') => {
             withdraw_envelope(ui, &env);
         }
+        // `o`: the reading place's bench door (the 1030/1033/1034
+        // family — the detail NAMES both ends, and `to_agent` is the
+        // letter's working end: the agent the follow-up runs on). The
+        // resolver's truth decides (the 909 rule); a ghost — a peer that
+        // left the roster — refuses in words and this detail STANDS (the
+        // 841 rule — an advertised verb never swallows; the 800 rule — a
+        // reading surface never closes itself). The landing closes BOTH
+        // windows: [1] is where you now are. The dispatcher handed this
+        // handler a CLONE of the modal — clearing ui.modal HERE is the
+        // close (the 1034 lesson: an early return alone leaves the
+        // snapshot standing — the invisible-modal class).
+        KeyCode::Char('o') => {
+            let address = env.to_agent.clone();
+            if let Err(words) = crate::workflows::aim_screen_at(ui, board, &address) {
+                toast(ui, words, true);
+            } else {
+                ui.modal = None;
+                return Ok(());
+            }
+        }
         // `s`: compose a NEW letter to the same host, from where you
-        // read — the reading place's FOURTH verb (y yanks the answer,
-        // x stops the flight, R repeats the contract verbatim, s writes
-        // fresh). The reader's place rides in the return (the 960
+        // read — the reading place's FIFTH verb (y yanks the answer,
+        // x stops the flight, o watches the agent, R repeats the
+        // contract verbatim, s writes fresh). The reader's place rides
+        // in the return (the 960
         // identity): the form's esc and the submit's tail land the
         // inbox on THEIR envelope — the same doors the list's `s` and
         // this detail's R go through. Any letter state composes: a
@@ -630,7 +651,9 @@ pub fn inbox_detail(e: &Envelope) -> Vec<String> {
 /// fits whole keeps the quiet line: a `1/9` on a fitting page is a lie
 /// about needing to scroll. The place sits FIRST after the identity — the
 /// verbs trail, so a narrow terminal clips the verbs and keeps the place
-/// (the 741 priority).
+/// (the 741 priority). The identity leads bare (`from → to` — the 1034
+/// swap: the `envelope — ` prefix's 11 columns are the door's
+/// advertisement price; the popup names itself by being the ⏎ surface).
 pub(crate) fn envelope_title(
     e: &Envelope,
     overflow_v: bool,
@@ -648,10 +671,10 @@ pub(crate) fn envelope_title(
         pos.push(format!("x{hx}+"));
     }
     if pos.is_empty() {
-        format!(" envelope — {from} → {to} · {topic} · s send · x withdraw · R resend · y yank · esc inbox ")
+        format!(" {from} → {to} · {topic} · s send · x withdraw · R resend · y yank · o screen · esc inbox ")
     } else {
         format!(
-            " envelope — {from} → {to} · {topic} · {} · s send · x withdraw · R resend · y yank · esc inbox ",
+            " {from} → {to} · {topic} · {} · s send · x withdraw · R resend · y yank · o screen · esc inbox ",
             pos.join(" · ")
         )
     }
@@ -1510,13 +1533,27 @@ mod render_smoke_tests {
 
     #[test]
     fn render_envelope_detail_paints_its_title_and_payload() {
-        let e = env();
+        let mut e = env();
+        // An identity that FITS the 90-col title row (the 741 priority:
+        // a wide identity clips the trailing verbs — pre-existing, the
+        // title is a quoted format without a budget; this pin reads the
+        // door's paint, so the fixture keeps the whole set visible).
+        e.topic = "w".into();
         let mut scroll = 0usize;
         let mut hx = 0usize;
-        let s = frame_string(60, 14, |f, a| {
+        // The popup's REAL width (92 — the 1034 lesson: a narrow frame
+        // pins a clipped paint, the tail verbs never rendered there).
+        let s = frame_string(92, 14, |f, a| {
             render_envelope_detail(f, a, &e, &mut scroll, &mut hx);
         });
-        assert!(s.contains("envelope — drover-kkk → local"), "title: {s}");
+        assert!(
+            s.contains(" drover-kkk → local "),
+            "identity leads bare (the 1034 swap — the prefix funded the door): {s}"
+        );
+        assert!(
+            s.contains("o screen · esc inbox"),
+            "the detail's title sells the door before the way out: {s}"
+        );
         assert!(s.contains("say pong"), "the payload renders: {s}");
     }
 }
@@ -3269,7 +3306,10 @@ mod reading_family_tests {
         let t = envelope_title(&e, false, false, 0, 9, 0);
         assert!(!t.contains("scroll"), "fits: the title stays quiet: {t}");
         assert!(!t.contains("x0+"), "fits: no slice words: {t}");
-        assert!(t.contains("y yank · esc inbox"), "the verbs stay: {t}");
+        assert!(
+            t.contains("y yank · o screen · esc inbox"),
+            "the verbs stay, the door sells before the way out: {t}"
+        );
         assert!(
             t.contains("R resend · y yank"),
             "the resend verb is advertised where it acts (the 773 rule): {t}"
