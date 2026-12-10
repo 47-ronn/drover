@@ -603,14 +603,27 @@ async fn step_armed<F: Fleet>(
     // sources are still running" when the poll cannot even ASK (the host
     // unreachable) or the host answered the task is not there (missing).
     // The fired carrier speaks its unreachable the same way (the row's
-    // note, `dst {agent} unreachable: {e}`) — the armed row kept the bare
-    // "waiting: 0/1 sources terminal" for up to the SIX-HOUR stall, and
-    // the operator read patience where a dead host stands. One word per
-    // pass, the FIRST fact in probe order; the note is a status, not an
-    // event — no journal line rides it (no flood, the 81 rule).
+    // note, `dst {agent} unreachable: {e}` — there the label is true:
+    // that probe IS on the dst). One word per pass, the FIRST fact in
+    // probe order; the note is a status, not an event — no journal line
+    // rides it (no flood, the 81 rule).
     let mut unreachable: Option<(String, String)> = None; // (agent, err)
     let mut not_found: Option<(String, String)> = None; // (agent, id8)
+                                                        // The read carrier of the letters' honesty (wave 1008): the roster
+                                                        // PROVES a send-only host can never answer a probe — the wire is
+                                                        // skipped for it and the witness says why. The wait is still the
+                                                        // truth (a join may out-wait a roster: the host may rejoin
+                                                        // command-capable, and the wake deadline keeps its escape — pending
+                                                        // sources ride as timeout rows), so this is words, not a verdict.
+    let mut refused: Option<(String, String)> = None; // (agent, why)
     for src in &wf.sources {
+        if let Some(why) = fleet.delivery_refusal(&src.agent).await {
+            pending.push(src.clone());
+            if refused.is_none() {
+                refused = Some((src.agent.clone(), why));
+            }
+            continue;
+        }
         let task = probe(fleet, &src.agent, &src.task).await;
         match task {
             Probe::Task(t) => match t.status {
@@ -752,9 +765,14 @@ async fn step_armed<F: Fleet>(
                 .filter(|t| *t > now)
                 .map(|t| format!(" or wake in {}", fmt_age(t - now)))
                 .unwrap_or_default();
-            let witness = unreachable
+            let witness = refused
                 .as_ref()
-                .map(|(agent, e)| format!(" — dst {agent} unreachable: {e}"))
+                .map(|(agent, e)| format!(" — src {agent} can never answer a probe: {e}"))
+                .or_else(|| {
+                    unreachable
+                        .as_ref()
+                        .map(|(agent, e)| format!(" — src {agent} unreachable: {e}"))
+                })
                 .or_else(|| {
                     not_found
                         .as_ref()
