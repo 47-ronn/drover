@@ -1,4 +1,3 @@
-
 //! Wave 745 live find (#24): the roster is the engine's (sorted in
 //! publish, managed hosts first) — a peer leaving or a host joining
 //! shifts rows UNDER the bare index, and the strip/screen hung under

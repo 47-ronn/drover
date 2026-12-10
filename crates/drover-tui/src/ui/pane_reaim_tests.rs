@@ -1,4 +1,3 @@
-
 //! The pane cursor follows ITS pane through a strip refresh (the
 //! wave-746 roster lesson, pane edition): a pane dying above the
 //! aimed one, or a new pane starting above it, used to slide the bare

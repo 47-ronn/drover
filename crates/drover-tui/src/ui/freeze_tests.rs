@@ -1,4 +1,3 @@
-
 //! The console thread must never park on wire replies for BACKGROUND
 //! data. Wave 21 caught it live: a host that went silent (roster entry
 //! alive, host gone) made every 1 Hz peek eat its full reply timeout

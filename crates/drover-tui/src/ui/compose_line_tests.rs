@@ -1,4 +1,3 @@
-
 //! The compose line is a REAL editor (the herdr rule for a text field):
 //! with text in the line the cursor/editing keys edit it; an empty line
 //! browses/scrolls as documented. THE pin of the regime: ←/→ switch

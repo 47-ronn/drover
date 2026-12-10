@@ -1,4 +1,3 @@
-
 //! Wave 728: a paste is ONE delivery. With bracketed paste enabled the
 //! chunk arrives as a single `Event::Paste` and lands whole where TYPING
 //! lands — never as a burst of keys (a pasted newline used to fire the

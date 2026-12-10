@@ -1,4 +1,3 @@
-
 //! P3 #10/37: the arm form's src row → live tasks on any command-capable
 //! host (starts on dst, Tab cycles). `p` opens
 //! the picker (`task_list` over the wire), ⏎ toggles, `g` merges into the

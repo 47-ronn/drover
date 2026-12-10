@@ -1,4 +1,3 @@
-
 //! The announce's last mile (waves 787–791): the ◐ toast says WHERE a
 //! question is held; ctrl+n puts the cursor on it. The walk runs on the
 //! aimed agent's pane states (the peek keeps them fresh on every view);

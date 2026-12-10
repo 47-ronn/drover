@@ -1,4 +1,3 @@
-
 //! The board cursor follows ITS workflow through a re-sort (the
 //! agents' sel_name lesson, board edition): rows re-sort on every
 //! publish (state sections move), so a bare index slides onto a

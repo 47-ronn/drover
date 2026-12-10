@@ -1,4 +1,3 @@
-
 //! Live find (wave 649 sweep): the hosts view had TWO sources of truth
 //! about the host under the cursor — the card rendered `rows[tree_idx]`
 //! while `m`/`K`/`d` acted on `ui.agent_idx`. The tree's SHAPE follows

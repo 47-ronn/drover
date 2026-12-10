@@ -1,4 +1,3 @@
-
 //! Wave 802: the OPEN dialogs picker follows the board — the render
 //! pre-step refreshes it every frame from the scan cache, and the
 //! cursor rides its session id (a fresh dialog lands at index 0 on a

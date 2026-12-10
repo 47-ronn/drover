@@ -1,4 +1,3 @@
-
 //! Wave 912 — the console's spine addresses the fleet by ID: the
 //! switch's list ask, the typing, the canon of name-spawned jobs, the
 //! words' name. The wave-909 rule made state: two same-named hosts are

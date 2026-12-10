@@ -1,4 +1,3 @@
-
 //! The tree cursor's STEP and PAGE contracts (waves 779/803, pinned
 //! wave 936): one step serves j/k AND the wheel (the 779 router pin
 //! above), and it must clamp at both ends, re-key the aim to the row

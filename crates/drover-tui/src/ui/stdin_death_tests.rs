@@ -1,4 +1,3 @@
-
 use super::stdin_dead;
 
 /// HUP/ERR/NVAL are the kernel's "this fd is gone" words; POLLIN is

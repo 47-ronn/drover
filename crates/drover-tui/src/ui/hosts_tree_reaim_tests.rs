@@ -1,4 +1,3 @@
-
 //! The tree cursor follows ITS row (wave 784 — the 745/781/782
 //! lesson, tree edition): the \[3\] rows rebuild on every publish and
 //! every pane poll, and a bare `tree_idx` pointed at a PLACE — a pane

@@ -1,4 +1,3 @@
-
 //! P2 #9: F3 opens the orchestrator event journal, type filters by
 //! host/text on the REAL handler (`modal_key`), j/k + PgUp/PgDn + g/G move
 //! the cursor, Esc closes for real. Guards the "journal swallows the

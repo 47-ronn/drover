@@ -1,4 +1,3 @@
-
 //! Wave 868: the window a modal shows must follow what the POPUP
 //! actually fits — `centered_abs`/`picker_popup` clamp on a short
 //! terminal, and a window (or a page, or an End-clamp) computed from

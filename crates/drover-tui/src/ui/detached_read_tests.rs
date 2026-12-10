@@ -1,4 +1,3 @@
-
 //! Wave 748 — the last pane reads leave the console thread: the switch
 //! fill clears at press and lands from the read worker; a screen read
 //! only lands while the operator is on that pane and never under copy

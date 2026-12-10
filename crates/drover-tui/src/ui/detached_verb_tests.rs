@@ -1,4 +1,3 @@
-
 //! Wave 747 — the wave-22/23/745 tail: the USER verbs stopped parking
 //! the console. Resume/search/picker/pane-start/rescan spawn a worker
 //! and return at once; the answer lands in the drain with the verb's

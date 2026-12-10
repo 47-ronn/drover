@@ -1,4 +1,3 @@
-
 //! The guard's address is the resolver's truth (the wave-909 rule,
 //! engine's `send_only_words` in the TUI edition): a UNIQUE send-only
 //! name (or an exact id) refuses before the wire; a name that answers

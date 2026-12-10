@@ -1,4 +1,3 @@
-
 //! Wave 867: the board's inline contract peek joined the reading
 //! family — the LOGICAL rows crop (no re-wrap), and a truncation
 //! names the ⏎ door instead of ballooning the note past the fold of

@@ -1,4 +1,3 @@
-
 //! Wave-7 find: the host card said "scanning… / indexing…" forever for a
 //! send-only peer (nothing ever scans it), so the hosts view looked broken
 //! whenever the cursor sat on drover itself. And a failed scan was

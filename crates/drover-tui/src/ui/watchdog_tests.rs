@@ -1,4 +1,3 @@
-
 //! The watchdog's one decision, pinned: speak on the TRANSITION into a
 //! stall only — not on every 5 s check while stalled, and not on a
 //! healthy loop (the wave-732 instrumentation: the next freeze must

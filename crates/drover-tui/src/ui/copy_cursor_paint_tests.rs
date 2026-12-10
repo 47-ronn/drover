@@ -1,4 +1,3 @@
-
 //! The copy cursor's visible cell (wave 932, BACKLOG #41): the paint
 //! reverses `copy_mode::cursor_cell` — the cursor's own glyph while it
 //! fits the pane, the LAST paintable glyph when a search landed past the

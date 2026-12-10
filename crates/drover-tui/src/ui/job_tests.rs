@@ -1,4 +1,3 @@
-
 //! BACKLOG #15: modal-opening user verbs (`m` model picker, `t`
 //! transcript) open IMMEDIATELY and fill from detached workers — a
 //! silent host delays the DATA, never the console. Guards here:

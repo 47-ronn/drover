@@ -1,4 +1,3 @@
-
 /// P2 parity: a timed workflow's contract shows WHEN it fires — the
 /// deadline is part of the contract the operator armed.
 #[test]

@@ -1,4 +1,3 @@
-
 //! Wave 876: the announce hears the WHOLE fleet. A foreign agent's pane
 //! that takes a question speaks (quiet, transition-only — the 787 rule
 //! rides the same note path), and ctrl+n's last mile reaches the pane it
