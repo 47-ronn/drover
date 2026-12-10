@@ -472,6 +472,24 @@ pub fn write_target(d: &Detected) -> Option<String> {
     }
 }
 
+/// The FILE a model write touches for this CLI — the model hands' word for
+/// what `⏎ writes:` means (the 1031 family's second half: the key form
+/// named its file after the incident, the model hands still said only
+/// "writes the config"). The asymmetry that incident taught is real HERE:
+/// the companion keeps its CONFIG isolated (XDG_CONFIG_HOME in its private
+/// dir) while the KEY rides the shared data root — the same "set a model"
+/// on local lands in the isolate, and only the path in the frame shows it.
+/// `None` = this kind keeps no model file (non-editable kinds never open
+/// a form, so the None never reaches a frame).
+pub fn config_target(d: &Detected) -> Option<String> {
+    let p = d.paths().model_path;
+    if p.is_empty() {
+        None
+    } else {
+        Some(p)
+    }
+}
+
 /// The models a host's CLI offers (live `opencode models` / nothing for the
 /// rest — their CLIs don't list). `provider/model` lines, as printed.
 pub fn list_models<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<Vec<String>> {
@@ -1214,6 +1232,47 @@ mod tests {
         assert!(
             write_target(&detected(AgentKind::Gemini)).is_none(),
             "a non-editable kind never opens a key form"
+        );
+    }
+
+    /// The model hands' twin of the write_target pin (the 1031 family):
+    /// the config a model write touches, per kind — and the isolate's
+    /// config root wins over the home fallback (the companion's own
+    /// config, never the home's, is the model write's address).
+    #[test]
+    fn the_config_target_names_the_file_a_model_write_touches() {
+        assert_eq!(
+            config_target(&detected(AgentKind::Opencode)).as_deref(),
+            Some("/home/op/.config/opencode/opencode.json"),
+            "opencode's model rides its config-root opencode.json"
+        );
+        // An explicit XDG config root wins over the home fallback (the
+        // isolate case: the companion's own config root — where the
+        // incident's model write actually landed).
+        let isolated = Detected {
+            kind: AgentKind::Opencode,
+            home: "/home/op".into(),
+            config_root: "/tmp/isolated/config".into(),
+            data_root: String::new(),
+        };
+        assert_eq!(
+            config_target(&isolated).as_deref(),
+            Some("/tmp/isolated/config/opencode/opencode.json"),
+            "the peer's own config root is the model write's address"
+        );
+        assert_eq!(
+            config_target(&detected(AgentKind::Codex)).as_deref(),
+            Some("/home/op/.codex/config.toml"),
+            "codex's model rides its own config.toml"
+        );
+        assert_eq!(
+            config_target(&detected(AgentKind::Claude)).as_deref(),
+            Some("/home/op/.claude/settings.json"),
+            "claude's model rides settings.json (the env block's file)"
+        );
+        assert!(
+            config_target(&detected(AgentKind::Gemini)).is_none(),
+            "a kind with no model file never shows a write target"
         );
     }
 

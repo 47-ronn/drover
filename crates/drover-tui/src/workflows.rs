@@ -645,7 +645,7 @@ pub(crate) fn note_oneline(note: &str) -> String {
 /// runs the follow-up — `o` opens ITS screen, the product's main surface.
 /// `s` messages the row's agent; this one watches it. The address is the
 /// resolver's truth (`peer::resolve_target`, the wave-909 rule, the
-/// [aim_hosts_at] construction): an exact id or a UNIQUE name lands; a name
+/// `aim_hosts_at` construction): an exact id or a UNIQUE name lands; a name
 /// that answers to several hosts — two consoles on one machine each spawn a
 /// companion named `local` — is not an address, and neither is a name the
 /// roster does not hold. Both refuse in words and the caller stays where it

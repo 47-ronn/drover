@@ -159,6 +159,7 @@ fn sample_modal(name: &str) -> Modal {
             inbox_return: None,
         },
         "ModelPicker" => Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            path: String::new(),
             agent: "local".into(),
             kind: drover_core::AgentKind::Opencode,
             models: vec!["openrouter/x".into()],
@@ -177,6 +178,7 @@ fn sample_modal(name: &str) -> Modal {
             path: "/home/kkk/.local/share/opencode/auth.json".into(),
         },
         "ModelForm" => Modal::ModelForm {
+            path: String::new(),
             agent: "local".into(),
             kind: drover_core::AgentKind::Opencode,
             value: TextEditor::new("", true),

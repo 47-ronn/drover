@@ -122,8 +122,10 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
                 crate::forms::form_height(&rows, inner_w, area.height),
             )
         }
-        Modal::ModelForm { kind, value, .. } => {
-            let (_, rows, _) = crate::forms::model_form_rows(kind, value);
+        Modal::ModelForm {
+            kind, value, path, ..
+        } => {
+            let (_, rows, _) = crate::forms::model_form_rows(kind, value, path);
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -445,8 +447,10 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             let (t, l, f) = crate::forms::send_form_rows(*field, to, topic, payload);
             (t, l, Some(f))
         }
-        Modal::ModelForm { kind, value, .. } => {
-            let (t, l, f) = crate::forms::model_form_rows(kind, value);
+        Modal::ModelForm {
+            kind, value, path, ..
+        } => {
+            let (t, l, f) = crate::forms::model_form_rows(kind, value, path);
             (t, l, Some(f))
         }
         Modal::ModelPicker(p) => {

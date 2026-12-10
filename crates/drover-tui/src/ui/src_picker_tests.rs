@@ -1157,6 +1157,7 @@ fn the_search_and_write_forms_refuse_an_empty_enter_like_the_family() {
     //    late drain words (the core's boundary bail stays as the brace).
     ui.toasts.clear();
     ui.modal = Some(Modal::ModelForm {
+        path: String::new(),
         agent: "local".into(),
         kind: drover_core::models::AgentKind::Opencode,
         value: TextEditor::new("", true),

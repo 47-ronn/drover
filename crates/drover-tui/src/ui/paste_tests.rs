@@ -351,6 +351,7 @@ fn paste_lands_at_the_caret_of_the_picker_filters() {
     }
     // The model picker, typing.
     ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+        path: String::new(),
         query: TextEditor::new("", true),
         typing: true,
         win: 0,

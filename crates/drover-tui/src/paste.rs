@@ -205,9 +205,15 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             agent,
             kind,
             mut value,
+            path,
         }) => {
             value.insert(&line);
-            ui.modal = Some(Modal::ModelForm { agent, kind, value });
+            ui.modal = Some(Modal::ModelForm {
+                agent,
+                kind,
+                value,
+                path,
+            });
         }
         Some(Modal::ResumeForm {
             agent,

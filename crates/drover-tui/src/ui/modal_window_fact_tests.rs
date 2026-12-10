@@ -359,6 +359,7 @@ fn the_model_picker_tail_stays_in_frame_on_a_short_terminal() {
     let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
     let models: Vec<String> = (0..40).map(|i| format!("opencode/model-{i:02}")).collect();
     let mut p = crate::model_picker::ModelPickerState {
+        path: String::new(),
         agent: "local".into(),
         kind: drover_core::models::AgentKind::Opencode,
         models: models.clone(),
@@ -475,6 +476,7 @@ fn standard_terminals_keep_the_model_and_host_consts() {
     let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
     let models: Vec<String> = (0..40).map(|i| format!("opencode/model-{i:02}")).collect();
     ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+        path: String::new(),
         agent: "local".into(),
         kind: drover_core::models::AgentKind::Opencode,
         models: models.clone(),

@@ -390,11 +390,16 @@ pub(crate) enum Modal {
         value: TextEditor,
         path: String,
     },
-    /// Set the model as free text (no live list available).
+    /// Set the model as free text (no live list available). `path` is the
+    /// FILE the write touches — the form says WHERE before ⏎ (the 1031
+    /// contract, model half: the frame said only "writes the config"
+    /// while the companion's isolated config vs a shared data root is
+    /// exactly the difference the operator needs to see).
     ModelForm {
         agent: String,
         kind: AgentKind,
         value: TextEditor,
+        path: String,
     },
     /// The host's indexed dialogs (auto-filled from the board's startup
     /// scan — `SessionList` over the wire): pick one to resume. The modal
@@ -3194,6 +3199,10 @@ pub(crate) fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, det:
         return;
     }
     let kind = det.kind;
+    // The WHERE word (the 1031 contract, model half): the frame names the
+    // file the write touches — the detected roots are the difference
+    // between the companion's isolated config and a home's.
+    let path = models::config_target(&det).unwrap_or_default();
     let job = next_job_id();
     let tx = ui.job_tx.clone();
     let req = ui.req.clone();
@@ -3222,6 +3231,7 @@ pub(crate) fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, det:
         current: None,
         cursor: 0,
         job: Some(job),
+        path,
         query: crate::text_editor::TextEditor::new("", false),
         typing: false,
         win: 0, // fresh open: the const applies until the first paint
@@ -3581,9 +3591,12 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             inbox_return,
         } => crate::forms::send_form_key(ui, field, to, topic, payload, inbox_return, key),
         Modal::ModelPicker(p) => crate::model_picker::picker_key(ui, p, key),
-        Modal::ModelForm { agent, kind, value } => {
-            crate::forms::model_form_key(ui, agent, kind, value, key)
-        }
+        Modal::ModelForm {
+            agent,
+            kind,
+            value,
+            path,
+        } => crate::forms::model_form_key(ui, agent, kind, value, path, key),
         Modal::KeyForm {
             agent,
             kind,

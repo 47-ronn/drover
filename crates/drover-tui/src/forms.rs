@@ -726,6 +726,7 @@ pub(crate) fn model_form_key(
     agent: String,
     kind: AgentKind,
     value: TextEditor,
+    path: String,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut v = value;
@@ -743,6 +744,7 @@ pub(crate) fn model_form_key(
                     agent,
                     kind,
                     value: v,
+                    path,
                 });
                 return Ok(());
             }
@@ -789,6 +791,7 @@ pub(crate) fn model_form_key(
                 agent,
                 kind,
                 value: v,
+                path,
             });
         }
     }
@@ -1264,23 +1267,34 @@ pub(crate) fn send_form_rows(
     (" message a working agent ", rows, focus)
 }
 
-/// The model form's rows (no live list — free text): the kind header and
+/// The model form's rows (no live list — free text): the kind header, the
+/// WHERE line (the 1031 contract, when the kind keeps a model file) and
 /// the focused editor.
 pub(crate) fn model_form_rows(
     kind: &AgentKind,
     value: &TextEditor,
+    path: &str,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
-    (
-        " set model ",
-        vec![
-            Line::from(format!("{} model — ⏎ writes the config:", kind.as_str())),
-            Line::from(""),
-            form_line("", value, true),
-            Line::from(""),
-            Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
-        ],
-        2, // the editor row
-    )
+    let mut rows = vec![Line::from(format!("{} model — ⏎ writes:", kind.as_str()))];
+    // The WHERE line (the 1031 contract, the key form's twin): the frame
+    // said only "writes the config" while the companion's isolated config
+    // vs a shared data root is exactly the difference the operator needs
+    // to see before ⏎.
+    if !path.is_empty() {
+        rows.push(Line::from(Span::styled(
+            format!("writes → {path}"),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    rows.push(Line::from(""));
+    rows.push(form_line("", value, true));
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        "esc cancel",
+        Style::new().fg(PAL.subtext),
+    )));
+    let editor_row = if path.is_empty() { 2 } else { 3 }; // the editor row (the path line shifts it)
+    (" set model ", rows, editor_row)
 }
 
 /// The api-key form's rows: the provider header, the focused editor and
@@ -2079,6 +2093,49 @@ mod rows_tests {
             "the file's name is visible: {path_line}"
         );
         assert_eq!(editor, 4, "the editor row moved down with the path line");
+    }
+
+    /// The 1031 contract, model half: the free-text model form NAMES the
+    /// file it will write — the `writes →` line rides the modal's path
+    /// verbatim, above the editor row. The old header said only "writes
+    /// the config" while the companion's isolated config vs a shared data
+    /// root is exactly the difference the operator needs to see. A kind
+    /// with no model file renders no line and keeps the editor at its old
+    /// row.
+    #[test]
+    fn the_model_form_names_the_file_it_writes() {
+        let (title, rows, editor) = model_form_rows(
+            &drover_core::models::AgentKind::Codex,
+            &TextEditor::new("", true),
+            "/home/op/.codex/config.toml",
+        );
+        assert_eq!(title, " set model ");
+        let path_line = rows
+            .iter()
+            .map(line_text)
+            .find(|t| t.contains("writes →"))
+            .expect("the WHERE line renders");
+        assert!(
+            path_line.contains("/home/op/.codex/config.toml"),
+            "the path rides verbatim: {path_line}"
+        );
+        assert!(
+            !path_line.contains("writes the config"),
+            "the pathless promise is gone: {path_line}"
+        );
+        assert_eq!(editor, 3, "the editor row moved down with the path line");
+        // No model file (the None from config_target arrives as ""): no
+        // line renders and the editor row stays where it always was.
+        let (_, rows, editor) = model_form_rows(
+            &drover_core::models::AgentKind::Codex,
+            &TextEditor::new("", true),
+            "",
+        );
+        assert!(
+            !rows.iter().map(line_text).any(|t| t.contains("writes →")),
+            "an empty path draws no line: {rows:?}"
+        );
+        assert_eq!(editor, 2, "the editor keeps its row without the line");
     }
 
     #[test]

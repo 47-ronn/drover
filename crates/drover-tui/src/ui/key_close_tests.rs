@@ -1467,6 +1467,7 @@ fn the_dialogs_models_and_confirm_modals_fit_their_rows() {
         "the dialogs tail renders in the popup:\n{frame}"
     );
     ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+        path: String::new(),
         query: crate::text_editor::TextEditor::new("", false),
         typing: false,
         win: 0,
@@ -1634,6 +1635,7 @@ fn the_picker_hints_survive_a_narrow_terminal() {
     );
 
     ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+        path: String::new(),
         query: crate::text_editor::TextEditor::new("", false),
         typing: false,
         win: 0,
@@ -1768,6 +1770,7 @@ fn modals() -> Vec<(&'static str, Modal)> {
         (
             "ModelPicker",
             Modal::ModelPicker(crate::model_picker::ModelPickerState {
+                path: String::new(),
                 agent: "local".into(),
                 kind: AgentKind::Opencode,
                 models: vec!["openrouter/x".into(), "openrouter/y".into()],
@@ -1782,6 +1785,7 @@ fn modals() -> Vec<(&'static str, Modal)> {
         (
             "ModelPicker (loading)",
             Modal::ModelPicker(crate::model_picker::ModelPickerState {
+                path: String::new(),
                 agent: "local".into(),
                 kind: AgentKind::Opencode,
                 models: Vec::new(),
@@ -1806,6 +1810,7 @@ fn modals() -> Vec<(&'static str, Modal)> {
         (
             "ModelForm",
             Modal::ModelForm {
+                path: String::new(),
                 agent: "local".into(),
                 kind: AgentKind::Opencode,
                 value: TextEditor::new("", true),
@@ -2300,6 +2305,7 @@ fn enter_does_not_resurrect_a_closed_picker() {
     // reported a close. Esc covers the same code path (closed flag).
     let mut ui = crate::ui::key_close_tests::bare_ui();
     let modal = Modal::ModelPicker(crate::model_picker::ModelPickerState {
+        path: String::new(),
         query: crate::text_editor::TextEditor::new("", false),
         typing: false,
         win: 0,

@@ -1041,6 +1041,7 @@ fn model_set_enter_returns_at_once_and_the_words_land_from_the_drain() {
     let (mut ui, _cap) = ui_with_engine();
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(Modal::ModelForm {
+        path: String::new(),
         agent: "local".into(),
         kind: drover_core::models::AgentKind::Opencode,
         value: TextEditor::new("gpt-x", true),

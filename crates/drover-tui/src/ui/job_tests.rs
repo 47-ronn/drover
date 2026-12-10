@@ -99,6 +99,7 @@ fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
 
 fn loading_picker(job: u64) -> Modal {
     Modal::ModelPicker(crate::model_picker::ModelPickerState {
+        path: String::new(),
         agent: "a1".into(),
         kind: AgentKind::Opencode,
         models: Vec::new(),

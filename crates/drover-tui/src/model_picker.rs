@@ -29,6 +29,12 @@ pub(crate) struct ModelPickerState {
     /// `model_matches` over the full list.
     pub query: crate::text_editor::TextEditor,
     pub typing: bool,
+    /// The file a ⏎ write touches (the 1031 contract, model half): the
+    /// frame NAMES WHERE before Enter can fire — the companion keeps its
+    /// CONFIG isolated while the key rides the shared data root, and the
+    /// path in the frame is the only place the difference is visible.
+    /// Empty = this kind keeps no model file (no line renders).
+    pub path: String,
     /// The model-window the renderer LAST painted (wave 869, the 868
     /// contract — the screen_h pattern): on a short terminal the popup
     /// shrinks and the page rides what was actually visible, not the
@@ -57,10 +63,11 @@ pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
     let hint = 55usize.div_ceil(iw); // the letter-jump footer line
     let filter = 2; // the query line (grows while typing — pads wide)
     let current = 1; // `current: …`, when the host names one
+    let writes = 1; // `writes → <file>` (the 1031 contract — when the kind keeps a model file)
     let blanks = 2; // separators
     let counter = 1; // `… N of M`, when it appears
     let borders = 2; // the clamped popup's own border rows
-    let overhead = header + hint + filter + current + blanks + counter + borders;
+    let overhead = header + hint + filter + current + writes + blanks + counter + borders;
     (usize::from(area_h).saturating_sub(2))
         .saturating_sub(overhead)
         .clamp(1, MODELS_VISIBLE)
@@ -91,6 +98,7 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
         current,
         mut cursor,
         job,
+        path,
         mut query,
         mut typing,
         win,
@@ -215,6 +223,7 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
             current,
             cursor,
             job,
+            path,
             query,
             typing,
             win,
@@ -280,6 +289,15 @@ pub(crate) fn picker_rows(
             )),
             Line::from(""),
         ];
+        // The WHERE line rides the loading state too (the 1031 contract):
+        // the operator reads where the write will land before the list
+        // even arrives.
+        if !p.path.is_empty() {
+            rows.push(Line::from(Span::styled(
+                format!("writes → {}", p.path),
+                Style::new().fg(PAL.subtext),
+            )));
+        }
         rows.push(Line::from(filter_line));
         rows.push(Line::from(Span::styled(
             "esc cancel",
@@ -303,6 +321,16 @@ pub(crate) fn picker_rows(
         "/ filter · j/k move · PgUp/PgDn page · ⏎ set · esc cancel"
     };
     let mut rows: Vec<Line> = vec![Line::from(format!(" {} models — {keys}", kind.as_str()))];
+    // The WHERE line (the 1031 contract, the key form's twin): the path
+    // rides verbatim, ABOVE the list — the ask ⏎ answers includes where
+    // the write lands (the companion's isolated config vs the shared
+    // data root is visible in the frame, not guessed).
+    if !p.path.is_empty() {
+        rows.push(Line::from(Span::styled(
+            format!("writes → {}", p.path),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
     if let Some(cur) = current {
         rows.push(Line::from(Span::styled(
             format!("current: {cur}"),
@@ -395,6 +423,7 @@ mod jump_tests {
 
     fn state(models: Vec<String>, cursor: usize, job: Option<u64>) -> ModelPickerState {
         ModelPickerState {
+            path: String::new(),
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models,
@@ -700,6 +729,7 @@ mod window_tests {
 
     fn state(models: Vec<String>, cursor: usize, job: Option<u64>) -> ModelPickerState {
         ModelPickerState {
+            path: String::new(),
             agent: "local".into(),
             kind: AgentKind::Opencode,
             models,
@@ -838,5 +868,145 @@ mod window_tests {
             title.contains("j/k move") && title.contains("⏎ set"),
             "the idle words survive the caret's leave: {title}"
         );
+    }
+}
+
+/// The 1031 contract, model half: the picker NAMES the file a ⏎ write
+/// touches — the `writes →` line rides the state's path verbatim, above
+/// the list (and above `current:`), in the loading state too; the path
+/// survives every re-create (the key-form pin family: an edit or a paste
+/// never loses the WHERE word).
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::KeyModifiers;
+
+    fn key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    fn state(models: Vec<String>, cursor: usize, job: Option<u64>) -> ModelPickerState {
+        ModelPickerState {
+            agent: "local".into(),
+            kind: AgentKind::Opencode,
+            models,
+            current: None,
+            cursor,
+            job,
+            path: "/tmp/isolated/config/opencode/opencode.json".into(),
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
+            win: 0,
+        }
+    }
+
+    fn flat(rows: &[Line<'static>]) -> Vec<String> {
+        rows.iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.to_string())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn picker_rows_name_the_file_the_set_touches() {
+        let st = state(vec!["opencode/beam-free".to_string()], 0, None);
+        let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
+        let line = flat(&rows)
+            .into_iter()
+            .find(|l| l.contains("writes →"))
+            .expect("the WHERE line renders");
+        assert!(
+            line.contains("/tmp/isolated/config/opencode/opencode.json"),
+            "the path rides verbatim: {line}"
+        );
+        // The line sits ABOVE the list rows (the ask ⏎ answers includes
+        // where the write lands, before the eye reaches the models).
+        let writes_idx = flat(&rows)
+            .iter()
+            .position(|l| l.contains("writes →"))
+            .unwrap();
+        let model_idx = flat(&rows)
+            .iter()
+            .position(|l| l.contains("opencode/beam-free"))
+            .unwrap();
+        assert!(writes_idx < model_idx, "WHERE above the list");
+        // A kind with no model file draws no line (the empty default).
+        let mut bare = state(vec!["opencode/beam-free".to_string()], 0, None);
+        bare.path = String::new();
+        let (_, rows) = picker_rows(&bare, MODELS_VISIBLE);
+        assert!(
+            !flat(&rows).iter().any(|l| l.contains("writes →")),
+            "an empty path draws no line: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn the_loading_state_carries_the_where_line_too() {
+        // The operator reads where the write will land before the list
+        // even arrives — the loading frame names the file as well.
+        let st = state(Vec::new(), 0, Some(7));
+        let (_, rows) = picker_rows(&st, MODELS_VISIBLE);
+        let line = flat(&rows)
+            .into_iter()
+            .find(|l| l.contains("writes →"))
+            .expect("the WHERE line rides loading");
+        assert!(
+            line.contains("opencode.json"),
+            "the file's name is visible: {line}"
+        );
+    }
+
+    #[test]
+    fn the_path_survives_every_re_create() {
+        // The key-form pin family: typing, a page key and esc-adjacent
+        // arms all rebuild the state — the path must never be lost.
+        let (mut ui, _cap) = ui_with_engine();
+        // Typing a filter edit.
+        picker_key(
+            &mut ui,
+            state(vec!["opencode/beam-free".to_string()], 0, None),
+            &key(KeyCode::Char('/')),
+        )
+        .unwrap();
+        picker_key(
+            &mut ui,
+            {
+                let mut t = state(vec!["opencode/beam-free".to_string()], 0, None);
+                t.typing = true;
+                t
+            },
+            &key(KeyCode::Char('b')),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => assert_eq!(
+                p.path, "/tmp/isolated/config/opencode/opencode.json",
+                "the edit's re-create keeps the WHERE word"
+            ),
+            other => panic!("the picker stays, got {other:?}"),
+        }
+        // A page move.
+        picker_key(
+            &mut ui,
+            state(
+                (0..30).map(|i| format!("opencode/model-{i:02}")).collect(),
+                0,
+                None,
+            ),
+            &key(KeyCode::PageDown),
+        )
+        .unwrap();
+        match &ui.modal {
+            Some(Modal::ModelPicker(p)) => assert_eq!(
+                p.path, "/tmp/isolated/config/opencode/opencode.json",
+                "the page's re-create keeps the WHERE word"
+            ),
+            other => panic!("the picker stays, got {other:?}"),
+        }
     }
 }

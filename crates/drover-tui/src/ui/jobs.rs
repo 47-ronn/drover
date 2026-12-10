@@ -1073,6 +1073,7 @@ impl Ui {
             job: j,
             agent,
             kind,
+            path,
             query,
             typing,
             ..
@@ -1093,11 +1094,14 @@ impl Ui {
         }
         if list.is_empty() {
             // A host that answered but has no model list (CLI without one):
-            // the free-text form, prefilled with the current model.
+            // the free-text form, prefilled with the current model. The
+            // WHERE word rides the swap (the 1031 contract, model half) —
+            // the form says where its ⏎ writes.
             self.modal = Some(Modal::ModelForm {
                 agent,
                 kind,
                 value: TextEditor::new(current.as_deref().unwrap_or(""), true),
+                path,
             });
         } else {
             let cursor = current
@@ -1116,6 +1120,7 @@ impl Ui {
                 models: list,
                 current,
                 cursor,
+                path,
                 query,
                 typing,
                 win: 0, // fresh open: the const applies until the first paint
