@@ -147,8 +147,10 @@ pub(crate) fn picker_key(
     // mutations below (a pre-applied query with a cursor past it must
     // never let ⏎ resume a hidden row).
     cursor = crate::wf_filter::shown_reseat(&shown_idx, cursor);
-    // Whether the modal was REPLACED (resume form) or closed — in
-    // both cases the picker must not be re-created below.
+    // Whether the modal was REPLACED (resume form), closed, or KEPT (a
+    // refused door — view-only or roster-refused — speaks and the list
+    // stays, the 930 family): in the first two cases the picker must
+    // not be re-created below.
     let mut left = false;
     match key.code {
         KeyCode::Esc => {
@@ -194,19 +196,29 @@ pub(crate) fn picker_key(
                 // rule — an applied filter claims no focus).
                 typing = false;
             } else {
-                left = true;
                 let Some(s) = sessions.get(cursor) else {
                     ui.modal = None;
                     return Ok(());
                 };
                 if s.resumable {
-                    ui.modal = Some(Modal::ResumeForm {
-                        agent: agent.clone(),
-                        provider: s.provider.clone(),
-                        id: s.id.clone(),
-                        title: s.title.clone(),
-                        prompt: TextEditor::new("", true),
-                    });
+                    // The door speaks the roster's truth before the form
+                    // (wave 1010): the peer's index marks sessions
+                    // resumable by provider, and a non-autonomous host
+                    // refused at the wire — AFTER the prompt was typed.
+                    // The check here costs nothing and keeps the picker:
+                    // the operator's place and cursor ride.
+                    if let Err(e) = ui.resume_check(&agent) {
+                        toast(ui, format!("resume: {e}"), true);
+                    } else {
+                        left = true;
+                        ui.modal = Some(Modal::ResumeForm {
+                            agent: agent.clone(),
+                            provider: s.provider.clone(),
+                            id: s.id.clone(),
+                            title: s.title.clone(),
+                            prompt: TextEditor::new("", true),
+                        });
+                    }
                 } else {
                     toast(
                         ui,
@@ -344,7 +356,7 @@ mod behavior_tests {
     }
 
     #[test]
-    fn enter_on_a_view_only_history_toasts_and_keeps_the_picker() {
+    fn enter_on_a_view_only_history_speaks_and_keeps_the_picker() {
         let (mut ui, _cap) = ui_with_engine();
         picker_key(
             &mut ui,
@@ -366,10 +378,58 @@ mod behavior_tests {
             "the view-only history is called out: {:?}",
             ui.toasts
         );
-        // The Enter arm sets `left` unconditionally: the picker CLOSES —
-        // the toast explains why nothing opened (the verbatim contract:
-        // the modal was "REPLACED (resume form) or closed").
-        assert!(ui.modal.is_none(), "the picker closes on view-only ⏎");
+        // The refused door speaks and KEEPS the list (the 930 family: a
+        // door returns the reader to their place) — the row that cannot
+        // open never costs the operator their place and cursor. The old
+        // contract closed the picker on ANY refused ⏎ (`left` was set
+        // unconditionally); wave 1010 unified both refusals.
+        assert!(
+            matches!(ui.modal, Some(Modal::DialogPicker { .. })),
+            "the picker stays on a refused ⏎, got {:?}",
+            ui.modal
+        );
+    }
+
+    #[test]
+    fn enter_on_a_resumable_row_on_an_autonomous_off_host_speaks_and_keeps_the_picker() {
+        // The peer's index marks sessions resumable by PROVIDER support;
+        // the roster knows the host's agent runs non-autonomous (the
+        // card's caps line shows the flag). Found live: the form opened,
+        // the prompt was typed, and only the wire's answer said
+        // "autonomous mode is not enabled on this host". The door speaks
+        // the roster's truth and KEEPS the picker — no form, no typing,
+        // no wire; the operator's place and cursor ride.
+        let (mut ui, _cap) = ui_with_engine();
+        {
+            let mut host = crate::ui::direct_mode_tests::agent("local");
+            host.autonomous = false;
+            ui.board.blocking_write().agents = vec![host];
+        }
+        picker_key(
+            &mut ui,
+            "local".into(),
+            "aid".into(),
+            vec![ses("s-refused", true)],
+            vec![],
+            0,
+            TextEditor::new("", false),
+            false,
+            0,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("resume needs autonomous mode")),
+            "the roster's truth speaks at the door: {:?}",
+            ui.toasts
+        );
+        assert!(
+            matches!(ui.modal, Some(Modal::DialogPicker { .. })),
+            "the picker stays — the place and cursor ride, got {:?}",
+            ui.modal
+        );
     }
 
     #[test]

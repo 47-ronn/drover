@@ -334,4 +334,28 @@ impl Ui {
         }
         Ok(())
     }
+
+    /// The resume door's roster truth (wave 1010): a dialog resumes only
+    /// on a host whose agent runs AUTONOMOUS (`SessionResume` → an
+    /// autonomous task). The peer's own index marks sessions resumable
+    /// by PROVIDER support, and its wire refuses later — found live: the
+    /// form opened, the prompt was typed, and the answer came back
+    /// "autonomous mode is not enabled on this host". The roster
+    /// self-reports the flag (the card's caps line shows it) — the
+    /// Appendix law: capabilities come from the roster, not assumptions.
+    /// The send-only check rides first (a host that accepts no commands
+    /// resumes nothing either); an unknown name rides — the wire stays
+    /// the judge past this gate, its words come back with the drain.
+    pub(crate) fn resume_check(&self, agent: &str) -> Result<()> {
+        self.send_only_check(agent)?;
+        let agents = self.agents();
+        if let Ok(target) = drover_core::peer::resolve_target(&agents, agent) {
+            if let Some(a) = agents.iter().find(|a| a.id == target) {
+                if !a.autonomous {
+                    return Err(anyhow!("resume needs autonomous mode — off on {}", a.name));
+                }
+            }
+        }
+        Ok(())
+    }
 }

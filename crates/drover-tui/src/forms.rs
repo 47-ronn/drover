@@ -43,8 +43,10 @@ pub(crate) fn resume_form_key(
             // Resume in place: the host continues its own dialog with
             // full context (SessionResume → an autonomous task).
             // Detached (wave 747): the ask spawns, the answer speaks from
-            // the drain with these very words.
-            if let Err(e) = ui.send_only_check(&agent) {
+            // the drain with these very words. The resume truth (wave
+            // 1010) rides the roster before the wire: an autonomous-off
+            // host refuses here, not after the round trip.
+            if let Err(e) = ui.resume_check(&agent) {
                 toast(ui, format!("resume: {e}"), true);
                 return Ok(());
             }

@@ -98,6 +98,43 @@ fn a_resume_failure_speaks_verbatim_from_the_drain() {
 }
 
 #[test]
+fn resume_submit_on_an_autonomous_off_host_refuses_before_the_wire() {
+    // The border keeps its own gate (wave 1010): the doors speak the
+    // roster's truth earlier, but a form that somehow stands on a
+    // non-autonomous host is refused HERE — no wire job is spawned, the
+    // toast carries the roster's words (the host's own answer would say
+    // the same, one round trip later).
+    let (mut ui, cap) = ui_with_engine();
+    {
+        let mut host = direct_mode_tests::agent("local");
+        host.autonomous = false;
+        ui.board.blocking_write().agents = vec![host];
+    }
+    ui.record_sel(0);
+    let board = ui.board.blocking_read().clone();
+    ui.modal = Some(Modal::ResumeForm {
+        agent: "local".into(),
+        provider: "opencode".into(),
+        id: "s9".into(),
+        title: "fix the build".into(),
+        prompt: crate::text_editor::TextEditor::new("go", true),
+    });
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert!(ui.modal.is_none(), "the form closes at the refusal");
+    assert!(
+        ui.toasts
+            .iter()
+            .any(|t| t.text().contains("resume needs autonomous mode")),
+        "the refusal rides the toast: {:?}",
+        ui.toasts
+    );
+    assert!(
+        cap.try_recv().is_err(),
+        "no wire job rides a roster-refused resume"
+    );
+}
+
+#[test]
 fn a_queued_resume_leaves_a_tracked_row_for_the_engine_poll() {
     let (mut ui, _cap) = ui_with_engine();
     ui.job_tx
