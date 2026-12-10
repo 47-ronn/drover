@@ -4824,6 +4824,22 @@ mod tests {
         );
         assert_eq!(end_line("ship", "done"), "workflow ship ended done");
         assert_eq!(stall_line("ship"), "workflow ship stalled");
+        // The park is the NEEDS YOU row (wave 879): the reason RIDES —
+        // the honesty invariant ("no sources — vacuously met" is a park
+        // reason an operator must be able to read).
+        assert_eq!(
+            park_line("ship", "no sources — vacuously met"),
+            "workflow ship parked at gate: no sources — vacuously met"
+        );
+        assert_eq!(
+            tick_error_line("ship", "boom"),
+            "workflow ship tick error — boom"
+        );
+        // A long reason rides clipped (the journal row is ONE line).
+        assert!(
+            tick_error_line("ship", &"x".repeat(300)).contains("…(truncated)"),
+            "a 300-char tick error clips, it does not swallow the row"
+        );
         assert_eq!(short_id("0123456789abcdef"), "01234567");
         assert_eq!(short_id("short"), "short");
     }

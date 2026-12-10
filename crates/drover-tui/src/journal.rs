@@ -1375,6 +1375,40 @@ mod tests {
         assert!(receipt.is_some(), "the store's receipt rides");
     }
 
+    /// The name leg the workflow rows ride on (`line_workflow_name`): a
+    /// lifecycle line speaks its workflow's NAME — every known verb
+    /// strips, non-workflow rows name nothing. Direct pins: the
+    /// doc-comment's "unit-tested" claim is backed by a test of its own
+    /// (the 0.14 rule — a claim no test backs is a doc lie waiting to
+    /// rot; this one lived on `workflow_row_target`'s coattails).
+    #[test]
+    fn the_line_name_strips_every_lifecycle_verb_and_refuses_noise() {
+        assert_eq!(
+            line_workflow_name("workflow ship fired · iter 1/3 → t on prod"),
+            Some("ship")
+        );
+        assert_eq!(
+            line_workflow_name("workflow ship re-fired · iter 2/3 → t on prod"),
+            Some("ship")
+        );
+        assert_eq!(line_workflow_name("workflow ship ended done"), Some("ship"));
+        assert_eq!(line_workflow_name("workflow ship stalled"), Some("ship"));
+        assert_eq!(
+            line_workflow_name("workflow ship parked at gate: no sources — vacuously met"),
+            Some("ship")
+        );
+        assert_eq!(
+            line_workflow_name("workflow ship tick error — boom"),
+            Some("ship")
+        );
+        assert_eq!(
+            line_workflow_name("task abcd1234 ended done on prod"),
+            None,
+            "non-workflow rows name nothing"
+        );
+        assert_eq!(line_workflow_name(""), None);
+    }
+
     /// The 879 door: ⏎ opens what the row speaks of. The pure map first —
     /// resume rows walk to the HOST, workflow rows (fired by the book's
     /// task id, parked/ended by the uuid in the line) walk to the BOARD,

@@ -252,7 +252,10 @@ fn card_title(
 /// Keep the card and the wire data on the host under the cursor. Returns
 /// true when the focus MOVED — that reshapes the tree (pane children
 /// attach to the focused host only), so the caller must re-seat the cursor.
-fn focus_host(ui: &mut Ui, ai: usize) -> bool {
+/// The tree's own focus move (the card and the verbs follow): used by
+/// the cursor steps AND — through [`aim_hosts_at`] — by the journal
+/// door's landing. `pub(crate)` so the reaim test family can pre-aim.
+pub(crate) fn focus_host(ui: &mut Ui, ai: usize) -> bool {
     if ai == ui.agent_idx {
         return false;
     }

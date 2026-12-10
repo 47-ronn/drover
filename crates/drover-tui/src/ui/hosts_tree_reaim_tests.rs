@@ -193,3 +193,78 @@ fn a_page_is_one_honest_step_before_the_renderer_has_drawn() {
     crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::PageUp)).unwrap();
     assert_eq!(ui.tree_idx, aim, "back again");
 }
+
+// === The journal door's landing (`aim_hosts_at`, wave 879): the
+// doc-comment's "unit-tested" promise becomes pins (the 0.14 rule: a
+// claim a test does not back is a doc lie waiting to rot). ============
+
+/// Two hosts answering to ONE name: same `name`, different ids (the
+/// `agent()` fixture derives the id from the name, so a twin is
+/// hand-built).
+fn twin(name: &str, id: &str) -> drover_core::AgentInfo {
+    let mut a = crate::ui::direct_mode_tests::agent(name);
+    a.id = id.into();
+    a
+}
+
+/// THE landing: a UNIQUE name is an address — the cursor and the card
+/// name ONE host (what the journal ⏎ ride promises the operator).
+#[test]
+fn the_journal_door_lands_on_a_unique_name() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = roster(&mut ui, &["kkk", "local"]);
+    crate::hosts::aim_hosts_at(&mut ui, &board, "kkk").expect("a unique name is an address");
+    assert_eq!(ui.agent_idx, 0, "the card names the aimed host");
+    let rows = hosts_tree(&board, &ui);
+    assert_eq!(
+        rows[ui.tree_idx].agent_idx, 0,
+        "the cursor sits on the aimed host's row"
+    );
+    assert_eq!(
+        ui.tree_sel.as_deref(),
+        Some(tree_key(&rows[ui.tree_idx], &board).as_str()),
+        "the aim carries its key (the reshapes re-seat by it)"
+    );
+    // And by id, the same landing — the resolver's exact-id leg.
+    crate::hosts::aim_hosts_at(&mut ui, &board, "id-local").expect("an exact id is an address");
+    assert_eq!(ui.agent_idx, 1, "the id lands on its own host");
+}
+
+/// A name answering to SEVERAL hosts is not an address: `Err` with the
+/// resolver's words and NO landing — never a silent first-twin ride.
+#[test]
+fn an_ambiguous_name_refuses_the_ride_without_landing() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![twin("dup", "id-a"), twin("dup", "id-b")];
+    }
+    let board = ui.board.blocking_read().clone();
+    // Pre-aim at the SECOND host: a refusal must move nothing.
+    assert!(crate::hosts::focus_host(&mut ui, 1), "the pre-aim lands");
+    let before = (ui.agent_idx, ui.tree_idx);
+    let err = crate::hosts::aim_hosts_at(&mut ui, &board, "dup")
+        .expect_err("an ambiguous name is not an address");
+    assert!(
+        err.contains("ambiguous"),
+        "the resolver's words ride: {err}"
+    );
+    assert_eq!(
+        (ui.agent_idx, ui.tree_idx),
+        before,
+        "a refused ride lands nowhere (no first-twin fallback)"
+    );
+}
+
+/// An unknown name is refused with the caller's word (the 841 rule) —
+/// the cursor stays put and the journal stays open (its job, not ours).
+#[test]
+fn an_unknown_name_refuses_the_ride_without_landing() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = roster(&mut ui, &["kkk", "local"]);
+    assert!(crate::hosts::focus_host(&mut ui, 1), "the pre-aim lands");
+    let err = crate::hosts::aim_hosts_at(&mut ui, &board, "ghost")
+        .expect_err("an unknown name is not an address");
+    assert_eq!(err, "ghost is not in the roster");
+    assert_eq!(ui.agent_idx, 1, "the pre-aim survives the refusal");
+}
