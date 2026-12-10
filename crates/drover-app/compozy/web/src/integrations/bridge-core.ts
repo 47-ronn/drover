@@ -26,20 +26,32 @@ export type Snapshot = {
     dialogs?: Dialog[];
     scan_error?: string;
   }>;
+  // The workflow's wire word, verbatim after ApiWorkflow (state.rs): the
+  // store's state string (`armed`, `needs_human[:reason]`, `approved`,
+  // `fired`, `verifying`, `ended:<ending>`) rides UNRENAMED, the lane is
+  // the serialized Lane union, and the fields without
+  // `skip_serializing_if` are ALWAYS on the wire — required here, so a
+  // fixture that invents a thinner snapshot fails the contract, not the
+  // doors reading it.
   workflows: Array<{
     id: string;
     name: string;
-    lane: string;
+    lane: "needs_you" | "active" | "armed" | "done" | "ended";
     state: string;
     dst_agent: string;
     note: string | null;
-    iterations?: number;
-    max_iterations?: number;
-    require_gate?: boolean;
+    iterations: number;
+    max_iterations: number;
+    require_gate: boolean;
     fired_task?: string;
-    created_at?: number;
-    state_changed_at?: number;
-    sources?: Array<{ agent: string; task: string }>;
+    created_at: number;
+    state_changed_at: number;
+    join: string;
+    sources: Array<{ agent: string; task: string }>;
+    prompt: string;
+    verify?: { agent: string; command: string };
+    wake_at?: number;
+    fired_task_status?: string;
   }>;
 };
 

@@ -107,12 +107,25 @@ function fleetSnapshot(): Snapshot {
     ],
     workflows: [
       {
+        // The wire's own words (ApiWorkflow, state.rs): the state is the
+        // STORE's park reason verbatim — the bell, the loop-requests and
+        // the dashboard all read THIS word (a renamed "parked" is a word
+        // the wire never sends, and a fixture teaching it hides every
+        // state-word door behind a green grid).
         id: "w-gate",
         name: "gated",
         lane: "needs_you",
-        state: "parked",
+        state: "needs_human:no sources — the join is vacuously met: approve to dispatch",
         dst_agent: "kkk",
-        note: "gate",
+        note: "no sources — the join is vacuously met: approve to dispatch",
+        iterations: 0,
+        max_iterations: 1,
+        require_gate: true,
+        created_at: 1_699_999_000_000,
+        state_changed_at: 1_699_999_500_000,
+        join: "all",
+        sources: [],
+        prompt: "reply ok",
       },
       {
         id: "w-done",
@@ -121,6 +134,15 @@ function fleetSnapshot(): Snapshot {
         state: "ended:done",
         dst_agent: "local",
         note: null,
+        iterations: 1,
+        max_iterations: 1,
+        require_gate: false,
+        fired_task: "task-9",
+        created_at: 1_699_998_000_000,
+        state_changed_at: 1_699_998_500_000,
+        join: "all",
+        sources: [{ agent: "kkk", task: "t1" }],
+        prompt: "finish it",
       },
     ],
   };
