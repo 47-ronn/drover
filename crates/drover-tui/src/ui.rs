@@ -5252,10 +5252,12 @@ pub(crate) fn open_rearm_form(ui: &mut Ui, wf: &Workflow) {
         field: 0,
         name: TextEditor::new(wf.name.as_str(), true),
         dst: TextEditor::new(wf.dst_agent.as_str(), true),
-        // The editor is single-line: a multi-line prompt (CLI --prompt
-        // 'a\nb') enters COLLAPSED — the form arms what it shows. The
-        // verbatim text stays on the contract.
-        prompt: TextEditor::new(&crate::workflows::note_oneline(&wf.prompt), true),
+        // The contract's prompt rides VERBATIM (the 972 lesson, workflow
+        // hand): the rows survive the prefill, so a CLI-born multi-line
+        // prompt re-arms as itself — the renderer shows one row per line
+        // and the form arms what it shows. The first keystroke still
+        // replaces the whole field (the 136 semantics).
+        prompt: TextEditor::new_verbatim(&wf.prompt, true),
         verify: TextEditor::new(wf.verify.as_ref().map_or("", |v| v.command.as_str()), true),
         verify_on: TextEditor::new(wf.verify.as_ref().map_or("", |v| v.agent.as_str()), true),
         max_iter: TextEditor::new(wf.max_iterations.to_string().as_str(), true),
@@ -18313,10 +18315,12 @@ mod src_picker_tests {
     }
 
     #[test]
-    fn rearm_prefills_a_multiline_prompt_collapsed_the_form_arms_what_it_shows() {
-        // The editor is single-line: a multi-line prompt enters COLLAPSED
-        // (the 716 class — a raw \n in the buffer is not a row break). The
-        // verbatim text stays on the contract; the form arms what it shows.
+    fn rearm_prefills_a_multiline_prompt_verbatim_the_form_shows_the_rows_it_arms() {
+        // The 972 lesson, workflow hand: the contract's prompt rides
+        // VERBATIM through R — a CLI-born multi-line prompt re-arms as
+        // itself (the old form flattened it with note_oneline, silently
+        // re-arming a different prompt). The renderer shows one row per
+        // prompt line — the form shows the multi-line truth it arms.
         let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
         let wf = drover_core::workflow::Workflow {
             id: "w-ml".into(),
@@ -18352,8 +18356,28 @@ mod src_picker_tests {
         match &ui.modal {
             Some(Modal::ArmForm(f)) => {
                 let p = f.prompt.to_string();
-                assert!(!p.contains('\n'), "one line in the editor: {p}");
-                assert_eq!(p, "first line second line", "collapsed, words kept");
+                assert_eq!(
+                    p, "first line\nsecond line",
+                    "the rows ride the hand — the contract re-arms as itself"
+                );
+                // The renderer shows the multi-line truth it arms: one
+                // row per prompt line, words intact.
+                let (_, rows, _) = crate::forms::arm_form_rows(f);
+                let painted: Vec<String> = rows
+                    .iter()
+                    .map(|l| {
+                        l.spans
+                            .iter()
+                            .map(|s| s.content.clone())
+                            .collect::<Vec<_>>()
+                            .join("")
+                    })
+                    .collect();
+                let prompt_rows: Vec<&String> = painted
+                    .iter()
+                    .filter(|r| r.contains("first line") || r.contains("second line"))
+                    .collect();
+                assert_eq!(prompt_rows.len(), 2, "one row per prompt line: {painted:?}");
             }
             other => panic!("expected the arm form, got {other:?}"),
         }

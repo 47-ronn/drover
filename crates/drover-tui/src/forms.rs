@@ -302,6 +302,14 @@ pub(crate) fn send_form_key(
 pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> Result<()> {
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    // ctrl+j in the prompt: a line break INSIDE the prompt (the send
+    // form's payload shape). Intercepted before the editor (whose
+    // single-line insert would fold it) — anywhere else ctrl+j stays
+    // what it was.
+    if f.field == 2 && ctrl && code == KeyCode::Char('j') {
+        f.prompt.insert_verbatim("\n");
+        return Ok(());
+    }
     let mut fld = f.field;
     let (mut nm, mut ds, mut pr, mut vf, mut vo, mut mi, mut wk, mut sr) = (
         std::mem::take(&mut f.name),
@@ -918,147 +926,175 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
             Style::new().fg(PAL.subtext),
         ),
     ]);
-    (
-        " arm a workflow ",
-        vec![
-            form_line("name", name, *field == 0),
-            // Wave 807: the dst row sees the fleet — `p` opens the host
-            // picker over the command-capable peers; freehand typing stays.
-            dst_line,
-            form_line("prompt", prompt, *field == 2),
-            form_line("verify", verify, *field == 3),
-            Line::from(vec![
-                Span::styled(
-                    format!("{:<10}", "verify on"),
-                    if *field == 4 {
-                        Style::new().fg(PAL.accent).bold()
-                    } else {
-                        Style::new().fg(PAL.subtext)
-                    },
-                ),
-                Span::styled(
-                    if verify_on.to_string().trim().is_empty() {
-                        "dst (default)".to_string()
-                    } else {
-                        verify_on.to_string()
-                    },
-                    Style::new().fg(PAL.text),
-                ),
-                cursor_mark(*field == 4),
-                Span::styled(
-                    "  host the verify command runs on",
-                    Style::new().fg(PAL.subtext),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!("{:<10}", "max iter"),
-                    if *field == 5 {
-                        Style::new().fg(PAL.accent).bold()
-                    } else {
-                        Style::new().fg(PAL.subtext)
-                    },
-                ),
-                Span::styled(
-                    if max_iter.to_string().trim().is_empty() {
-                        "1 (single pass)".to_string()
-                    } else {
-                        max_iter.to_string().trim().to_string()
-                    },
-                    Style::new().fg(PAL.text),
-                ),
-                cursor_mark(*field == 5),
-                Span::styled(
-                    "  verify-fail loop budget (CLI --max-iter)",
-                    Style::new().fg(PAL.subtext),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!("{:<10}", "wake in"),
-                    if *field == 6 {
-                        Style::new().fg(PAL.accent).bold()
-                    } else {
-                        Style::new().fg(PAL.subtext)
-                    },
-                ),
-                Span::styled(
-                    if wake_in.to_string().trim().is_empty() {
-                        "no timer".to_string()
-                    } else {
-                        format!("{}s", wake_in.to_string().trim())
-                    },
-                    Style::new().fg(PAL.text),
-                ),
-                cursor_mark(*field == 6),
-                Span::styled(
-                    "  fire at the deadline even unmet (CLI --wake-in)",
-                    Style::new().fg(PAL.subtext),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!("{:<10}", "join"),
-                    if *field == 7 {
-                        Style::new().fg(PAL.accent).bold()
-                    } else {
-                        Style::new().fg(PAL.subtext)
-                    },
-                ),
-                Span::styled(
-                    if *join_any {
-                        "any — fire when the FIRST source completes"
-                    } else {
-                        "all — fire when EVERY source completes"
-                    },
-                    if *join_any {
-                        Style::new().fg(PAL.accent)
-                    } else {
-                        Style::new().fg(PAL.text)
-                    },
-                ),
-                cursor_mark(*field == 7),
-                Span::styled(
-                    "  over the sources (space/←→ toggle)",
-                    Style::new().fg(PAL.subtext),
-                ),
-            ]),
-            src_line,
-            Line::from(vec![
-                Span::styled(
-                    "gate    ",
-                    if *field == 9 {
-                        Style::new().fg(PAL.accent).bold()
-                    } else {
-                        Style::new().fg(PAL.subtext)
-                    },
-                ),
-                Span::styled(
-                    if *gate {
-                        "YES — parked for a human"
-                    } else {
-                        "no"
-                    },
-                    if *gate {
-                        Style::new().fg(PAL.accent)
-                    } else {
-                        Style::new().fg(PAL.text)
-                    },
-                ),
-                cursor_mark(*field == 9),
-                Span::styled(
-                    "   (space toggles · ctrl+n jumps here)",
-                    Style::new().fg(PAL.subtext),
-                ),
-            ]),
-            Line::from(""),
-            Line::from(Span::styled(
-                "tab next · ⏎ arm · esc cancel",
-                Style::new().fg(PAL.subtext),
-            )),
-        ],
-        *field,
-    )
+    // The prompt is the one multi-line field (the send form's payload
+    // shape): ONE ROW PER PROMPT LINE — the form shows the multi-line
+    // truth it arms. A re-arm (R) prefills the contract's prompt
+    // verbatim, so a CLI-born `--prompt 'a\nb'` keeps its rows through
+    // the hand; ctrl+j inserts a line break here like in the letter.
+    // The fold window (`viewport_slice`) keeps the cursor's line
+    // visible; the other lines ride whole.
+    let prompt_lines = payload_lines(prompt.as_str(), prompt.cursor());
+    let mut rows = vec![form_line("name", name, *field == 0), dst_line];
+    let mut focus = (*field).min(2);
+    for (i, (text, cur)) in prompt_lines.iter().enumerate() {
+        let focused_line = *field == 2 && cur.is_some();
+        let style = if focused_line {
+            Style::new().fg(PAL.accent).bold()
+        } else {
+            Style::new().fg(PAL.subtext)
+        };
+        let label = if i == 0 { "prompt" } else { "" };
+        let vis = match cur {
+            Some(c) => viewport_slice(text, *c, 34).0,
+            None => text.clone(),
+        };
+        if focused_line {
+            focus = 2 + i;
+        }
+        rows.push(Line::from(vec![
+            Span::styled(format!("{label:<10}"), style),
+            Span::styled(vis, Style::new().fg(PAL.text)),
+            cursor_mark(focused_line),
+        ]));
+    }
+    let after_prompt = 2 + prompt_lines.len();
+    // Fields after the prompt map onto the rendered rows: each prompt
+    // line is a row, so verify..gate shift by the line count (the send
+    // form's focus math).
+    if *field >= 3 {
+        focus = after_prompt + (*field - 3);
+    }
+    rows.push(form_line("verify", verify, *field == 3));
+    rows.push(Line::from(vec![
+        Span::styled(
+            format!("{:<10}", "verify on"),
+            if *field == 4 {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        Span::styled(
+            if verify_on.to_string().trim().is_empty() {
+                "dst (default)".to_string()
+            } else {
+                verify_on.to_string()
+            },
+            Style::new().fg(PAL.text),
+        ),
+        cursor_mark(*field == 4),
+        Span::styled(
+            "  host the verify command runs on",
+            Style::new().fg(PAL.subtext),
+        ),
+    ]));
+    rows.push(Line::from(vec![
+        Span::styled(
+            format!("{:<10}", "max iter"),
+            if *field == 5 {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        Span::styled(
+            if max_iter.to_string().trim().is_empty() {
+                "1 (single pass)".to_string()
+            } else {
+                max_iter.to_string().trim().to_string()
+            },
+            Style::new().fg(PAL.text),
+        ),
+        cursor_mark(*field == 5),
+        Span::styled(
+            "  verify-fail loop budget (CLI --max-iter)",
+            Style::new().fg(PAL.subtext),
+        ),
+    ]));
+    rows.push(Line::from(vec![
+        Span::styled(
+            format!("{:<10}", "wake in"),
+            if *field == 6 {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        Span::styled(
+            if wake_in.to_string().trim().is_empty() {
+                "no timer".to_string()
+            } else {
+                format!("{}s", wake_in.to_string().trim())
+            },
+            Style::new().fg(PAL.text),
+        ),
+        cursor_mark(*field == 6),
+        Span::styled(
+            "  fire at the deadline even unmet (CLI --wake-in)",
+            Style::new().fg(PAL.subtext),
+        ),
+    ]));
+    rows.push(Line::from(vec![
+        Span::styled(
+            format!("{:<10}", "join"),
+            if *field == 7 {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        Span::styled(
+            if *join_any {
+                "any — fire when the FIRST source completes"
+            } else {
+                "all — fire when EVERY source completes"
+            },
+            if *join_any {
+                Style::new().fg(PAL.accent)
+            } else {
+                Style::new().fg(PAL.text)
+            },
+        ),
+        cursor_mark(*field == 7),
+        Span::styled(
+            "  over the sources (space/←→ toggle)",
+            Style::new().fg(PAL.subtext),
+        ),
+    ]));
+    rows.push(src_line);
+    rows.push(Line::from(vec![
+        Span::styled(
+            "gate    ",
+            if *field == 9 {
+                Style::new().fg(PAL.accent).bold()
+            } else {
+                Style::new().fg(PAL.subtext)
+            },
+        ),
+        Span::styled(
+            if *gate {
+                "YES — parked for a human"
+            } else {
+                "no"
+            },
+            if *gate {
+                Style::new().fg(PAL.accent)
+            } else {
+                Style::new().fg(PAL.text)
+            },
+        ),
+        cursor_mark(*field == 9),
+        Span::styled(
+            "   (space toggles · ctrl+n jumps here)",
+            Style::new().fg(PAL.subtext),
+        ),
+    ]));
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        "tab next · ⏎ arm · esc cancel",
+        Style::new().fg(PAL.subtext),
+    )));
+    (" arm a workflow ", rows, focus)
 }
 
 /// One payload LINE for the form: (line text, line-local cursor when the
@@ -1556,6 +1592,111 @@ mod rows_tests {
             wf.wake_at.is_none(),
             "empty wake = no timer, got {:?}",
             wf.wake_at
+        );
+    }
+
+    /// The prompt is the one multi-line field: the rows render ONE ROW
+    /// PER PROMPT LINE (the send form's payload shape) and the focus
+    /// math follows the rendered rows, not the field count. The
+    /// single-line world stays byte-stable: one prompt row, the old
+    /// field→row mapping.
+    #[test]
+    fn the_arm_form_renders_a_multiline_prompt_row_per_line() {
+        let mut f = spine("w976ml");
+        f.prompt = crate::text_editor::TextEditor::new_verbatim("first\nsecond\nthird", true);
+        // Standing ON the prompt row, the cursor at the end — on the
+        // third line.
+        f.field = 2;
+        let (title, rows, focus) = arm_form_rows(&f);
+        assert_eq!(title, " arm a workflow ");
+        let painted: Vec<String> = rows
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.clone())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .collect();
+        let prompt_rows: Vec<usize> = painted
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.contains("first") || r.contains("second") || r.contains("third"))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(
+            prompt_rows,
+            vec![2, 3, 4],
+            "three prompt lines → rows 2..4, right after name/dst: {painted:?}"
+        );
+        assert_eq!(focus, 4, "field 2 → the cursor's line: 2 + line 2");
+        // A later field shifts by the line count: gate (field 9) sits on
+        // the row after src, which rides after all three prompt lines.
+        f.field = 9;
+        let (_, _, focus) = arm_form_rows(&f);
+        assert_eq!(focus, 2 + 3 + 6, "gate = after_prompt + 6");
+        // The single-line world is byte-stable: one prompt row, and the
+        // gate lands where it always did.
+        let mut one = spine("w976one");
+        one.prompt = crate::text_editor::TextEditor::new("solo", true);
+        let (rows_one, focus_one) = {
+            let (_, r, f_) = arm_form_rows(&one);
+            (r.len(), f_)
+        };
+        f.field = 9;
+        let (_, rows_multi_gate, _) = arm_form_rows(&f);
+        assert_eq!(
+            rows_one + 2,
+            rows_multi_gate.len(),
+            "two extra prompt lines = two extra rows"
+        );
+        let mut one_gate = spine("w976one");
+        one_gate.field = 9;
+        let (_, _, old_gate_focus) = arm_form_rows(&one_gate);
+        assert_eq!(old_gate_focus, 9, "the single-line world: gate on row 9");
+        assert_eq!(focus_one, 0, "field 0 focuses the name row");
+    }
+
+    /// ctrl+j in the prompt inserts a line break INSIDE the prompt (the
+    /// send form's payload contract); the submit arms the multi-line
+    /// prompt VERBATIM — the store row carries the rows the form showed.
+    #[test]
+    fn ctrl_j_breaks_the_prompt_and_the_submit_arms_the_rows() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut f = spine("w976nl");
+        // A committed prefill (the 136 replace-on-first-key is the
+        // editor's own contract, pinned there): insertions append.
+        f.prompt = crate::text_editor::TextEditor::new_verbatim("p", false);
+        f.field = 2;
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        )
+        .expect("ctrl+j");
+        f.prompt.insert_verbatim("tail");
+        assert_eq!(
+            f.prompt.to_string(),
+            "p\ntail",
+            "the break lives in the editor"
+        );
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        let wf = ui
+            .store
+            .list()
+            .expect("rows")
+            .into_iter()
+            .find(|w| w.name == "w976nl")
+            .expect("the armed row");
+        assert_eq!(
+            wf.prompt, "p\ntail",
+            "the store row carries the rows the form showed"
         );
     }
 
