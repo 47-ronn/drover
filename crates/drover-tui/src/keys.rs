@@ -45,17 +45,37 @@ pub fn translate(key: &KeyEvent) -> Send {
         KeyCode::Delete => Send::Key("DC".into()),
         KeyCode::F(n) => Send::Key(format!("F{n}")),
         KeyCode::Char(c) if ctrl => {
-            // tmux control notation: C-a … C-z, and the punctuation forms a
-            // terminal actually produces for ctrl+@ [ \ ] ^ _.
+            // tmux control notation. LETTERS are canonical LOWERCASE: real
+            // terminals cannot distinguish ctrl+shift+a from ctrl+a (the
+            // terminal folds both to 0x01), so both must send the key tmux
+            // has bound since forever — `C-a`. The old code formatted the
+            // ORIGINAL char (`C-A` for the shift form) while its comment
+            // claimed "normalises to the same name" — a name `C-C` is not
+            // (the wave-1014 truth; the old pin pinned the lie by name).
+            // Punctuation: the forms a terminal actually produces for
+            // ctrl+@ [ \ ] ^ _ — single characters, tmux's own grammar.
             let name = match c.to_ascii_lowercase() {
-                'a'..='z' => Some(format!("C-{c}")),
+                'a'..='z' => Some(format!("C-{}", c.to_ascii_lowercase())),
                 '@' => Some("C-Space".to_string()),
                 '[' => Some("C-[".to_string()),
-                '\\' => Some("C-\\\\".to_string()),
+                '\\' => Some("C-\\".to_string()),
                 ']' => Some("C-]".to_string()),
                 '^' => Some("C-^".to_string()),
                 '_' => Some("C-_".to_string()),
                 ' ' => Some("C-Space".to_string()),
+                // The LEGACY-byte forms: terminals send ctrl+\ ] ^ _ as the
+                // bytes 0x1c-0x1f (and ctrl+Space as 0x00), and crossterm
+                // decodes THOSE as the digit chars 4/5/6/7 (and space) with
+                // CONTROL — the punctuation arms above only fire on the
+                // kitty-protocol path. Without the digit mirror every
+                // legacy-terminal ctrl+\ ] ^ _ was a dead key in direct
+                // mode (the wave-1014 live find: ^\ never landed). A
+                // literal ctrl+4 is the same byte on real terminals — the
+                // byte decides, the name is tmux's canonical form.
+                '4' => Some("C-\\".to_string()),
+                '5' => Some("C-]".to_string()),
+                '6' => Some("C-^".to_string()),
+                '7' => Some("C-_".to_string()),
                 _ => None,
             };
             name.map_or(Send::Nothing, Send::Key)
@@ -143,10 +163,14 @@ mod tests {
             translate(&press(KeyCode::Char('z'), c)),
             Send::Key("C-z".into())
         );
-        // Upper-case form (ctrl+shift) normalises to the same name.
+        // The shift form folds to the SAME LOWERCASE key the terminal
+        // itself produces for plain ctrl (a terminal cannot tell them
+        // apart — both ride 0x01): `C-A` would name a key tmux's grammar
+        // does not bind (the wave-1014 truth; the old pin asserted the
+        // uppercase form under a comment that claimed "the same name").
         assert_eq!(
             translate(&press(KeyCode::Char('C'), c)),
-            Send::Key("C-C".into())
+            Send::Key("C-c".into())
         );
         assert_eq!(
             translate(&press(KeyCode::Char(' '), c)),
@@ -163,6 +187,37 @@ mod tests {
         assert_eq!(
             translate(&press(KeyCode::Null, KeyModifiers::NONE)),
             Send::Nothing
+        );
+    }
+
+    /// The punctuation ctrl-forms speak tmux's SINGLE-character grammar:
+    /// ctrl+\ is `C-\` — the old code sent `C-\\` (a doubled backslash),
+    /// a name tmux's key table does not bind (the wave-1014 truth).
+    /// The LEGACY-byte digit forms (crossterm decodes 0x1c-0x1f as
+    /// ctrl+4/5/6/7) map to the same names — the live find: ctrl+\
+    /// never landed in the pane until this mirror existed.
+    #[test]
+    fn backslash_ctrl_sends_the_single_character_form() {
+        let c = KeyModifiers::CONTROL;
+        assert_eq!(
+            translate(&press(KeyCode::Char('\\'), c)),
+            Send::Key("C-\\".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Char('4'), c)),
+            Send::Key("C-\\".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Char('5'), c)),
+            Send::Key("C-]".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Char('6'), c)),
+            Send::Key("C-^".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Char('7'), c)),
+            Send::Key("C-_".into())
         );
     }
 }
