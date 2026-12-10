@@ -760,6 +760,7 @@ pub(crate) fn withdraw_outcome(
 /// applied filter claims no focus, the 794 rule).
 pub(crate) fn modal_key(
     ui: &mut Ui,
+    board: &Board,
     mut mail: Vec<drover_core::envelope::Envelope>,
     mut cursor: usize,
     mut query: crate::text_editor::TextEditor,
@@ -841,6 +842,33 @@ pub(crate) fn modal_key(
                     if let Some(row) = mail.iter_mut().find(|m| m.id == e.id) {
                         row.state = "failed".into();
                     }
+                }
+            } else {
+                toast(ui, row_missing_words(&mail), true);
+            }
+        }
+        // `o`: the row's bench door (the 1030/1033 dictionary — the row
+        // NAMES its recipient: `to_agent` is the agent the follow-up runs
+        // on, the letter's working end). The resolver's truth decides
+        // (the 909 rule): an exact id or a UNIQUE name lands; a ghost —
+        // a peer that left the roster — refuses in words and this mail
+        // STANDS with its cursor (the 841 rule — an advertised verb never
+        // swallows; the 800 rule — a reading surface never closes
+        // itself). The landing is the authoritative switch
+        // ([Ui::select_agent]: panes, screen, copy mode reset — the 748
+        // class) and the jump CLOSES the mail: [1] is where you now are.
+        KeyCode::Char('o') if !typing => {
+            if let Some(e) = visible.get(cursor) {
+                let address = e.to_agent.clone();
+                if let Err(words) = crate::workflows::aim_screen_at(ui, board, &address) {
+                    toast(ui, words, true);
+                } else {
+                    // The dispatcher handed this handler a CLONE of the
+                    // modal — clearing it HERE is the close (an early
+                    // return alone would leave the snapshot standing: the
+                    // invisible-modal class the key_close guard hunts).
+                    ui.modal = None;
+                    return Ok(()); // [1] is where you now are (the 1033 tail)
                 }
             } else {
                 toast(ui, row_missing_words(&mail), true);
@@ -1062,14 +1090,25 @@ pub(crate) fn render_inbox(
                         1,
                     )
                 } else {
+                    // The door sells second (the 1033 grammar — the bench
+                    // verb rides the open verb); the budget wraps the REAL
+                    // painted line (the 868 contract): prefix " inbox — N
+                    // envelope(s) · " + the survivors must fit the 92-col
+                    // popup — at 72 the survivor line (71) clipped `esc
+                    // close` off the paint. R resend yields here and is
+                    // taught by the detail's title (where the verb lives —
+                    // its own comment says so); / and j/k yield first
+                    // (navigation: the filter line and the body teach
+                    // them). Widths: survivors 60, worst prefix 27 → 87 ≤ 90.
                     crate::ui::verbs_line(
-                        72,
+                        63,
                         [
                             "⏎ open",
+                            "o screen",
                             "s send",
-                            "R resend",
                             "x withdraw",
                             "y yank",
+                            "R resend",
                             "/ filter",
                             "j/k move",
                             "esc close",
@@ -1270,7 +1309,7 @@ mod render_smoke_tests {
     #[test]
     fn render_inbox_paints_its_title_and_filter() {
         let mail = vec![env()];
-        let s = frame_string(60, 14, |f, a| {
+        let s = frame_string(92, 14, |f, a| {
             render_inbox(
                 f,
                 a,
@@ -1281,7 +1320,13 @@ mod render_smoke_tests {
             );
         });
         assert!(s.contains(" inbox — 1 envelope "), "title: {s}");
-        assert!(s.contains("R resend"), "the title speaks the verbs: {s}");
+        // The 92-col popup is the title's REAL paint (the 1034 lesson on
+        // the 60-frame: a clipped paint pins nothing — the tail never
+        // rendered there). The door sells second (1033 grammar), the way
+        // out stays; `R resend` yields the width and is taught by the
+        // DETAIL's title (its pure pin: envelope_title_names_the_place…).
+        assert!(s.contains("o screen"), "the title sells the door: {s}");
+        assert!(s.contains("esc close"), "the way out stays: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
     }
@@ -1309,6 +1354,7 @@ mod render_smoke_tests {
         );
         for dead in [
             "⏎ open",
+            "o screen",
             "s send",
             "R resend",
             "x withdraw",
@@ -2877,7 +2923,10 @@ mod tests {
     }
 
     /// Drive one key the way the dispatcher does: take the modal apart,
-    /// call `modal_key`, let it put the modal back.
+    /// call `modal_key`, let it put the modal back. The board is the
+    /// default roster — these pins are about the mail, not the door's
+    /// address (the door's pins live in `ui/mail_screen_tests.rs`, on a
+    /// real roster).
     fn feed_key(ui: &mut Ui, key: &KeyEvent) {
         if let Some(Modal::Inbox {
             mail,
@@ -2886,7 +2935,8 @@ mod tests {
             typing,
         }) = ui.modal.take()
         {
-            crate::inbox::modal_key(ui, mail, cursor, query, typing, key).unwrap();
+            crate::inbox::modal_key(ui, &Board::default(), mail, cursor, query, typing, key)
+                .unwrap();
         } else {
             panic!("the inbox must stay open for the editor pins");
         }
@@ -3130,6 +3180,7 @@ mod tests {
         if let Some(Modal::Inbox { mail, .. }) = ui.modal.take() {
             modal_key(
                 &mut ui,
+                &Board::default(),
                 mail,
                 0,
                 crate::text_editor::TextEditor::default(),

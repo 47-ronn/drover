@@ -242,6 +242,10 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              Live: an open inbox follows the board — new messages land
              and the marks flip while you watch (cursor rides your row).
              y yanks the reply (or payload) via OSC52.
+             o opens the RECIPIENT's screen — the row names the agent
+             the letter runs on (the bench door, the board's o); a
+             ghost — a peer that left the roster — refuses in words
+             and the mail stays with its cursor.
              x withdraws a QUEUED envelope (the delivery stops; a
              mistyped payload must not reach the agent) — a DELIVERED
              one is withdrawn harder: its running task is cancelled

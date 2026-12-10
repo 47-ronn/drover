@@ -3275,7 +3275,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             cursor,
             query,
             typing,
-        } => crate::inbox::modal_key(ui, mail, cursor, query, typing, key),
+        } => crate::inbox::modal_key(ui, board, mail, cursor, query, typing, key),
         Modal::Palette {
             items,
             query,
@@ -4071,6 +4071,8 @@ mod job_tests;
 mod journal_tests;
 #[cfg(test)]
 pub(crate) mod key_close_tests;
+#[cfg(test)]
+mod mail_screen_tests;
 #[cfg(test)]
 mod modal_window_fact_tests;
 #[cfg(test)]
