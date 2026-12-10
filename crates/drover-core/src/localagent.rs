@@ -71,17 +71,10 @@ pub fn detect_runner() -> Option<Vec<String>> {
             .is_some_and(|o| o.status.success())
     };
     if which("opencode") {
-        // One -c string: `exec 0</dev/null` closes stdin for the wrapper AND
-        // the exec'd opencode (no held-open pipe to wait on). The prompt is
-        // appended to the runner argv, and with `bash -c SCRIPT ARG…` the
-        // first ARG becomes $0 — so a trailing placeholder pins $0="drover"
-        // and `"$@"` passes the prompt through. Without it opencode got NO
-        // message ("Error: You must provide a message") and every local
-        // follow-up failed.
         return Some(vec![
             "bash".into(),
             "-c".into(),
-            r#"exec 0</dev/null; exec opencode run -- "$@""#.into(),
+            opencode_runner_script(),
             "drover".into(),
         ]);
     }
@@ -95,6 +88,32 @@ pub fn detect_runner() -> Option<Vec<String>> {
     // `claude -p` / `codex exec` take the prompt as a plain argv element —
     // no shell involved, so the agent's appended prompt lands where it must.
     Some(pick.split_whitespace().map(str::to_string).collect())
+}
+
+/// The opencode wrapper's `-c` script (see `detect_runner` for the stdin
+/// and `$0` contracts).
+///
+/// Beyond closing stdin and riding the prompt through `"$@"`, the script
+/// carries the PICKED MODEL: the console's model hand (`m`, the
+/// `writes → <path>` frame) writes `$XDG_CONFIG_HOME/opencode/opencode.json`
+/// in the companion's isolate — but opencode itself resolves its config from
+/// the home dotdir and IGNORES `XDG_CONFIG_HOME` (live-proven: with the env
+/// set, `opencode debug config` still names `~/.config/opencode/...`, and a
+/// run kept the home model). Without this leg the pick was a placebo: the
+/// file was written, every run kept the home config's model. Reading the
+/// isolate at RUN time (not baked at spawn) means a mid-session switch
+/// lands on the very next task — no respawn needed. An unreadable or
+/// model-less file falls back to the bare run (the home config's default,
+/// the honest old behavior).
+///
+/// The parse captures the value of the key named exactly `model` (a nested
+/// `small_model` carries no opening quote before `model`, so it cannot
+/// match; the first match wins via `head -n1`) — the set tool writes one
+/// flat object, pretty or compact; a foreign file yields nothing and the
+/// fallback keeps the run honest.
+#[must_use]
+pub fn opencode_runner_script() -> String {
+    r#"exec 0</dev/null; M=$(sed -n 's/.*"model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$XDG_CONFIG_HOME/opencode/opencode.json" 2>/dev/null | head -n1); if [ -n "$M" ]; then exec opencode run --model "$M" -- "$@"; else exec opencode run -- "$@"; fi"#.into()
 }
 
 /// Build the companion's `remote-agent run` command with drover's secrets.
@@ -775,6 +794,95 @@ mod tests {
             } else {
                 assert!(argv.iter().all(|a| !a.contains(char::is_whitespace)));
             }
+        }
+    }
+
+    #[test]
+    fn the_picked_model_rides_the_run() {
+        // The console's model hand (m, `writes → <path>`) writes the isolate
+        // config — but opencode reads its config from the home dotdir and
+        // IGNORES XDG_CONFIG_HOME (wave-1037 live find: a set model never
+        // reached a run; every follow-up kept the home config's model). The
+        // runner script is the bridge: it reads the isolate at RUN time and
+        // passes the pick as --model.
+        let s = opencode_runner_script();
+        assert!(
+            s.contains("\"$XDG_CONFIG_HOME/opencode/opencode.json\""),
+            "reads the isolate config the picker writes: {s}"
+        );
+        assert!(
+            s.contains("--model \"$M\""),
+            "a non-empty pick rides --model: {s}"
+        );
+        assert!(
+            s.contains("else exec opencode run -- \"$@\""),
+            "no pick → the bare run (the honest old behavior): {s}"
+        );
+        // The §5 contracts survive the new preamble: stdin is closed (the
+        // held-open pipe must not hang the run) and the prompt rides "$@".
+        assert!(s.starts_with("exec 0</dev/null; "), "stdin first: {s}");
+        assert_eq!(s.matches("0</dev/null").count(), 1);
+        assert_eq!(s.matches("\"$@\"").count(), 2, "both branches ride \"$@\"");
+    }
+
+    #[test]
+    fn the_detected_wrapper_carries_the_model_bridge() {
+        // On a machine with opencode the detected runner is the wrapper —
+        // the same script the pure test pins, with the $0 pin intact.
+        if let Some(argv) = detect_runner() {
+            if argv[1] == "-c" {
+                assert_eq!(argv[2], opencode_runner_script());
+                assert_eq!(argv[3], "drover", "the $0 placeholder");
+            }
+        }
+    }
+
+    #[test]
+    fn the_model_pick_line_parses_the_real_file_shape() {
+        // The sed line inside the script, exercised against the shapes the
+        // set tool actually writes (pretty and compact single-key JSON)
+        // plus the traps: another key first (`small_model` carries no
+        // opening quote before `model` — it cannot match), junk. The first
+        // match wins; silence on junk is the honest fallback.
+        let sed = r#"sed -n 's/.*"model"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'"#;
+        assert!(
+            opencode_runner_script().contains(sed),
+            "the script carries the pinned parse line"
+        );
+        let cases = [
+            (
+                "{\n  \"model\": \"opencode/nemotron-3.5-lightning-free\"\n}\n",
+                "opencode/nemotron-3.5-lightning-free",
+            ),
+            (
+                "{\"model\":\"opencode/mimo-v2.6-flash-free\"}\n",
+                "opencode/mimo-v2.6-flash-free",
+            ),
+            (
+                "{\n  \"small_model\": \"x/y\",\n  \"model\": \"opencode/flint-v1.1-free\"\n}\n",
+                "opencode/flint-v1.1-free",
+            ),
+            ("not json at all\n", ""),
+        ];
+        for (input, want) in cases {
+            use std::io::Write as _;
+            let mut child = StdCommand::new("sh")
+                .arg("-c")
+                .arg(format!("{sed} | head -n1"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn the parse line");
+            child
+                .stdin
+                .as_mut()
+                .expect("stdin piped")
+                .write_all(input.as_bytes())
+                .expect("feed the fixture");
+            let out = child.wait_with_output().expect("reap the parse line");
+            let got = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
+            assert_eq!(got, want, "parse of {input:?}");
         }
     }
 
