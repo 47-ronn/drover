@@ -96,11 +96,9 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 Style::new().fg(PAL.subtext),
             )))]
         } else {
-            // The gloss rides only WHOLE (see needs_you_row): the box is 26
-            // columns and a clipped "(2: workflows," names the place while
-            // losing the action key — the wave-648 lesson, one box over,
-            // found live under load (four parked runs at once).
-            let budget = usize::from(needs_area.width.saturating_sub(2));
+            // The hand rides the TITLE (see needs_you_row): the box is 26
+            // columns and a per-row gloss was dead words at every real
+            // width — the verdict's path speaks once, above the rows.
             // And the rows ride only as far as the box is TALL (wave 651):
             // five parked runs in a four-row box clipped the fifth silently
             // — the disclosure row says how many are hidden and points at
@@ -112,7 +110,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             let mut items: Vec<ListItem> = needs
                 .iter()
                 .take(shown)
-                .map(|w| ListItem::new(Line::from(needs_you_row(&w.name, budget))))
+                .map(|w| ListItem::new(Line::from(needs_you_row(&w.name))))
                 .collect();
             if more > 0 {
                 items.push(ListItem::new(Line::from(Span::styled(
@@ -122,7 +120,14 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             }
             items
         };
-        let list = List::new(items).block(simple_block(" needs you "));
+        // The title carries the hand (the 862 vocabulary — the inbox's
+        // `⏎ open · s send`): the verdict's path, verbatim keys, the same
+        // place the toast names. The toast spells the FULL sentence
+        // ("[2] then n·y" — one spelling per verdict, the 983 law); the
+        // title contracts the connective (the 874 rule — a contraction
+        // that does not lie: same place, same keys, same order), because
+        // 24 columns cannot hold both the fixed phrase and "then".
+        let list = List::new(items).block(simple_block(" needs you — [2] n·y "));
         f.render_widget(list, needs_area);
     }
 
@@ -602,26 +607,21 @@ pub(crate) fn direct_hint(avail: usize) -> String {
     format!("   {}", crate::ui::verbs_line(avail, &segments, 0))
 }
 
-/// One row of the screen view's needs-you box: `!! <name>` plus the gloss
-/// "(2: workflows, y)" — WHERE to go and WHAT to press. The gloss rides only
-/// WHOLE within `budget` (the box's inner width): a clipped "(2: workflows,"
-/// names the place and loses the action key — the wave-648 lesson one box
-/// over, found live under load (four parked runs clipped their `y)`). The
-/// red name is the essential; the gloss is elastic.
-pub(crate) fn needs_you_row(name: &str, budget: usize) -> Vec<Span<'static>> {
-    let mut spans = vec![
+/// One row of the screen view's needs-you box: `!! <name>` — the red
+/// essential. The hand does NOT ride the row: the gloss "(2: workflows, y)"
+/// was verdict-level words living per-row, and the arithmetic never let
+/// them speak — the box is FIXED at 26 columns (budget 24), so the
+/// 19-column gloss fit only names of ≤ 2 columns: dead words at every
+/// real width, and the render test's "no fragment" check passed vacuously.
+/// The hand moved to the box's TITLE (the 862 vocabulary — verbs in the
+/// title of the surface where they act, the inbox's `⏎ open · s send`):
+/// one mouth, always visible, any name length. The 648 rule stays honest
+/// from the other side — nothing per-row to clip.
+pub(crate) fn needs_you_row(name: &str) -> Vec<Span<'static>> {
+    vec![
         Span::styled("!! ", Style::new().fg(PAL.red).bold()),
         Span::styled(name.to_string(), Style::new().fg(PAL.red).bold()),
-    ];
-    let gloss = "  (2: workflows, y)";
-    let used: usize = spans.iter().map(|s| s.width()).sum();
-    if used + gloss.chars().count() <= budget {
-        spans.push(Span::styled(
-            gloss.to_string(),
-            Style::new().fg(PAL.subtext),
-        ));
-    }
-    spans
+    ]
 }
 
 /// How many parked names the needs-you box shows and how many it hides. The
@@ -816,31 +816,80 @@ mod render_tests {
         );
     }
 
-    /// Wave 650 (live find, NEEDS YOU under load): the box is 26 columns and
-    /// the constant gloss "(2: workflows, y)" clipped its tail — four parked
-    /// runs each showed "(2: workflows,", the action key gone. The gloss now
-    /// rides only whole; the pure layer pins both sides.
+    /// Wave 650 (live find, NEEDS YOU under load) finished by wave 984:
+    /// the per-row gloss "(2: workflows, y)" was DEAD WORDS — the box is
+    /// fixed at 26 columns (budget 24) and the 19-column gloss fit only
+    /// names of ≤ 2 columns, so no real name ever carried the hand (the
+    /// "full gloss fits" line of the old test used budget 40 — a geometry
+    /// that does not exist). The hand moved to the box TITLE, the rows are
+    /// the red essential at any width.
     #[test]
-    fn needs_you_row_drops_the_gloss_rather_than_clipping_the_action_key() {
-        // The stand's box: 26 - 2 borders = 24; `!! w650m` is 8, the gloss 19.
-        let s: String = needs_you_row("w650m", 24)
+    fn needs_you_rows_carry_the_name_and_the_title_carries_the_hand() {
+        // The stand's box budget: 26 - 2 borders = 24. The row is the name,
+        // whole, at any width — no gloss to clip, no budget arithmetic.
+        let s: String = needs_you_row("w650m")
             .iter()
             .map(|s| s.content.as_ref())
             .collect();
-        assert_eq!(s, "!! w650m", "the essential stays: {s}");
-        assert!(!s.contains("(2:"), "no clipped fragment: {s}");
-        // A generous budget carries the whole gloss: where to go, what to press.
-        let s: String = needs_you_row("w650m", 40)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect();
-        assert_eq!(s, "!! w650m  (2: workflows, y)", "the full gloss fits: {s}");
+        assert_eq!(s, "!! w650m", "the essential rides whole: {s}");
+        assert!(!s.contains("(2:"), "the dead gloss never returns: {s}");
         // Starving: the alarm name alone never drops, never panics.
-        let s: String = needs_you_row("w", 8)
+        let s: String = needs_you_row("w")
             .iter()
             .map(|s| s.content.as_ref())
             .collect();
-        assert_eq!(s, "!! w", "the name survives any budget: {s}");
+        assert_eq!(s, "!! w", "the name survives any box: {s}");
+    }
+
+    /// The hand's words (983's law, box side): the title speaks the same
+    /// place and keys the toast does ("[2] then n·y"), contracted by the
+    /// 874 rule — the connective is the only thing that gave.
+    #[test]
+    fn the_needs_you_title_speaks_the_hand() {
+        let (mut ui, _cap) = ui_with_engine();
+        let now = drover_core::now_ms();
+        let wf = drover_core::workflow::Workflow {
+            id: "box".into(),
+            name: "w985box".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "needs_human".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        {
+            let mut b = ui.board.blocking_write();
+            b.workflows = vec![wf];
+        }
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            s.contains(" needs you — [2] n·y "),
+            "the box title speaks the hand at the stand's own geometry: {s}"
+        );
+        assert!(s.contains("!! w985box"), "the red row rides: {s}");
+        assert!(
+            !s.contains("(2: workflows,"),
+            "the dead per-row gloss never returns: {s}"
+        );
     }
 
     /// Wave 651 (live find, deeper load): the box is four rows tall — a
