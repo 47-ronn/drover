@@ -598,6 +598,18 @@ async fn step_armed<F: Fleet>(
     let mut joined: Vec<(SourceRef, String, String)> = Vec::new();
     let mut failed: Option<(SourceRef, String)> = None;
     let mut pending: Vec<SourceRef> = Vec::new();
+    // The honesty witness (the wave-969 class, the armed carrier of the
+    // 732/968 silence family): the progress note must not read as "the
+    // sources are still running" when the poll cannot even ASK (the host
+    // unreachable) or the host answered the task is not there (missing).
+    // The fired carrier speaks its unreachable the same way (the row's
+    // note, `dst {agent} unreachable: {e}`) — the armed row kept the bare
+    // "waiting: 0/1 sources terminal" for up to the SIX-HOUR stall, and
+    // the operator read patience where a dead host stands. One word per
+    // pass, the FIRST fact in probe order; the note is a status, not an
+    // event — no journal line rides it (no flood, the 81 rule).
+    let mut unreachable: Option<(String, String)> = None; // (agent, err)
+    let mut not_found: Option<(String, String)> = None; // (agent, id8)
     for src in &wf.sources {
         let task = probe(fleet, &src.agent, &src.task).await;
         match task {
@@ -612,7 +624,18 @@ async fn step_armed<F: Fleet>(
                 }
                 _ => pending.push(src.clone()),
             },
-            Probe::Missing | Probe::Unreachable(_) => pending.push(src.clone()),
+            Probe::Missing => {
+                pending.push(src.clone());
+                if not_found.is_none() {
+                    not_found = Some((src.agent.clone(), short_id(&src.task)));
+                }
+            }
+            Probe::Unreachable(e) => {
+                pending.push(src.clone());
+                if unreachable.is_none() {
+                    unreachable = Some((src.agent.clone(), e));
+                }
+            }
         }
     }
 
@@ -721,16 +744,27 @@ async fn step_armed<F: Fleet>(
             join_met(store, fleet, wf, &ctx, true, initiator, events).await
         }
         (_, false) => {
-            // progress note: how far the barrier is, and when the wake fires
+            // progress note: how far the barrier is, when the wake fires,
+            // and WHY nothing moved (the witness — a bare "waiting" on a
+            // dead source host is a false reassurance, the wave-969 class).
             let deadline = wf
                 .wake_at
                 .filter(|t| *t > now)
                 .map(|t| format!(" or wake in {}", fmt_age(t - now)))
                 .unwrap_or_default();
+            let witness = unreachable
+                .as_ref()
+                .map(|(agent, e)| format!(" — dst {agent} unreachable: {e}"))
+                .or_else(|| {
+                    not_found
+                        .as_ref()
+                        .map(|(agent, id8)| format!(" — src {agent}#{id8} not found on the host"))
+                })
+                .unwrap_or_default();
             let _ = store.set_note(
                 &wf.id,
                 &format!(
-                    "waiting: {}/{} sources terminal{deadline}",
+                    "waiting: {}/{} sources terminal{deadline}{witness}",
                     joined.len(),
                     wf.sources.len()
                 ),
@@ -4447,6 +4481,94 @@ mod tests {
         async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
             Err(anyhow::anyhow!("nothing cancels here"))
         }
+    }
+
+    // === the wave-969 armed-row witness =====================================
+
+    /// The armed carrier of the silence family, pinned: a workflow whose
+    /// source host is unreachable kept the bare progress note "waiting: 0/1
+    /// sources terminal" for up to the SIX-HOUR stall — the operator read
+    /// patience where a dead host stands (the poll cannot even ask). The
+    /// note carries the fact now, the way the fired carrier already spoke
+    /// it (`dst {agent} unreachable: {e}`).
+    #[tokio::test]
+    async fn an_armed_row_on_a_dead_source_host_says_so() {
+        let s = tmp_store("armed-witness");
+        s.insert(&wf_all(&[("web-2", "t-1")])).unwrap();
+        tick(&s, &DeadProbeFleet, "drover").await;
+        let row = s.get("w1").unwrap().unwrap();
+        assert_eq!(
+            state(&s, "w1").await,
+            WfState::Armed,
+            "words, not a verdict"
+        );
+        assert_eq!(
+            row.note.as_deref(),
+            Some("waiting: 0/1 sources terminal — dst web-2 unreachable: not connected"),
+            "the witness rides the progress note, got {:+?}",
+            row.note
+        );
+    }
+
+    /// The other half: the host ANSWERED "no such task" — the source is
+    /// authoritatively absent (never existed, or gone), and "waiting" was
+    /// the wrong word for that too. The handle rides the note the short
+    /// way (the 811 currency).
+    #[tokio::test]
+    async fn a_vanished_source_says_not_found() {
+        let s = tmp_store("armed-gone");
+        s.insert(&wf_all(&[("web-2", "12345678-abcd-490")]))
+            .unwrap();
+        tick(&s, &PeerNotFoundFleet, "drover").await;
+        let row = s.get("w1").unwrap().unwrap();
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+        assert_eq!(
+            row.note.as_deref(),
+            Some("waiting: 0/1 sources terminal — src web-2#12345678 not found on the host"),
+            "the not-found fact rides the note, got {:+?}",
+            row.note
+        );
+    }
+
+    /// The healthy world is byte-stable: reachable sources that are simply
+    /// running keep the bare progress note — the witness never leaks into
+    /// a world where "waiting" is the truth.
+    #[tokio::test]
+    async fn the_healthy_progress_note_stays_byte_stable() {
+        let s = tmp_store("armed-healthy");
+        s.insert(&wf_all(&[("web-2", "t-1")])).unwrap();
+        let fleet = FakeFleet::with_task("web-2", "t-1", TaskStatus::Running, "");
+        tick(&s, &fleet, "drover").await;
+        let row = s.get("w1").unwrap().unwrap();
+        assert_eq!(state(&s, "w1").await, WfState::Armed);
+        assert_eq!(
+            row.note.as_deref(),
+            Some("waiting: 0/1 sources terminal"),
+            "a running source needs no witness, got {:+?}",
+            row.note
+        );
+    }
+
+    /// The channel discipline: the witness rides the NOTE (a status the
+    /// row overwrites every pass), not the journal — no event lines, no
+    /// flood (the 81 rule; the fired carrier speaks its unreachable the
+    /// same way).
+    #[tokio::test]
+    async fn the_witness_rides_the_note_not_the_journal() {
+        let s = tmp_store("armed-quiet");
+        s.insert(&wf_all(&[("web-2", "t-1")])).unwrap();
+        tick(&s, &DeadProbeFleet, "drover").await;
+        tick(&s, &DeadProbeFleet, "drover").await;
+        let lines: Vec<String> = s
+            .events("w1")
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert!(
+            !lines.iter().any(|d| d.contains("unreachable")),
+            "the note is the channel, the journal stays quiet, got {lines:?}"
+        );
     }
 
     /// The stray-dispatch race, pinned (the 966 wave): the fire's dispatch
