@@ -22,22 +22,33 @@ fn age_stamp(at: u64) -> String {
 /// dispatch`), and a long name both blew past their column widths and pushed
 /// every later column off its layout (the 715 note fix cured one column;
 /// this cures the row). Clips: name 14, state 24, note 60 (collapsed — 715).
-/// The full reason lives in the UI detail and `drover log <id>`.
+/// The id cells speak the machine's handle currency (811/814/815 — the same
+/// words the journal lines, the board cards and the inbox rows speak; the
+/// inbox family buried its own 36-char-uuid survivor there): the workflow's
+/// id8 leads the row, the fired task rides its id8, and the full uuids stay
+/// where the contracts live — `dump` (the scripts' JSON) and `drover log`,
+/// which resolves the handle too. The full reason lives in the UI detail
+/// and `drover log <id>`.
 fn list_row(w: &Workflow) -> String {
     let note = w
         .note
         .as_deref()
         .map(|n| crate::ui::shorten(&crate::workflows::note_oneline(n), 60))
         .unwrap_or_default();
+    let fired = w
+        .fired_task
+        .as_deref()
+        .map(drover_core::engine::short_id)
+        .unwrap_or_else(|| "-".into());
     format!(
-        "{:<38} {:<14} {:<24} iters {}/{} dst {} fired {} note {}",
-        w.id,
+        "{:<10} {:<14} {:<24} iters {}/{} dst {} fired {} note {}",
+        drover_core::engine::short_id(&w.id),
         crate::ui::shorten(&w.name, 14),
         crate::ui::shorten(&w.state, 24),
         w.iterations,
         w.max_iterations,
         w.dst_agent,
-        w.fired_task.as_deref().unwrap_or("-"),
+        fired,
         note,
     )
 }
@@ -740,6 +751,59 @@ mod cli_tests {
             row.contains("note follow-up failed: Error: quota"),
             "collapsed note inline: {row}"
         );
+    }
+
+    #[test]
+    fn the_list_row_speaks_the_handle_currency_not_uuids() {
+        // Wave 1028, the 811/814/815 currency: the inbox row buried its
+        // 36-char-uuid survivor ("found live") — the workflow list row was
+        // the same survivor class. Its id cell carried the workflow's full
+        // uuid and its fired cell the fired task's, while the machine's
+        // quick-scan currency everywhere else (journal lines, board cards,
+        // inbox rows) is the 8-char handle. `drover list` is a quick-scan
+        // surface; the full uuids stay where the contracts live — `dump`
+        // (the scripts' JSON) and `drover log`, which resolves the handle.
+        let w = Workflow {
+            id: "6c85dafb-f2f1-4a34-ae20-4e900039e399".into(),
+            name: "w1028".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "reply ok".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "fired".into(),
+            iterations: 1,
+            fired_task: Some("6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7".into()),
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let row = list_row(&w);
+        assert!(
+            row.contains("6c85dafb ") || row.contains(" 6c85dafb"),
+            "the workflow's own handle leads the row: {row}"
+        );
+        assert!(
+            row.contains("fired 6ed42fbf "),
+            "the fired task speaks its handle: {row}"
+        );
+        assert!(
+            !row.contains("6c85dafb-f2f1"),
+            "no full workflow uuid in the quick scan: {row}"
+        );
+        assert!(
+            !row.contains("6ed42fbf-b4d6"),
+            "no full task uuid in the quick scan: {row}"
+        );
+        // A taskless workflow keeps the honest `-` in the fired cell.
+        let mut idle = w.clone();
+        idle.fired_task = None;
+        let row = list_row(&idle);
+        assert!(row.contains("fired - "), "no task, no invention: {row}");
     }
 
     /// The CLI send's payload honesty (the wave-68 contract on the CLI
