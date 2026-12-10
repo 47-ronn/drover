@@ -92,7 +92,11 @@ fn a_dead_contract_does_not_advertise_live_requirements() {
 }
 
 /// Parked behind a gate the contract stays loud — and honest about the
-/// wake: the deadline is due ("fires now") and the gate is what holds it.
+/// wake: the deadline is due, and it is the GATE that holds the row —
+/// the clock never fires it (the 1026 invariant; wave 1044 unified the
+/// grammar with the arm receipt's own "the gate holds, never fires" —
+/// the old "fires now" promised an event the parked row can never
+/// deliver, and the ambiguity bit a live session within seconds).
 #[test]
 fn a_parked_gated_contract_stays_loud() {
     let now = drover_core::now_ms();
@@ -126,8 +130,12 @@ fn a_parked_gated_contract_stays_loud() {
         "the gate is the loud truth while parked: {text}"
     );
     assert!(
-        text.contains("wake    fires now"),
-        "a due wake says now — held by the gate, not by the timer: {text}"
+        text.contains("wake    now — the gate holds it: the approval fires, never the deadline"),
+        "a due wake says now — and WHO holds the row: {text}"
+    );
+    assert!(
+        !text.contains("wake    fires"),
+        "the clock's firing promise is gone from the parked row: {text}"
     );
 }
 

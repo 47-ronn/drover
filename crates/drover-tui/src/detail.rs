@@ -233,12 +233,30 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     // the contract — the operator armed it, the operator sees it). A terminal
     // workflow fires never — the countdown phrase on a corpse is a lie (the
     // wave-735 live find: an `ended:done` contract said "wake fires now").
+    // And a GATED row holds past its deadline (the 1026 invariant, §5: the
+    // deadline escapes the join, never the human): the clock never fires
+    // this row — the approval does. The arm receipt speaks it (1026: "the
+    // gate holds, never fires"); the detail kept promising the fire the
+    // gate will not allow — the receipt's own lie, still alive on the
+    // decision surface (wave 1044 unifies the grammar).
     if let Some(t) = w.wake_at {
         if !w.state.starts_with("ended") {
-            lines.push(Line::from(format!(
-                "wake    fires {}",
-                drover_core::engine::fmt_age_until(t)
-            )));
+            // The state carries the park REASON after the colon
+            // ("needs_human:no sources — …") — starts_with is the gate
+            // row's own match (a live find: the exact-equality check
+            // missed every real parked row and the lie survived the
+            // first live frame; wave 1044).
+            if w.require_gate && (w.state.starts_with("needs_human") || w.state == "armed") {
+                lines.push(Line::from(format!(
+                    "wake    {} — the gate holds it: the approval fires, never the deadline",
+                    drover_core::engine::fmt_age_until(t)
+                )));
+            } else {
+                lines.push(Line::from(format!(
+                    "wake    fires {}",
+                    drover_core::engine::fmt_age_until(t)
+                )));
+            }
         }
     }
     // The gate speaks the truth of its state (the wave-735 live find: a done
@@ -812,6 +830,73 @@ mod detail_tests {
                 .iter()
                 .all(|l| !l.to_string().contains("send-only")),
             "the corpse keeps its verdict, not a prophecy"
+        );
+    }
+
+    /// Wave 1044 (the 735/1026 family): a GATED row holds past its
+    /// deadline — the clock never fires it, the approval does (§5: the
+    /// deadline escapes the join, never the human). The detail's old
+    /// countdown ("wake fires in 2m" → "wake fires now") promised a
+    /// firing the gate will not allow — the same lie the arm receipt
+    /// stopped telling in 1026 ("the gate holds, never fires"). The
+    /// gated pre-approval rows speak the held-words; the UNGATED timer
+    /// keeps its honest countdown (there the wake IS the contract).
+    #[test]
+    fn the_gated_rows_wake_line_says_the_gate_holds_it() {
+        let mut w = confirm_wf();
+        // The REAL parked state carries the park reason after the colon
+        // (the exact-equality check missed it and the lie survived the
+        // first live frame — the pin rides the real shape).
+        w.state = "needs_human:no sources — the join is vacuously met: approve to dispatch".into();
+        w.require_gate = true;
+        w.wake_at = Some(drover_core::now_ms() - 1_000); // deadline PASSED
+        let board = Board::default();
+        let text = wf_detail(&w, &board);
+        let wake = text
+            .lines
+            .iter()
+            .map(|l| l.to_string())
+            .find(|l| l.starts_with("wake"))
+            .expect("the wake line");
+        assert!(
+            wake.contains("the gate holds it: the approval fires, never the deadline"),
+            "the held-words: {wake}"
+        );
+        assert!(
+            wake.contains("now —"), // fmt_age_until on a past deadline
+            "the deadline is here and the gate STILL holds it: {wake}"
+        );
+        assert!(
+            !wake.starts_with("wake    fires"),
+            "the clock's firing promise is gone: {wake}"
+        );
+
+        // The armed gated row (the transient before the park): same truth.
+        w.state = "armed".into();
+        let text = wf_detail(&w, &board);
+        assert!(
+            text.lines
+                .iter()
+                .any(|l| l.to_string().contains("the gate holds it")),
+            "the gate holds the armed row too"
+        );
+
+        // The UNGATED timer keeps its honest countdown: there the wake
+        // IS the contract (arm now, dispatch AT the deadline).
+        let mut w = confirm_wf();
+        w.state = "armed".into();
+        w.require_gate = false;
+        w.wake_at = Some(drover_core::now_ms() + 120_000);
+        let text = wf_detail(&w, &board);
+        let wake = text
+            .lines
+            .iter()
+            .map(|l| l.to_string())
+            .find(|l| l.starts_with("wake"))
+            .expect("the wake line");
+        assert!(
+            wake.starts_with("wake    fires in"),
+            "the countdown: {wake}"
         );
     }
 
