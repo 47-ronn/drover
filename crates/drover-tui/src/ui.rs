@@ -1478,6 +1478,14 @@ pub(crate) struct Ui {
     /// The envelope states already toasted (the mail lifecycle, once per
     /// transition — the needs-you pattern).
     pub(crate) seen_env: std::collections::HashMap<String, String>,
+    /// The mail's boot-seed pass has run (the 983 law): the FIRST
+    /// note_envelopes call seeds silently — history is not news — but a
+    /// letter that arrives already dead AFTER that pass is news (the CLI
+    /// twin queued it, a roster-provable refusal dies within the same
+    /// tick, and the console's first sighting is the verdict). Unlike
+    /// `seen_env.is_empty()`, this flag lifts the boot quiet even when
+    /// the room has carried no letters yet.
+    pub(crate) mail_boot_seeded: bool,
     /// Rectangles of the last frame, for the mouse hit-testing.
     pub(crate) hit: Hit,
     /// Map from workflow index to board item index (group headers are items).
@@ -3716,6 +3724,7 @@ impl Ui {
     /// withdrawn letter's `failed` is the withdraw catching up, its
     /// verdict already spoke at the press (the 961 ghost).
     fn note_envelopes(&mut self, b: &Board) {
+        let first_snapshot = !self.mail_boot_seeded;
         let (events, seen) = crate::notify::envelope_transitions(
             &self.seen_env,
             &b.envelopes,
@@ -3723,7 +3732,9 @@ impl Ui {
             // caused (the 961 wiring pin guards this pass-through —
             // dropping it resurrects the ghost FAILED toast).
             &self.locally_failed_mail,
+            first_snapshot,
         );
+        self.mail_boot_seeded = true;
         self.seen_env = seen;
         for (text, err) in events {
             // The mail's LOUD transition is out-of-band news too: a FAILED
@@ -4374,6 +4385,7 @@ fn app(
         wf_filter: crate::wf_filter::WfFilter::default(),
         seen_wf: std::collections::HashMap::new(),
         seen_env: std::collections::HashMap::new(),
+        mail_boot_seeded: false,
         hit: Hit::default(),
         wf_item_of: Vec::new(),
         tree_idx: 0,
@@ -7929,6 +7941,7 @@ mod freeze_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -8501,6 +8514,7 @@ mod job_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -10937,7 +10951,9 @@ pub(crate) mod key_close_tests {
             "the toast stands: {:?}",
             ui.toasts
         );
-        let want = crate::notify::osc9_sequence("drover: mail → local FAILED — M then R to resend");
+        let want = crate::notify::osc9_sequence(
+            "drover: mail → local FAILED — [2] then M then R to resend",
+        );
         let sink = notify_sink().lock().expect("notify sink");
         assert!(
             sink.windows(want.len()).any(|w| w == want),
@@ -10947,9 +10963,51 @@ pub(crate) mod key_close_tests {
         assert!(
             ui.toasts
                 .iter()
-                .any(|t| t.text.contains("M then R to resend")),
+                .any(|t| t.text.contains("[2] then M then R to resend")),
             "the loud toast signposts the hand: {:?}",
             ui.toasts
+        );
+    }
+
+    /// The born-dead letter rides the REAL emitter (the 983 second root):
+    /// the boot pass seeds an empty board (the quiet lifts — the flag,
+    /// not `seen_env.is_empty()`, decides), and a letter that arrives
+    /// already dead — the CLI twin queued it, a roster-provable refusal
+    /// killed it within the SAME tick — speaks on its first sighting:
+    /// the toast is loud, the place rides, the bytes ring.
+    #[test]
+    fn a_letter_born_dead_while_watching_rings_the_terminal_notification() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        // The boot pass: an empty board — the seed lifts, no news.
+        ui.note_envelopes(&drover_core::Board::default());
+        assert!(
+            ui.toasts.is_empty(),
+            "the boot pass is silent: {:?}",
+            ui.toasts
+        );
+        // The CLI twin's letter dies between two snapshots.
+        let dead = drover_core::Board {
+            envelopes: vec![notify_env("e-983-born", "drover", "failed")],
+            ..Default::default()
+        };
+        ui.note_envelopes(&dead);
+        assert!(
+            ui.toasts.iter().any(|t| t
+                .text
+                .contains("mail → drover FAILED — [2] then M then R to resend")),
+            "the born-dead verdict speaks with its place: {:?}",
+            ui.toasts
+        );
+        let want = crate::notify::osc9_sequence(
+            "drover: mail → drover FAILED — [2] then M then R to resend",
+        );
+        let sink = notify_sink().lock().expect("notify sink");
+        assert!(
+            sink.windows(want.len()).any(|w| w == want),
+            "the OSC 9 born-dead bytes never reached the sink — sink len {}",
+            sink.len()
         );
     }
 
@@ -10977,8 +11035,9 @@ pub(crate) mod key_close_tests {
             "our own recall is not a failure: {:?}",
             ui.toasts
         );
-        let want =
-            crate::notify::osc9_sequence("drover: mail → quiet-972q FAILED — M then R to resend");
+        let want = crate::notify::osc9_sequence(
+            "drover: mail → quiet-972q FAILED — [2] then M then R to resend",
+        );
         let sink = notify_sink().lock().expect("notify sink");
         assert!(
             !sink.windows(want.len()).any(|w| w == want),
@@ -11231,6 +11290,7 @@ pub(crate) mod key_close_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -13840,6 +13900,7 @@ pub(crate) mod key_close_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -13989,6 +14050,7 @@ pub(crate) mod key_close_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -14370,6 +14432,7 @@ pub(crate) mod key_close_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -14994,6 +15057,7 @@ pub(crate) mod direct_mode_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -17245,6 +17309,7 @@ mod workflow_filter_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -17806,6 +17871,7 @@ mod journal_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,
@@ -18015,6 +18081,7 @@ mod journal_tests {
             wf_filter: crate::wf_filter::WfFilter::default(),
             seen_wf: std::collections::HashMap::new(),
             seen_env: std::collections::HashMap::new(),
+            mail_boot_seeded: false,
             hit: Hit::default(),
             wf_item_of: Vec::new(),
             tree_idx: 0,

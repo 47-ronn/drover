@@ -207,8 +207,10 @@ mouse:       click a host / a workflow / needs-you · wheel scrolls,
 notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
              fallback, once per transition); so does a mail FAILED —
              the answer you waited for died while you were elsewhere,
-             and R resend is the hand; delivered/replied stay in-band
-             toasts — the pulse means the hand is required.
+             and the words signpost the path ([2] then M then R —
+             resend; M is a list-view verb: on [1] it types into the
+             pane); delivered/replied stay in-band toasts —
+             the pulse means the hand is required.
              [ui] notify = osc9|bell|off in <config-dir>/config.toml
 F4 ui settings (from any view): the resolved [ui] values — config file,
              the log file (engine diagnostics live there), notify /
@@ -497,16 +499,17 @@ mod info_tests {
         // Wave 973: the out-of-band channel speaks one meaning — "the
         // hand is required". NEEDS YOU had it since P1.3; the mail's
         // FAILED joins (the answer died while the operator was
-        // elsewhere). The help must name the pulse, its R hand, and the
-        // quiet forward-progress rule (the reader must know a silent
+        // elsewhere). The help must name the pulse, the hand's path
+        // (the 983 place — M is a list-view verb), and the quiet
+        // forward-progress rule (the reader must know a silent
         // delivered/replied is the POLICY, not a defect).
         assert!(
             HELP.contains("so does a mail FAILED"),
             "the mail-failed pulse is in HELP"
         );
         assert!(
-            HELP.contains("R resend is the hand"),
-            "the pulse names the verb that answers it"
+            HELP.contains("[2] then M then R"),
+            "the pulse names the path that answers it (the place rides: {HELP:?})"
         );
         assert!(
             HELP.contains("the pulse means the hand is required"),

@@ -196,10 +196,20 @@ fn truncate_for_toast(s: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
+/// The FAILED sentence — one spelling for both failure mouths (the
+/// transition arm and the born-dead arm, the 978 law): the verdict, then
+/// the hand's path WITH its place (the 983 grammar — M is a list-view
+/// verb, on \[1\] it types into the agent's pane, so the place rides
+/// first).
+fn failed_words(to: &str) -> String {
+    format!("mail → {to} FAILED — [2] then M then R to resend")
+}
+
 pub fn envelope_transitions(
     prev: &std::collections::HashMap<String, String>,
     cur: &[drover_core::envelope::Envelope],
     quiet_failed: &[String],
+    first_snapshot: bool,
 ) -> (
     Vec<(String, bool)>,
     std::collections::HashMap<String, String>,
@@ -209,6 +219,19 @@ pub fn envelope_transitions(
     for e in cur {
         let Some(p) = prev.get(&e.id) else {
             now.insert(e.id.clone(), e.state.clone());
+            // The FIRST snapshot seeds silently — boot history is not
+            // news (the console joining a room must not re-tell every
+            // old letter). While WATCHING, though, a letter that arrives
+            // already dead is news: the CLI twin queued it, and a
+            // roster-provable refusal (send-only) dies within the SAME
+            // tick — the console's first sighting is the verdict, and
+            // the operator who sent it is waiting for exactly that
+            // word. The quiet set filters first (an id can only join it
+            // by a press this console made, and a never-seen letter
+            // cannot have been withdrawn — belt and braces anyway).
+            if !first_snapshot && e.state == "failed" && !quiet_failed.contains(&e.id) {
+                events.push((failed_words(&e.to_agent), true));
+            }
             continue;
         };
         if *p == e.state {
@@ -224,13 +247,21 @@ pub fn envelope_transitions(
             )),
             "replied" => {
                 // The head of the answer rides in the toast: the operator
-                // decides whether to open M without opening M.
+                // decides whether to open M without opening M. The hint
+                // names the DOOR's place (the 983 grammar, the FAILED
+                // pointer's law): M is a list-view verb — on [1] the key
+                // types into the agent's pane, so a placeless "M to read"
+                // advised a hand that does not exist where the operator
+                // stands.
                 let head = e
                     .reply
                     .as_deref()
                     .map(str::trim)
                     .filter(|r| !r.is_empty())
-                    .map_or_else(|| "M to read".into(), |r| truncate_for_toast(r, 48));
+                    .map_or_else(
+                        || "[2] then M to read".into(),
+                        |r| truncate_for_toast(r, 48),
+                    );
                 events.push((format!("mail → {} replied — {head}", e.to_agent), false));
             }
             "failed" if quiet_failed.contains(&e.id) => {
@@ -247,8 +278,9 @@ pub fn envelope_transitions(
                 // grammar, "[2] then n·y"): the bell brings the operator
                 // back — desktop notifications sit in the notification
                 // centre long after the toast died, so the words name the
-                // hand (M inbox, R resend — the 972 verb).
-                format!("mail → {} FAILED — M then R to resend", e.to_agent),
+                // hand. The builder is shared with the born-dead arm (the
+                // 978 law — one spelling, every mouth).
+                failed_words(&e.to_agent),
                 true,
             )),
             _ => {}
@@ -445,53 +477,141 @@ mod tests {
         };
         let prev = std::collections::HashMap::new();
         // First sight: seeds silently (history is not news).
-        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "queued")], &[]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "queued")], &[], true);
         assert!(events.is_empty(), "the seed is silent: {events:?}");
         // queued → delivered: informational.
-        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "delivered")], &[]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "delivered")], &[], false);
         assert_eq!(events.len(), 1);
         assert!(events[0].0.contains("delivered — proof") && !events[0].1);
         // delivered → replied: the toast carries the reply's head.
         let mut with_reply = mk("e1", "replied");
         with_reply.reply = Some("INBOXPROOF\nsecond line".into());
-        let (events, prev) = envelope_transitions(&prev, &[with_reply], &[]);
+        let (events, prev) = envelope_transitions(&prev, &[with_reply], &[], false);
         assert!(
             events[0].0.contains("INBOXPROOF line two") || events[0].0.contains("INBOXPROOF"),
             "the head rides: {events:?}"
         );
         assert!(!events[0].0.contains('\n'), "one line: {events:?}");
         // No change: silent.
-        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")], &[]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e1", "replied")], &[], false);
         assert!(events.is_empty());
         // A long reply truncates with the ellipsis (e2 first seeds as
         // delivered silently, then transitions to replied).
-        let (events, prev) = envelope_transitions(&prev, &[mk("e2", "delivered")], &[]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e2", "delivered")], &[], false);
         assert!(events.is_empty(), "e2 seeds silently: {events:?}");
         let mut long = mk("e2", "replied");
         long.reply = Some("x".repeat(80));
-        let (events, prev) = envelope_transitions(&prev, &[long], &[]);
+        let (events, prev) = envelope_transitions(&prev, &[long], &[], false);
         assert_eq!(events.len(), 1);
         assert!(events[0].0.contains("…"), "truncated: {events:?}");
         // The empty-reply fallback (e2 again: replied → FAILED keeps prev).
-        let (events, _) = envelope_transitions(&prev, &[mk("e2", "failed")], &[]);
+        let (events, _) = envelope_transitions(&prev, &[mk("e2", "failed")], &[], false);
         assert!(events[0].1, "the failure stays loud: {events:?}");
         // → FAILED: loud, AND the words signpost the hand (the needs-you
         // grammar: the bell brings the operator back, the words name the
-        // verb — M inbox, R resend).
-        let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")], &[]);
+        // verb — [2] then M inbox, R resend).
+        let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")], &[], false);
         assert!(events[0].1, "the failure is loud: {events:?}");
         assert!(events[0].0.contains("FAILED"));
         assert!(
-            events[0].0.contains("M then R to resend"),
-            "the failed letter's words carry the hand: {events:?}"
+            events[0].0.contains("[2] then M then R to resend"),
+            "the failed letter's words carry the hand WITH its place: {events:?}"
         );
         // The signpost is an offer of help — no failure, no arrow.
-        let (events, prev) = envelope_transitions(&prev, &[mk("e3", "queued")], &[]);
+        let (events, prev) = envelope_transitions(&prev, &[mk("e3", "queued")], &[], false);
         assert!(events.is_empty());
-        let (events, _) = envelope_transitions(&prev, &[mk("e3", "delivered")], &[]);
+        let (events, _) = envelope_transitions(&prev, &[mk("e3", "delivered")], &[], false);
         assert!(
             !events[0].0.contains("then R"),
             "forward progress never signposts a hand: {events:?}"
         );
+    }
+
+    /// The empty-reply fallback speaks the door's hint WITH its place (the
+    /// 983 grammar): "M to read" without a place advised a hand that does
+    /// not exist on [1] — the screen view owns M (it types into the
+    /// agent's pane), the inbox door opens from the lists.
+    #[test]
+    fn the_replied_hint_names_the_doors_place() {
+        fn bare(id: &str, state: &str) -> drover_core::envelope::Envelope {
+            drover_core::envelope::Envelope {
+                id: id.into(),
+                to_agent: "local".into(),
+                topic: "w983".into(),
+                payload: "x".into(),
+                from: "drover-kkk".into(),
+                state: state.into(),
+                task_id: None,
+                reply: None,
+                created_at: 1,
+                delivered_at: None,
+                delivery_note: None,
+            }
+        }
+        let prev = std::collections::HashMap::new();
+        let (events, prev) = envelope_transitions(&prev, &[bare("e-f", "queued")], &[], true);
+        assert!(events.is_empty(), "the seed is silent: {events:?}");
+        let (events, prev) = envelope_transitions(&prev, &[bare("e-f", "delivered")], &[], false);
+        assert_eq!(events.len(), 1, "delivered speaks: {events:?}");
+        let (events, _) = envelope_transitions(&prev, &[bare("e-f", "replied")], &[], false);
+        assert_eq!(events.len(), 1, "replied speaks: {events:?}");
+        assert!(
+            events[0].0.contains("— [2] then M to read"),
+            "the empty-reply hint carries the door's place: {events:?}"
+        );
+        assert!(!events[0].1, "replied stays quiet: {events:?}");
+    }
+
+    /// The born-dead letter (the 983 second root): a CLI-twin letter
+    /// refused inside the SAME tick (the send-only refusal is
+    /// roster-provable — no wire) arrives at the console's FIRST sighting
+    /// already `failed`. Boot history is still not news (first_snapshot
+    /// seeds silently — the console joining a room must not re-tell old
+    /// letters), but while WATCHING the verdict is news: the operator who
+    /// sent it is waiting for exactly that word, and the words carry the
+    /// place (the pointer's law).
+    #[test]
+    fn a_letter_born_dead_between_snapshots_speaks_its_failure() {
+        let dead = drover_core::envelope::Envelope {
+            id: "e-born".into(),
+            to_agent: "drover".into(),
+            topic: "w983".into(),
+            payload: "x".into(),
+            from: "me".into(),
+            state: "failed".into(),
+            task_id: None,
+            reply: None,
+            created_at: 1,
+            delivered_at: None,
+            delivery_note: Some("drover is send-only (it runs nothing)".into()),
+        };
+        // The boot pass (first_snapshot): the same dead letter predating
+        // the console seeds SILENTLY — old letters are history.
+        let prev = std::collections::HashMap::new();
+        let (events, prev) = envelope_transitions(&prev, std::slice::from_ref(&dead), &[], true);
+        assert!(
+            events.is_empty(),
+            "the boot seed stays silent for pre-existing letters: {events:?}"
+        );
+        // The SAME letter never re-tells (the state is in the map now).
+        let (events, _) = envelope_transitions(&prev, std::slice::from_ref(&dead), &[], false);
+        assert!(events.is_empty(), "boot-quiet is permanent: {events:?}");
+        // While WATCHING (the seed pass long done): the letter arrives
+        // already dead — the verdict speaks, loud, WITH its place.
+        let fresh = std::collections::HashMap::new();
+        let (events, _) = envelope_transitions(&fresh, std::slice::from_ref(&dead), &[], false);
+        assert_eq!(events.len(), 1, "the born-dead verdict speaks: {events:?}");
+        assert!(events[0].1, "loud: {events:?}");
+        assert!(
+            events[0]
+                .0
+                .contains("mail → drover FAILED — [2] then M then R to resend"),
+            "the words carry the verdict and the hand's place: {events:?}"
+        );
+        // The quiet set filters the born-dead arm too (belt and braces: a
+        // never-seen letter cannot have been withdrawn by this console,
+        // but the filter sits before the arm — the 961 family's shape).
+        let (events, _) = envelope_transitions(&fresh, &[dead], &["e-born".to_string()], false);
+        assert!(events.is_empty(), "the quiet set filters first: {events:?}");
     }
 }

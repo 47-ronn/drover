@@ -2098,8 +2098,12 @@ mod tests {
         assert_eq!(queued.state, "queued");
         // First sight: the letter enters the seen map silently (the
         // boot-quiet contract — no toast for what predates the frame).
-        let (_, seen) =
-            crate::notify::envelope_transitions(&ui.seen_env, std::slice::from_ref(&queued), &[]);
+        let (_, seen) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&queued),
+            &[],
+            true,
+        );
         ui.seen_env = seen;
         // The operator withdraws it through the REAL press (the modal's
         // list carries a clone; `queued` stays for the stale-window leg).
@@ -2137,6 +2141,7 @@ mod tests {
             &ui.seen_env,
             std::slice::from_ref(&queued),
             &ui.locally_failed_mail,
+            false,
         );
         ui.seen_env = seen;
         assert!(
@@ -2151,6 +2156,7 @@ mod tests {
             &ui.seen_env,
             std::slice::from_ref(&failed),
             &ui.locally_failed_mail,
+            false,
         );
         ui.seen_env = seen;
         assert!(
@@ -2180,6 +2186,7 @@ mod tests {
             &ui.seen_env,
             std::slice::from_ref(&failed_now),
             &[],
+            false,
         );
         assert!(events.is_empty(), "no re-tell after the set is spent");
         // The honest audit lives: a letter the console only WATCHED
@@ -2191,6 +2198,7 @@ mod tests {
             &ui.seen_env,
             std::slice::from_ref(&real),
             &ui.locally_failed_mail,
+            false,
         );
         assert_eq!(events.len(), 1, "a failure we did not cause stays loud");
         assert!(events[0].1, "and loud means the error style");
@@ -2220,6 +2228,7 @@ mod tests {
             &ui.seen_env,
             std::slice::from_ref(&delivered),
             &[],
+            false,
         );
         ui.seen_env = seen;
         ui.modal = Some(Modal::Inbox {
@@ -2239,6 +2248,7 @@ mod tests {
             &ui.seen_env,
             std::slice::from_ref(&failed),
             &ui.locally_failed_mail,
+            false,
         );
         assert!(
             events.is_empty(),
@@ -2261,8 +2271,12 @@ mod tests {
             .queue_envelope("nosuchhost979", "reader979", "stops in the detail", "me")
             .unwrap();
         // First sight is silent (the boot-quiet contract).
-        let (_, seen) =
-            crate::notify::envelope_transitions(&ui.seen_env, std::slice::from_ref(&queued), &[]);
+        let (_, seen) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&queued),
+            &[],
+            true,
+        );
         ui.seen_env = seen;
         ui.modal = Some(Modal::EnvelopeDetail {
             env: queued.clone(),
