@@ -140,7 +140,8 @@ enum Cmd {
         #[arg(long)]
         gate: bool,
         /// Wake condition: seconds after arming — fire even if the join is
-        /// not met (a pure timer when no sources are set)
+        /// not met (a pure timer when no sources are set; a gate holds
+        /// past it — the deadline parks for approval, never fires)
         #[arg(long)]
         wake_in: Option<u64>,
         /// Arm from a TOML definition (see ~/.config/drover/AGENTS.md);

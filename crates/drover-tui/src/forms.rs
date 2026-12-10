@@ -15,6 +15,14 @@ use drover_core::Workflow;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 
+/// The wake-in row's hint (wave 1026, the 884-family: the old words sold
+/// "fire at the deadline even unmet" while the SAME form carries a gate
+/// row — for a gated arm the deadline parks for approval instead, it
+/// never fires; the invariant: the deadline escapes the join, never the
+/// human). One const so the pin rides the words the renderer speaks.
+pub(crate) const WAKE_HINT: &str =
+    "  deadline frees the join; a gate holds past it (CLI --wake-in)";
+
 /// The resume form: the prompt to continue with. Enter submits (an
 /// empty prompt refuses honestly — the wave-77 contract).
 pub(crate) fn resume_form_key(
@@ -1086,10 +1094,7 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
             Style::new().fg(PAL.text),
         ),
         cursor_mark(*field == 6),
-        Span::styled(
-            "  fire at the deadline even unmet (CLI --wake-in)",
-            Style::new().fg(PAL.subtext),
-        ),
+        Span::styled(WAKE_HINT, Style::new().fg(PAL.subtext)),
     ]));
     rows.push(Line::from(vec![
         Span::styled(
@@ -2061,6 +2066,23 @@ mod rows_tests {
 #[cfg(test)]
 mod form_window_tests {
     use super::*;
+
+    #[test]
+    fn the_wake_hint_says_the_gate_holds_never_a_bare_fire() {
+        // Wave 1026, the 884-family: the hint sold "fire at the deadline
+        // even unmet" while the same form carries a GATE row — arming
+        // gated + wake parks for approval at the deadline instead (the
+        // engine's journal word: "the gate holds"; live-proven 1025).
+        assert!(
+            WAKE_HINT.contains("a gate holds"),
+            "the hint must carry the gate clause: {WAKE_HINT}"
+        );
+        assert!(
+            !WAKE_HINT.contains("fire"),
+            "the hint must not promise a fire the gate vetoes: {WAKE_HINT}"
+        );
+        assert!(WAKE_HINT.contains("frees the join"), "{WAKE_HINT}");
+    }
 
     fn line(s: &str) -> Line<'static> {
         Line::from(s.to_string())

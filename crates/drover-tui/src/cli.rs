@@ -42,6 +42,35 @@ fn list_row(w: &Workflow) -> String {
     )
 }
 
+/// The arm receipt's wake line — the deadline's REAL hand per shape
+/// (wave 1026, the 884-family: the single word "fires anyway" ran on
+/// gated arms too, promising the fire where the invariant holds the
+/// gate PAST the deadline and the workflow parks for approval — the
+/// engine's own journal word is "the gate holds", and the README says
+/// the deadline escapes the join, never the human). Ungated arms keep
+/// "fires anyway": a pure timer or a woken fire is exactly what
+/// happens there. Pure (unit-tested).
+#[must_use]
+fn wake_receipt_line(gate: bool, no_sources: bool, wake_at: u64) -> String {
+    if gate {
+        if no_sources {
+            // A gated vacuous join parks on the first tick ("no sources —
+            // the join is vacuously met"); the deadline never gets a say.
+            "  wake: parks now (no sources) — the deadline won't fire it".into()
+        } else {
+            format!(
+                "  wake: parks for approval {} — the gate holds, never fires",
+                drover_core::engine::fmt_age_until(wake_at)
+            )
+        }
+    } else {
+        format!(
+            "  wake: fires anyway {}",
+            drover_core::engine::fmt_age_until(wake_at)
+        )
+    }
+}
+
 use drover_core::config::Config;
 use drover_core::store::{HandleHit, Store};
 use drover_core::workflow::Workflow;
@@ -364,10 +393,7 @@ pub(crate) async fn manage(
                 wf.dst_agent
             );
             if let Some(t) = wf.wake_at {
-                println!(
-                    "  wake: fires anyway {}",
-                    drover_core::engine::fmt_age_until(t)
-                );
+                println!("{}", wake_receipt_line(*gate, wf.sources.is_empty(), t));
             }
             // The hints speak the SHORT HANDLE (the id8 currency the board
             // cards and the journal use — wave 814): the verbs resolve it,
@@ -604,9 +630,36 @@ mod cli_tests {
     use super::resolve_envelope;
     use super::resolve_kind;
     use super::resolve_wf;
+    use super::wake_receipt_line;
     use crate::{Cmd, Config};
     use drover_core::store::{HandleHit, Store};
     use drover_core::workflow::Workflow;
+
+    #[test]
+    fn the_wake_receipt_speaks_the_deadlines_real_hand_per_shape() {
+        // Wave 1026, the 884-family: one word ("fires anyway") ran on
+        // every armed-with-wake receipt, while the engine's hand differs
+        // by shape — a gated arm PARKS at the deadline (the invariant:
+        // it escapes the join, never the human; the journal says "the
+        // gate holds", proven live in wave 1025), and a gated vacuous
+        // join parks on the first tick with the deadline inert.
+        let t = drover_core::now_ms() + 11_000;
+        // Gated + sources: parks for approval, never fires.
+        let line = wake_receipt_line(true, false, t);
+        assert!(line.contains("parks for approval"), "{line}");
+        assert!(line.contains("the gate holds"), "{line}");
+        assert!(!line.contains("fires anyway"), "{line}");
+        assert!(line.contains("in "), "{line}");
+        // Gated + no sources: parks now; the deadline is inert.
+        let line = wake_receipt_line(true, true, t);
+        assert!(line.contains("parks now"), "{line}");
+        assert!(line.contains("the deadline won't fire it"), "{line}");
+        // Ungated: the fire word stays — a pure timer or a woken fire
+        // is exactly what happens (830's live leg, 1025's timeout rows).
+        let line = wake_receipt_line(false, false, t);
+        assert!(line.contains("fires anyway"), "{line}");
+        assert!(line.contains("in "), "{line}");
+    }
 
     #[test]
     fn list_row_stays_tabular_on_a_parked_state_and_a_long_name() {
