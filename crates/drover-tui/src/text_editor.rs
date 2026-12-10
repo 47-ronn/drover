@@ -232,18 +232,12 @@ impl TextEditor {
     }
 
     fn repair_cursor(&mut self) {
-        // Insertion/deletion can join clusters across the edit. Snap forward,
-        // never leave an insertion offset inside a newly formed grapheme.
-        let mut idx = 0usize;
-        for (i, _) in self.text.char_indices() {
-            if i >= self.cursor {
-                idx = i;
-                break;
-            }
-            idx = i;
-        }
-        // char_indices gives byte offsets of char starts; cursor must be one.
-        let _ = idx;
+        // Insertion/deletion can join clusters across the edit: snap the
+        // cursor forward to the next char boundary (never leave an
+        // insertion offset inside a glyph). The old dead `idx` loop that
+        // "prepared" a boundary here computed and discarded its result —
+        // the find below was always the whole contract (the wave-1012
+        // truth).
         self.cursor = self
             .text
             .char_indices()
@@ -314,11 +308,16 @@ impl TextEditor {
         self.repair_cursor();
     }
 
-    /// Handle one key. Returns Some(handled) — None = not an editing key
-    /// (caller may treat it as a form action: enter/tab/cancel…).
-    pub fn handle_key(&mut self, key: &crossterm::event::KeyEvent) -> Option<bool> {
+    /// Handle one key. TRUE = the key belongs to the editor's grammar —
+    /// typing, kills, caret motion — and the caller may re-filter or
+    /// re-clamp on it. FALSE = a foreign key: Enter/Tab/Esc (the caller's
+    /// form actions, never editing) or a key the editor does not know
+    /// (F-keys, paging). The old `Option<bool>` never carried None — the
+    /// "None = not an editing key" promise was dead since birth and its
+    /// `.is_some()` readers were vacuous (the wave-1012 truth).
+    pub fn handle_key(&mut self, key: &crossterm::event::KeyEvent) -> bool {
         if key.kind != KeyEventKind::Press {
-            return Some(false);
+            return false;
         }
         let code = key.code;
         let m = key.modifiers;
@@ -365,14 +364,22 @@ impl TextEditor {
             KeyCode::Home => self.cursor = 0,
             KeyCode::End => self.cursor = self.text.len(),
             KeyCode::Char(c) if !ctrl => {
-                handled = self.insert(&c.to_string());
+                // A typed char is the editor's grammar EVEN when it only
+                // replaced an EMPTY prefill: the old `changed` bool
+                // (`!replace_on_type || !text.is_empty()`) answered false
+                // there, and a caller reading it as "was this an edit key"
+                // would miss the field's first keystroke (the wave-1012
+                // grammar contract). The re-filter decision needs "was
+                // this an edit key", not "did bytes move".
+                self.insert(&c.to_string());
+                handled = true;
             }
             KeyCode::BackTab | KeyCode::Tab | KeyCode::Enter | KeyCode::Esc => {
                 handled = false;
             }
             _ => handled = false,
         }
-        Some(handled)
+        handled
     }
 
     /// Walk to a word boundary (whitespace/punct-delimited) from the cursor.
@@ -726,48 +733,48 @@ mod tests {
         let mut e = TextEditor::new("проверка-строки ввода", false);
         e.set_cursor(e.len());
         // ctrl+w kills ONE trailing word run («ввода»), the space stays.
-        assert!(e.handle_key(&ctrl(KeyCode::Char('w'))).unwrap());
+        assert!(e.handle_key(&ctrl(KeyCode::Char('w'))));
         assert_eq!(e.as_str(), "проверка-строки ");
         // The next kill crosses the space, takes the run «строки» and the
         // space, and stops at the hyphen — a boundary, it stays (the same
         // word rule as ASCII `foo-bar`).
-        assert!(e.handle_key(&ctrl(KeyCode::Char('w'))).unwrap());
+        assert!(e.handle_key(&ctrl(KeyCode::Char('w'))));
         assert_eq!(e.as_str(), "проверка-");
         // ctrl+Left steps to a word's FIRST char (vim `b`: from inside
         // «три» the caret lands on «т», not past the space).
         let mut e = TextEditor::new("раз два три", false);
         e.set_cursor(e.len());
-        assert!(e.handle_key(&ctrl(KeyCode::Left)).unwrap());
+        assert!(e.handle_key(&ctrl(KeyCode::Left)));
         assert_eq!(
             e.as_str(),
             "раз два три",
             "stepping moves the caret, not the text"
         );
         assert_eq!(&e.as_str()[e.cursor()..], "три");
-        assert!(e.handle_key(&ctrl(KeyCode::Left)).unwrap());
+        assert!(e.handle_key(&ctrl(KeyCode::Left)));
         assert_eq!(&e.as_str()[e.cursor()..], "два три");
         // ctrl+Right steps to a word's END (vim `e`-like: it lands before
         // the following space).
-        assert!(e.handle_key(&ctrl(KeyCode::Right)).unwrap());
+        assert!(e.handle_key(&ctrl(KeyCode::Right)));
         assert_eq!(&e.as_str()[e.cursor()..], " три");
     }
 
     #[test]
     fn types_and_edits_at_cursor() {
         let mut e = TextEditor::new("", false);
-        assert!(e.handle_key(&key(KeyCode::Char('h'))).unwrap());
-        assert!(e.handle_key(&key(KeyCode::Char('i'))).unwrap());
+        assert!(e.handle_key(&key(KeyCode::Char('h'))));
+        assert!(e.handle_key(&key(KeyCode::Char('i'))));
         assert_eq!(e.as_str(), "hi");
         assert_eq!(e.cursor(), 2);
-        e.handle_key(&key(KeyCode::Left)).unwrap();
-        e.handle_key(&key(KeyCode::Char('!'))).unwrap();
+        e.handle_key(&key(KeyCode::Left));
+        e.handle_key(&key(KeyCode::Char('!')));
         assert_eq!(e.as_str(), "h!i");
     }
 
     #[test]
     fn replace_on_type_types_over_initial_content() {
         let mut e = TextEditor::new("placeholder", true);
-        e.handle_key(&key(KeyCode::Char('x'))).unwrap();
+        e.handle_key(&key(KeyCode::Char('x')));
         assert_eq!(e.as_str(), "x", "typing replaced the initial content");
     }
 
@@ -777,13 +784,13 @@ mod tests {
         // selected agent; BSpace is an EDIT — the prefill is kept and the
         // next keystroke appends, it must not nuke the field.
         let mut e = TextEditor::new("kkk", true);
-        e.handle_key(&key(KeyCode::Backspace)).unwrap();
+        e.handle_key(&key(KeyCode::Backspace));
         assert_eq!(e.as_str(), "kk", "backspace edited the prefill");
-        e.handle_key(&key(KeyCode::Char('l'))).unwrap();
+        e.handle_key(&key(KeyCode::Char('l')));
         assert_eq!(e.as_str(), "kkl", "typing appends after an edit");
         // And a FRESH prefill still replaces on the first keystroke.
         let mut f = TextEditor::new("kkk", true);
-        f.handle_key(&key(KeyCode::Char('l'))).unwrap();
+        f.handle_key(&key(KeyCode::Char('l')));
         assert_eq!(f.as_str(), "l", "typing replaced the fresh prefill");
     }
 
@@ -792,18 +799,18 @@ mod tests {
         let mut e = TextEditor::from("hello");
         e.cursor = e.text.len();
         // ctrl+k at the end kills "" (empty kill ring entry).
-        e.handle_key(&ctrl(KeyCode::Char('k'))).unwrap();
+        e.handle_key(&ctrl(KeyCode::Char('k')));
         assert_eq!(e.as_str(), "hello");
         // backspace deletes "o" (a delete, NOT a kill — yank won't restore).
-        e.handle_key(&key(KeyCode::Backspace)).unwrap();
+        e.handle_key(&key(KeyCode::Backspace));
         assert_eq!(e.as_str(), "hell");
         // yank restores the last KILL: "" → still "hell".
-        e.handle_key(&ctrl(KeyCode::Char('y'))).unwrap();
+        e.handle_key(&ctrl(KeyCode::Char('y')));
         assert_eq!(e.as_str(), "hell");
         // …but a real kill IS restorable: kill the line, yank it back.
-        e.handle_key(&ctrl(KeyCode::Char('u'))).unwrap();
+        e.handle_key(&ctrl(KeyCode::Char('u')));
         assert_eq!(e.as_str(), "");
-        e.handle_key(&ctrl(KeyCode::Char('y'))).unwrap();
+        e.handle_key(&ctrl(KeyCode::Char('y')));
         assert_eq!(e.as_str(), "hell");
     }
 
@@ -839,15 +846,69 @@ mod tests {
     fn word_jump_and_kill_word() {
         let mut e = TextEditor::from("one two");
         e.cursor = e.text.len();
-        e.handle_key(&ctrl(KeyCode::Char('w'))).unwrap();
+        e.handle_key(&ctrl(KeyCode::Char('w')));
         assert_eq!(e.as_str(), "one ");
     }
 
     #[test]
     fn form_keys_are_not_consumed() {
         let mut e = TextEditor::from("");
-        assert_eq!(e.handle_key(&key(KeyCode::Enter)), Some(false));
-        assert_eq!(e.handle_key(&key(KeyCode::Tab)), Some(false));
-        assert_eq!(e.handle_key(&key(KeyCode::Esc)), Some(false));
+        assert!(!e.handle_key(&key(KeyCode::Enter)));
+        assert!(!e.handle_key(&key(KeyCode::Tab)));
+        assert!(!e.handle_key(&key(KeyCode::Esc)));
+    }
+
+    /// The return CONTRACT (wave 1012): TRUE = the key is the editor's
+    /// grammar (the caller may re-filter/re-clamp); FALSE = foreign — the
+    /// form-action family (Enter/Tab/BackTab/Esc) and keys the editor does
+    /// not know (F-chords, paging, a non-Press kind). The old `Option`
+    /// never carried None; its `.is_some()` readers were vacuous — this
+    /// pin holds the honest two-word answer instead.
+    #[test]
+    fn the_editor_answers_true_for_its_grammar_and_false_for_foreign_keys() {
+        let mut e = TextEditor::from("word");
+        e.set_cursor(e.len());
+        // Grammar: typing, kills, caret, yank.
+        assert!(e.handle_key(&key(KeyCode::Char('!'))));
+        assert!(e.handle_key(&key(KeyCode::Backspace)));
+        assert!(e.handle_key(&key(KeyCode::Delete)));
+        assert!(e.handle_key(&key(KeyCode::Left)));
+        assert!(e.handle_key(&key(KeyCode::Right)));
+        assert!(e.handle_key(&key(KeyCode::Home)));
+        assert!(e.handle_key(&key(KeyCode::End)));
+        assert!(e.handle_key(&ctrl(KeyCode::Char('w'))));
+        assert!(e.handle_key(&ctrl(KeyCode::Char('a'))));
+        assert!(e.handle_key(&ctrl(KeyCode::Char('e'))));
+        assert!(e.handle_key(&ctrl(KeyCode::Left)));
+        // Foreign: the form actions and the keys the editor does not know.
+        assert!(!e.handle_key(&key(KeyCode::Enter)));
+        assert!(!e.handle_key(&key(KeyCode::Tab)));
+        assert!(!e.handle_key(&key(KeyCode::BackTab)));
+        assert!(!e.handle_key(&key(KeyCode::Esc)));
+        assert!(!e.handle_key(&key(KeyCode::F(3))));
+        assert!(!e.handle_key(&key(KeyCode::PageDown)));
+        let mut release = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        assert!(!e.handle_key(&release), "a non-Press kind is not grammar");
+    }
+
+    /// The first keystroke into an EMPTY replace_on_type field is GRAMMAR:
+    /// it replaced the (empty) prefill and committed the field — the old
+    /// `changed` bool answered false there (`!replace_on_type ||
+    /// !text.is_empty()`), lying to any caller that read the answer as
+    /// "was this an edit key". Typing into a NON-empty prefill (a real
+    /// replace) and into a plain field stays true.
+    #[test]
+    fn the_first_char_into_an_empty_replace_on_type_field_is_grammar() {
+        let mut e = TextEditor::new("", true);
+        assert!(e.handle_key(&key(KeyCode::Char('x'))));
+        assert_eq!(e.as_str(), "x", "the keystroke landed");
+        assert!(!e.replace_on_type, "the empty prefill is committed");
+        // The non-empty replace and the plain field keep their true.
+        let mut f = TextEditor::new("prefill", true);
+        assert!(f.handle_key(&key(KeyCode::Char('y'))));
+        assert_eq!(f.as_str(), "y");
+        let mut g = TextEditor::from("plain");
+        assert!(g.handle_key(&key(KeyCode::Char('z'))));
     }
 }

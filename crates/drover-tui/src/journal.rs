@@ -728,10 +728,11 @@ pub(crate) fn journal_key(
             // The filter is a REAL editor (wave 793): ←/→ with a typed
             // query move the caret (the empty line browses — the hscroll
             // arms above), Delete and the ctrl-chords (a/e/u/k/w/d/y)
-            // edit mid-line. `handle_key` answers None for nothing it
-            // knows; either way the modal stays open, unchanged or
-            // re-clamped — never re-created out from under the operator.
-            if query.handle_key(key).is_some() {
+            // edit mid-line. TRUE = the editor's grammar — re-clamp the
+            // window; FALSE = a foreign key (an F-chord, paging) — the
+            // modal stays open, unchanged — never re-created out from
+            // under the operator.
+            if query.handle_key(key) {
                 let n = visible(&entries, query.as_str()).len();
                 reopen(ui, entries, query, clamp_cursor(cursor, n), hx);
             } else {

@@ -606,8 +606,9 @@ pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) ->
             // the ctrl-chords, and ←/→ once the query has text (an empty
             // query has no caret to move — the arrows stay inert, as
             // before). Nothing here closes typing either: the board keeps
-            // its frozen contract.
-            if ui.wf_filter.edit.handle_key(&key).is_some() {
+            // its frozen contract. TRUE = grammar — re-clamp; FALSE =
+            // foreign (an F-chord) — the typing state stands.
+            if ui.wf_filter.edit.handle_key(&key) {
                 let n = wf_rows(board, ui).len();
                 ui.record_wf_sel(board, crate::wf_filter::clamp_cursor(ui.wf_idx, n));
             }

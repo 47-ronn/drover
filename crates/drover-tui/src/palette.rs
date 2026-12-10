@@ -395,7 +395,7 @@ pub(crate) fn palette_key(
         // CLOSED the
         // palette on every one of them.
         _ => {
-            if query.handle_key(key) == Some(true) {
+            if query.handle_key(key) {
                 let n = cmd_filter(&items, query.as_str()).len();
                 reopen(ui, items, query, clamp_cursor(cursor, n));
             } else {
