@@ -1024,6 +1024,120 @@ async fn state(store: &Store, id: &str) -> WfState {
     store.get(id).unwrap().unwrap().state_of().unwrap()
 }
 
+// === ends this console did not cause (wave 1016) =========================
+
+/// The CLI's cancel (and another console's x→y) lands in the store while
+/// this engine is between ticks: the press's own console spoke at the
+/// press (1015), but every OTHER reader of the F3 journal heard nothing —
+/// the diff announces the verdict once, the engine's own ending words,
+/// the operator's own column (agent None, the stall line's rule).
+#[test]
+fn a_foreign_end_speaks_once_and_only_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "drover-foreign-end-once-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let s = Store::load(dir.join("w.db"));
+    let mut wf = wf_all(&[]);
+    wf.name = "w1016".into();
+    s.insert(&wf).unwrap();
+    s.cancel(&wf.id).unwrap();
+    let mut seen: EndsSeen = std::collections::HashMap::new();
+    let notes = foreign_end_notes(&s, &mut seen, &[]);
+    assert_eq!(notes.len(), 1, "the verdict speaks once: {notes:?}");
+    assert_eq!(notes[0].line, "workflow w1016 ended cancelled");
+    assert!(notes[0].agent.is_none(), "the operator's own column");
+    // The next pass has the memory: the same verdict is not re-announced.
+    assert!(foreign_end_notes(&s, &mut seen, &[]).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A boot never re-announces: rows already ended when this engine starts
+/// are history (the 983 rule) — the seed marks them, the first diff is
+/// silent about them.
+#[test]
+fn boot_history_is_not_news_for_ends() {
+    let dir = std::env::temp_dir().join(format!(
+        "drover-foreign-end-boot-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let s = Store::load(dir.join("w.db"));
+    let mut wf = wf_all(&[]);
+    wf.name = "w1016b".into();
+    s.insert(&wf).unwrap();
+    s.cancel(&wf.id).unwrap();
+    let mut seen: EndsSeen = std::collections::HashMap::new();
+    seed_seen_ends(&s, &mut seen);
+    assert!(foreign_end_notes(&s, &mut seen, &[]).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The words decide, because the journal's identity `(t, agent, line)`
+/// differs on every pass: a verdict this console already holds — the
+/// tick's own `events` or the board journal's 1015 press-row — is not
+/// re-announced with a fresh `t`.
+#[test]
+fn the_already_spoken_verdict_is_not_re_announced() {
+    let dir = std::env::temp_dir().join(format!(
+        "drover-foreign-end-spoken-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let s = Store::load(dir.join("w.db"));
+    let mut wf = wf_all(&[]);
+    wf.name = "w1016c".into();
+    s.insert(&wf).unwrap();
+    s.cancel(&wf.id).unwrap();
+    let mut seen: EndsSeen = std::collections::HashMap::new();
+    let spoken = vec![super::end_line("w1016c", "cancelled")];
+    assert!(
+        foreign_end_notes(&s, &mut seen, &spoken).is_empty(),
+        "the twin words stand: no second row"
+    );
+    // ...and the memory still records the sighting, so the NEXT pass
+    // without the spoken-list stays silent too.
+    assert!(foreign_end_notes(&s, &mut seen, &[]).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A life born and ended BETWEEN two passes (arm gated + CLI cancel inside
+/// one tick window) never had a between-tick sighting: the row itself is
+/// news — its end speaks (the 983 born-dead rule, the mail's own precedent).
+#[test]
+fn a_life_born_and_ended_between_passes_speaks_its_end() {
+    let dir = std::env::temp_dir().join(format!(
+        "drover-foreign-end-born-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let s = Store::load(dir.join("w.db"));
+    let mut wf = wf_all(&[]);
+    wf.name = "w1016d".into();
+    wf.require_gate = true;
+    wf.state = "needs_human:no sources — the join is vacuously met".into();
+    s.insert(&wf).unwrap();
+    s.cancel(&wf.id).unwrap();
+    let mut seen: EndsSeen = std::collections::HashMap::new();
+    let notes = foreign_end_notes(&s, &mut seen, &[]);
+    assert_eq!(
+        notes.len(),
+        1,
+        "the verdict is the row's only voice: {notes:?}"
+    );
+    assert_eq!(notes[0].line, "workflow w1016d ended cancelled");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn all_join_waits_for_every_source() {
     let s = tmp_store("alljoin");

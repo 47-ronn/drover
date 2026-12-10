@@ -1512,6 +1512,77 @@ pub fn end_line(name: &str, ending: &str) -> String {
     format!("workflow {name} ended {ending}")
 }
 
+/// The engine's memory of ends across passes: workflow id → the ending
+/// word it carried at the last sighting (`foreign_end_notes`).
+pub(crate) type EndsSeen = std::collections::HashMap<String, String>;
+
+/// Boot memory: every row ALREADY ended when this engine starts is
+/// history, not news (the 983 rule — a boot never re-announces). The seed
+/// marks those rows so the first pass's diff cannot speak them.
+pub(crate) fn seed_seen_ends(store: &Store, ends_seen: &mut EndsSeen) {
+    let Ok(rows) = store.list() else {
+        return;
+    };
+    for wf in rows {
+        if let Some(WfState::Ended { ending }) = wf.state_of() {
+            ends_seen.insert(wf.id, ending.as_str().to_string());
+        }
+    }
+}
+
+/// Ends this console did NOT cause, announced once (wave 1016): the CLI's
+/// `cancel`, another console's `x→y` — every verdict that lands in the
+/// store while this engine is between ticks. The press's own console
+/// speaks at the press (1015, the confirm's journal row); this diff is how
+/// the verdict reaches every OTHER reader of the F3 journal — the store's
+/// row alone was silent there, and the 884 promise covers ends, not only
+/// the engine's own ends. `ends_seen` turns the pass into an edge detector
+/// (active → ended, or one verdict re-labelled by the engine's own
+/// newest-wins race — both speak once). `spoken` carries the words this
+/// console already holds — the tick's own `events` and the board journal,
+/// where the 1015 press-rows land between ticks: a line that exists is not
+/// re-announced (the journal dedupes by `(t, agent, line)`, and `t`
+/// differs on every pass — only the words can catch a twin). A life born
+/// and ended between two passes speaks its end (the 983 born-dead rule:
+/// history is silence is how a verdict dies unheard — the row itself is
+/// news, its life just had no between-tick sighting). Rows the store
+/// pruned (history cap) drop out of the memory — a re-armed life gets a
+/// fresh id anyway.
+pub(crate) fn foreign_end_notes(
+    store: &Store,
+    ends_seen: &mut EndsSeen,
+    spoken: &[String],
+) -> Vec<WfNote> {
+    let rows = match store.list() {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let mut notes = Vec::new();
+    let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for wf in &rows {
+        ids.insert(wf.id.clone());
+        let Some(WfState::Ended { ending }) = wf.state_of() else {
+            continue;
+        };
+        let word = ending.as_str().to_string();
+        // MSRV 1.80 keeps map_or's sugar (is_none_or) out: the match is
+        // the honest shape — absent memory = first sighting.
+        let fresh = match ends_seen.get(&wf.id) {
+            Some(prev) => prev != &word,
+            None => true,
+        };
+        ends_seen.insert(wf.id.clone(), word.clone());
+        let line = end_line(&wf.name, &word);
+        if fresh && !spoken.iter().any(|s| s == &line) {
+            // agent None — the operator's word, like the stall line: no
+            // host holds a verdict that already landed.
+            notes.push(WfNote { agent: None, line });
+        }
+    }
+    ends_seen.retain(|id, _| ids.contains(id));
+    notes
+}
+
 /// Journal row for a stall (the orchestrator's own decision — no host).
 #[must_use]
 pub fn stall_line(name: &str) -> String {
@@ -1854,6 +1925,12 @@ pub async fn run(
     // the old `!peer.alive()` behavior, unchanged.
     let (peer_tx, peer_rx) = tokio::sync::watch::channel::<Option<crate::peer::Peer>>(None);
     tokio::spawn(serve_forever(board.clone(), store.clone(), req_rx, peer_rx));
+    // The engine's memory of ends: seeded once at boot (983 — history is
+    // not news), edge-detected every pass (`foreign_end_notes`), kept
+    // ACROSS reconnects — a verdict that lands while the link is down is
+    // still news when the link returns.
+    let mut ends_seen: EndsSeen = std::collections::HashMap::new();
+    seed_seen_ends(&store, &mut ends_seen);
     loop {
         let peer = match crate::peer::Peer::connect(&cfg).await {
             Ok(p) => p,
@@ -1925,7 +2002,7 @@ pub async fn run(
                 break;
             }
             let mut cooldown: DeliveryCooldown = DeliveryCooldown::default();
-            for ev in tick_at(
+            let events = tick_at(
                 &store,
                 &peer,
                 &cfg.id,
@@ -1933,8 +2010,23 @@ pub async fn run(
                 STALL_AFTER_MS,
                 &mut cooldown,
             )
-            .await
-            {
+            .await;
+            // Ends this console did not cause (the CLI's cancel, another
+            // console's x→y) speak once here — the press's own console
+            // already spoke at the press (1015), so `spoken` carries both
+            // this pass's own lines and the board journal's press-rows.
+            let spoken: Vec<String> = {
+                let b = board.read().await;
+                events
+                    .iter()
+                    .map(|e| e.line.clone())
+                    .chain(b.journal.iter().map(|l| l.line.clone()))
+                    .collect()
+            };
+            for ev in foreign_end_notes(&store, &mut ends_seen, &spoken) {
+                peer.note(ev.agent, ev.line).await;
+            }
+            for ev in events {
                 // Workflow lifecycle (fires, ends, stalls) → the console
                 // journal, through the same `note` path as scans so the F3
                 // view shows the whole story of the fleet.
