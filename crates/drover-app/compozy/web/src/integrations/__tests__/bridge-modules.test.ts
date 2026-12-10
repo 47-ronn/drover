@@ -1,0 +1,73 @@
+// Wave 988 seam probe (0.11 slice 1): every name the entry imports from the
+// cut modules must be a REAL binding there — vite-node destructures silently,
+// so a missing export would surface only as undefined at call time. The name
+// lists are the generated import lines, kept literal: a drift on either side
+// fails this probe loudly.
+import { describe, expect, it } from "vitest";
+import * as core from "../bridge-core";
+import * as sessions from "../bridge-sessions";
+
+const CORE_VALS = [
+  "BOOTED_AT",
+  "errorPayload",
+  "instanceRows",
+  "iso",
+  "json",
+  "nowIso",
+  "report",
+  "snapshot",
+  "sse",
+  "sseFrame",
+  "tauri",
+  "terminalError",
+];
+const CORE_TYPES = ["Listen", "Snapshot", "Tauri"];
+const SESS_NAMES = [
+  "DroverSessionCatalogSocket",
+  "SESSION_PROFILE_ID",
+  "SESSION_PROFILE_NAME",
+  "SESSION_WORKSPACE_ID",
+  "dialogTaskOf",
+  "dialogTasks",
+  "findDialog",
+  "isSessionCatalogStreamUrl",
+  "mapAttentionSummary",
+  "mapSessionById",
+  "mapSessionDetail",
+  "mapSessionFacets",
+  "mapSessionOwner",
+  "mapSessions",
+  "paletteStreamScope",
+  "promptTextOf",
+  "queuedPromptEnvelopeOf",
+  "rememberDialogTask",
+  "sessionDetailOf",
+  "sessionInputRowOf",
+  "sessionRows",
+  "sessionStreamScope",
+  "sessionStreamSnapshotFrame",
+  "sessionTranscriptOf",
+];
+const SESS_NEEDS_CORE = ["instanceRows", "iso", "json", "sseFrame"];
+
+describe("the cut modules carry every binding the seams import", () => {
+  it("bridge-core exports everything the entry and sessions import", () => {
+    const ns = core as Record<string, unknown>;
+    // value bindings only — types (Listen/Snapshot/Tauri) are erased at
+    // runtime and live under the type-level import, checked by the build
+    for (const n of [...CORE_VALS, ...SESS_NEEDS_CORE]) {
+      expect(ns[n], `bridge-core.${n}`).toBeDefined();
+    }
+  });
+  it("bridge-sessions exports everything the entry imports", () => {
+    const ns = sessions as Record<string, unknown>;
+    for (const n of SESS_NAMES) {
+      expect(ns[n], `bridge-sessions.${n}`).toBeDefined();
+    }
+  });
+  it("the entry still answers for the whole surface (re-export chain intact)", async () => {
+    const entry = (await import("../drover-bridge")) as Record<string, unknown>;
+    for (const n of SESS_NAMES) expect(entry[n], `entry.${n}`).toBeDefined();
+    for (const n of CORE_VALS) expect(entry[n], `entry.${n}`).toBeDefined();
+  });
+});
