@@ -113,12 +113,12 @@ fn print_handle_refusal(tok: &str, hits: &[HandleHit]) {
 fn resolve_send_payload(payload: &Option<String>) -> Result<String> {
     let text = match payload {
         Some(p) if p != "-" => p.clone(),
-        other => {
+        // `-` and a MISSING payload both read stdin; the arm binds nothing.
+        _ => {
             let mut buf = String::new();
             std::io::stdin()
                 .read_to_string(&mut buf)
                 .context("read payload from stdin")?;
-            let _ = other;
             buf
         }
     };
