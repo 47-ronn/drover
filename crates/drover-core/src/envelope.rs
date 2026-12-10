@@ -83,6 +83,16 @@ pub fn delivery_word(detail: &str) -> bool {
     detail.starts_with("delivery retry:") || detail.starts_with("delivery timed out")
 }
 
+/// The delivered carrier's why (the wave-968 collect-side honesty, given
+/// a surface in 970): the newest silence word of a delivered letter —
+/// "the answer did not come from {dst}: {e} — still waiting". The queued
+/// carrier's vocabulary is [`delivery_word`]; this one judges the COLLECT
+/// side, where a dead host holds the answer and a bare `→ delivered · 2h`
+/// row read exactly like a fresh one (the stuck-reads-as-fresh class).
+pub fn answer_word(detail: &str) -> bool {
+    detail.starts_with("the answer did not come from")
+}
+
 /// The prompt actually dispatched to the destination: the message with a
 /// header naming sender and topic, and an instruction to reply — the reply is
 /// the envelope's answer (it returns via the task result).
@@ -134,6 +144,20 @@ mod tests {
         assert!(!delivery_word("queued for kkk — topic 'w742-letter'"));
         assert!(!delivery_word("delivered → task t-1"));
         assert!(!delivery_word(""));
+    }
+
+    #[test]
+    fn answer_word_pins_the_collect_vocabulary() {
+        // The one shape collect_replies writes (engine.rs, the wave-968
+        // silence) — a delivered letter's why. Anything else (the plain
+        // delivered mark, the queued carrier's words) is not a why.
+        assert!(answer_word(
+            "the answer did not come from local: probe timed out — still waiting"
+        ));
+        assert!(!answer_word("delivered → task t-1"));
+        assert!(!answer_word("delivery retry: host refuses"));
+        assert!(!answer_word("queued for kkk — topic 'w742-letter'"));
+        assert!(!answer_word(""));
     }
 
     #[test]

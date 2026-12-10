@@ -1114,23 +1114,40 @@ impl Store {
     /// ANSI-stripped (the board-notes invariant), verbatim otherwise.
     /// Other states keep `None` — delivered/replied/failed say their truth
     /// through task_id/reply/the ✗ mark; a stale why would be noise.
+    /// The why slot of the WAITING halves (the 742 read-model contract,
+    /// extended by 968/970): a QUEUED letter carries its newest delivery
+    /// word; a DELIVERED letter carries its newest ANSWER word (the 968
+    /// silence — a dead host holding the answer must not render as a
+    /// fresh one). Landed states speak through their own channels
+    /// (task_id / reply / the ✗ mark) and keep None — a delivered row
+    /// whose newest word is a stale queued-side retry stays None too
+    /// (the 742 pin). The judge is the row's CURRENT state: the read
+    /// model cannot outrun the store (the 963 rule).
     fn fill_delivery_notes(&self, envs: &mut [crate::envelope::Envelope]) {
-        let queued: Vec<String> = envs
+        let waiting: Vec<String> = envs
             .iter()
-            .filter(|e| e.is_queued())
+            .filter(|e| e.is_queued() || e.is_delivered())
             .map(|e| e.id.clone())
             .collect();
-        for id in queued {
+        for id in waiting {
             let Ok(events) = self.events(&id) else {
                 continue;
             };
             let Some(newest) = events.last() else {
                 continue;
             };
-            let note = crate::envelope::delivery_word(&newest.detail)
-                .then(|| crate::workflow::strip_ansi(&newest.detail));
-            if let Some(env) = envs.iter_mut().find(|e| e.id == id) {
-                env.delivery_note = note;
+            let Some(env) = envs.iter_mut().find(|e| e.id == id) else {
+                continue;
+            };
+            let word = if env.is_queued() {
+                crate::envelope::delivery_word(&newest.detail)
+            } else if env.is_delivered() {
+                crate::envelope::answer_word(&newest.detail)
+            } else {
+                false
+            };
+            if word {
+                env.delivery_note = Some(crate::workflow::strip_ansi(&newest.detail));
             }
         }
     }
@@ -2211,6 +2228,56 @@ mod tests {
         assert!(
             got[0].delivery_note.is_none(),
             "a delivered letter keeps no stale why"
+        );
+    }
+
+    /// The delivered carrier's why (the wave-968/970 surface): a delivered
+    /// letter whose host holds the answer carries the silence word the same
+    /// way a stuck queued letter carries its delivery word — and the fresh
+    /// / landed / stale worlds keep None (the 742 contract intact).
+    #[test]
+    fn a_delivered_letter_carries_its_answer_word() {
+        let s = tmp_store("envanswer");
+        let env = s.queue_envelope("local", "wait", "body", "me").unwrap();
+        s.set_envelope_delivered(&env.id, "t-9").unwrap();
+        // Fresh delivered: the newest word is the delivery mark — no why.
+        let got = s.envelopes().unwrap();
+        assert!(
+            got[0].delivery_note.is_none(),
+            "a fresh delivered row is clean"
+        );
+        // The host goes quiet: the newest answer word IS the note,
+        // ANSI-stripped, verbatim otherwise.
+        s.record_new_only(
+            "message",
+            &env.id,
+            "the answer did not come from local: \x1b[91mprobe timed out\x1b[0m — still waiting",
+        )
+        .unwrap();
+        let got = s.envelopes().unwrap();
+        assert_eq!(
+            got[0].delivery_note.as_deref(),
+            Some("the answer did not come from local: probe timed out — still waiting"),
+            "the silence rides the delivered row, ANSI gone"
+        );
+        // The answer lands: the reply speaks, the note is spent.
+        s.set_envelope_replied(&env.id, "looked again").unwrap();
+        let got = s.envelopes().unwrap();
+        assert!(
+            got[0].delivery_note.is_none(),
+            "a replied letter speaks through its reply"
+        );
+        // A stale queued-side retry as the newest word of a delivered row
+        // is NOT a why (the 742 pin's delivered leg, kept honest).
+        let env2 = s.queue_envelope("local", "stale", "body", "me").unwrap();
+        s.record_new_only("message", &env2.id, "delivery retry: host refuses")
+            .unwrap();
+        s.set_envelope_delivered(&env2.id, "t-10").unwrap();
+        let got = s.envelopes().unwrap();
+        let stale = got.iter().find(|e| e.id == env2.id).unwrap();
+        assert!(
+            stale.delivery_note.is_none(),
+            "a delivered row keeps no stale queued why"
         );
     }
 

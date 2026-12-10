@@ -197,9 +197,12 @@ pub(crate) fn resolve_envelope(
 
 /// What the `drover inbox` row's tail says: the reply when it exists (the
 /// agent's answer), else — for a QUEUED letter — its delivery note (the
-/// engine's newest why: "delivery retry: …"), else the bare state word.
+/// engine's newest why: "delivery retry: …"), or — for a DELIVERED letter
+/// — its answer note (the wave-968 silence: "the answer did not come from
+/// … — still waiting"), else the bare state word.
 /// The tail is the quick-scan truth; a stuck `queued` with no why reads
-/// the same as a fresh one, and that is exactly what must not happen.
+/// the same as a fresh one, and that is exactly what must not happen —
+/// and since 968, a silently-waiting `delivered` must not either.
 fn inbox_tail(e: &drover_core::envelope::Envelope) -> String {
     e.reply
         .clone()
@@ -1183,6 +1186,21 @@ mod cli_tests {
         assert_eq!(inbox_tail(&fresh), "queued", "no why — the bare word");
         let failed = mk("failed", None, None);
         assert_eq!(inbox_tail(&failed), "failed");
+        // The delivered carrier's why (the wave-968/970 surface): a dead
+        // host holding the answer speaks on the row's tail the same way a
+        // stuck queued letter does — "delivered" alone read as fresh.
+        let quiet = mk(
+            "delivered",
+            None,
+            Some("the answer did not come from local: probe timed out — still waiting"),
+        );
+        assert_eq!(
+            inbox_tail(&quiet),
+            "the answer did not come from local: probe timed out — still waiting",
+            "the silence replaces the bare `delivered`"
+        );
+        let landed = mk("delivered", None, None);
+        assert_eq!(inbox_tail(&landed), "delivered", "no why — the bare word");
     }
 }
 
