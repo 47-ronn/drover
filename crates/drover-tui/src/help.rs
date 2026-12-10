@@ -199,8 +199,11 @@ mouse:       click a host / a workflow / needs-you · wheel scrolls,
              view's palette (the tree is not reshaped — no unfold,
              no dive; the agent's screen keeps its keys)
 notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
-             fallback, once per transition); [ui] notify = osc9|bell|off
-             in <config-dir>/config.toml
+             fallback, once per transition); so does a mail FAILED —
+             the answer you waited for died while you were elsewhere,
+             and R resend is the hand; delivered/replied stay in-band
+             toasts — the pulse means the hand is required.
+             [ui] notify = osc9|bell|off in <config-dir>/config.toml
 F4 ui settings (from any view): the resolved [ui] values — config file,
              the log file (engine diagnostics live there), notify /
              scrollback / poll rate, and the flags that override.
@@ -454,6 +457,28 @@ mod info_tests {
         assert!(
             HELP.contains("x withdraws it first"),
             "the in-flight refusal names the live letter's verb"
+        );
+    }
+
+    #[test]
+    fn help_names_the_mail_failed_pulse_and_its_meaning() {
+        // Wave 973: the out-of-band channel speaks one meaning — "the
+        // hand is required". NEEDS YOU had it since P1.3; the mail's
+        // FAILED joins (the answer died while the operator was
+        // elsewhere). The help must name the pulse, its R hand, and the
+        // quiet forward-progress rule (the reader must know a silent
+        // delivered/replied is the POLICY, not a defect).
+        assert!(
+            HELP.contains("so does a mail FAILED"),
+            "the mail-failed pulse is in HELP"
+        );
+        assert!(
+            HELP.contains("R resend is the hand"),
+            "the pulse names the verb that answers it"
+        );
+        assert!(
+            HELP.contains("the pulse means the hand is required"),
+            "one meaning per signal is stated"
         );
     }
 

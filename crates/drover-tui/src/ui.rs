@@ -3670,6 +3670,23 @@ impl Ui {
         );
         self.seen_env = seen;
         for (text, err) in events {
+            // The mail's LOUD transition is out-of-band news too: a FAILED
+            // letter means the loop broke while the operator was elsewhere
+            // (the answer they waited for is dead) and needs the hand —
+            // R resend (wave 972) is its verb. Same family as NEEDS YOU
+            // and the pane's death pulse; delivered/replied stay in-band
+            // toasts (forward progress — one meaning per signal: the
+            // out-of-band pulse says "the hand is required"). The quiet
+            // set filters BEFORE this arm: the operator's own withdraw
+            // never rings the bell (the 961 ghost rides the same event
+            // list, so no event = no toast AND no pulse).
+            if err {
+                emit_terminal_notification(
+                    self.notify_mode,
+                    self.term_caps,
+                    &format!("drover: {text}"),
+                );
+            }
             toast(self, text, err);
         }
     }
@@ -10734,6 +10751,127 @@ pub(crate) mod key_close_tests {
             sink.windows(want.len()).any(|w| w == want),
             "the OSC 9 waiting-announce bytes never reached the sink — sink len {}",
             sink.len()
+        );
+    }
+
+    fn notify_env(id: &str, to: &str, state: &str) -> drover_core::envelope::Envelope {
+        drover_core::envelope::Envelope {
+            id: id.into(),
+            to_agent: to.into(),
+            topic: "w972n".into(),
+            payload: "the answer dies".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: None,
+            created_at: 1,
+            delivered_at: None,
+            delivery_note: None,
+        }
+    }
+
+    /// The mail's loud transition rides the same fd-1 family (the 972
+    /// neighbor): a watched letter's FAILED speaks OSC 9 into the test
+    /// sink — the answer the operator waited for died while they were
+    /// elsewhere, and the hand (R resend) is needed. Forward progress
+    /// (delivered / replied) never rings: one meaning per signal — the
+    /// out-of-band pulse says "the hand is required", the in-band toast
+    /// carries the rest. Each pin owns a UNIQUE payload (its own `to`),
+    /// so the process-shared sink cannot cross-contaminate.
+    #[test]
+    fn a_watched_mails_failure_rings_the_terminal_notification() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        // First sight seeds silently (history is not news)…
+        let seed = drover_core::Board {
+            envelopes: vec![notify_env("e-972n", "local", "queued")],
+            ..Default::default()
+        };
+        ui.note_envelopes(&seed);
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("FAILED")),
+            "a first-sight letter never speaks: {:?}",
+            ui.toasts
+        );
+        // …the break lands on the second pass: the toast AND the pulse.
+        let mut broken = seed.clone();
+        broken.envelopes = vec![notify_env("e-972n", "local", "failed")];
+        ui.note_envelopes(&broken);
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("FAILED")),
+            "the toast stands: {:?}",
+            ui.toasts
+        );
+        let want = crate::notify::osc9_sequence("drover: mail → local FAILED");
+        let sink = notify_sink().lock().expect("notify sink");
+        assert!(
+            sink.windows(want.len()).any(|w| w == want),
+            "the OSC 9 mail-failed bytes never reached the sink — sink len {}",
+            sink.len()
+        );
+    }
+
+    /// The quiet set silences the pulse too (the 961 family's other
+    /// front): the operator's OWN withdraw never rings the bell — the
+    /// quiet filter sits BEFORE both arms (no event = no toast AND no
+    /// pulse). The payload names its own host, so the loud pin above
+    /// cannot mask it.
+    #[test]
+    fn the_own_withdraw_never_rings_the_bell() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        ui.locally_failed_mail.push("e-972q".into());
+        let seed = drover_core::Board {
+            envelopes: vec![notify_env("e-972q", "quiet-972q", "queued")],
+            ..Default::default()
+        };
+        ui.note_envelopes(&seed);
+        let mut caught_up = seed.clone();
+        caught_up.envelopes = vec![notify_env("e-972q", "quiet-972q", "failed")];
+        ui.note_envelopes(&caught_up);
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("FAILED")),
+            "our own recall is not a failure: {:?}",
+            ui.toasts
+        );
+        let want = crate::notify::osc9_sequence("drover: mail → quiet-972q FAILED");
+        let sink = notify_sink().lock().expect("notify sink");
+        assert!(
+            !sink.windows(want.len()).any(|w| w == want),
+            "the quiet withdraw rang the bell — the ghost learned to ring"
+        );
+    }
+
+    /// Forward progress never rings (one meaning per signal): delivered
+    /// and replied speak in-band toasts only — the out-of-band channel
+    /// keeps its single meaning ("the hand is required").
+    #[test]
+    fn forward_progress_never_rings_the_bell() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        let seed = drover_core::Board {
+            envelopes: vec![notify_env("e-972f", "forward-972f", "queued")],
+            ..Default::default()
+        };
+        ui.note_envelopes(&seed);
+        for state in ["delivered", "replied"] {
+            let mut moved = seed.clone();
+            moved.envelopes = vec![notify_env("e-972f", "forward-972f", state)];
+            ui.note_envelopes(&moved);
+        }
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("replied")),
+            "the in-band words stand: {:?}",
+            ui.toasts
+        );
+        let sink = notify_sink().lock().expect("notify sink");
+        let want = "drover: mail → forward-972f".as_bytes().to_vec();
+        assert!(
+            !sink.windows(want.len()).any(|w| w == want),
+            "forward progress rang the bell — the pulse lost its meaning"
         );
     }
 
