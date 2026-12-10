@@ -432,7 +432,8 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                                     .saturating_sub(1) // the caret column
                                     .saturating_sub(2) // the pad above
                                     .saturating_sub(3), // the query's floor
-                                n
+                                n,
+                                !q.as_str().is_empty()
                             )
                         ),
                         input_area.width,

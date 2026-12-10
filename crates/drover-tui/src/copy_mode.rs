@@ -84,12 +84,20 @@ pub fn footer_line(budget: usize) -> String {
 }
 
 /// The `/`-prompt's hint for the free columns (after the prefix, the
-/// caret and the query's floor): `esc cancel` never yields, the live
-/// `⌕ n` count yields only after the middle verb (state before glosses,
-/// the way out above both). Wave 950 (live find): the static hint
+/// caret and the query's floor). With a query the count rides first and
+/// `⏎ jump` is sold (the verb acts: it jumps, or speaks `no match`).
+/// On an EMPTY prompt neither exists to sell (the 884/773 rule — a hint
+/// that sells a hand that does not act lies, live find wave 1019: the
+/// bare prompt painted `⌕ 0 · ⏎ jump` where Enter only dismissed): the
+/// words name the expected hand and keep the way out. `esc cancel` never
+/// yields, the live `⌕ n` count yields only after the middle verb (state
+/// first, the way out above both). Wave 950 (live find): the static hint
 /// clipped its tail to `esc ca` on the 34-column line — the footer's own
 /// class one line below.
-pub fn search_hint(width: usize, n: usize) -> String {
+pub fn search_hint(width: usize, n: usize, has_query: bool) -> String {
+    if !has_query {
+        return crate::ui::verbs_line(width, &["type to search", "esc cancel"], 1);
+    }
     let count = format!("⌕ {n}");
     crate::ui::verbs_line(width, &[count.as_str(), "⏎ jump", "esc cancel"], 1)
 }
@@ -1037,20 +1045,46 @@ mod tests {
         assert_eq!(footer_line(36), " hjkl · v select · y yank · esc exit");
     }
 
-    /// The `/`-prompt's hint: `esc cancel` never yields, the live count
-    /// yields only after the verb — the static hint clipped its tail to
-    /// `esc ca` on the 34-column line (wave 950).
+    /// The `/`-prompt's hint with a query: `esc cancel` never yields, the
+    /// live count yields only after the verb — the static hint clipped its
+    /// tail to `esc ca` on the 34-column line (wave 950).
     #[test]
     fn the_search_hint_keeps_the_cancel_and_yields_verb_then_count() {
         // Wide (the standard 125-column line's budget): byte-identical.
-        assert_eq!(search_hint(111, 6), "⌕ 6 · ⏎ jump · esc cancel");
+        assert_eq!(search_hint(111, 6, true), "⌕ 6 · ⏎ jump · esc cancel");
         // The live 60×16 budget (34 - prefix 8 - caret 1 - pad 2 - floor 3):
-        assert_eq!(search_hint(20, 6), "⌕ 6 · esc cancel");
+        assert_eq!(search_hint(20, 6, true), "⌕ 6 · esc cancel");
         // Starving: the count yields with the verb at 16, then only the
         // exit is the last truth on the line.
-        assert_eq!(search_hint(16, 6), "⌕ 6 · esc cancel");
-        assert_eq!(search_hint(15, 6), "esc cancel");
-        assert_eq!(search_hint(1, 6), "esc cancel");
+        assert_eq!(search_hint(16, 6, true), "⌕ 6 · esc cancel");
+        assert_eq!(search_hint(15, 6, true), "esc cancel");
+        assert_eq!(search_hint(1, 6, true), "esc cancel");
+    }
+
+    /// The 884/773 rule at the prompt's first paint (wave 1019 live find):
+    /// the BARE prompt painted `⌕ 0 · ⏎ jump · esc cancel` — but Enter on
+    /// an empty query only dismisses, it does not jump, and nothing has
+    /// been counted. The empty prompt sells the expected hand and the way
+    /// out, nothing else; the typed prompt keeps its verbs.
+    #[test]
+    fn the_empty_prompt_sells_only_the_expected_hand_and_the_way_out() {
+        let bare = search_hint(111, 0, false);
+        assert!(
+            bare.contains("type to search"),
+            "the bare prompt names the expected hand: {bare}"
+        );
+        assert!(bare.contains("esc cancel"), "the way out is kept: {bare}");
+        assert!(
+            !bare.contains("jump"),
+            "⏎ does not jump on an empty query — unsold: {bare}"
+        );
+        assert!(
+            !bare.contains('⌕'),
+            "nothing has been counted yet — no counter: {bare}"
+        );
+        // And the typed prompt differs: the verbs come back the moment a
+        // character exists (the same width).
+        assert_eq!(search_hint(111, 0, true), "⌕ 0 · ⏎ jump · esc cancel");
     }
 
     /// A wide terminal earns the full glosses; a narrow one keeps the exit
