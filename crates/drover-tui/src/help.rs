@@ -87,9 +87,13 @@ drover — the console
               s message — the form refuses an empty payload/to (an empty
               prompt would waste an agent run); the payload is a letter:
               ctrl+j breaks a line, a paste keeps its newlines ·
+              o screen — the row's dst IS the agent running the
+              follow-up: o jumps to [1] aimed at it (the roster answers
+              the name; a ghost or an ambiguous twin speaks, the board
+              stays) · the contract answers o from the reading place ·
               ⏎ details — the full-screen contract answers the row's
               verbs (y approve · x cancel · t transcript · J journal ·
-              R re-arm), esc closes it
+              o screen · R re-arm), esc closes it
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc) — a running task's
                 transcript refetches itself every ~2 s: the
@@ -447,6 +451,27 @@ mod info_tests {
         )
         .unwrap();
         assert!(slot.is_none(), "any other key closes the info");
+    }
+
+    #[test]
+    fn help_names_the_row_screen_verb() {
+        // Wave 1030 shipped the bench door (`o` on the board and in the
+        // contract): the dst agent runs the follow-up — the door jumps to
+        // its screen. The verb must live where the operator reads keys,
+        // with the resolver's honesty stated (a ghost or an ambiguous
+        // twin speaks — the board stays). Either line dropped falls.
+        assert!(
+            HELP.contains("o screen — the row's dst IS the agent running the"),
+            "the [2] section names the bench door"
+        );
+        assert!(
+            HELP.contains("a ghost or an ambiguous twin speaks, the board"),
+            "the refusal honesty rides the verb's words"
+        );
+        assert!(
+            HELP.contains("the contract answers o from the reading place"),
+            "the contract's own `o` is spoken"
+        );
     }
 
     #[test]

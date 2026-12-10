@@ -381,7 +381,8 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
 
 /// The detail overlay's verbs (the wave-47 contract): `y` approves the
 /// gate, `t` opens the fired task's transcript, `J` opens the workflow's
-/// journal (the 882 door from the reading place), `R` re-arms an ended
+/// journal (the 882 door from the reading place), `o` jumps to the dst
+/// agent's screen (the 1030 bench door), `R` re-arms an ended
 /// run, `x` hands over to the cancel confirm; Esc/Enter back out.
 /// The contract READS whole (the transcript family): j/k/↑↓ move one row,
 /// PgUp/PgDn a page, g/G the ends, ←/→ slice long lines — the same axes
@@ -484,6 +485,34 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                 };
                 if let Some(wf) = wf {
                     crate::journal::open_workflow_journal(ui, journal, &wf);
+                }
+                return Ok(());
+            }
+            // `o`: the row's bench door, from the reading place (the 882
+            // rule — the full-screen contract answers the row's verbs):
+            // the dst agent's screen. A jump closes the contract — the
+            // screen IS the landing; a refusal speaks and the contract
+            // STAYS (the 800 rule — a reading surface never closes
+            // itself), esc remains the close.
+            KeyCode::Char('o') => {
+                let found = ui
+                    .board
+                    .blocking_read()
+                    .workflows
+                    .iter()
+                    .find(|w| w.id == *id)
+                    .cloned();
+                if let Some(wf) = found {
+                    let dst = wf.dst_agent.clone();
+                    let board = ui.board.blocking_read().clone();
+                    match crate::workflows::aim_screen_at(ui, &board, &dst) {
+                        Ok(()) => {
+                            ui.detail = None;
+                            ui.detail_scroll = 0;
+                            ui.detail_hx = 0;
+                        }
+                        Err(words) => toast(ui, words, true),
+                    }
                 }
                 return Ok(());
             }

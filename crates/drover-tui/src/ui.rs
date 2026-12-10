@@ -4028,6 +4028,8 @@ mod paste_tests;
 #[cfg(test)]
 mod roster_reaim_tests;
 #[cfg(test)]
+mod row_to_screen_tests;
+#[cfg(test)]
 mod send_only_resolver_tests;
 #[cfg(test)]
 mod shorten_column_tests;

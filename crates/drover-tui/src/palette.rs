@@ -101,6 +101,15 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "J",
             key: k(KeyCode::Char('J')),
         },
+        // The row's bench door (wave 1030): the dst agent runs the
+        // follow-up — `o` opens ITS screen (the product's main surface).
+        // "screen" finds the view jump (digit 1 — the CURRENT selection);
+        // this one is row-led, like `s msg`.
+        Cmd {
+            label: "open the row's agent screen",
+            hint: "o",
+            key: k(KeyCode::Char('o')),
+        },
         // The jump family rides BOTH management views' palettes (the
         // tree's has kept `jump to screen` since 853; the board lost it
         // in 878's slot economy and the operator's ctrl+k "screen" was
@@ -219,11 +228,12 @@ pub fn cmds_for(is_workflows: bool) -> Vec<Cmd> {
 /// the birth budget, 13 rows + chrome still fit the standard 150×44 with
 /// room, and a smaller terminal already paints fewer rows through the
 /// content clamp and the sliding window (942) — the cap never governed
-/// those.
-/// one-screen budget at the standard 150×44 (997: the board carries 14 —
-/// the cap follows the honest content, the clamp and the sliding window
-/// cover the narrow terminals).
-pub const PAL_PAGE: usize = 14;
+/// those. Wave 1030 raised it to 15 the same way: the bench door (`o`,
+/// the row's agent screen) is a view verb, so the 853 rule puts it in the
+/// catalog — and the cap follows the honest content (997), the popup
+/// (19 rows at the standard size) has the room, and the 644 sliding
+/// window covers whatever does not fit.
+pub const PAL_PAGE: usize = 15;
 
 /// Filter commands by a case-insensitive substring of label or hint.
 /// An empty query shows everything. The result is clamped to `PAL_PAGE`.
@@ -666,8 +676,8 @@ mod render_smoke_tests {
                 &mut cursor,
             );
         });
-        assert!(s.contains("cmd 13"), "the 14th item paints: {s}");
-        assert!(!s.contains("cmd 14"), "the page cap holds: {s}");
+        assert!(s.contains("cmd 14"), "the 15th item paints: {s}");
+        assert!(!s.contains("cmd 15"), "the page cap holds: {s}");
         let lines: Vec<&str> = s.lines().collect();
         let hint = lines
             .iter()
@@ -678,7 +688,7 @@ mod render_smoke_tests {
 
     /// Wave 942 (the 141/869 family's last member): at the dogfood narrow
     /// geometry the popup is 50×14 (60×16 body minus header/footer, clamped
-    /// by `popup_height`) → inner 12 → `body_h` 10 of the board's 12
+    /// by `popup_height`) → inner 12 → `body_h` 10 of the board's 15
     /// commands. The fold must RIDE THE CURSOR: the ↓-walked row is painted
     /// and highlighted where the old static top-0 window left it blind (no
     /// highlight anywhere, ⏎ ran an invisible command), the yielded head is
@@ -688,10 +698,10 @@ mod render_smoke_tests {
         let cmds = workflow_cmds();
         assert_eq!(
             cmds.len(),
-            14,
-            "the board palette: the jump family rides both views (985), r joins (997)"
+            15,
+            "the board palette: the jump family rides both views (985), r joins (997), the bench door o (1030)"
         );
-        let mut cursor = 13usize;
+        let mut cursor = 14usize;
         let s = frame_string(50, 14, |f, a| {
             render_palette(
                 f,
@@ -709,7 +719,7 @@ mod render_smoke_tests {
             !s.contains("arm workflow"),
             "the window slid past the yielded head:\n{s}"
         );
-        assert!(s.contains("14 of 14"), "the counter survives the fold: {s}");
+        assert!(s.contains("15 of 15"), "the counter survives the fold: {s}");
         assert!(
             s.contains("type to filter"),
             "the hint survives the fold: {s}"
@@ -733,18 +743,18 @@ mod render_smoke_tests {
         assert!(!s.contains("help"), "the tail is folded at the top:\n{s}");
     }
 
-    /// Standard stability: the popup paints every filtered row (18 tall —
-    /// `popup_height(14, 42)` at the 150×44 body), so the window is INERT
+    /// Standard stability: the popup paints every filtered row (19 tall —
+    /// `popup_height(15, 42)` at the 150×44 body), so the window is INERT
     /// with the cursor anywhere — the narrow fix must not move the
     /// standard frame a row.
     #[test]
     fn the_standard_palette_still_paints_every_row() {
         let cmds = workflow_cmds();
-        // The frame holds the whole 14-row catalog (997): the standard
+        // The frame holds the whole 15-row catalog (1030): the standard
         // palette is the whole list, and the walk keeps it painted.
-        for &cursor in &[0usize, 5, 13] {
+        for &cursor in &[0usize, 5, 14] {
             let mut cursor = cursor;
-            let s = frame_string(50, 18, |f, a| {
+            let s = frame_string(50, 19, |f, a| {
                 render_palette(
                     f,
                     a,
@@ -980,12 +990,12 @@ mod tests {
             query: crate::text_editor::TextEditor::default(),
             cursor: 0,
         });
-        for _ in 0..13 {
+        for _ in 0..14 {
             feed_key(&mut ui, &board, &k(KeyCode::Down));
         }
         match &ui.modal {
             Some(Modal::Palette { cursor, .. }) => {
-                assert_eq!(*cursor, 13, "↓ walks onto the folded row");
+                assert_eq!(*cursor, 14, "↓ walks onto the folded row");
             }
             other => panic!("the palette stays open for the walk, got {other:?}"),
         }

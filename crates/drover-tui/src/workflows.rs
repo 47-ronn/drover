@@ -421,6 +421,21 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
                 toast(ui, row_missing_words(board), true);
             }
         }
+        // The row's bench door (wave 1030): the dst agent runs the
+        // follow-up — `o` opens its screen ([1], aimed). `s` messages the
+        // row's agent; this watches it. No row → the row-missing words
+        // (the 841 rule); a name the roster cannot answer uniquely → the
+        // resolver's words and the board STAYS.
+        KeyCode::Char('o') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                let dst = wf.dst_agent.clone();
+                if let Err(words) = aim_screen_at(ui, board, &dst) {
+                    toast(ui, words, true);
+                }
+            } else {
+                toast(ui, row_missing_words(board), true);
+            }
+        }
         KeyCode::Char('a') => {
             ui.modal = Some(Modal::ArmForm(ArmFormData {
                 field: 0,
@@ -624,6 +639,30 @@ pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) ->
 /// verbatim multi-line text stays in `drover log <id>`.
 pub(crate) fn note_oneline(note: &str) -> String {
     note.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The row's bench door (wave 1030): a workflow's `dst` IS the agent that
+/// runs the follow-up — `o` opens ITS screen, the product's main surface.
+/// `s` messages the row's agent; this one watches it. The address is the
+/// resolver's truth (`peer::resolve_target`, the wave-909 rule, the
+/// [aim_hosts_at] construction): an exact id or a UNIQUE name lands; a name
+/// that answers to several hosts — two consoles on one machine each spawn a
+/// companion named `local` — is not an address, and neither is a name the
+/// roster does not hold. Both refuse in words and the caller stays where it
+/// was (the 841 rule — an advertised verb never swallows silently). The
+/// landing is the authoritative switch ([Ui::select_agent]): panes, screen,
+/// copy and direct mode reset, the fresh pane list rides the read worker —
+/// an alien screen never sits under the new header (the 748 class).
+pub(crate) fn aim_screen_at(ui: &mut Ui, board: &Board, name: &str) -> Result<(), String> {
+    let target = drover_core::peer::resolve_target(&board.agents, name)?;
+    let Some(idx) = board.agents.iter().position(|a| a.id == target) else {
+        return Err(format!(
+            "{name} is not in the roster — the screen has no address"
+        ));
+    };
+    ui.select_agent(idx);
+    ui.view = View::Screen;
+    Ok(())
 }
 
 #[cfg(test)]
