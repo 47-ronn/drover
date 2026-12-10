@@ -1689,6 +1689,222 @@ async fn the_pure_timer_waits_verbosely_and_speaks_the_wake_when_it_fires() {
     );
 }
 
+/// The roster's verdict in a hand (wave 1005): the dst is a send-only
+/// peer — the roster PROVES it can never receive work. The dispatch
+/// must never be reached: the refusal rides before the wire.
+struct SendOnlyDstFleet {
+    why: &'static str,
+}
+
+impl Fleet for SendOnlyDstFleet {
+    async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+        Ok(None)
+    }
+    async fn delivery_refusal(&self, agent: &str) -> Option<String> {
+        (agent == "drover").then(|| self.why.to_string())
+    }
+    async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+        Err(anyhow::anyhow!(
+            "the wire must never be reached past a proven refusal"
+        ))
+    }
+    async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+        Err(anyhow::anyhow!("nothing runs here"))
+    }
+    async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+        Err(anyhow::anyhow!("nothing cancels here"))
+    }
+}
+
+#[tokio::test]
+async fn a_proven_send_only_dst_ends_the_fire_at_once_with_the_roster_s_words() {
+    // Wave 1005, the letters' two-layer honesty at its second carrier:
+    // a CLI arm can name a send-only dst (the arm is store-only — the
+    // roster-blind border; the form cannot, its picker excludes
+    // send-only peers). The ENGINE is the layer that knows the roster:
+    // at the fire moment a PROVEN refusal ends the workflow failed with
+    // the roster's words — no per-tick re-errors down to the 6 h
+    // stalled backstop. The wake loophole does not override physics:
+    // the timer may bring the fire moment, the roster refuses it
+    // honestly. Before the deadline the wait still belongs to the
+    // timer (the roster may change before it fires).
+    let s = tmp_store("fire-refusal");
+    let mut wf = wf_all(&[]); // no sources, ungated — the pure timer
+    wf.dst_agent = "drover".into();
+    let now = crate::now_ms();
+    wf.wake_at = Some(now + 60_000);
+    s.insert(&wf).unwrap();
+    let fleet = SendOnlyDstFleet {
+        why: "drover is send-only (it runs nothing)",
+    };
+
+    // Before the deadline: armed, waiting — nothing refused yet.
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Armed,
+        "the wait belongs to the timer, not the refusal"
+    );
+
+    // At the deadline: the fire moment — the roster refuses, the row
+    // ends failed ONCE with the words, the wire is never reached.
+    let notes = tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + 61_000,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Ended {
+            ending: Ending::Failed
+        },
+        "a provable impossibility is an ending, not a retry loop"
+    );
+    let row = s.get("w1").unwrap().unwrap();
+    let note = row.note.unwrap_or_default();
+    assert!(
+        note.contains("drover is send-only (it runs nothing)"),
+        "the roster's words ride the row: {note}"
+    );
+    assert!(
+        note.contains("pick a command-capable dst"),
+        "the remedy rides: {note}"
+    );
+    let events = s.events("w1").unwrap();
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert!(
+        kinds.contains(&"wake"),
+        "the timer spoke its deadline first: {kinds:?}"
+    );
+    let refused = events
+        .iter()
+        .find(|e| e.kind == "fire-refused")
+        .expect("the refusal is journaled");
+    assert!(
+        refused.detail.contains("send-only"),
+        "the journal carries the roster's words: {}",
+        refused.detail
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.line == fire_refusal_line(&wf_all(&[]).name, fleet.why)),
+        "the journal line rides the tick's notes: {notes:?}"
+    );
+    assert_eq!(
+        fire_refusal_line("w9x", "local is send-only (it runs nothing)"),
+        "workflow w9x fire refused — local is send-only (it runs nothing)",
+        "the line speaks the name and the roster's words"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_dst_stays_the_wire_s_judge_the_fire_retries() {
+    // The contrast that keeps the gate honest: an UNKNOWN host is not
+    // provable absence (it may join before the next tick — the
+    // letters' own rule, wave 1002). The refusal must not over-reach:
+    // the wire stays the judge, the fire fails into the tick error and
+    // retries, the row stays armed.
+    let s = tmp_store("fire-unknown");
+    let mut wf = wf_all(&[]);
+    wf.dst_agent = "ghost1005".into();
+    let now = crate::now_ms();
+    wf.wake_at = Some(now); // the deadline passes at once
+    s.insert(&wf).unwrap();
+    let fleet = DeadProbeFleet; // refusal: None; dispatch: Err
+
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + 1_000,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Armed,
+        "absence is not provable — the wire judges, the fire retries"
+    );
+    let note = s.get("w1").unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        note.contains("tick error"),
+        "the failure rides the note honestly: {note}"
+    );
+}
+
+#[tokio::test]
+async fn the_approved_gate_hits_the_same_refusal_gate() {
+    // One choke point covers every entry into the fire: the gated path
+    // (a human approved) lands in step_dispatch too — the same proven
+    // refusal ends it there, the approval never dispatches a task the
+    // dst can never run.
+    let s = tmp_store("fire-refusal-gate");
+    let mut wf = wf_all(&[]);
+    wf.dst_agent = "drover".into();
+    wf.require_gate = true;
+    let now = crate::now_ms();
+    s.insert(&wf).unwrap();
+    let fleet = SendOnlyDstFleet {
+        why: "drover is send-only (it runs nothing)",
+    };
+
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::NeedsHuman {
+            reason: "no sources — the join is vacuously met: approve to dispatch".into()
+        },
+        "the gate parks first — the human holds the next step"
+    );
+    assert!(s.approve("w1").unwrap(), "the gate releases");
+
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + 1_000,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Ended {
+            ending: Ending::Failed
+        },
+        "the approval cannot dispatch into a proven impossibility"
+    );
+    assert!(
+        s.events("w1")
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "fire-refused"),
+        "the refusal is journaled on the approved path too"
+    );
+}
+
 #[tokio::test]
 async fn a_woken_gate_parks_saying_the_deadline_not_a_met_join() {
     // Found live (wave 820): a gated workflow waiting on sources whose

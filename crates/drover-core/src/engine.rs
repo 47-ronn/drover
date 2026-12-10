@@ -904,6 +904,29 @@ async fn step_dispatch<F: Fleet>(
 ) -> Result<()> {
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, sources, iteration, None);
+    // The letters' two-layer honesty, second carrier (wave 1005): a
+    // roster-PROVEN refusal — a send-only peer accepts no commands, runs
+    // nothing — ends the workflow AT the fire moment with the roster's
+    // words. The wire never sees a command it cannot receive, and the
+    // row never re-errors every tick until the 6 h stalled backstop. An
+    // UNKNOWN host is not provable absence (it may join before the next
+    // tick — the letters' own rule): the wire stays the judge, the fire
+    // retries. The wake deadline is a loophole for the JOIN, not for
+    // physics: the timer may bring the fire moment, the roster still
+    // refuses it honestly.
+    if let Some(why) = fleet.delivery_refusal(&wf.dst_agent).await {
+        let note =
+            format!("{why} — the workflow can never fire there (pick a command-capable dst)");
+        if store.set_ended(&wf.id, Ending::Failed, Some(&note))? {
+            let _ = store.record("fire-refused", &wf.id, &why);
+            events.push(WfNote {
+                agent: Some(wf.dst_agent.clone()),
+                line: fire_refusal_line(&wf.name, &why),
+            });
+            tracing::info!("drover: workflow {} fire refused: {why}", wf.id);
+        }
+        return Ok(());
+    }
     // BOUNDED: a frozen dst cannot park the serial tick on the wire
     // timeout — the fire fails in probe time and retries next tick
     // (the wave-104 pattern, applied to the fire path).
@@ -1369,6 +1392,19 @@ pub fn fire_line(
     dst: &str,
 ) -> String {
     format!("workflow {name} fired · iter {iteration}/{max_iterations} → {task_short} on {dst}")
+}
+
+/// Journal row for a fire the roster refuses before the wire (wave 1005,
+/// the letters' two-layer honesty at its second carrier): the dst is
+/// PROVABLY unable to receive work — a send-only peer accepts no
+/// commands, runs nothing — so the workflow ends at once with the
+/// roster's words instead of re-erroring every tick.
+#[must_use]
+pub fn fire_refusal_line(name: &str, why: &str) -> String {
+    format!(
+        "workflow {name} fire refused — {}",
+        crate::workflow::truncate(why, 200)
+    )
 }
 
 /// Journal row for a verify-loop re-fire (same as a fire, with the retry marked).
