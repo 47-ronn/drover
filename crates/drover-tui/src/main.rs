@@ -112,40 +112,42 @@ struct Cli {
 enum Cmd {
     /// Arm a new workflow (stored immediately; the running engine picks it up)
     Arm {
-        /// Workflow name (shows on the board; the declared-file load key)
+        /// Workflow name (shows on the board; the declared-file load key);
+        /// with --from-file, absent = the file's value
         #[arg(long)]
-        name: String,
+        name: Option<String>,
         /// Source task "agent:task" (repeat for several)
         #[arg(long = "src")]
         sources: Vec<String>,
-        /// Join semantics: all (default) or any
-        #[arg(long, default_value = "all")]
-        join: String,
-        /// Destination host for the follow-up
+        /// Join semantics: all (default) or any; with --from-file, absent = the file's value
         #[arg(long)]
-        dst: String,
-        /// The follow-up prompt (source results are prepended)
+        join: Option<String>,
+        /// Destination host for the follow-up; with --from-file, absent = the file's value
         #[arg(long)]
-        prompt: String,
+        dst: Option<String>,
+        /// The follow-up prompt (source results are prepended);
+        /// with --from-file, absent = the file's value
+        #[arg(long)]
+        prompt: Option<String>,
         /// Host to run the verify command on (default: --dst)
         #[arg(long)]
         verify_on: Option<String>,
         /// Verify command; exit 0 ends the workflow done, else loops
         #[arg(long)]
         verify: Option<String>,
-        /// Max dispatches (default 1 = single pass)
-        #[arg(long, default_value_t = 1)]
-        max_iter: u32,
-        /// Park at a gate until a human approves
+        /// Max dispatches (default 1 = single pass); with --from-file, absent = the file's value
         #[arg(long)]
-        gate: bool,
+        max_iter: Option<u32>,
+        /// Park at a gate until a human approves (--gate false overrides a gate in a --from-file)
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        gate: Option<bool>,
         /// Wake condition: seconds after arming — fire even if the join is
         /// not met (a pure timer when no sources are set; a gate holds
         /// past it — the deadline parks for approval, never fires)
         #[arg(long)]
         wake_in: Option<u64>,
         /// Arm from a TOML definition (see ~/.config/drover/AGENTS.md);
-        /// flags override the file
+        /// the flags you pass override it, the rest comes from the file
         #[arg(long = "from-file")]
         from_file: Option<PathBuf>,
     },

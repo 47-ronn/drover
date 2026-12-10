@@ -365,34 +365,49 @@ pub(crate) async fn manage(
                     fired_task_status: None,
                 }
             };
-            // Flags override the file (name too — a re-run of a file's content).
+            // Only the flags the operator PASSED override the file; absent
+            // flags keep its values (a bare `--from-file f.toml` arms
+            // exactly what the file declares — the AGENTS.md verb). The
+            // spine still refuses at the border: a file without
+            // name/dst/prompt is refused like a bare arm.
             wf.id = uuid::Uuid::new_v4().to_string();
-            wf.name = name.clone();
+            if let Some(v) = name.clone() {
+                wf.name = v;
+            }
             if !sources.is_empty() {
                 wf.sources = drover_core::store::parse_sources(sources)?;
             }
-            if let Some(j) = drover_core::Join::parse(join) {
-                wf.join = j;
-            } else {
-                return Err(anyhow::anyhow!("--join expects all|any"));
+            if let Some(j) = join.clone() {
+                wf.join = drover_core::Join::parse(&j)
+                    .ok_or_else(|| anyhow::anyhow!("--join expects all|any"))?;
             }
-            wf.dst_agent = dst.clone();
-            wf.prompt = prompt.clone();
+            if let Some(v) = dst.clone() {
+                wf.dst_agent = v;
+            }
+            if let Some(v) = prompt.clone() {
+                wf.prompt = v;
+            }
             if let Some(v) = verify {
                 wf.verify = Some(drover_core::VerifyStep {
-                    agent: verify_on.clone().unwrap_or_else(|| dst.clone()),
+                    agent: verify_on.clone().unwrap_or_else(|| wf.dst_agent.clone()),
                     command: v.clone(),
                 });
             } else if verify_on.is_some() {
                 anyhow::bail!("--verify-on without --verify — drop it or add --verify");
             }
-            wf.max_iterations = (*max_iter).max(1);
-            wf.require_gate = *gate;
+            if let Some(m) = max_iter {
+                wf.max_iterations = (*m).max(1);
+            }
+            if let Some(g) = gate {
+                wf.require_gate = *g;
+            }
             let now = drover_core::now_ms();
             wf.created_at = now;
             wf.state_changed_at = now;
-            wf.wake_at = wake_in.map(|s| drover_core::workflow::wake_deadline(now, s));
             wf.state = "armed".into();
+            if let Some(s) = wake_in {
+                wf.wake_at = Some(drover_core::workflow::wake_deadline(now, *s));
+            }
 
             let id = wf.id.clone();
             store.insert(&wf).context("arm workflow")?;
@@ -404,7 +419,10 @@ pub(crate) async fn manage(
                 wf.dst_agent
             );
             if let Some(t) = wf.wake_at {
-                println!("{}", wake_receipt_line(*gate, wf.sources.is_empty(), t));
+                println!(
+                    "{}",
+                    wake_receipt_line(wf.require_gate, wf.sources.is_empty(), t)
+                );
             }
             // The hints speak the SHORT HANDLE (the id8 currency the board
             // cards and the journal use — wave 814): the verbs resolve it,
@@ -412,7 +430,7 @@ pub(crate) async fn manage(
             // The full id stays on the machine line above and `drover
             // list` — the disambiguator of last resort.
             let handle = drover_core::engine::short_id(&id);
-            if *gate {
+            if wf.require_gate {
                 println!("  gated: run `drover approve {handle}` when the board shows NEEDS YOU");
             }
             println!("  watch: drover list  ·  evidence: drover log {handle}");
@@ -839,6 +857,295 @@ mod cli_tests {
         assert!(
             store.envelopes().unwrap().is_empty(),
             "nothing queued on an empty payload"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A declare file for the from-file arm pins. `gate = true` + one
+    /// source + a wake: every overridable row is set, so both halves of
+    /// the contract (file survives, passed flags win) are assertable.
+    fn from_file_toml() -> String {
+        [
+            "name = \"w1029f\"",
+            "dst = \"local\"",
+            "prompt = \"from-file contract — the flags you pass override it\"",
+            "gate = true",
+            "join = \"any\"",
+            "max_iter = 3",
+            "wake_in = 120",
+            "",
+            "[[sources]]",
+            "agent = \"local\"",
+            "task = \"src-task-1029\"",
+        ]
+        .join("\n")
+    }
+
+    /// The AGENTS.md verb, arm-from-a-file, driven on a real store: a bare
+    /// `--from-file f.toml` arms EXACTLY what the file declares. The born
+    /// wiring clobbered the file with the flags' empty defaults (name/dst/
+    /// prompt became "" — the spine refused; join/gate/max_iter/wake fell
+    /// back to their flag defaults), so the advertised verb never ran.
+    #[test]
+    fn arm_from_a_file_alone_keeps_the_files_contract() {
+        let dir = std::env::temp_dir().join(format!("drover-fromfile-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("w1029f.toml");
+        std::fs::write(&file, from_file_toml()).unwrap();
+        let store = Store::load(dir.join("ff.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("ff.db"),
+        };
+        let cmd = Cmd::Arm {
+            name: None,
+            sources: Vec::new(),
+            join: None,
+            dst: None,
+            prompt: None,
+            verify_on: None,
+            verify: None,
+            max_iter: None,
+            gate: None,
+            wake_in: None,
+            from_file: Some(file.clone()),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(manage(&cfg, &store, &cmd, None))
+            .expect("the advertised verb arms from the file alone");
+        let rows = store.list().unwrap();
+        assert_eq!(rows.len(), 1, "one row armed from the file");
+        let w = &rows[0];
+        assert_eq!(w.name, "w1029f", "the file's name survives: {:?}", w.name);
+        assert_eq!(w.dst_agent, "local", "the file's dst survives");
+        assert!(
+            w.prompt.contains("from-file contract"),
+            "the file's prompt survives: {:?}",
+            w.prompt
+        );
+        assert!(
+            matches!(w.join, drover_core::Join::Any),
+            "the file's join survives (a flag default must not clobber it)"
+        );
+        assert!(w.require_gate, "the file's gate survives");
+        assert_eq!(w.max_iterations, 3, "the file's max_iter survives");
+        assert_eq!(w.sources.len(), 1, "the file's source survives");
+        assert_eq!(
+            w.sources[0].task, "src-task-1029",
+            "the source rides the agent:task shape"
+        );
+        let span = w.wake_at.unwrap() - w.created_at;
+        assert!(
+            (115_000..=125_000).contains(&span),
+            "the file's wake_in survives, stamped from now: {span}ms"
+        );
+        assert_eq!(w.state, "armed", "armed, like any CLI arm");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The other half of the documented contract: a flag the operator
+    /// PASSES overrides the file; the rows they didn't pass keep the
+    /// file's values (the "flags override the file" words, now true).
+    #[test]
+    fn the_flags_you_pass_override_the_file_the_rest_survives() {
+        let dir = std::env::temp_dir().join(format!("drover-ffover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("w1029f.toml");
+        std::fs::write(&file, from_file_toml()).unwrap();
+        let store = Store::load(dir.join("ffo.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("ffo.db"),
+        };
+        let cmd = Cmd::Arm {
+            name: Some("w1029g".into()),
+            sources: Vec::new(),
+            join: Some("all".into()),
+            dst: None,
+            prompt: None,
+            verify_on: None,
+            verify: None,
+            max_iter: Some(2),
+            gate: Some(false),
+            wake_in: None,
+            from_file: Some(file.clone()),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(manage(&cfg, &store, &cmd, None))
+            .expect("the override arm stores");
+        let w = &store.list().unwrap()[0];
+        assert_eq!(
+            w.name, "w1029g",
+            "the passed name wins (a re-run of the file)"
+        );
+        assert!(
+            matches!(w.join, drover_core::Join::All),
+            "the passed join wins over the file's any"
+        );
+        assert!(!w.require_gate, "the passed --gate false wins");
+        assert_eq!(w.max_iterations, 2, "the passed max_iter wins");
+        assert_eq!(
+            w.dst_agent, "local",
+            "the unpassed dst keeps the file's value"
+        );
+        assert!(
+            w.prompt.contains("from-file contract"),
+            "the unpassed prompt keeps the file's value"
+        );
+        let span = w.wake_at.unwrap() - w.created_at;
+        assert!(
+            (115_000..=125_000).contains(&span),
+            "the unpassed wake_in keeps the file's value: {span}ms"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The 904 border lives through the flag-type change: a bare arm (no
+    /// file, no flags) and an explicit empty flag on a file arm both
+    /// refuse at the spine with the same words as ever.
+    #[test]
+    fn the_arm_border_refusals_survive_the_from_file_fix() {
+        let dir = std::env::temp_dir().join(format!("drover-ffborder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("w1029f.toml");
+        std::fs::write(&file, from_file_toml()).unwrap();
+        let store = Store::load(dir.join("ffb.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("ffb.db"),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Bare arm: nothing passed, nothing declared.
+        let bare = Cmd::Arm {
+            name: None,
+            sources: Vec::new(),
+            join: None,
+            dst: None,
+            prompt: None,
+            verify_on: None,
+            verify: None,
+            max_iter: None,
+            gate: None,
+            wake_in: None,
+            from_file: None,
+        };
+        let err = rt
+            .block_on(manage(&cfg, &store, &bare, None))
+            .expect_err("a bare arm refuses");
+        assert!(
+            format!("{err:#}").contains("name is empty"),
+            "the spine's word, not a clap error: {err:#}"
+        );
+        // An EXPLICIT empty prompt on a file arm overrides the file with
+        // nothing — the border refuses, exactly like the flag-only arm.
+        let empty_prompt = Cmd::Arm {
+            name: None,
+            sources: Vec::new(),
+            join: None,
+            dst: None,
+            prompt: Some(String::new()),
+            verify_on: None,
+            verify: None,
+            max_iter: None,
+            gate: None,
+            wake_in: None,
+            from_file: Some(file),
+        };
+        let err = rt
+            .block_on(manage(&cfg, &store, &empty_prompt, None))
+            .expect_err("an explicit empty prompt refuses");
+        assert!(
+            format!("{err:#}").contains("prompt is empty"),
+            "the spine's word for the explicit empty: {err:#}"
+        );
+        assert!(
+            store.list().unwrap().is_empty(),
+            "neither refusal reached the store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that is unreadable or malformed refuses with the honest
+    /// chain (read → parse), naming the path — never a bare "arm failed".
+    #[test]
+    fn a_broken_from_file_refuses_naming_the_path() {
+        let dir = std::env::temp_dir().join(format!("drover-ffbad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("nope.toml");
+        let broken = dir.join("broken.toml");
+        std::fs::write(&broken, "name = \"x\"\nno_such_row = 1").unwrap();
+        let store = Store::load(dir.join("ffb.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("ffb.db"),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mk = |p: std::path::PathBuf| Cmd::Arm {
+            name: None,
+            sources: Vec::new(),
+            join: None,
+            dst: None,
+            prompt: None,
+            verify_on: None,
+            verify: None,
+            max_iter: None,
+            gate: None,
+            wake_in: None,
+            from_file: Some(p),
+        };
+        let err = rt
+            .block_on(manage(&cfg, &store, &mk(missing), None))
+            .expect_err("a missing file refuses");
+        assert!(
+            format!("{err:#}").contains("read") && format!("{err:#}").contains("nope.toml"),
+            "the read leg names the path: {err:#}"
+        );
+        let err = rt
+            .block_on(manage(&cfg, &store, &mk(broken), None))
+            .expect_err("a malformed file refuses");
+        assert!(
+            format!("{err:#}").contains("workflow file"),
+            "the parse leg speaks the TOML error: {err:#}"
+        );
+        assert!(
+            store.list().unwrap().is_empty(),
+            "a broken file arms nothing"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
