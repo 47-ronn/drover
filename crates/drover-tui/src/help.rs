@@ -32,10 +32,12 @@ drover — the console
                 per idle tick): a question (working→waiting) quiet, a
                 DEATH loud (✝ … died — the aimed agent's panes) — a
                 toast + the terminal notification (osc9/bell — the same
-                [ui] notify as NEEDS YOU); the pane on your screen stays
-                silent — it is in front of you; the question is the
-                program's word — the shell's echo of your typing never
-                counts as one
+                [ui] notify as NEEDS YOU), the words carry the hand —
+                `ctrl+n goes there` on a question, `[1] then ctrl+p
+                starts a fresh pane` on a death; the pane on your screen
+                stays silent — it is in front of you; the question is
+                the program's word — the shell's echo of your typing
+                never counts as one
               ctrl+n = the announce's last mile: the cursor jumps to the
                 next ◐ pane of the aimed agent — and if none waits
                 there, to the first question on any other agent (the

@@ -1829,16 +1829,28 @@ impl Ui {
         let Some(spoke) = agent_state::announce_transition(prev, state, watching) else {
             return;
         };
-        let (mark, word, loud) = match spoke {
-            AgentState::Waiting => ("◐", "waits for you", false),
-            _ => ("✝", "died", true),
+        // The 975 grammar, arc edition (982): the bell says come back, the
+        // words say what to press. The waiting announce has a dedicated
+        // hand — ctrl+n, the 791 last mile, one press from any view; a
+        // death's hand is a fresh pane ([1] then ctrl+p — the strip's own
+        // "start one" verb; the pane on screen is gone, and a workflow
+        // waiting on it speaks its own stalled chain later). One sentence,
+        // both mouths — the toast and the pulse ride the same string (the
+        // 978 share).
+        let (mark, word, loud, hand) = match spoke {
+            AgentState::Waiting => ("◐", "waits for you", false, "ctrl+n goes there"),
+            _ => ("✝", "died", true, "[1] then ctrl+p starts a fresh pane"),
         };
         let host = self.display_name(agent);
-        toast(self, format!("{mark} {target} ({host}) {word}"), loud);
+        // The sentence (both mouths share it — the 978 share); the glyph is
+        // the toast's mark, the pulse payload stays plain words (the shape
+        // it always had).
+        let words = format!("{target} ({host}) {word} — {hand}");
+        toast(self, format!("{mark} {words}"), loud);
         emit_terminal_notification(
             self.notify_mode,
             self.term_caps,
-            &format!("drover: {target} ({host}) {word}"),
+            &format!("drover: {words}"),
         );
     }
     /// 1 Hz peek at every pane of the selected agent (not just the visible
@@ -10866,7 +10878,8 @@ pub(crate) mod key_close_tests {
             Some(AgentState::Working),
             AgentState::Waiting,
         );
-        let want = crate::notify::osc9_sequence("drover: ra:1.0 (ra) waits for you");
+        let want =
+            crate::notify::osc9_sequence("drover: ra:1.0 (ra) waits for you — ctrl+n goes there");
         let sink = notify_sink().lock().expect("notify sink");
         assert!(
             sink.windows(want.len()).any(|w| w == want),
@@ -11314,6 +11327,11 @@ pub(crate) mod key_close_tests {
             "the toast names the pane: {:?}",
             t.text
         );
+        assert!(
+            t.text.contains("— ctrl+n goes there"),
+            "the words carry the hand (the 975 grammar): {:?}",
+            t.text
+        );
         assert!(!t.err, "quiet — the loud red stays NEEDS YOU");
         // waiting → waiting with fresh text is the SAME transition: silence.
         ui.note_pane_text(
@@ -11466,7 +11484,19 @@ pub(crate) mod key_close_tests {
     fn a_death_announces_loud_and_never_repeats() {
         // Wave 789: the transition into dead speaks LOUD — a workflow
         // waiting on that pane would otherwise stall silently for hours.
+        // Wave 982: the loud words carry the hand (the 975 grammar — the
+        // death bell slipped the 975 sweep: it is the family's "come back,
+        // something needs a hand" carrier, and a fresh pane is the strip's
+        // own "start one" verb).
         let mut ui = crate::ui::key_close_tests::bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        // The roster names the host in the words (display_name): the same
+        // seed the list-reported-death test rides.
+        {
+            let mut b = ui.board.blocking_write();
+            b.agents.push(crate::ui::direct_mode_tests::agent("kkk"));
+        }
         ui.note_pane_text("id-kkk", "ra:x.0", "bash", "kkk@host$ sleep 5", false);
         assert!(ui.toasts.is_empty(), "the working seed is not news");
         ui.note_pane_text("id-kkk", "ra:x.0", "bash", "whatever", true);
@@ -11478,6 +11508,25 @@ pub(crate) mod key_close_tests {
             "the toast names the pane: {:?}",
             t.text
         );
+        assert!(
+            t.text.contains("— [1] then ctrl+p starts a fresh pane"),
+            "the loud words carry the hand: {:?}",
+            t.text
+        );
+        // The pulse rides the SAME sentence (the 978 share) — the exact
+        // payload pinned, pointer included (no glyph: the pulse payload
+        // keeps its plain shape).
+        {
+            let want = crate::notify::osc9_sequence(
+                "drover: ra:x.0 (kkk) died — [1] then ctrl+p starts a fresh pane",
+            );
+            let sink = notify_sink().lock().expect("notify sink");
+            assert!(
+                sink.windows(want.len()).any(|w| w == want),
+                "the OSC 9 death bytes never reached the sink — sink len {}",
+                sink.len()
+            );
+        }
         // The same death peeked again: dead→dead is the same transition.
         ui.note_pane_text("id-kkk", "ra:x.0", "bash", "whatever", true);
         assert_eq!(ui.toasts.len(), 1, "dead→dead never repeats");
