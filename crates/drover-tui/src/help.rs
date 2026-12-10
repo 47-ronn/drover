@@ -87,7 +87,9 @@ drover — the console
               s message — the form refuses an empty payload/to (an empty
               prompt would waste an agent run); the payload is a letter:
               ctrl+j breaks a line, a paste keeps its newlines ·
-              ⏎ details
+              ⏎ details — the full-screen contract answers the row's
+              verbs (y approve · x cancel · t transcript · J journal ·
+              R re-arm), esc closes it
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc) — a running task's
                 transcript refetches itself every ~2 s: the
@@ -138,8 +140,10 @@ drover — the console
               ▸ host → its CLIs → the panes running each CLI
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
               j/k move · PgUp/PgDn page (the page is the tree's height)
-              ←/→ (or space) fold/unfold · click opens a branch ·
+              ←/→ or h/l (or space) fold/unfold · click opens a branch ·
               right-click aims a row + its palette (no unfold)
+              g/G scroll the host card to its top/end (a tall card on a
+              short frame)
               ⏎ on a host = dialogs (pick → resume · / filters the
               list by title/provider/cwd) · on a CLI = its model
               (the picker filters on / too — letters still jump)
@@ -196,6 +200,9 @@ views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              keyboard);
              esc from the management views ([2]/[3]) returns to the
              agent's screen — the wrapper is home
+             F1 opens this help from anywhere · `?` opens it from the
+             list views (on [1] screen `?` types into the pane — the
+             agent's keyboard)
 r            forces a tick on the list views ([2]/[3]): the engine
              wakes and re-judges now — after an arm from the CLI or
              any change the idle cadence hasn't caught; inert while a
@@ -418,6 +425,29 @@ mod info_tests {
         assert!(
             HELP.contains("private tmux"),
             "the local companion's isolation is stated"
+        );
+    }
+
+    #[test]
+    fn help_speaks_the_bound_verbs_no_other_surface_advertises() {
+        // The 0.14 sweep (the 853/997 family): keys BOUND on a view but
+        // spoken nowhere in HELP are dead keys to the operator who reads
+        // only the console — each of these lived bound and unspoken.
+        assert!(
+            HELP.contains("g/G scroll the host card"),
+            "the [3] card scroll (g top / G end) is in HELP"
+        );
+        assert!(
+            HELP.contains("h/l (or space) fold/unfold"),
+            "the fold aliases h/l are in HELP (←/→ said alone before)"
+        );
+        assert!(
+            HELP.contains("`?` opens it from the\n             list views"),
+            "the ? help key (a palette hint; a README row; never in HELP) is spoken"
+        );
+        assert!(
+            HELP.contains("contract answers the row's\n              verbs"),
+            "the full-screen contract repeats the row verbs — spoken"
         );
     }
 
