@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 /// One recorded run event (the journal behind `drover log`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -109,6 +109,17 @@ pub struct Store {
 }
 
 impl Store {
+    /// The console's hand on the database, poison-recovering on purpose:
+    /// a panic UNDER the lock poisons the mutex, and `.unwrap()` on every
+    /// later call would cascade that one panic into every operation until
+    /// the console dies with it. Taking the poisoned guard back is honest —
+    /// SQLite is transactional, so a half-finished write rolled back — and
+    /// if the connection is truly broken the next operation fails with ITS
+    /// OWN error instead of a poisoning one. Guard: `0.13` poison test.
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Open (or create) the workflow store.
     pub fn load(path: PathBuf) -> Self {
         if let Some(dir) = path.parent() {
@@ -151,7 +162,7 @@ impl Store {
         // path — CLI flag, TOML file, console form — funnels here; the
         // form refuses earlier, the boundary refuses always).
         crate::workflow::validate_spine(wf)?;
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = conn
             .execute(
                 "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, verify,
@@ -221,7 +232,7 @@ impl Store {
     }
 
     pub fn get(&self, id: &str) -> Result<Option<Workflow>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(&format!("SELECT {WF_COLS} FROM workflows WHERE id = ?1"))?;
         let mut rows = stmt.query_map([id], row_to_wf)?;
         match rows.next() {
@@ -250,7 +261,7 @@ impl Store {
     /// name-resolving verbs — the newest is chosen, but the operator
     /// should KNOW there was a choice).
     pub fn count_by_name(&self, name: &str) -> Result<usize> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         Ok(conn.query_row(
             "SELECT count(*) FROM workflows WHERE name = ?1",
             [name],
@@ -259,7 +270,7 @@ impl Store {
     }
 
     pub fn find_by_name(&self, name: &str) -> Result<Option<Workflow>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(&format!(
             "SELECT {WF_COLS} FROM workflows WHERE name = ?1 ORDER BY created_at DESC LIMIT 1"
         ))?;
@@ -282,7 +293,7 @@ impl Store {
     /// refuses naming them. `substr` compares literally: `%`/`_` in the
     /// operator's text never widen the match (no LIKE).
     pub fn by_handle_prefix(&self, prefix: &str) -> Result<Vec<HandleHit>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = prefix.chars().count() as i64;
         let mut out = Vec::new();
         {
@@ -405,7 +416,7 @@ impl Store {
     pub fn transition(&self, id: &str, from: &str, to: &str) -> Result<bool> {
         // `from`/`to` are state STRINGS; compare by rank prefix (needs_human
         // may carry different reasons).
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let current: Option<String> = conn
             .query_row("SELECT state FROM workflows WHERE id = ?1", [id], |r| {
                 r.get(0)
@@ -430,7 +441,7 @@ impl Store {
     /// Record a dispatch: `approved|armed → fired`, bump `iterations`, and set
     /// `fired_task` — one guarded UPDATE, so a crash can never split the three.
     pub fn set_fired(&self, id: &str, fired_task: &str, iterations: u32) -> Result<bool> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         // The note dies with the fire: a stale `tick error: …` must not
         // ride a healthy fired row (audit: the note was never cleared).
         let n = conn
@@ -474,7 +485,7 @@ impl Store {
     /// crash-recovery path for a `fired` row that lost its task id): the
     /// workflow is mid-flight, so only these two states may re-fire.
     pub fn redispatch(&self, id: &str, fired_task: &str, iterations: u32) -> Result<bool> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = conn
             .execute(
                 "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL, fired_task_status = NULL
@@ -511,7 +522,7 @@ impl Store {
     /// parked row keeps whatever it had, and no renderer reads it there.
     /// The engine writes on CHANGE only, so a parked host costs no writes.
     pub fn set_fired_task_status(&self, id: &str, word: &str) -> Result<()> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         conn.execute(
             "UPDATE workflows SET fired_task_status = ?2 WHERE id = ?1 AND state = 'fired'",
             rusqlite::params![id, word],
@@ -522,7 +533,7 @@ impl Store {
 
     /// Park at the gate: `armed → needs_human:<reason>`.
     pub fn set_needs_human(&self, id: &str, reason: &str) -> Result<bool> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = conn
             .execute(
                 // Park from `armed` (the join met) AND from `approved` (the
@@ -541,7 +552,7 @@ impl Store {
     /// Human approved: `needs_human:* → approved` (any reason matches — the
     /// approver read the note).
     pub fn approve(&self, id: &str) -> Result<bool> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = conn
             .execute(
                 "UPDATE workflows SET state = 'approved', state_changed_at = ?2
@@ -558,7 +569,7 @@ impl Store {
     /// Kill a workflow from ANY live state (or replace one ending with another).
     /// Idempotent per ending: already-`cancelled` → false.
     pub fn set_ended(&self, id: &str, ending: Ending, note: Option<&str>) -> Result<bool> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let to = format!("ended:{}", ending.as_str());
         let n = conn
             .execute(
@@ -592,7 +603,7 @@ impl Store {
     /// caller's discipline). The journal line stays byte-identical to
     /// `set_ended`'s.
     pub fn cancel(&self, id: &str) -> Result<bool> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = conn
             .execute(
                 "UPDATE workflows SET state = 'ended:cancelled',
@@ -619,7 +630,7 @@ impl Store {
     /// write silently refuses where a verdict stands (the note column is
     /// status, not an event — nothing journals a refusal).
     pub fn set_note(&self, id: &str, note: &str) -> Result<()> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         conn.execute(
             "UPDATE workflows SET note = ?2 WHERE id = ?1 AND state NOT LIKE 'ended%'",
             rusqlite::params![id, note],
@@ -632,7 +643,7 @@ impl Store {
     /// ending, delivery; `drover log` prints it). `reference` is the workflow
     /// or envelope id it belongs to.
     pub fn record(&self, kind: &str, reference: &str, detail: &str) -> Result<()> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         self.record_locked(&conn, kind, reference, detail)
     }
 
@@ -669,7 +680,7 @@ impl Store {
 
     /// Recorded events for one workflow/envelope id, newest last.
     pub fn events(&self, reference: &str) -> Result<Vec<Event>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(
             "SELECT at, kind, reference, detail FROM events WHERE reference = ?1 ORDER BY at, rowid",
         )?;
@@ -691,7 +702,7 @@ impl Store {
     /// The workflow whose fired task this is (the journal's `task <id8>`
     /// handle resolves through it; the log header names the owner).
     pub fn workflow_by_fired_task(&self, task_id: &str) -> Result<Option<Workflow>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(&format!(
             "SELECT {WF_COLS} FROM workflows WHERE fired_task = ?1 LIMIT 1"
         ))?;
@@ -704,7 +715,7 @@ impl Store {
     /// evidence bridge for a journal-spoken handle the `fired_task`
     /// column no longer remembers.
     fn fired_task_owner(&self, task_id: &str) -> Result<Option<String>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt =
             conn.prepare("SELECT workflow_id FROM fired_tasks WHERE task_id = ?1 LIMIT 1")?;
         let mut rows = stmt.query_map([task_id], |r| r.get::<_, String>(0))?;
@@ -716,7 +727,7 @@ impl Store {
     /// workflow's name like the current one does (the live probe caught
     /// the empty parentheses: `== d3cff282… () ==`).
     pub fn fired_task_owner_name(&self, task_id: &str) -> Result<Option<String>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(
             "SELECT w.name FROM fired_tasks ft \
              JOIN workflows w ON w.id = ft.workflow_id \
@@ -733,7 +744,7 @@ impl Store {
     /// evidence bridge for `drover log <task-id>` and the human slot of
     /// its header.
     pub fn envelope_by_task_id(&self, task_id: &str) -> Result<Option<crate::envelope::Envelope>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ENV_COLS} FROM envelopes WHERE task_id = ?1 LIMIT 1"
         ))?;
@@ -786,7 +797,7 @@ impl Store {
     /// Called by both resume doors (the console's drain, the app's card)
     /// at the moment the host answers `TaskQueued`.
     pub fn track_resume_task(&self, agent: &str, dialog: &str, task_id: &str) -> Result<()> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         conn.execute(
             "INSERT INTO resume_tasks (agent, dialog, task_id, announced, status, created_at) \
              VALUES (?1, ?2, ?3, 0, 'live', ?4)",
@@ -799,7 +810,7 @@ impl Store {
 
     /// Every resume-task still awaiting its end (the engine's poll list).
     pub fn live_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(
             "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
                FROM resume_tasks WHERE status = 'live' ORDER BY id",
@@ -817,7 +828,7 @@ impl Store {
     /// matches a row's 8-char id against these: an ENDED task's transcript
     /// stays reachable from the row that speaks it, not only from the CLI.
     pub fn all_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(
             "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
                FROM resume_tasks ORDER BY id DESC",
@@ -833,9 +844,7 @@ impl Store {
     /// The engine spoke the start line — never again (a boot must not
     /// re-announce history).
     pub fn mark_resume_task_announced(&self, id: i64) -> Result<()> {
-        self.db
-            .lock()
-            .unwrap()
+        self.db()
             .execute("UPDATE resume_tasks SET announced = 1 WHERE id = ?1", [id])
             .context("mark resume task announced")?;
         Ok(())
@@ -844,7 +853,7 @@ impl Store {
     /// The tracked resume-task behind a host's task id — the CLI's `log`
     /// header reads the human words (dialog, agent) from here.
     pub fn resume_task_by_task_id(&self, task_id: &str) -> Result<Option<ResumeTask>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(
             "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
                FROM resume_tasks WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
@@ -856,9 +865,7 @@ impl Store {
     /// The host's word for the live task (queued / running) — the row
     /// remembers what was last SPOKEN (the engine speaks on change only).
     pub fn set_resume_task_status_word(&self, id: i64, word: &str) -> Result<()> {
-        self.db
-            .lock()
-            .unwrap()
+        self.db()
             .execute(
                 "UPDATE resume_tasks SET status_word = ?2 WHERE id = ?1",
                 rusqlite::params![id, word],
@@ -878,7 +885,7 @@ impl Store {
         provider: &str,
         session_id: &str,
     ) -> Result<Option<String>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(
             "SELECT title FROM host_sessions \
                       WHERE agent = ?1 AND provider = ?2 AND session_id = ?3",
@@ -892,9 +899,7 @@ impl Store {
     /// The poll saw the end: status word (done / failed / vanished) + when.
     /// The row leaves the live list — the poll stops.
     pub fn end_resume_task(&self, id: i64, status: &str) -> Result<()> {
-        self.db
-            .lock()
-            .unwrap()
+        self.db()
             .execute(
                 "UPDATE resume_tasks SET status = ?2, ended_at = ?3 WHERE id = ?1",
                 rusqlite::params![id, status, now_ms() as i64],
@@ -929,7 +934,7 @@ impl Store {
         agent: &str,
         list: &[remote_agents_shared::SessionMeta],
     ) -> Result<()> {
-        let mut conn = self.db.lock().unwrap();
+        let mut conn = self.db();
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM host_sessions WHERE agent = ?1", [agent])?;
         {
@@ -958,7 +963,7 @@ impl Store {
     pub fn cached_sessions(
         &self,
     ) -> Result<std::collections::HashMap<String, Vec<remote_agents_shared::SessionMeta>>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(
             "SELECT agent, provider, session_id, title, updated, cwd, resumable
                FROM host_sessions ORDER BY agent, updated DESC",
@@ -1013,7 +1018,7 @@ impl Store {
             delivery_note: None,
         };
         {
-            let conn = self.db.lock().unwrap();
+            let conn = self.db();
             conn.execute(
                 "INSERT INTO envelopes (id, to_agent, topic, payload, from_agent, state, task_id, reply, created_at, delivered_at)
                  VALUES (?1,?2,?3,?4,?5,'queued',NULL,NULL,?6,NULL)",
@@ -1091,7 +1096,7 @@ impl Store {
 
     /// All envelopes, newest first.
     pub fn envelopes(&self) -> Result<Vec<crate::envelope::Envelope>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(&format!(
             "SELECT {ENV_COLS} FROM envelopes ORDER BY created_at DESC"
         ))?;
@@ -1203,7 +1208,7 @@ impl Store {
     /// nothing stamped — the caller speaks the honest race line (it knows
     /// the task and the host for it; the method does not).
     pub fn set_envelope_delivered(&self, id: &str, task_id: &str) -> Result<bool> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = conn
             .execute(
                 "UPDATE envelopes SET state = 'delivered', task_id = ?2, delivered_at = ?3
@@ -1245,7 +1250,7 @@ impl Store {
         // evidence) sees the same clean text — the board-note rule
         // (engine's note paths map strip_ansi at their border too).
         let reply = crate::workflow::strip_ansi(reply);
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let n = conn
             .execute(
                 "UPDATE envelopes SET state = 'replied', reply = ?2
@@ -1286,7 +1291,7 @@ impl Store {
         // Same border as the replied path: the failure's output text is
         // task output too and rides the reply column.
         let why = crate::workflow::strip_ansi(why);
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         // The withdraw border (§5 spine, the 884 rule's envelope twin):
         // only a LIVE letter (queued / delivered) can be failed. A REPLIED
         // letter already has its verdict — the answer rode home — and a
@@ -1311,7 +1316,7 @@ impl Store {
     }
 
     fn query_many<P: rusqlite::Params>(&self, sql: &str, params: P) -> Result<Vec<Workflow>> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db();
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params, row_to_wf)?;
         let mut out = Vec::new();
@@ -1606,6 +1611,38 @@ mod tests {
                 .map_or(0, |d| d.as_nanos())
         ));
         Store::load(dir.join("w.db"))
+    }
+
+    #[test]
+    fn a_poisoned_lock_does_not_kill_the_next_operation() {
+        // 0.13: a panic UNDER the lock poisons the mutex. Every call used
+        // to `.unwrap()` it — one panic anywhere cascaded into every later
+        // operation until the console died with it. The guard comes back
+        // from the poison (SQLite is transactional — a half-finished write
+        // rolled back), so the next operation RUNS: it succeeds when the
+        // connection is alive and fails with its own honest error when it
+        // is not. Either way the console keeps talking.
+        let s = tmp_store("poison");
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _held = s.db.lock().unwrap();
+                    panic!("poison on purpose");
+                });
+            });
+        }));
+        assert!(
+            poisoned.is_err(),
+            "the panic must happen while holding the lock"
+        );
+        // ^ the mutex is poisoned now. The SAME operations the console
+        // makes every tick go through and see consistent data.
+        let mut w = wf("poison-survivor");
+        w.state = "armed".into();
+        assert!(s.insert(&w).unwrap(), "insert works on a poisoned mutex");
+        let back = s.get("poison-survivor").unwrap().expect("inserted row");
+        assert_eq!(back.state, "armed");
+        assert_eq!(s.list().unwrap().len(), 1, "nothing lost");
     }
 
     #[test]
@@ -2334,7 +2371,7 @@ mod tests {
         // Months of history, seeded directly: EVENT_CAP + 100 rows on an
         // ended run, then 3 OLD rows on the live one.
         {
-            let conn = s.db.lock().unwrap();
+            let conn = s.db();
             for i in 0..(super::EVENT_CAP as i64 + 100) {
                 conn.execute(
                     "INSERT INTO events (at, kind, reference, detail)
@@ -2395,7 +2432,7 @@ mod tests {
         // NEWER rows land: its evidence falls outside the window and dies.
         s.set_envelope_failed(&env.id, "boom").unwrap();
         {
-            let conn = s.db.lock().unwrap();
+            let conn = s.db();
             for i in 0..super::EVENT_CAP {
                 conn.execute(
                     "INSERT INTO events (at, kind, reference, detail)
@@ -2450,7 +2487,7 @@ mod tests {
         assert!(a.insert(&wf("first")).unwrap());
         // Hold A's write lock for ~1 s (well under the 5 s busy timeout).
         {
-            let conn = a.db.lock().unwrap();
+            let conn = a.db();
             conn.execute("BEGIN IMMEDIATE", []).unwrap();
             conn.execute(
                 "INSERT INTO events (at, kind, reference, detail) VALUES (1,'hold','x','holding')",
@@ -2568,7 +2605,7 @@ mod tests {
         // The CURRENT store opens it: migrations run, history survives.
         let s = Store::load(path);
         assert!(
-            has_column(&s.db.lock().unwrap(), "workflows", "wake_at"),
+            has_column(&s.db(), "workflows", "wake_at"),
             "the migration added wake_at"
         );
         let legacy = s.get("old-1").unwrap().unwrap();
@@ -2753,7 +2790,7 @@ mod tests {
         let s = tmp_store("corrupt");
         s.insert(&wf("w1")).unwrap();
         {
-            let conn = s.db.lock().unwrap();
+            let conn = s.db();
             conn.execute("UPDATE workflows SET state = '???' WHERE id = 'w1'", [])
                 .unwrap();
         }
@@ -2863,7 +2900,7 @@ mod tests {
         let live_id = s.live_resume_tasks().unwrap()[0].id;
         // Months of ended history, seeded directly: cap + 100 rows.
         {
-            let conn = s.db.lock().unwrap();
+            let conn = s.db();
             for i in 0..(super::RESUME_TASK_CAP as i64 + 100) {
                 conn.execute(
                     "INSERT INTO resume_tasks (agent, dialog, task_id, announced, status, created_at, ended_at)
@@ -3266,7 +3303,7 @@ mod tests {
             // The pre-book truth: the column set by an old binary, no
             // book row (the fresh schema's backfill found an empty
             // workflows table at first load).
-            let conn = s.db.lock().unwrap();
+            let conn = s.db();
             conn.execute(
                 "UPDATE workflows SET fired_task = 'd06c5e49-6b0d-4c02-9f10-8e3a7d94b522' WHERE id = ?1",
                 rusqlite::params![w.id],
