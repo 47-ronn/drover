@@ -36,7 +36,7 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         // The settings size from their OWN rows now (863: the height was
         // the help window's `INFO_VISIBLE + 5` — 23 rows for 11 content
         // rows — and the 62-column box clipped three row tails).
-        Modal::Settings { cfg } => crate::settings::settings_rect(area, cfg),
+        Modal::Settings => crate::settings::settings_rect(area, &ui.cfg),
         // The help: wide enough for its hand-wrapped 72-char lines (no
         // re-wrap — the scroll window counts LOGICAL lines, so display
         // wrapping would push the tail below the fold again). The height
@@ -305,8 +305,11 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         return;
     }
     // P3 #11 settings: its own renderer (a key → value → origin table).
-    if let Modal::Settings { cfg } = modal {
-        crate::settings::render_settings(f, popup, cfg);
+    // The values come from ui.cfg — the RUNNING config — every frame: the
+    // live reload (apply_ui_config) reaches an OPEN modal, the modal never
+    // shows a stale open-time snapshot (the 1021 live find).
+    if matches!(modal, Modal::Settings) {
+        crate::settings::render_settings(f, popup, &ui.cfg);
         return;
     }
     // The envelope detail: its own full-screen scrollable renderer.
@@ -359,7 +362,7 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         String::new()
     };
     let (title, lines, scroll_to): (&str, Vec<Line>, Option<usize>) = match modal {
-        Modal::Settings { .. } => unreachable!("broken out above — settings has its own renderer"),
+        Modal::Settings => unreachable!("broken out above — settings has its own renderer"),
         Modal::Confirm { question, .. } => {
             let (t, l) = crate::confirm::confirm_rows(question);
             (t, l, None)

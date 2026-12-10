@@ -604,12 +604,10 @@ pub(crate) enum Modal {
     },
     /// P3 #11 UI settings (`F4`): the resolved `[ui]` values — config.toml
     /// path, effective notify / scrollback / poll rate, and the flags that
-    /// override them. Read-only; any key (including esc) closes.
-    Settings {
-        /// The effective value + how it was decided (for the modal's right
-        /// column) + the file path.
-        cfg: drover_core::config::UiConfig,
-    },
+    /// override them. Read-only; any key (including esc) closes. No
+    /// payload: the renderer reads `ui.cfg` — the RUNNING config (the
+    /// live reload updates it mid-read), never an open-time snapshot.
+    Settings,
 }
 
 /// A finished async user-verb wire job (BACKLOG #15). A detached worker
@@ -2096,9 +2094,11 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         // (config.toml + CLI overrides). Read-only; esc closes, and the
         // Esc handler never recreates it (guard: key_close_tests).
         KeyCode::F(4) => {
-            ui.modal = Some(Modal::Settings {
-                cfg: ui.cfg.clone(),
-            });
+            // No snapshot: the settings renderer reads ui.cfg every frame,
+            // so a config.toml reload under the OPEN modal shows up (the
+            // 1021 live find — the open-time clone kept selling osc9/1000 ms
+            // against the modal's own "what you are actually running").
+            ui.modal = Some(Modal::Settings);
             return Ok(());
         }
         KeyCode::Tab => {
@@ -3556,7 +3556,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             // math must agree with the painter, the 868 contract).
             crate::help::body_budget(usize::from(ui.modal_h)),
         ),
-        Modal::Settings { .. } => crate::settings::settings_key(ui),
+        Modal::Settings => crate::settings::settings_key(ui),
         Modal::PaneForm {
             field,
             agent,

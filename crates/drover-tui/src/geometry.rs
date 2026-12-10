@@ -1,7 +1,6 @@
 //! Popup geometry for the modal layer. The AREA these take is the
 //! frame's body (the pane minus the header/footer) — on the standard
-//! e2e pane (92×42; tmux clamps detached sessions to the attached
-//! server's size, see plan.md's Константы стенда) that is 92×40.
+//! e2e pane (150×44, fixed at the stand's launch) that is 150×42.
 //! PERCENT helpers scale against that base (fine for elastic popups);
 //! FIXED-CONTENT popups must use [`centered_abs`] — percents silently
 //! overflowed the border (the wave-86 live find: F4 at 18% height was

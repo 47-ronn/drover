@@ -1987,12 +1987,7 @@ fn modals() -> Vec<(&'static str, Modal)> {
                 hx: 0,
             },
         ),
-        (
-            "Settings",
-            Modal::Settings {
-                cfg: drover_core::config::UiConfig::default(),
-            },
-        ),
+        ("Settings", Modal::Settings),
     ]
 }
 
@@ -3929,10 +3924,12 @@ fn f4_opens_the_settings_modal_on_the_real_handler() {
     let b = board.blocking_read().clone();
     handle_key(&mut ui, &b, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
     match &ui.modal {
-        Some(Modal::Settings { cfg }) => {
-            assert_eq!(cfg.scrollback, drover_core::config::DEFAULT_SCROLLBACK);
-            assert_eq!(cfg.poll_ms, drover_core::config::DEFAULT_POLL_MS);
-            assert_eq!(cfg.notify, "osc9");
+        Some(Modal::Settings) => {
+            // The modal carries no snapshot: the VALUES live in ui.cfg
+            // (the renderer reads them there every frame).
+            assert_eq!(ui.cfg.scrollback, drover_core::config::DEFAULT_SCROLLBACK);
+            assert_eq!(ui.cfg.poll_ms, drover_core::config::DEFAULT_POLL_MS);
+            assert_eq!(ui.cfg.notify, "osc9");
         }
         other => panic!("F4 must open Settings, got {other:?}"),
     }
@@ -3948,9 +3945,13 @@ fn f4_opens_the_settings_modal_on_the_real_handler() {
 }
 
 #[test]
-fn f4_carries_the_resolved_config_into_the_modal() {
-    // The modal must report the EFFECTIVE values: a configured scrollback
-    // survives the trip through the real handler.
+fn the_open_settings_modal_reads_the_running_config_not_a_snapshot() {
+    // The 1021 live find: the modal carried an OPEN-TIME clone of ui.cfg —
+    // a config.toml reload while it was open left it selling osc9/1000 ms
+    // against its own words ("shows what you are actually running"; the
+    // reload line already said "notify bell, poll 750 ms" in the very file
+    // the modal names). The renderer reads ui.cfg — the one source the
+    // live reload updates — so an OPEN modal follows the reload.
     let mut ui = crate::ui::key_close_tests::bare_ui();
     ui.cfg = drover_core::config::UiConfig {
         scrollback: 1500,
@@ -3960,13 +3961,62 @@ fn f4_carries_the_resolved_config_into_the_modal() {
     let board = drover_core::board::shared();
     let b = board.blocking_read().clone();
     handle_key(&mut ui, &b, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
-    match &ui.modal {
-        Some(Modal::Settings { cfg }) => {
-            assert_eq!(cfg.scrollback, 1500);
-            assert_eq!(cfg.poll_ms, 500);
-        }
-        other => panic!("F4 must open Settings, got {other:?}"),
-    }
+    assert!(matches!(ui.modal, Some(Modal::Settings)));
+    // The custom values render (the old "carries the resolved config" pin,
+    // on the new one-source path).
+    let s = draw_modal(&mut ui, 150, 44);
+    assert!(
+        s.contains("1500 lines"),
+        "the resolved scrollback renders: {s}"
+    );
+    assert!(s.contains("500 ms"), "the resolved poll renders: {s}");
+
+    // The REAL reload path: apply_ui_config is what the tick loop calls
+    // when config.toml changes on disk — under the OPEN modal.
+    let fresh = drover_core::config::UiConfig {
+        notify: "bell".into(),
+        poll_ms: 750,
+        path: Some("/tmp/opencode/e2e-cfg/config.toml".into()),
+        ..drover_core::config::UiConfig::default()
+    };
+    ui.apply_ui_config(&fresh);
+    let s = draw_modal(&mut ui, 150, 44);
+    assert!(s.contains("bell"), "the reload reached the OPEN modal: {s}");
+    assert!(
+        s.contains("750 ms"),
+        "the reload reached the OPEN modal: {s}"
+    );
+    assert!(
+        s.contains("config.toml"),
+        "the file row follows the reload too: {s}"
+    );
+    assert!(
+        !s.contains("500 ms"),
+        "no stale snapshot tail survives: {s}"
+    );
+}
+
+/// Draws ONLY the open modal (the pin's subject) — the modal_window_fact
+/// style: the renderer reads ui.cfg, the frame must follow it.
+fn draw_modal(ui: &mut Ui, w: u16, h: u16) -> String {
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    let mut modal = ui.modal.take().expect("the pin drives an open modal");
+    term.draw(|f| {
+        crate::ui::render_modal::render_modal(
+            f,
+            ratatui::layout::Rect::new(0, 0, w, h),
+            ui,
+            &mut modal,
+        )
+    })
+    .unwrap();
+    ui.modal = Some(modal);
+    let buf = term.backend().buffer();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[test]
