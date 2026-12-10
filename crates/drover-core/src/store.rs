@@ -1158,6 +1158,19 @@ impl Store {
             .is_some_and(|e| e.is_queued()))
     }
 
+    /// The delivered-side judge (the queued-side twin): does this letter
+    /// still wait for its answer? The reply collector speaks its silence
+    /// ONLY while the row is live — a probe standing in the wire while the
+    /// operator withdraws (the 963 press, the 898 window) must not hang
+    /// words after a verdict that already stands.
+    pub fn envelope_is_delivered(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .envelopes()?
+            .into_iter()
+            .find(|e| e.id == id)
+            .is_some_and(|e| e.is_delivered()))
+    }
+
     /// Envelopes delivered, answer not collected yet.
     pub fn delivered_envelopes(&self) -> Result<Vec<crate::envelope::Envelope>> {
         Ok(self
@@ -1952,6 +1965,34 @@ mod tests {
         assert!(
             !s.envelope_is_queued("no-such-envelope").unwrap(),
             "an unknown id is simply not queued"
+        );
+    }
+
+    /// The delivered-side judge (the wave-968 twin): the reply collector's
+    /// silence speaks only while the letter waits for its answer.
+    #[test]
+    fn envelope_is_delivered_judges_the_current_state() {
+        let s = tmp_store("envdelivered");
+        let env = s.queue_envelope("local", "race", "body", "me").unwrap();
+        let task = "3a2f11cc-0000-4000-8000-000000000009";
+        assert!(
+            !s.envelope_is_delivered(&env.id).unwrap(),
+            "a fresh letter is not yet delivered"
+        );
+        s.set_envelope_delivered(&env.id, task).unwrap();
+        assert!(
+            s.envelope_is_delivered(&env.id).unwrap(),
+            "the stamp flips the judge on"
+        );
+        s.set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        assert!(
+            !s.envelope_is_delivered(&env.id).unwrap(),
+            "the withdraw flips the judge"
+        );
+        assert!(
+            !s.envelope_is_delivered("no-such-envelope").unwrap(),
+            "an unknown id is simply not delivered"
         );
     }
 

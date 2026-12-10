@@ -516,8 +516,29 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
             Probe::Missing => {
                 let _ = store.set_envelope_failed(&env.id, "task vanished on the destination");
             }
-            // Unreachable: retry next tick (stays `delivered`).
-            Probe::Unreachable(_) => {}
+            // Unreachable: retry next tick (stays `delivered`) — and SPEAK
+            // the silence, once per new reason (the wave-732 honesty on the
+            // COLLECT side, the one carrier the 732/967 fixes left wordless):
+            // a down host holds the answer indefinitely, and a silent poll
+            // lets the operator read "thinking" where "the host is gone"
+            // stands. The dedup is newest-detail (the wave-81 rule); a
+            // changed reason speaks again. The still-delivered guard keeps
+            // words off a trail a verdict already closed: the probe stands
+            // in the wire up to PROBE_TIMEOUT and the operator may withdraw
+            // the letter meanwhile (the 963 press) — no promise after a
+            // verdict (the 898 rule).
+            Probe::Unreachable(e) => {
+                if store.envelope_is_delivered(&env.id).unwrap_or(false) {
+                    let _ = store.record_new_only(
+                        "message",
+                        &env.id,
+                        &format!(
+                            "the answer did not come from {}: {e} — still waiting",
+                            env.to_agent
+                        ),
+                    );
+                }
+            }
         }
     }
 }
@@ -2224,6 +2245,43 @@ mod tests {
         }
         async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
             Ok("8a2f11cc-0000-4000-8000-000000000002".to_string())
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("nothing cancels here"))
+        }
+    }
+
+    /// The collect-side silence window, held in a hand (the wave-968
+    /// twin of [`GatedProbeFleet`]): the reply probe WAITS on a gate, so
+    /// the test can withdraw the letter while the probe stands in the
+    /// wire. When the gate opens, the probe fails UNREACHABLE — the
+    /// verdict already stands, and the silence must not speak after it.
+    struct GatedLostProbeFleet {
+        gate: std::sync::Arc<tokio::sync::Notify>,
+        probing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl GatedLostProbeFleet {
+        fn new() -> Self {
+            Self {
+                gate: std::sync::Arc::new(tokio::sync::Notify::new()),
+                probing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            }
+        }
+    }
+
+    impl Fleet for GatedLostProbeFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            self.probing
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            self.gate.notified().await;
+            Err(anyhow::anyhow!("the host went away mid-flight"))
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Ok("8a2f11cc-0000-4000-8000-000000000004".to_string())
         }
         async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
             Err(anyhow::anyhow!("nothing runs here"))
@@ -4195,6 +4253,200 @@ mod tests {
             !details.iter().any(|d| d.starts_with("reply:")),
             "no transition line about a verdict that stood, got {details:?}"
         );
+    }
+
+    // === the wave-968 collect-side silence ==================================
+
+    /// The live find, pinned (the 732 honesty on the COLLECT side): a
+    /// delivered letter whose host went unreachable probed SILENTLY
+    /// forever — the operator could not tell "the AI is thinking" from
+    /// "the host is gone and the answer is never coming". Now the silence
+    /// speaks, once per reason (the wave-81 dedup), and the retry (the
+    /// poll) continues.
+    #[tokio::test]
+    async fn an_unreachable_host_holding_an_answer_speaks_once() {
+        let s = tmp_store("env-silence");
+        let env = s
+            .queue_envelope("web-2", "ask", "what's the status?", "drover-test")
+            .unwrap();
+        let fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await; // delivery tick
+        assert_eq!(s.envelopes().unwrap()[0].state, "delivered");
+
+        // The host goes down: two ticks of probes — the words land ONCE.
+        tick(&s, &DeadProbeFleet, "drover").await;
+        tick(&s, &DeadProbeFleet, "drover").await;
+        let details: Vec<String> = s
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        let words = details
+            .iter()
+            .filter(|d| d.contains("the answer did not come from web-2"))
+            .count();
+        assert_eq!(words, 1, "one line per reason, got {details:?}");
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("the answer did not come from web-2: not connected")),
+            "the reason travels, got {details:?}"
+        );
+        assert_eq!(
+            s.envelopes().unwrap()[0].state,
+            "delivered",
+            "the silence is words, not a verdict — the poll keeps trying"
+        );
+    }
+
+    /// A changed reason is news again: the same silence with a new text
+    /// speaks once more (the wave-81 rule — identical retries are noise,
+    /// a new reason is a fact).
+    #[tokio::test]
+    async fn a_changed_silence_reason_speaks_again() {
+        let s = tmp_store("env-silence-2");
+        let env = s
+            .queue_envelope("web-2", "ask", "still there?", "drover-test")
+            .unwrap();
+        let fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await; // delivery tick
+        tick(&s, &FailingProbeFleet("not connected"), "drover").await;
+        tick(&s, &FailingProbeFleet("the wire froze"), "drover").await;
+        tick(&s, &FailingProbeFleet("the wire froze"), "drover").await;
+        let details: Vec<String> = s
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        let words: Vec<&String> = details
+            .iter()
+            .filter(|d| d.contains("the answer did not come from web-2"))
+            .collect();
+        assert_eq!(
+            words.len(),
+            2,
+            "one line per NEW reason, not per tick, got {details:?}"
+        );
+        assert!(
+            words.iter().any(|d| d.contains(": not connected")),
+            "the first reason, got {details:?}"
+        );
+        assert!(
+            words.iter().any(|d| d.contains(": the wire froze")),
+            "the changed reason speaks again, got {details:?}"
+        );
+    }
+
+    /// The arc closes: when the answer finally lands (or the task dies),
+    /// the trail ends with the VERDICT — the silence words stay history,
+    /// never the last word.
+    #[tokio::test]
+    async fn the_answer_landing_closes_the_trail() {
+        let s = tmp_store("env-silence-3");
+        let env = s
+            .queue_envelope("web-2", "ask", "what's the status?", "drover-test")
+            .unwrap();
+        let mut fleet = FakeFleet::default();
+        tick(&s, &fleet, "drover").await; // delivery tick
+        let task_id = s.envelopes().unwrap()[0].task_id.clone().unwrap();
+        tick(&s, &DeadProbeFleet, "drover").await; // the host down: one line
+
+        // The host returns and the AI answers.
+        fleet.finish("web-2", &task_id, TaskStatus::Done);
+        fleet
+            .tasks
+            .lock()
+            .unwrap()
+            .get_mut(&("web-2".to_string(), task_id.clone()))
+            .unwrap()
+            .result = Some("looked again, LGTM".into());
+        tick(&s, &fleet, "drover").await;
+        let e = &s.envelopes().unwrap()[0];
+        assert_eq!(e.state, "replied");
+        let details: Vec<String> = s
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some("reply: looked again, LGTM"),
+            "the verdict is the last word, got {details:?}"
+        );
+        assert_eq!(
+            details
+                .iter()
+                .filter(|d| d.contains("the answer did not come from web-2"))
+                .count(),
+            1,
+            "the silence stays exactly once in history, got {details:?}"
+        );
+    }
+
+    /// The guard half of the wave (the 898 rule, collect-side twin): the
+    /// probe stands in the wire while the operator withdraws the letter;
+    /// the probe then dies UNREACHABLE — and the silence must not hang
+    /// words after a verdict that already stands. The trail ends with the
+    /// withdraw, never with a promise nothing keeps.
+    #[tokio::test]
+    async fn a_letter_withdrawn_mid_probe_carries_no_words_after_the_verdict() {
+        let s = tmp_store("env-silence-race");
+        let env = s
+            .queue_envelope("web-2", "race", "letter", "drover-test")
+            .unwrap();
+        let fleet = GatedLostProbeFleet::new();
+        let gate = fleet.gate.clone();
+        let probing = fleet.probing.clone();
+        let store = std::sync::Arc::new(s);
+        let handle = {
+            let store = store.clone();
+            tokio::spawn(async move { tick(&store, &fleet, "drover").await })
+        };
+        // The first tick delivers and stands in the probe's wire call.
+        while !probing.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // The withdraw lands while the probe stands in the wire.
+        store
+            .set_envelope_failed(&env.id, "withdrawn by operator")
+            .unwrap();
+        gate.notify_one();
+        handle.await.unwrap();
+        let details: Vec<String> = store
+            .events(&env.id)
+            .unwrap()
+            .into_iter()
+            .map(|ev| ev.detail)
+            .collect();
+        assert_eq!(
+            details.last().map(String::as_str),
+            Some("failed: withdrawn by operator"),
+            "the verdict is the last word, got {details:?}"
+        );
+        assert!(
+            !details.iter().any(|d| d.contains("still waiting")),
+            "no silence words after a standing verdict, got {details:?}"
+        );
+    }
+
+    /// A probe that fails with a CHOSEN reason (the changed-reason news).
+    struct FailingProbeFleet(&'static str);
+    impl Fleet for FailingProbeFleet {
+        async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            Err(anyhow::anyhow!(self.0))
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Err(anyhow::anyhow!("nothing dispatches here"))
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("nothing cancels here"))
+        }
     }
 
     /// The stray-dispatch race, pinned (the 966 wave): the fire's dispatch
