@@ -184,16 +184,36 @@ pub fn resume_row_target<'a>(rows: &'a [ResumeTask], row: &JournalLine) -> Optio
 /// lines carry the task's short id (`workflow N fired · iter i/max → <id8>
 /// on <dst>`), and the store's fired-task workflows are the truth (wave
 /// 772). Same contract as [`resume_row_target`]: the CALLER's list is what
-/// the door may touch. Pure (unit-tested).
+/// the door may touch. The NAME leg (wave 1019, live find: the operator
+/// sat on an `ended` row, pressed T and was refused while the task's
+/// transcript existed): the ended/stalled/tick-error lines name the
+/// workflow — the same parse the ⏎ door rides ([`line_workflow_name`]) —
+/// and a UNIQUE name with a fired task reads its transcript too. An
+/// AMBIGUOUS name (several runs) is not an address for a silent verb:
+/// `None` — and [`row_verbs`] then leaves `T read` unsold (the 909 rule,
+/// the verb edition: the ⏎ door's own name leg keeps its spoken refusal).
+/// Pure (unit-tested).
 pub fn workflow_row_target<'a>(
     wfs: &'a [drover_core::workflow::Workflow],
     row: &JournalLine,
 ) -> Option<&'a drover_core::workflow::Workflow> {
-    wfs.iter().find(|wf| {
+    if let Some(wf) = wfs.iter().find(|wf| {
         wf.fired_task
             .as_deref()
             .is_some_and(|t| row.line.contains(&drover_core::engine::short_id(t)))
-    })
+    }) {
+        return Some(wf);
+    }
+    let name = line_workflow_name(&row.line)?;
+    let hits: Vec<&drover_core::workflow::Workflow> = wfs
+        .iter()
+        .filter(|wf| wf.name == name && wf.fired_task.is_some())
+        .collect();
+    if hits.len() == 1 {
+        Some(hits[0])
+    } else {
+        None
+    }
 }
 
 /// The SELECTED row's verb truth (wave 773): `X` stops a live resumed
@@ -1815,10 +1835,12 @@ mod tests {
     }
 
     #[test]
-    fn workflow_row_target_matches_fired_lines_only() {
+    fn workflow_row_target_matches_fired_lines_by_id_lifecycle_by_name() {
         // Wave 772: the fired/re-fired line's short id names the
         // workflow's task — T opens the board's own transcript door from
-        // the journal.
+        // the journal. Wave 1019: the LIFECYCLE lines (ended/stalled/…)
+        // name the workflow — a unique name with a fired task reads it
+        // (the name-leg pin lives below).
         let mut wf = mk_wf("w772", "echo w772-alive");
         wf.fired_task = Some("task-cccc7772-rest-of-it".into());
         let short = drover_core::engine::short_id("task-cccc7772-rest-of-it");
@@ -1837,6 +1859,66 @@ mod tests {
         // A workflow WITHOUT a fired task matches nothing.
         let bare = mk_wf("w772b", "echo bare");
         assert!(workflow_row_target(&[bare], &fired).is_none());
+    }
+
+    #[test]
+    fn the_ended_rows_name_reads_the_task_too() {
+        // Wave 1019 (live find): the operator sat on an `ended` row,
+        // pressed T and was refused while the task's transcript existed —
+        // the line names the workflow, and a UNIQUE name with a fired
+        // task reads it. An ambiguous name (several runs) is not an
+        // address for a silent verb: None — `row_verbs` then leaves
+        // `T read` unsold (the 909 rule, the verb edition; the ⏎ door's
+        // own name leg keeps its SPOKEN refusal). A workflow without a
+        // fired task never reads.
+        let mut wf = mk_wf("w1019", "echo alive");
+        wf.fired_task = Some("task-dddd1019-rest-of-it".into());
+        let ended = ev(Some("local"), "workflow w1019 ended done");
+        assert!(
+            workflow_row_target(&[wf.clone()], &ended).is_some(),
+            "the ended row reads the workflow's task by its name"
+        );
+        let stalled = ev(Some("local"), "workflow w1019 stalled");
+        assert!(workflow_row_target(&[wf.clone()], &stalled).is_some());
+        let mut twin = mk_wf("w1019", "echo again");
+        twin.fired_task = Some("task-dddd1019-twin-run".into());
+        assert!(
+            workflow_row_target(&[wf.clone(), twin], &ended).is_none(),
+            "an ambiguous name is not an address for a silent verb"
+        );
+        let bare = mk_wf("w1019p", "echo parked");
+        let parked = ev(
+            Some("local"),
+            "workflow w1019p parked at gate: no sources — vacuously met",
+        );
+        assert!(
+            workflow_row_target(&[bare], &parked).is_none(),
+            "a workflow without a fired task never reads"
+        );
+    }
+
+    #[test]
+    fn the_doors_words_survive_the_matchers_name_leg() {
+        // The ⏎ door rides the matcher first: with the name leg added, a
+        // unique ended name must door exactly as before (the same
+        // workflow), and an ambiguous name must STILL fall through to the
+        // door's own leg and speak the 909 refusal.
+        let mut wf = mk_wf("w1019", "echo alive");
+        wf.fired_task = Some("task-dddd1019-rest-of-it".into());
+        let ended = ev(Some("local"), "workflow w1019 ended done");
+        match row_door(&[], &[wf.clone()], &ended) {
+            Ok(Some(RowJump::Workflow { name, .. })) => assert_eq!(name, "w1019"),
+            other => panic!("the unique ended name doors to the board: {other:?}"),
+        }
+        let mut twin = mk_wf("w1019", "echo again");
+        twin.fired_task = Some("task-dddd1019-twin-run".into());
+        match row_door(&[], &[wf, twin], &ended) {
+            Err(words) => assert!(
+                words.contains("ambiguous"),
+                "the 909 refusal survives: {words}"
+            ),
+            other => panic!("the ambiguous name refuses in words: {other:?}"),
+        }
     }
 
     #[test]
