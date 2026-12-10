@@ -2401,6 +2401,39 @@ fn send_only_words(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> O
         .map(|a| format!("{} is send-only (it runs nothing)", a.name))
 }
 
+/// The roster's EARLY words for an arm contract (wave 1041): a PROVEN
+/// send-only dst or verifier can never receive the fire / the verify —
+/// the engine refuses at the wire boundary (the 1005/1007 gates), but
+/// the arm surface that HOLDS the roster (the console's form) says it
+/// NOW, before a follow-up task burns on a contract that cannot
+/// complete (the live find: an arm with a send-only verifier spent a
+/// whole task to learn what the roster already knew). These words are
+/// a snapshot WARNING, not a refusal: the workflow arms, the wire stays
+/// the judge (the roster may change before the fire/verify runs); an
+/// unknown name rides as typed — the roster proves presence, never
+/// absence (the resolve_target rule). A send-only dst speaks alone:
+/// its fire refusal makes every later step moot.
+#[must_use]
+pub fn arm_roster_words(
+    roster: &[remote_agents_shared::AgentInfo],
+    dst: &str,
+    verify: Option<&crate::workflow::VerifyStep>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(why) = send_only_words(roster, dst) {
+        out.push(format!("{why} — the fire will refuse there"));
+        return out;
+    }
+    if let Some(v) = verify {
+        if let Some(why) = send_only_words(roster, &v.agent) {
+            out.push(format!(
+                "{why} — the verify will refuse there (pick a command-capable verifier)"
+            ));
+        }
+    }
+    out
+}
+
 /// Answer one UI request through the live peer.
 /// SEND-ONLY gate for the manual re-scan (wave 28 lead): a peer that accepts
 /// no commands cannot be scanned — the scan's wire calls would ride that

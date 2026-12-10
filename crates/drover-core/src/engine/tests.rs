@@ -1116,6 +1116,68 @@ fn send_only_words_never_refuse_off_an_ambiguous_first_match() {
     );
 }
 
+/// The arm's EARLY roster words (wave 1041): the contract that cannot
+/// complete says so at the arm, not after a follow-up burned. A
+/// send-only dst speaks the fire word ALONE (the refusal makes every
+/// later step moot); a capable dst with a send-only verifier speaks the
+/// verify word (the 1007 boundary's own grammar); capable/unknown ride
+/// silent — the roster proves presence, never absence, and the wire
+/// stays the judge (the workflow arms either way).
+#[test]
+fn arm_roster_words_say_the_contract_cannot_complete_before_the_wire_does() {
+    let mut drivable = silent_roster_agent("c1", "companion");
+    drivable.accepts_commands = true;
+    let mut silent = silent_roster_agent("s1", "drover");
+    silent.accepts_commands = false;
+    let roster = vec![drivable, silent];
+
+    // The happy contract: no words (an arm receipt is not a lecture).
+    let v = VerifyStep {
+        agent: "companion".into(),
+        command: "test".into(),
+    };
+    assert!(arm_roster_words(&roster, "companion", Some(&v)).is_empty());
+
+    // Send-only VERIFIER on a capable dst: the verify boundary's words.
+    let v = VerifyStep {
+        agent: "drover".into(),
+        command: "echo ok".into(),
+    };
+    let words = arm_roster_words(&roster, "companion", Some(&v));
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(
+        words[0].contains("drover is send-only")
+            && words[0].contains("the verify will refuse there"),
+        "{}",
+        words[0]
+    );
+
+    // Send-only DST: the fire word ALONE — even with a send-only
+    // verifier behind it, the fire refusal moots the verify (one
+    // warning, not a lecture about steps that never run).
+    let v = VerifyStep {
+        agent: "drover".into(),
+        command: "echo ok".into(),
+    };
+    let words = arm_roster_words(&roster, "drover", Some(&v));
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(
+        words[0].contains("the fire will refuse there"),
+        "{}",
+        words[0]
+    );
+
+    // An unknown verifier name is NOT a proven send-only: no word, the
+    // wire stays the judge (the same rule the refusal gates ride).
+    let v = VerifyStep {
+        agent: "ghost".into(),
+        command: "echo ok".into(),
+    };
+    assert!(arm_roster_words(&roster, "companion", Some(&v)).is_empty());
+    // No verify step at all: dst-only contract, capable dst — silent.
+    assert!(arm_roster_words(&roster, "companion", None).is_empty());
+}
+
 /// Minimal roster entry for gate tests.
 fn silent_roster_agent(id: &str, name: &str) -> remote_agents_shared::AgentInfo {
     remote_agents_shared::AgentInfo {

@@ -552,6 +552,20 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                 match ui.store.insert(&wf) {
                     Ok(true) => {
                         toast(ui, format!("armed '{}'", wf.name), false);
+                        // The roster's EARLY words (wave 1041): a PROVEN
+                        // send-only dst or verifier says so HERE — before
+                        // the wire burns a follow-up on a contract that
+                        // cannot complete (the 1005/1007 gates refuse at
+                        // the boundary). A snapshot warning, not a
+                        // refusal: the workflow armed, the wire stays the
+                        // judge (the roster may change before fire/verify).
+                        for words in drover_core::engine::arm_roster_words(
+                            &ui.agents(),
+                            &wf.dst_agent,
+                            wf.verify.as_ref(),
+                        ) {
+                            toast(ui, words, true);
+                        }
                         if !skipped.is_empty() {
                             toast(
                                 ui,
@@ -1665,6 +1679,73 @@ mod rows_tests {
             gate: false,
             src: TextEditor::new("", true),
         }
+    }
+
+    /// Wave 1041: the roster's EARLY words ride the arm receipt — a
+    /// PROVEN send-only verifier says so AT the submit (before a
+    /// follow-up burns on a contract that cannot complete; the live
+    /// find spent a whole task learning what the roster knew), and the
+    /// workflow STILL arms — a snapshot warning, not a refusal: the
+    /// wire stays the judge. A capable roster arms silent.
+    #[test]
+    fn the_arm_receipt_carries_the_rosters_send_only_words() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        {
+            let mut silent = crate::ui::direct_mode_tests::agent("gatekeeper");
+            silent.accepts_commands = false;
+            let capable = crate::ui::direct_mode_tests::agent("companion");
+            ui.board.blocking_write().agents = vec![silent, capable];
+        }
+        let mut f = spine("w1041v");
+        f.dst = TextEditor::new("companion", true);
+        f.verify = TextEditor::new("echo ok", true);
+        f.verify_on = TextEditor::new("gatekeeper", true);
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        assert!(
+            ui.toasts.iter().any(|t| {
+                t.text().contains("gatekeeper is send-only")
+                    && t.text().contains("the verify will refuse there")
+            }),
+            "the receipt carries the roster's words: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        // The warning is not a refusal: the row stands with its contract.
+        let wf = ui
+            .store
+            .list()
+            .expect("rows")
+            .into_iter()
+            .find(|w| w.name == "w1041v")
+            .expect("the workflow armed anyway");
+        assert_eq!(
+            wf.verify.as_ref().map(|v| v.agent.as_str()),
+            Some("gatekeeper"),
+            "the wire judges at the verify, the arm keeps the word"
+        );
+
+        // A healthy contract on a capable roster: no lecture.
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        ui.board.blocking_write().agents = vec![crate::ui::direct_mode_tests::agent("companion")];
+        let mut f = spine("w1041c");
+        f.dst = TextEditor::new("companion", true);
+        f.verify = TextEditor::new("echo ok", true);
+        f.verify_on = TextEditor::new("companion", true);
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        assert!(
+            ui.toasts.iter().all(|t| !t.text().contains("send-only")),
+            "no words on a healthy contract: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
     }
 
     /// The form's submit maps an EMPTY wake to NO TIMER (the field's own
