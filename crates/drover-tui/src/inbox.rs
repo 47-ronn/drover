@@ -535,6 +535,29 @@ pub(crate) fn detail_key(
         KeyCode::Char('x') => {
             withdraw_envelope(ui, &env);
         }
+        // `s`: compose a NEW letter to the same host, from where you
+        // read — the reading place's FOURTH verb (y yanks the answer,
+        // x stops the flight, R repeats the contract verbatim, s writes
+        // fresh). The reader's place rides in the return (the 960
+        // identity): the form's esc and the submit's tail land the
+        // inbox on THEIR envelope — the same doors the list's `s` and
+        // this detail's R go through. Any letter state composes: a
+        // spent letter is exactly when a fresh word is needed (that is
+        // R's half: the contract repeats; this one writes a new one).
+        KeyCode::Char('s') => {
+            ui.modal = Some(Modal::SendForm {
+                field: 0,
+                to: crate::text_editor::TextEditor::new(env.to_agent.as_str(), true),
+                topic: crate::text_editor::TextEditor::new("", true),
+                payload: crate::text_editor::TextEditor::new("", true),
+                inbox_return: Some(InboxReturn {
+                    row,
+                    id: Some(env.id.clone()),
+                    query,
+                }),
+            });
+            return Ok(());
+        }
         KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
         KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
         KeyCode::PageDown | KeyCode::Char(' ') => {
@@ -626,10 +649,10 @@ pub(crate) fn envelope_title(
         pos.push(format!("x{hx}+"));
     }
     if pos.is_empty() {
-        format!(" envelope — {from} → {to} · {topic} · x withdraw · R resend · y yank · esc inbox ")
+        format!(" envelope — {from} → {to} · {topic} · s send · x withdraw · R resend · y yank · esc inbox ")
     } else {
         format!(
-            " envelope — {from} → {to} · {topic} · {} · x withdraw · R resend · y yank · esc inbox ",
+            " envelope — {from} → {to} · {topic} · {} · s send · x withdraw · R resend · y yank · esc inbox ",
             pos.join(" · ")
         )
     }
@@ -2273,6 +2296,131 @@ mod tests {
         );
     }
 
+    /// The reading place's FOURTH verb (y yanks, x stops, R repeats —
+    /// 980's `s` writes): `s` inside the envelope detail composes a NEW
+    /// letter to the same host, prefilled like the list's `s` (the 838
+    /// shape: to rides, topic/payload empty, typed-over replaces), and
+    /// the reader's place rides in the return (the 960 identity — the
+    /// row, the envelope's id and the filter).
+    #[test]
+    fn the_detail_reader_composes_where_it_reads() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let letter = ui
+            .store
+            .queue_envelope("nosuchhost981", "compose981", "read me, then write", "me")
+            .unwrap();
+        ui.modal = Some(Modal::EnvelopeDetail {
+            env: letter.clone(),
+            scroll: 3,
+            hx: 1,
+            row: 0,
+            query: crate::text_editor::TextEditor::new("compose", true),
+        });
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Char('s'))).unwrap();
+        match &ui.modal {
+            Some(Modal::SendForm {
+                field,
+                to,
+                topic,
+                payload,
+                inbox_return,
+            }) => {
+                assert_eq!(*field, 0, "the caret starts on the to row");
+                assert_eq!(to.as_str(), "nosuchhost981", "the letter's host prefills");
+                assert!(
+                    topic.as_str().is_empty() && payload.as_str().is_empty(),
+                    "a FRESH letter"
+                );
+                let back = inbox_return.as_ref().expect("the reader's place rides");
+                assert_eq!(
+                    (back.row, back.id.as_deref(), back.query.as_str()),
+                    (0, Some(letter.id.as_str()), "compose"),
+                    "the place rides as identity (the 960 contract)"
+                );
+            }
+            other => panic!("the form opens, got {other:?}"),
+        }
+        // Esc backs out of the form INTO the inbox at the reader's
+        // envelope (the doors' contract; the reading surface the form
+        // armed hands back the list the reader came from).
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox {
+                mail,
+                cursor,
+                query,
+                ..
+            }) => {
+                let visible = inbox_filtered(mail, "compose");
+                assert_eq!(visible[*cursor].id, letter.id, "back on THEIR envelope");
+                assert_eq!(query.as_str(), "compose", "the filter rides along");
+            }
+            other => panic!("esc returns the inbox, got {other:?}"),
+        }
+    }
+
+    /// The submit twin: writing from the detail returns the reader to
+    /// THEIR envelope — and the letter just submitted is in the inbox
+    /// (the store truth, the 980 wave) riding on top of the list.
+    #[test]
+    fn the_detail_armed_submit_returns_the_reader_to_their_envelope() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let letter = ui
+            .store
+            .queue_envelope("local", "compose981", "read me, then write", "me")
+            .unwrap();
+        ui.modal = Some(Modal::EnvelopeDetail {
+            env: letter.clone(),
+            scroll: 0,
+            hx: 0,
+            row: 0,
+            query: crate::text_editor::TextEditor::new("compose", true),
+        });
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Char('s'))).unwrap();
+        assert!(matches!(ui.modal, Some(Modal::SendForm { .. })));
+        // Fill the letter and submit through the REAL dispatch (the to
+        // is prefilled; Tab skips the topic; the payload is typed).
+        for code in [
+            KeyCode::Tab,
+            KeyCode::Tab,
+            KeyCode::Char('h'),
+            KeyCode::Char('i'),
+            KeyCode::Enter,
+        ] {
+            crate::ui::handle_key(&mut ui, &board, plain(code)).unwrap();
+        }
+        match &ui.modal {
+            Some(Modal::Inbox {
+                mail,
+                cursor,
+                query,
+                ..
+            }) => {
+                // The cursor's currency is the FILTERED view (the 980
+                // lesson): the just-submitted letter (topic "msg") rides
+                // the store truth on top of the list without matching.
+                let visible = inbox_filtered(mail, "compose");
+                assert_eq!(visible[*cursor].id, letter.id, "back on THEIR envelope");
+                assert_eq!(query.as_str(), "compose", "the filter rides along");
+                assert!(
+                    mail.iter().any(|e| e.topic == "msg"),
+                    "the letter just submitted is in the inbox"
+                );
+            }
+            other => panic!("the submit returns the inbox, got {other:?}"),
+        }
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("message → local")),
+            "the send spoke its verdict: {:?}",
+            ui.toasts
+        );
+    }
+
     /// The refusals keep the reader reading (the 884 rule — the hand
     /// stops at the first verdict): `x` on a REPLIED letter speaks the
     /// shared arm's honest words, the store's verdict stands untouched,
@@ -3021,6 +3169,10 @@ mod reading_family_tests {
         assert!(
             t.contains("x withdraw · R resend"),
             "the stop hand is advertised where it acts (the 773 rule): {t}"
+        );
+        assert!(
+            t.contains("s send · x withdraw"),
+            "the compose verb is advertised where it acts (the 773 rule): {t}"
         );
         assert!(
             t.contains("drover-kkk → local · w865"),

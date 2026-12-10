@@ -233,11 +233,14 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              list: a reply landing while you read shows up, y yanks what
              exists now; x withdraws the letter you are reading (the
              same hand the list's x is: queued stops, a delivered one
-             cancels its task on the host); esc returns to YOUR row
+             cancels its task on the host); s composes a NEW letter to
+             the same host, from where you read; esc returns to YOUR row
              (the filter and the place ride along).
   s in the inbox: the letter form opens where you read (the selected
              envelope's host prefills) — the submit and esc both return
-             to YOUR row (the filter and the place ride along).
+             to YOUR row (the filter and the place ride along). The
+             detail's `s` is the same verb: it prefills the host of the
+             letter you are reading.
   R resend:  a SPENT letter (✗ failed / ✓ replied) re-opens the form
              prefilled — same to/topic/payload, a FRESH envelope (the
              old letter keeps its verdict); a letter still in flight
