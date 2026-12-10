@@ -582,7 +582,7 @@ pub(crate) fn detail_key(
 
 /// The full detail of one envelope: every field the operator could need —
 /// to/from, state with age, topic, the payload, and the reply.
-pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
+pub fn inbox_detail(e: &Envelope) -> Vec<String> {
     let mut out = vec![
         format!("to     {}", e.to_agent),
         format!("from   {}", e.from),
@@ -619,7 +619,6 @@ pub fn inbox_detail(e: &Envelope, now: u64) -> Vec<String> {
         Some(r) if !r.trim().is_empty() => out.extend(crate::transcript::clean_lines(r.trim())),
         _ => out.push("(no reply yet)".into()),
     }
-    let _ = now;
     out
 }
 
@@ -675,8 +674,7 @@ pub(crate) fn render_envelope_detail(
     scroll: &mut usize,
     hx: &mut usize,
 ) {
-    let now = drover_core::now_ms();
-    let lines = crate::inbox::inbox_detail(env, now);
+    let lines = crate::inbox::inbox_detail(env);
     let total = lines.len();
     let inner_h = area.height.saturating_sub(2) as usize;
     let inner_w = area.width.saturating_sub(2) as usize;
@@ -1021,7 +1019,7 @@ pub(crate) fn render_inbox(
         // that reads the rest.
         let avail = inner_h.saturating_sub(lines.len());
         if avail > 0 {
-            let detail = crate::inbox::inbox_detail(e, now);
+            let detail = crate::inbox::inbox_detail(e);
             let show = avail.saturating_sub(1); // one row for the tail word
             for l in detail.iter().take(show) {
                 lines.push(Line::from(Span::styled(
@@ -1563,7 +1561,7 @@ mod tests {
         let mut stuck = env("queued", None, 100);
         stuck.delivery_note =
             Some("delivery retry: 057b6cd4: autonomous mode is not enabled on this host".into());
-        let lines = inbox_detail(&stuck, 0);
+        let lines = inbox_detail(&stuck);
         let note = lines
             .iter()
             .find(|l| l.starts_with("note "))
@@ -1579,7 +1577,7 @@ mod tests {
         let topic_i = lines.iter().position(|l| l.starts_with("topic ")).unwrap();
         assert!(state_i < note_i && note_i < topic_i, "note sits between");
         // No note — no line (a fresh letter carries no noise).
-        let clean = inbox_detail(&env("queued", None, 200), 0);
+        let clean = inbox_detail(&env("queued", None, 200));
         assert!(
             clean.iter().all(|l| !l.starts_with("note ")),
             "no why — no note line"
@@ -3084,7 +3082,7 @@ mod tests {
     #[test]
     fn detail_carries_every_field_and_the_reply() {
         let e = env("replied", Some("INBOXPROOF"), 1000);
-        let d = inbox_detail(&e, 1500);
+        let d = inbox_detail(&e);
         assert!(d.contains(&"to     local".to_string()));
         assert!(d.contains(&"from   drover-kkk".to_string()));
         assert!(d.iter().any(|l| l.contains("answered")));
@@ -3093,7 +3091,7 @@ mod tests {
         assert!(d.contains(&"── reply ──".to_string()));
         assert!(d.contains(&"INBOXPROOF".to_string()));
         // No reply yet: honest, not blank.
-        let pending = inbox_detail(&env("delivered", None, 1000), 1500);
+        let pending = inbox_detail(&env("delivered", None, 1000));
         assert!(pending.contains(&"(no reply yet)".to_string()));
     }
 
@@ -3258,7 +3256,7 @@ mod reading_family_tests {
     #[test]
     fn the_letter_reads_whole_where_wrap_hid_the_tail() {
         let e = long_letter();
-        let total = inbox_detail(&e, 0).len();
+        let total = inbox_detail(&e).len();
         // 60×16: inner 14 rows. G leaves usize::MAX — the render clamps.
         let mut scroll = usize::MAX;
         let mut hx = 0usize;
