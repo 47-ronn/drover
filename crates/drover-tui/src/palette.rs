@@ -101,13 +101,22 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "J",
             key: k(KeyCode::Char('J')),
         },
-        // The board's own footer exit already names `esc screen` on every
-        // frame — the palette keeps `jump to hosts` (Tab) and spends its
-        // one-screen budget on the question walk instead (wave 878).
+        // The jump family rides BOTH management views' palettes (the
+        // tree's has kept `jump to screen` since 853; the board lost it
+        // in 878's slot economy and the operator's ctrl+k "screen" was
+        // answered `no commands match` — the live find of wave 985).
+        // The footer's `esc screen` stays the KEYBOARD exit; the palette
+        // is the discovery surface, and one more row still fits the
+        // one-screen budget at the standard 150×44.
         Cmd {
             label: "jump to hosts",
             hint: "3",
             key: k(KeyCode::Char('3')),
+        },
+        Cmd {
+            label: "jump to screen",
+            hint: "1",
+            key: k(KeyCode::Char('1')),
         },
         Cmd {
             label: "help",
@@ -183,8 +192,15 @@ pub fn cmds_for(is_workflows: bool) -> Vec<Cmd> {
     }
 }
 
-/// Most rows the palette shows at once (BACKLOG limit: "не больше 12 на экран").
-pub const PAL_PAGE: usize = 12;
+/// Most rows the palette shows at once (BACKLOG limit: "не больше 12 на
+/// экран" — the wave-6 volume). Wave 985 raised the BOARD catalog to 13
+/// (the jump family rides both management views) and the cap with it: the
+/// discovery purpose (853: every verb findable by its own word) outranks
+/// the birth budget, 13 rows + chrome still fit the standard 150×44 with
+/// room, and a smaller terminal already paints fewer rows through the
+/// content clamp and the sliding window (942) — the cap never governed
+/// those.
+pub const PAL_PAGE: usize = 13;
 
 /// Filter commands by a case-insensitive substring of label or hint.
 /// An empty query shows everything. The result is clamped to `PAL_PAGE`.
@@ -621,8 +637,8 @@ mod render_smoke_tests {
                 &mut cursor,
             );
         });
-        assert!(s.contains("cmd 11"), "the 12th item paints: {s}");
-        assert!(!s.contains("cmd 12"), "the page cap holds: {s}");
+        assert!(s.contains("cmd 12"), "the 13th item paints: {s}");
+        assert!(!s.contains("cmd 13"), "the page cap holds: {s}");
         let lines: Vec<&str> = s.lines().collect();
         let hint = lines
             .iter()
@@ -643,10 +659,10 @@ mod render_smoke_tests {
         let cmds = workflow_cmds();
         assert_eq!(
             cmds.len(),
-            12,
-            "the board palette: the 60×16 repro needs 12"
+            13,
+            "the board palette: the jump family rides both views (985)"
         );
-        let mut cursor = 11usize;
+        let mut cursor = 12usize;
         let s = frame_string(50, 14, |f, a| {
             render_palette(
                 f,
@@ -664,7 +680,7 @@ mod render_smoke_tests {
             !s.contains("arm workflow"),
             "the window slid past the yielded head:\n{s}"
         );
-        assert!(s.contains("12 of 12"), "the counter survives the fold: {s}");
+        assert!(s.contains("13 of 13"), "the counter survives the fold: {s}");
         assert!(
             s.contains("type to filter"),
             "the hint survives the fold: {s}"
@@ -695,9 +711,11 @@ mod render_smoke_tests {
     #[test]
     fn the_standard_palette_still_paints_every_row() {
         let cmds = workflow_cmds();
-        for &cursor in &[0usize, 5, 11] {
+        // The frame holds the whole 13-row catalog (985): the standard
+        // palette is the whole list, and the walk keeps it painted.
+        for &cursor in &[0usize, 5, 12] {
             let mut cursor = cursor;
-            let s = frame_string(50, 16, |f, a| {
+            let s = frame_string(50, 18, |f, a| {
                 render_palette(
                     f,
                     a,
@@ -710,6 +728,7 @@ mod render_smoke_tests {
                 "arm workflow",
                 "re-arm ended workflow",
                 "this workflow's journal",
+                "jump to screen",
                 "help",
             ] {
                 assert!(
@@ -897,12 +916,12 @@ mod tests {
             query: crate::text_editor::TextEditor::default(),
             cursor: 0,
         });
-        for _ in 0..11 {
+        for _ in 0..12 {
             feed_key(&mut ui, &board, &k(KeyCode::Down));
         }
         match &ui.modal {
             Some(Modal::Palette { cursor, .. }) => {
-                assert_eq!(*cursor, 11, "↓ walks onto the folded row");
+                assert_eq!(*cursor, 12, "↓ walks onto the folded row");
             }
             other => panic!("the palette stays open for the walk, got {other:?}"),
         }
@@ -1012,6 +1031,24 @@ mod tests {
         assert!(
             cmd_filter(&wf, "filter").iter().any(|c| c.hint == "/"),
             "\"filter\" finds the board filter"
+        );
+        // Wave 985 (the live find): ctrl+k "screen" ON THE BOARD answered
+        // `no commands match` while the tree's palette kept the same verb —
+        // the jump family rides both management views' palettes.
+        assert!(
+            cmd_filter(&hosts, "screen").iter().any(|c| c.hint == "1"),
+            "\"screen\" finds the screen jump on hosts"
+        );
+        let screen_on_board = cmd_filter(&wf, "screen");
+        assert!(
+            screen_on_board
+                .iter()
+                .any(|c| c.label == "jump to screen" && c.hint == "1"),
+            "\"screen\" finds the screen jump on the board too: {screen_on_board:?}"
+        );
+        assert!(
+            cmd_filter(&wf, "hosts").iter().any(|c| c.hint == "3"),
+            "\"hosts\" keeps the board's hosts jump"
         );
         assert!(
             cmd_filter(&wf, "hosts").iter().any(|c| c.hint == "3"),
