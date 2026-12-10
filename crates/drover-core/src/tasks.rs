@@ -232,18 +232,47 @@ pub async fn dialog_steer(
 /// verdict; the fired task's own output can't show it. One detector,
 /// two fronts: the console's `t` and the app's transcript card both
 /// ride these words. No verify events → no section.
+///
+/// Each pass's first line carries the pass's wall-clock stamp (wave
+/// 1039): a verify-loop records IDENTICAL evidence per iteration (the
+/// same command, the same exit 1), and two stacked `exit 1` blocks read
+/// as one accident — the stamp lets the loop's rhythm (and which pass
+/// failed when) be read straight off the transcript, the same UTC
+/// currency `drover log` speaks.
 pub fn verify_journal_lines(events: &[crate::store::Event]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for e in events.iter().filter(|e| e.kind == "verify") {
+        let mut lines = e.detail.lines().map(str::to_string);
+        // An evidence-less pass paints nothing — a bare header (or an
+        // orphan stamp) would promise evidence that isn't there.
+        let Some(first) = lines.next() else {
+            continue;
+        };
         if out.is_empty() {
             out.push(String::new());
             out.push("── verify journal ──".into());
         } else {
             out.push(String::new());
         }
-        out.extend(e.detail.lines().map(str::to_string));
+        out.push(format!("{} {first}", pass_stamp(e.at)));
+        out.extend(lines);
     }
     out
+}
+
+/// The wall-clock stamp for one verify pass — `drover log`'s currency
+/// (`age_stamp`, UTC HH:MM:SS), without the day cell: transcript passes
+/// sit minutes apart, so the loop's rhythm reads in h/m/s; a corrupt
+/// future timestamp just stamps an odd hour — no panic, no drift.
+#[must_use]
+pub fn pass_stamp(at: u64) -> String {
+    let secs = at / 1000;
+    format!(
+        "[{:02}:{:02}:{:02}]",
+        (secs / 3600) % 24,
+        (secs / 60) % 60,
+        secs % 60
+    )
 }
 
 /// The transcript's verify section at open time: the workflow's run
@@ -875,6 +904,45 @@ mod tests {
         assert_eq!(lines2.len(), 8, "each pass rides after a blank line");
         assert_eq!(lines2[1], "── verify journal ──");
         assert!(lines2[7].contains("exit 2"), "the second pass is its own");
+    }
+
+    /// Wave 1039: each pass names WHEN it ran — a verify-loop records
+    /// IDENTICAL evidence per iteration (same command, same exit), and
+    /// two stacked `exit 1` blocks read as one accident. The stamp is
+    /// `drover log`'s currency (UTC HH:MM:SS) on the pass's `$`-line;
+    /// an evidence-less pass paints nothing (no header, no orphan stamp).
+    #[test]
+    fn verify_passes_carry_their_wall_clock_the_loop_reads_its_rhythm() {
+        let two = vec![
+            // Real-ms currency (the cli age_stamp pin's epoch): pass one
+            // at 12:02:05, pass two at 12:02:08 — distinct stamps.
+            ev("verify", "$ ls\nexit 0\nout", 1_796_904_125_000),
+            ev("verify", "$ ls /nope\nexit 2", 1_796_904_128_000),
+        ];
+        let lines = verify_journal_lines(&two);
+        assert!(
+            lines[2] == "[12:02:05] $ ls",
+            "the first pass's command carries its stamp: {}",
+            lines[2]
+        );
+        assert!(
+            lines[3] == "exit 0",
+            "the stamp touches the `$`-line only: {}",
+            lines[3]
+        );
+        assert!(
+            lines[6] == "[12:02:08] $ ls /nope",
+            "the second pass's command carries ITS stamp: {}",
+            lines[6]
+        );
+
+        // An evidence-less pass stamps nothing — an orphan `[..]` alone
+        // would promise evidence that isn't there.
+        let bare = vec![ev("verify", "", 7)];
+        assert!(
+            verify_journal_lines(&bare).is_empty(),
+            "no lines to stamp — no section, no orphan stamp"
+        );
     }
 
     #[test]
