@@ -553,7 +553,7 @@ pub async fn respawn_watch(
             }
         }
         let dead = {
-            let mut g = agent.child.lock().unwrap();
+            let mut g = agent.child_slot();
             match g.as_mut() {
                 None => None, // teardown took it — drover is exiting
                 Some(child) => match child.try_wait() {
@@ -587,9 +587,9 @@ pub async fn respawn_watch(
                     return;
                 }
                 let pid = fresh.pid;
-                let child = fresh.child.lock().unwrap().take();
+                let child = fresh.child_slot().take();
                 if let Some(child) = child {
-                    *agent.child.lock().unwrap() = Some(child);
+                    *agent.child_slot() = Some(child);
                 }
                 tokio::spawn(join_watch(
                     board.clone(),
@@ -615,10 +615,23 @@ pub async fn respawn_watch(
 }
 
 impl LocalAgent {
+    /// The hand on the companion's process slot, poison-recovering on
+    /// purpose (the 0.13 store lesson applied to the companion): a panic
+    /// UNDER this lock poisons the mutex, and a bare `.unwrap()` on every
+    /// later call would cascade that one panic into the respawn watch AND
+    /// into `kill` — the orphan-prevention path — leaving the companion
+    /// running past its own teardown. Taking the poisoned guard back is
+    /// honest here: the slot is a plain `Option<Child>` (no partial state
+    /// to roll back), a taken slot makes `kill` an honest no-op, and the
+    /// next `try_wait`/`kill` speaks for itself. Guard: `0.14` poison test.
+    fn child_slot(&self) -> std::sync::MutexGuard<'_, Option<Child>> {
+        self.child.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Kill the companion's whole process group (its children included).
     /// `kill -TERM -<pid>` (negative = pgid — we set it in [`spawn`]).
     pub fn kill(&self) {
-        if let Some(mut child) = self.child.lock().unwrap().take() {
+        if let Some(mut child) = self.child_slot().take() {
             let pid = child.id();
             #[cfg(unix)]
             {
@@ -1077,7 +1090,7 @@ mod join_watch_tests {
             .expect("the watch stands down inside one tick (2s), not after it")
             .expect("the watch ends cleanly, no panic");
         {
-            let mut g = agent.child.lock().unwrap();
+            let mut g = agent.child_slot();
             let c = g.as_mut().expect("the child stays armed for the teardown");
             assert!(
                 matches!(c.try_wait(), Ok(None)),
@@ -1107,10 +1120,76 @@ mod join_watch_tests {
         });
         let watcher = agent.clone(); // the respawn-watch's clone
         agent.kill();
-        let g = watcher.child.lock().unwrap();
+        let g = watcher.child_slot();
         assert!(
             g.is_none(),
             "the watch's clone sees the child gone — no respawn can follow a teardown kill"
+        );
+    }
+}
+
+#[cfg(test)]
+mod slot_poison_tests {
+    use super::*;
+
+    /// The 0.14 guard (the 0.13 store lesson applied to the companion):
+    /// a panic under the child-slot lock poisons the mutex — and the
+    /// orphan-prevention path (`kill`, called from `Drop` AND the
+    /// teardown's explicit call) must SURVIVE it, not die with a
+    /// poisoning unwrap that leaves the companion running past its own
+    /// teardown. The 996 pattern: a scoped thread takes the lock INSIDE
+    /// and panics (a `MutexGuard` is not `Send`); `thread::scope` itself
+    /// propagates the panic, so the scope rides inside `catch_unwind`.
+    #[test]
+    fn a_poisoned_slot_does_not_stop_the_kill() {
+        let child = StdCommand::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn a sleeper child");
+        let pid = child.id();
+        let agent = std::sync::Arc::new(LocalAgent {
+            child: Mutex::new(Some(child)),
+            agent_id: "poison-slot-test".into(),
+            bin_label: "sleeper (test)".into(),
+            pid,
+        });
+        let slot = std::sync::Arc::clone(&agent);
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::thread::scope(|s| {
+                s.spawn(move || {
+                    let _held = slot.child_slot();
+                    panic!("the panic that poisons the slot");
+                });
+            });
+        }));
+        assert!(
+            poisoned.is_err(),
+            "the poisoning panic must actually happen — a green probe proves nothing"
+        );
+        // The kill goes through the poisoned slot: no panic, slot emptied,
+        // the group TERM reached the sleeper.
+        agent.kill();
+        assert!(
+            agent.child_slot().is_none(),
+            "the kill emptied the poisoned slot — a respawn can never follow it"
+        );
+        // A second kill stays an honest no-op on the taken slot.
+        agent.kill();
+    }
+
+    /// The recurrence guard: the companion module carries no bare
+    /// poisoning unwraps on the child slot — new code reaches for the
+    /// poison-recovering [`LocalAgent::child_slot`] (the 0.14 lesson:
+    /// one unwrap crept back = every later kill/respawn dies poisoned).
+    #[test]
+    fn the_companion_module_keeps_no_bare_poisoning_unwraps() {
+        let src = include_str!("localagent.rs");
+        // The needle is glued at runtime: written whole, it would live in
+        // this very file and the scan would catch its own assertion.
+        let bare = concat!(".lock()", ".unwrap()");
+        assert!(
+            !src.contains(bare),
+            "a bare poisoning unwrap crept back into localagent.rs — go through child_slot()"
         );
     }
 }
