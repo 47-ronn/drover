@@ -102,6 +102,12 @@ pub struct ResumeTask {
     /// in the journal on CHANGE only (the wave-735 rule: the middle is
     /// news exactly when it moves).
     pub status_word: Option<String>,
+    /// Unix ms — when the poll LAST saw that word move (the queue time for
+    /// a never-probed row). The stall ceiling reads this: a row whose word
+    /// has not moved for [`crate::engine::STALL_AFTER_MS`] ends `stalled`
+    /// instead of burning a probe every tick forever (the wave-1022 live
+    /// find — the peer's resume runner can hang a task for good).
+    pub status_word_at: u64,
 }
 
 pub struct Store {
@@ -799,8 +805,8 @@ impl Store {
     pub fn track_resume_task(&self, agent: &str, dialog: &str, task_id: &str) -> Result<()> {
         let conn = self.db();
         conn.execute(
-            "INSERT INTO resume_tasks (agent, dialog, task_id, announced, status, created_at) \
-             VALUES (?1, ?2, ?3, 0, 'live', ?4)",
+            "INSERT INTO resume_tasks (agent, dialog, task_id, announced, status, created_at, status_word_at) \
+             VALUES (?1, ?2, ?3, 0, 'live', ?4, ?4)",
             rusqlite::params![agent, dialog, task_id, now_ms() as i64],
         )
         .context("track resume task")?;
@@ -812,7 +818,7 @@ impl Store {
     pub fn live_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
         let conn = self.db();
         let mut stmt = conn.prepare(
-            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word, status_word_at \
                FROM resume_tasks WHERE status = 'live' ORDER BY id",
         )?;
         let rows = stmt.query_map([], row_to_resume)?;
@@ -830,7 +836,7 @@ impl Store {
     pub fn all_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
         let conn = self.db();
         let mut stmt = conn.prepare(
-            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word, status_word_at \
                FROM resume_tasks ORDER BY id DESC",
         )?;
         let rows = stmt.query_map([], row_to_resume)?;
@@ -855,7 +861,7 @@ impl Store {
     pub fn resume_task_by_task_id(&self, task_id: &str) -> Result<Option<ResumeTask>> {
         let conn = self.db();
         let mut stmt = conn.prepare(
-            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word \
+            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word, status_word_at \
                FROM resume_tasks WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
         )?;
         let mut rows = stmt.query_map([task_id], row_to_resume)?;
@@ -867,8 +873,8 @@ impl Store {
     pub fn set_resume_task_status_word(&self, id: i64, word: &str) -> Result<()> {
         self.db()
             .execute(
-                "UPDATE resume_tasks SET status_word = ?2 WHERE id = ?1",
-                rusqlite::params![id, word],
+                "UPDATE resume_tasks SET status_word = ?2, status_word_at = ?3 WHERE id = ?1",
+                rusqlite::params![id, word, now_ms() as i64],
             )
             .context("set resume task status word")?;
         Ok(())
@@ -1506,7 +1512,8 @@ fn init_schema(conn: &Connection) -> Result<()> {
             status      TEXT NOT NULL DEFAULT 'live',
             created_at  INTEGER NOT NULL,
             ended_at    INTEGER,
-            status_word TEXT
+            status_word TEXT,
+            status_word_at INTEGER
         )",
         [],
     )
@@ -1526,6 +1533,23 @@ fn init_schema(conn: &Connection) -> Result<()> {
     if !has_column(conn, "resume_tasks", "status_word") {
         conn.execute("ALTER TABLE resume_tasks ADD COLUMN status_word TEXT", [])
             .context("migrate resume_tasks.status_word")?;
+    }
+
+    // v0.3 (wave 1022): the stall ceiling's clock — when the poll LAST saw
+    // the status word move. ALTER for the binaries before it; the rows
+    // they left live backfill from created_at (the only age an old row
+    // honestly has), so a pre-1022 row stalls on its queue age, not at 0.
+    if !has_column(conn, "resume_tasks", "status_word_at") {
+        conn.execute(
+            "ALTER TABLE resume_tasks ADD COLUMN status_word_at INTEGER",
+            [],
+        )
+        .context("migrate resume_tasks.status_word_at")?;
+        conn.execute(
+            "UPDATE resume_tasks SET status_word_at = created_at WHERE status_word_at IS NULL",
+            [],
+        )
+        .context("backfill resume_tasks.status_word_at")?;
     }
 
     // Every task a workflow EVER fired (wave 826): `redispatch` overwrites
@@ -1580,6 +1604,10 @@ fn row_to_resume(r: &rusqlite::Row<'_>) -> rusqlite::Result<ResumeTask> {
         created_at: r.get::<_, i64>(6)?.max(0) as u64,
         ended_at: r.get::<_, Option<i64>>(7)?.map(|v| v.max(0) as u64),
         status_word: r.get(8)?,
+        status_word_at: r
+            .get::<_, Option<i64>>(9)?
+            .map(|v| v.max(0) as u64)
+            .unwrap_or(0),
     })
 }
 

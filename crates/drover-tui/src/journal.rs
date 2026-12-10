@@ -2261,6 +2261,7 @@ mod tests {
             created_at: 0,
             ended_at: None,
             status_word: Some("running".into()),
+            status_word_at: 0,
         }
     }
 

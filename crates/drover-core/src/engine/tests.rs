@@ -280,6 +280,106 @@ async fn resume_task_speaks_start_then_end_in_the_journal() {
 }
 
 #[tokio::test]
+async fn a_resume_that_never_transitions_stalls_out_of_the_poll_list() {
+    // The 1022 live find behind the ceiling: the peer's resume runner hung
+    // `opencode run` on a never-EOF stdin — the task said `running` forever
+    // and the poll burned a probe every tick. The fired task's stall
+    // honesty reaches the resume leg: no status-word movement for the
+    // budget ends the row `stalled`, the journal says so, and the next
+    // tick spends no probe on a row that cannot move.
+    let s = tmp_store("resume-stall");
+    s.track_resume_task("local", "Echo w1022-hung", "task-cccc3333-…")
+        .unwrap();
+    let fleet = FakeFleet::with_task("local", "task-cccc3333-…", TaskStatus::Running, "");
+    let created = s.all_resume_tasks().unwrap()[0].created_at;
+    let mut cooldown = DeliveryCooldown::default();
+    let ev = tick_at(
+        &s,
+        &fleet,
+        "drover",
+        created + 7 * 60 * 60 * 1000,
+        6 * 60 * 60 * 1000,
+        &mut cooldown,
+    )
+    .await;
+    let lines: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+    assert!(
+        lines.contains(&"resumed \"Echo w1022-hung\" on local → task task-ccc"),
+        "the start rides once, then the ceiling: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("task task-ccc") && l.contains("stalled")),
+        "the ceiling speaks the orchestrator's word: {lines:?}"
+    );
+    let rows = s.all_resume_tasks().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].status, "stalled",
+        "the row left the poll list: {rows:?}"
+    );
+    let receipt = s.events("task-cccc3333-…").expect("receipt read");
+    assert_eq!(receipt.len(), 1, "one stall = one receipt row");
+    assert!(
+        receipt[0].detail.contains("— stalled (no change for"),
+        "the receipt carries the age: {:?}",
+        receipt[0].detail
+    );
+    // The next tick probes nothing: the poll list is empty, the peer is
+    // never asked about a row it cannot move again.
+    let ev2 = tick_at(
+        &s,
+        &fleet,
+        "drover",
+        created + 7 * 60 * 60 * 1000 + 1000,
+        6 * 60 * 60 * 1000,
+        &mut cooldown,
+    )
+    .await;
+    assert!(ev2.is_empty(), "the stalled row is history: {ev2:?}");
+}
+
+#[tokio::test]
+async fn a_fresh_resume_probes_and_lives() {
+    // The ceiling is age-gated, not unconditional: a young row probes, the
+    // host's word moves into the store, the row stays live. The stall fires
+    // only on a row that has sat unchanged past the budget.
+    let s = tmp_store("resume-young");
+    s.track_resume_task("local", "Echo young", "task-dddd4444-…")
+        .unwrap();
+    let fleet = FakeFleet::with_task("local", "task-dddd4444-…", TaskStatus::Running, "");
+    let created = s.all_resume_tasks().unwrap()[0].created_at;
+    let mut cooldown = DeliveryCooldown::default();
+    let ev = tick_at(
+        &s,
+        &fleet,
+        "drover",
+        created + 1000,
+        6 * 60 * 60 * 1000,
+        &mut cooldown,
+    )
+    .await;
+    let lines: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("task task-ddd") && l.contains("running on local")),
+        "the middle speaks on change: {lines:?}"
+    );
+    let rows = s.all_resume_tasks().unwrap();
+    assert_eq!(
+        rows[0].status, "live",
+        "a young row keeps polling: {rows:?}"
+    );
+    assert_eq!(rows[0].status_word.as_deref(), Some("running"));
+    assert!(
+        rows[0].status_word_at >= created,
+        "the clock moved with the word: {rows:?}"
+    );
+}
+
+#[tokio::test]
 async fn resume_task_announces_once_and_waits_out_a_running_task() {
     let s = tmp_store("resume-running");
     s.track_resume_task("local", "Echo", "task-bbbb2222")
@@ -473,6 +573,12 @@ fn resume_lines_speak_the_toasts_words_and_never_wrap() {
     assert_eq!(
         resume_status_line("task-aaaa1111-…", "queued", "local"),
         "task task-aaa queued on local"
+    );
+    // The orchestrator's own stall word (the workflow sibling's grammar —
+    // short, host-named, no dangling age in the row: the receipt carries it).
+    assert_eq!(
+        resume_stall_line("task-aaaa1111-…", "local"),
+        "task task-aaa on local stalled"
     );
     assert_eq!(
         resume_end_line(

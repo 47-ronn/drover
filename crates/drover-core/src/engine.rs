@@ -380,8 +380,9 @@ pub(crate) async fn tick_at<F: Fleet>(
     deliver_envelopes(store, fleet, initiator, cooldown).await;
     collect_replies(store, fleet).await;
     // Resume-tasks (BACKLOG #29): the same end-to-end honesty a fired task
-    // gets — the journal speaks the start (once) and the end (status + tail).
-    if let Err(e) = step_resume_tasks(store, fleet, &mut events).await {
+    // gets — the journal speaks the start (once) and the end (status + tail);
+    // the stall ceiling rides the same clock and budget (wave 1022).
+    if let Err(e) = step_resume_tasks(store, fleet, &mut events, now, stall_after).await {
         tracing::warn!("drover: resume tasks: {e}");
     }
     events
@@ -1632,6 +1633,16 @@ pub fn resume_status_line(task_id: &str, word: &str, agent: &str) -> String {
     format!("task {} {word} on {agent}", short_id(task_id))
 }
 
+/// Journal row for a resume the orchestrator gave up on — the stall
+/// ceiling's word (the sibling of the workflow's [`stall_line`]): a task
+/// whose status word has not moved for the ceiling is a hung runner or a
+/// dead host, and the poll stops there. The orchestrator's own decision,
+/// not the host's. Pure (unit-tested).
+#[must_use]
+pub fn resume_stall_line(task_id: &str, agent: &str) -> String {
+    format!("task {} on {agent} stalled", short_id(task_id))
+}
+
 /// Journal row for a resumed dialog's END: the status plus an honest
 /// one-line gist of the output (`task_output` — a non-empty result wins,
 /// an error is not shadowed, ANSI never travels; newlines collapse — a
@@ -1669,6 +1680,8 @@ async fn step_resume_tasks<F: Fleet>(
     store: &Store,
     fleet: &F,
     events: &mut Vec<WfNote>,
+    now: u64,
+    stall_after: u64,
 ) -> Result<()> {
     for rt in store.live_resume_tasks()? {
         if !rt.announced {
@@ -1677,6 +1690,36 @@ async fn step_resume_tasks<F: Fleet>(
                 line: resume_start_line(&rt.dialog, &rt.agent, &rt.task_id),
             });
             store.mark_resume_task_announced(rt.id)?;
+        }
+        // The stall ceiling (the fired task's 6h honesty reaching the
+        // resume leg, wave 1022): a row whose status word has not moved
+        // for `stall_after` ends `stalled` — the peer that never
+        // transitions (a hung runner — live-found: the resume path ran
+        // `opencode run` on a never-EOF stdin — or a dead host) must not
+        // burn a probe every tick forever. Fires on the row's OWN age
+        // since its last seen transition; the probe is not spent on a
+        // row that cannot move.
+        if now.saturating_sub(rt.status_word_at) >= stall_after {
+            let age = fmt_age(now.saturating_sub(rt.status_word_at));
+            store.end_resume_task(rt.id, "stalled")?;
+            let _ = store.record(
+                "resume-ended",
+                &rt.task_id,
+                &format!(
+                    "resumed \"{}\" on {} — stalled (no change for {age})",
+                    rt.dialog, rt.agent
+                ),
+            );
+            events.push(WfNote {
+                agent: Some(rt.agent.clone()),
+                line: resume_stall_line(&rt.task_id, &rt.agent),
+            });
+            tracing::warn!(
+                "drover: resume task {} on {} stalled: no change for {age}",
+                rt.task_id,
+                rt.agent
+            );
+            continue;
         }
         match probe(fleet, &rt.agent, &rt.task_id).await {
             Probe::Task(t) => match t.status {
