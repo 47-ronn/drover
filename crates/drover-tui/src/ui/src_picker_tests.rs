@@ -441,7 +441,7 @@ fn rearm_prefills_a_multiline_prompt_verbatim_the_form_shows_the_rows_it_arms() 
             );
             // The renderer shows the multi-line truth it arms: one
             // row per prompt line, words intact.
-            let (_, rows, _) = crate::forms::arm_form_rows(f);
+            let (_, rows, _) = crate::forms::arm_form_rows(f, &[]);
             let painted: Vec<String> = rows
                 .iter()
                 .map(|l| {

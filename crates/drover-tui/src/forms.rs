@@ -15,6 +15,15 @@ use drover_core::Workflow;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 
+/// One roster-words row (wave 1042): the engine's early words ON the
+/// form itself, in the toast's own peach — a snapshot warning, not the
+/// red NEEDS YOU (the workflow arms, the wire judges; the display is
+/// honest about which is which). One sentence, wrapped by the form's
+/// content geometry (form_height) when it outgrows the width.
+pub(crate) fn words_row(w: &str) -> Line<'static> {
+    Line::from(Span::styled(format!("  ⚠ {w}"), Style::new().fg(PAL.peach)))
+}
+
 /// The wake-in row's hint (wave 1026, the 884-family: the old words sold
 /// "fire at the deadline even unmet" while the SAME form carries a gate
 /// row — for a gated arm the deadline parks for approval instead, it
@@ -949,8 +958,18 @@ pub(crate) fn pane_form_rows(
 }
 
 /// The arm form's rows: nine fields (name, dst, prompt, verify, verify-on,
-/// max-iter, wake-in, join, src, gate) with the focused one accented.
-pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>>, usize) {
+/// max-iter, wake-in, join, src, gate) with the focused one accented —
+/// plus the roster's EARLY words on the fields themselves (wave 1042, the
+/// 1041 door): the form HOLDS the roster, so a contract that cannot
+/// complete says so WHILE you fill, not only on the submit toast. The
+/// words are the engine's own (the per-field halves), one peach row under
+/// the field they warn about; a snapshot warning — the workflow arms, the
+/// wire judges. `focus` counts the inserted word rows (the fold window's
+/// scroll_to is a row index — wave 141's law).
+pub(crate) fn arm_form_rows(
+    f: &ArmFormData,
+    roster: &[drover_core::AgentInfo],
+) -> (&'static str, Vec<Line<'static>>, usize) {
     let ArmFormData {
         field,
         name,
@@ -1013,6 +1032,26 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
             Style::new().fg(PAL.subtext),
         ),
     ]);
+    // The roster's EARLY words on the FIELDS (wave 1042 — the 1041 door):
+    // the same detector the submit toasts ride (the per-field halves),
+    // the same peach. The verify step is the one the submit would build
+    // (empty verify = no step; empty verify-on = the dst), so the form's
+    // word is the submit's word, judged on what is FILLED.
+    let dst_words = drover_core::engine::dst_roster_words(roster, dst.trim());
+    let verify_step = if verify.trim().is_empty() {
+        None
+    } else {
+        Some(drover_core::VerifyStep {
+            agent: if verify_on.trim().is_empty() {
+                dst.trim().to_string()
+            } else {
+                verify_on.trim().to_string()
+            },
+            command: verify.trim().to_string(),
+        })
+    };
+    let verify_words =
+        drover_core::engine::verify_roster_words(roster, dst.trim(), verify_step.as_ref());
     // The prompt is the one multi-line field (the send form's payload
     // shape): ONE ROW PER PROMPT LINE — the form shows the multi-line
     // truth it arms. A re-arm (R) prefills the contract's prompt
@@ -1022,7 +1061,19 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
     // visible; the other lines ride whole.
     let prompt_lines = payload_lines(prompt.as_str(), prompt.cursor());
     let mut rows = vec![form_line("name", name, *field == 0), dst_line];
-    let mut focus = (*field).min(2);
+    // The dst word sits UNDER its field (wave 1042): the marker rides
+    // with the row it warns about, before any submit.
+    if let Some(w) = &dst_words {
+        rows.push(words_row(w));
+    }
+    // The prompt rows start after the inserted word row(s): the focus
+    // math follows the RENDERED rows (the send form's law).
+    let prompt_base = 2 + usize::from(dst_words.is_some());
+    let mut focus = if *field == 2 {
+        prompt_base
+    } else {
+        (*field).min(2)
+    };
     for (i, (text, cur)) in prompt_lines.iter().enumerate() {
         let focused_line = *field == 2 && cur.is_some();
         let style = if focused_line {
@@ -1036,7 +1087,7 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
             None => text.clone(),
         };
         if focused_line {
-            focus = 2 + i;
+            focus = prompt_base + i;
         }
         rows.push(Line::from(vec![
             Span::styled(format!("{label:<10}"), style),
@@ -1044,12 +1095,13 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
             cursor_mark(focused_line),
         ]));
     }
-    let after_prompt = 2 + prompt_lines.len();
+    let after_prompt = prompt_base + prompt_lines.len();
     // Fields after the prompt map onto the rendered rows: each prompt
     // line is a row, so verify..gate shift by the line count (the send
-    // form's focus math).
+    // form's focus math). Fields PAST verify-on shift once more when the
+    // verify word speaks (its row sits under the verify-on row).
     if *field >= 3 {
-        focus = after_prompt + (*field - 3);
+        focus = after_prompt + (*field - 3) + usize::from(*field >= 5 && verify_words.is_some());
     }
     rows.push(form_line("verify", verify, *field == 3));
     rows.push(Line::from(vec![
@@ -1075,6 +1127,12 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
             Style::new().fg(PAL.subtext),
         ),
     ]));
+    // The verify word sits under ITS field (wave 1042) — and only when
+    // the dst did not speak: the fire refusal moots every later step
+    // (the half's own rule, the composer's else-grammar).
+    if let Some(w) = &verify_words {
+        rows.push(words_row(w));
+    }
     rows.push(Line::from(vec![
         Span::styled(
             format!("{:<10}", "max iter"),
@@ -1748,6 +1806,173 @@ mod rows_tests {
         );
     }
 
+    /// Wave 1042 (the 1041 door): the roster's word rides the FIELD while
+    /// you fill, not only the submit toast. The form holds the roster — a
+    /// proven send-only dst grows a peach words row UNDER the dst row (the
+    /// engine's own sentence, the toast's own carrier); a capable roster
+    /// stays silent. A warning snapshot, not a refusal: the form still arms.
+    #[test]
+    fn the_arm_form_says_the_rosters_word_on_the_dst_field_while_filling() {
+        let mut silent = crate::ui::direct_mode_tests::agent("gatekeeper");
+        silent.accepts_commands = false;
+        let capable = crate::ui::direct_mode_tests::agent("companion");
+        let roster = vec![silent, capable.clone()];
+        let capable_roster = vec![capable];
+
+        let mut f = spine("w1042");
+        f.field = 1; // standing on the dst row: the cursor bar rides it
+        f.dst = TextEditor::new("gatekeeper", true);
+        let (_, rows, focus) = arm_form_rows(&f, &roster);
+        let painted: Vec<String> = rows
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.clone())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .collect();
+        assert_eq!(
+            painted[1],
+            "dst     gatekeeper▏  (p pick host · type the name)"
+        );
+        assert_eq!(focus, 1, "the dst row's focus survives the word row below");
+        assert!(
+            painted[2].contains("⚠")
+                && painted[2].contains("gatekeeper is send-only (it runs nothing)")
+                && painted[2].contains("the fire will refuse there"),
+            "the word sits under the dst row: {}",
+            painted[2]
+        );
+        // The word is a row of its own: the fields below shift by ONE
+        // (word row at 2, prompt at 3, verify at 4) and the focus math
+        // follows the rendered rows (field 3 = verify).
+        assert!(painted[3].starts_with("prompt"), "{}", painted[3]);
+        assert!(painted[4].starts_with("verify"), "{}", painted[4]);
+        f.field = 3;
+        let (_, _, focus) = arm_form_rows(&f, &roster);
+        assert_eq!(focus, 4, "the verify row's focus counts the word row");
+
+        // The same contract on a capable roster: silent, byte-stable.
+        let (_, rows, focus) = arm_form_rows(&f, &capable_roster);
+        let painted: Vec<String> = rows
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.clone())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .collect();
+        assert!(
+            painted.iter().all(|r| !r.contains("send-only")),
+            "capable roster speaks nothing: {painted:?}"
+        );
+        assert_eq!(
+            focus, 3,
+            "no word row — field 3 lands on the verify row (index 3)"
+        );
+    }
+
+    /// The verify word rides the VERIFY-ON field (the 1041 door named it):
+    /// a proven send-only verifier on a capable dst grows its peach row
+    /// under verify-on; fields past it shift once more, and the fold
+    /// window's scroll_to (a ROW index — wave 141's law) still lands on
+    /// the focused field.
+    #[test]
+    fn the_verify_word_rides_the_verify_on_row_and_the_focus_survives_the_rows() {
+        let mut silent = crate::ui::direct_mode_tests::agent("gatekeeper");
+        silent.accepts_commands = false;
+        let capable = crate::ui::direct_mode_tests::agent("companion");
+        let roster = vec![silent, capable];
+
+        let mut f = spine("w1042v");
+        f.dst = TextEditor::new("companion", true);
+        f.verify = TextEditor::new("echo ok", true);
+        f.verify_on = TextEditor::new("gatekeeper", true);
+        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let painted: Vec<String> = rows
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.clone())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .collect();
+        // The verify word is THE verify-on row's next row, with the advice.
+        assert!(
+            painted[5].contains("⚠")
+                && painted[5].contains("gatekeeper is send-only")
+                && painted[5].contains("the verify will refuse there")
+                && painted[5].contains("pick a command-capable verifier"),
+            "the word sits under verify-on: {}",
+            painted[5]
+        );
+        assert!(painted[4].contains("verify on"), "{}", painted[4]);
+
+        // Every field past the word row lands its focus on ITS OWN row.
+        for (field, needle) in [(5usize, "max iter"), (6, "wake in"), (9, "gate")] {
+            let mut g = spine("w1042v");
+            g.dst = TextEditor::new("companion", true);
+            g.verify = TextEditor::new("echo ok", true);
+            g.verify_on = TextEditor::new("gatekeeper", true);
+            g.field = field;
+            let (_, rows, focus) = arm_form_rows(&g, &roster);
+            assert!(
+                rows[focus].to_string().contains(needle) && rows[focus].to_string().contains('▏'),
+                "field {field} focuses its own row ({needle}): {}",
+                rows[focus]
+            );
+        }
+
+        // No verify command: no verify step, no word (the field's own
+        // truth — the submit would build none either).
+        let mut f = spine("w1042n");
+        f.dst = TextEditor::new("companion", true);
+        f.verify_on = TextEditor::new("gatekeeper", true);
+        let (_, rows, _) = arm_form_rows(&f, &roster);
+        assert!(
+            rows.iter().all(|l| !l.to_string().contains("send-only")),
+            "a verify-on name alone proves nothing: the wire judges"
+        );
+    }
+
+    /// The dst word speaks ALONE on the rows too: a send-only dst mutes
+    /// the verify word (its fire refusal makes every later step moot —
+    /// one warning on the earliest impossibility, the composer's
+    /// else-grammar lives in the field half).
+    #[test]
+    fn the_dst_word_mutes_the_verify_word_on_the_rows() {
+        let mut silent = crate::ui::direct_mode_tests::agent("gatekeeper");
+        silent.accepts_commands = false;
+        let roster = vec![silent];
+        let mut f = spine("w1042m");
+        f.dst = TextEditor::new("gatekeeper", true);
+        f.verify = TextEditor::new("echo ok", true);
+        f.verify_on = TextEditor::new("gatekeeper", true);
+        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let words: Vec<String> = rows
+            .iter()
+            .map(|l| l.to_string())
+            .filter(|r| r.contains("send-only"))
+            .collect();
+        assert_eq!(words.len(), 1, "one word, not a lecture: {words:?}");
+        assert!(
+            words[0].contains("the fire will refuse there"),
+            "{}",
+            words[0]
+        );
+        assert!(
+            !words[0].contains("the verify will refuse there"),
+            "the moot step says nothing: {}",
+            words[0]
+        );
+    }
+
     /// The form's submit maps an EMPTY wake to NO TIMER (the field's own
     /// placeholder says `no timer`, and the CLI maps an absent --wake-in
     /// to None). The old `Some(0)` armed a deadline of NOW: with sources
@@ -1790,7 +2015,7 @@ mod rows_tests {
         // Standing ON the prompt row, the cursor at the end — on the
         // third line.
         f.field = 2;
-        let (title, rows, focus) = arm_form_rows(&f);
+        let (title, rows, focus) = arm_form_rows(&f, &[]);
         assert_eq!(title, " arm a workflow ");
         let painted: Vec<String> = rows
             .iter()
@@ -1817,18 +2042,18 @@ mod rows_tests {
         // A later field shifts by the line count: gate (field 9) sits on
         // the row after src, which rides after all three prompt lines.
         f.field = 9;
-        let (_, _, focus) = arm_form_rows(&f);
+        let (_, _, focus) = arm_form_rows(&f, &[]);
         assert_eq!(focus, 2 + 3 + 6, "gate = after_prompt + 6");
         // The single-line world is byte-stable: one prompt row, and the
         // gate lands where it always did.
         let mut one = spine("w976one");
         one.prompt = crate::text_editor::TextEditor::new("solo", true);
         let (rows_one, focus_one) = {
-            let (_, r, f_) = arm_form_rows(&one);
+            let (_, r, f_) = arm_form_rows(&one, &[]);
             (r.len(), f_)
         };
         f.field = 9;
-        let (_, rows_multi_gate, _) = arm_form_rows(&f);
+        let (_, rows_multi_gate, _) = arm_form_rows(&f, &[]);
         assert_eq!(
             rows_one + 2,
             rows_multi_gate.len(),
@@ -1836,7 +2061,7 @@ mod rows_tests {
         );
         let mut one_gate = spine("w976one");
         one_gate.field = 9;
-        let (_, _, old_gate_focus) = arm_form_rows(&one_gate);
+        let (_, _, old_gate_focus) = arm_form_rows(&one_gate, &[]);
         assert_eq!(old_gate_focus, 9, "the single-line world: gate on row 9");
         assert_eq!(focus_one, 0, "field 0 focuses the name row");
     }
@@ -1942,7 +2167,7 @@ mod rows_tests {
     fn arm_rows_carry_the_cursor_on_the_focused_row() {
         let mut f = spine("wf");
         f.field = 0;
-        let (_, rows, focus) = arm_form_rows(&f);
+        let (_, rows, focus) = arm_form_rows(&f, &[]);
         assert_eq!(focus, 0);
         assert!(
             rows[0].to_string().contains('▏'),
@@ -1950,7 +2175,7 @@ mod rows_tests {
             rows[0]
         );
         f.field = 9;
-        let (_, rows, focus) = arm_form_rows(&f);
+        let (_, rows, focus) = arm_form_rows(&f, &[]);
         assert_eq!(focus, 9);
         assert!(
             rows[9].to_string().contains("gate") && rows[9].to_string().contains('▏'),
@@ -2346,7 +2571,7 @@ mod form_window_tests {
                 src: TextEditor::new("", true),
             }
         }
-        let (_, rows, _) = arm_form_rows(&arm());
+        let (_, rows, _) = arm_form_rows(&arm(), &[]);
         assert!(
             rows.last().unwrap().to_string().contains("esc cancel"),
             "arm: {}",

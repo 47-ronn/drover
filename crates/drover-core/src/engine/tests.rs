@@ -1178,6 +1178,77 @@ fn arm_roster_words_say_the_contract_cannot_complete_before_the_wire_does() {
     assert!(arm_roster_words(&roster, "companion", None).is_empty());
 }
 
+/// The per-field halves (wave 1042): the SAME words the submit carries,
+/// split onto the fields they warn about. `dst_roster_words` speaks the
+/// fire word for a proven send-only dst; `verify_roster_words` speaks
+/// the verify word (with the advice) for a proven send-only verifier on
+/// a capable dst — and stays SILENT when the dst itself is send-only
+/// (the fire refusal moots the verify — the composer's else-grammar
+/// lives in the field half, not in the caller). The composer's words
+/// are the chain of the two halves: one detector, two fronts.
+#[test]
+fn the_per_field_roster_words_split_the_early_grammar_onto_the_fields() {
+    let mut drivable = silent_roster_agent("c1", "companion");
+    drivable.accepts_commands = true;
+    let mut silent = silent_roster_agent("s1", "drover");
+    silent.accepts_commands = false;
+    let roster = vec![drivable, silent];
+
+    // The dst half: the fire word for a proven send-only destination,
+    // silence for capable and unknown (presence, never absence).
+    let w = dst_roster_words(&roster, "drover").expect("proven send-only dst speaks");
+    assert!(
+        w.contains("drover is send-only") && w.contains("the fire will refuse there"),
+        "{w}"
+    );
+    assert!(dst_roster_words(&roster, "companion").is_none());
+    assert!(dst_roster_words(&roster, "ghost").is_none());
+
+    // The verify half: the verify word on a capable dst.
+    let v = VerifyStep {
+        agent: "drover".into(),
+        command: "echo ok".into(),
+    };
+    let w = verify_roster_words(&roster, "companion", Some(&v))
+        .expect("proven send-only verifier speaks");
+    assert!(
+        w.contains("drover is send-only")
+            && w.contains("the verify will refuse there")
+            && w.contains("pick a command-capable verifier"),
+        "{w}"
+    );
+
+    // The moot rule lives IN the half: a send-only dst mutes the verify
+    // word (the fire refusal makes every later step moot) — the caller
+    // cannot miss the priority by forgetting the dst check.
+    let w = verify_roster_words(&roster, "drover", Some(&v));
+    assert!(w.is_none(), "the fire word mutes the verify word: {w:?}");
+
+    // No verify step: the half has nothing to judge.
+    assert!(verify_roster_words(&roster, "companion", None).is_none());
+
+    // The composer = the chain of the two halves, byte-for-byte: the
+    // submit toast (1041) and the form rows (1042) say the same words.
+    let v = VerifyStep {
+        agent: "drover".into(),
+        command: "echo ok".into(),
+    };
+    assert_eq!(
+        arm_roster_words(&roster, "companion", Some(&v)),
+        dst_roster_words(&roster, "companion")
+            .into_iter()
+            .chain(verify_roster_words(&roster, "companion", Some(&v)))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        arm_roster_words(&roster, "drover", Some(&v)),
+        dst_roster_words(&roster, "drover")
+            .into_iter()
+            .collect::<Vec<_>>(),
+        "the send-only dst speaks alone (the verify word is moot)"
+    );
+}
+
 /// Minimal roster entry for gate tests.
 fn silent_roster_agent(id: &str, name: &str) -> remote_agents_shared::AgentInfo {
     remote_agents_shared::AgentInfo {

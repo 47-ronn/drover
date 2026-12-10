@@ -2401,6 +2401,37 @@ fn send_only_words(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> O
         .map(|a| format!("{} is send-only (it runs nothing)", a.name))
 }
 
+/// The dst's EARLY word (the per-field half of the 1041 family, wave
+/// 1042): a PROVEN send-only destination can never receive the fire —
+/// the exact words the submit toast carries and the 1005 boundary
+/// enforces. `None` = the roster proves nothing (capable or unknown:
+/// presence, never absence — the resolve_target rule).
+#[must_use]
+pub fn dst_roster_words(roster: &[remote_agents_shared::AgentInfo], dst: &str) -> Option<String> {
+    send_only_words(roster, dst).map(|why| format!("{why} — the fire will refuse there"))
+}
+
+/// The verify step's EARLY word: a PROVEN send-only verifier can never
+/// run the verify — the 1007 boundary's grammar, with the advice. A
+/// send-only dst speaks ALONE: its fire refusal makes every later step
+/// moot (one warning on the earliest impossibility, not a lecture about
+/// steps that never run). Unknown names ride silent — the roster proves
+/// presence, never absence.
+#[must_use]
+pub fn verify_roster_words(
+    roster: &[remote_agents_shared::AgentInfo],
+    dst: &str,
+    verify: Option<&crate::workflow::VerifyStep>,
+) -> Option<String> {
+    if dst_roster_words(roster, dst).is_some() {
+        return None;
+    }
+    let v = verify?;
+    send_only_words(roster, &v.agent).map(|why| {
+        format!("{why} — the verify will refuse there (pick a command-capable verifier)")
+    })
+}
+
 /// The roster's EARLY words for an arm contract (wave 1041): a PROVEN
 /// send-only dst or verifier can never receive the fire / the verify —
 /// the engine refuses at the wire boundary (the 1005/1007 gates), but
@@ -2412,26 +2443,20 @@ fn send_only_words(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> O
 /// the judge (the roster may change before the fire/verify runs); an
 /// unknown name rides as typed — the roster proves presence, never
 /// absence (the resolve_target rule). A send-only dst speaks alone:
-/// its fire refusal makes every later step moot.
+/// its fire refusal makes every later step moot. The per-field halves
+/// ([`dst_roster_words`], [`verify_roster_words`]) are the SAME words
+/// on the form's own rows (wave 1042) — one detector, two fronts (the
+/// submit toast and the field while you fill it).
 #[must_use]
 pub fn arm_roster_words(
     roster: &[remote_agents_shared::AgentInfo],
     dst: &str,
     verify: Option<&crate::workflow::VerifyStep>,
 ) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(why) = send_only_words(roster, dst) {
-        out.push(format!("{why} — the fire will refuse there"));
-        return out;
-    }
-    if let Some(v) = verify {
-        if let Some(why) = send_only_words(roster, &v.agent) {
-            out.push(format!(
-                "{why} — the verify will refuse there (pick a command-capable verifier)"
-            ));
-        }
-    }
-    out
+    dst_roster_words(roster, dst)
+        .into_iter()
+        .chain(verify_roster_words(roster, dst, verify))
+        .collect()
 }
 
 /// Answer one UI request through the live peer.
