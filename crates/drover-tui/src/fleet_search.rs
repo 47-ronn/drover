@@ -51,6 +51,12 @@ pub(crate) const FLEET_HITS_VISIBLE: usize = crate::transcript::HITS_VISIBLE;
 /// role 8 + snippet 30) — keep in sync with `fleet_hits_rows`.
 pub(crate) const FLEET_ROW_W: usize = 74;
 
+/// The fleet hint header's width (" fleet hits — j/k move · PgUp/PgDn
+/// page · g/G ends · ⏎ context · o screen · esc close ") — the fleet's
+/// OWN chrome, wider than the shared per-host header (wave 1033: the
+/// budget wraps the header the popup really paints, not a shared const).
+pub(crate) const FLEET_HEADER_W: usize = 86;
+
 /// The fleet hits budget (the 868/869 contract): the shared core with the
 /// fleet's own row width and the failed hosts' notes as honest extra
 /// chrome (each note wraps at the popup's inner width like any row).
@@ -65,21 +71,14 @@ pub(crate) fn fleet_hits_budget(
     // notes wrap at it too.
     let aw = usize::from(area_w);
     let elastic = (aw * 60 / 100).max(6);
-    let content = (FLEET_ROW_W.max(crate::transcript::HITS_HEADER_W) + 2).min(aw);
+    let header_w = crate::transcript::HITS_HEADER_W.max(FLEET_HEADER_W);
+    let content = (FLEET_ROW_W.max(header_w) + 2).min(aw);
     let iw = elastic.max(content).saturating_sub(2).max(1);
     let extra: usize = notes
         .iter()
         .map(|n| (unicode_width::UnicodeWidthStr::width(n.as_str()) + 3).div_ceil(iw))
         .sum();
-    crate::transcript::hits_core_budget(
-        area_h,
-        area_w,
-        total,
-        crate::transcript::HITS_HEADER_W,
-        FLEET_ROW_W,
-        extra,
-        ceil,
-    )
+    crate::transcript::hits_core_budget(area_h, area_w, total, header_w, FLEET_ROW_W, extra, ceil)
 }
 
 /// The fleet hits' rows: the hint header, the windowed host-tagged rows
@@ -97,7 +96,7 @@ pub(crate) fn fleet_hits_rows(
     let height = window.min(rows.len());
     let start = cursor.saturating_sub(height / 2);
     let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-        " fleet hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · esc close ",
+        " fleet hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · o screen · esc close ",
         Style::new().fg(PAL.subtext),
     ))];
     for (i, r) in rows.iter().enumerate().skip(start).take(height) {

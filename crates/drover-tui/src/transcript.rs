@@ -239,8 +239,8 @@ pub(crate) const HITS_VISIBLE: usize = 12;
 pub(crate) const HITS_ROW_W: usize = 87;
 
 /// The hint header's width (" hits — j/k move · PgUp/PgDn page · g/G
-/// ends · ⏎ context · esc close ").
-pub(crate) const HITS_HEADER_W: usize = 70;
+/// ends · ⏎ context · o screen · esc close ").
+pub(crate) const HITS_HEADER_W: usize = 80;
 
 /// The shared hits budget (the 868/869 contract, wave 870): how many hit
 /// rows fit THIS terminal's popup — the popup is content-sized
@@ -285,7 +285,7 @@ pub(crate) fn hits_rows(
     let height = window.min(hits.len());
     let start = cursor.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
-        " hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · esc close ",
+        " hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · o screen · esc close ",
         Style::new().fg(PAL.subtext),
     ))];
     for (i, h) in hits.iter().enumerate().skip(start).take(height) {

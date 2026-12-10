@@ -156,7 +156,9 @@ drover — the console
               that runs it, a host row falls back to the first editable;
               shell rows refuse — bash has no model and no key slot)
               / search history · S search the whole fleet (every
-              drivable host's index — the merged hits name the host)
+              drivable host's index — the merged hits name the host;
+              o on a hit opens that host's screen — ⏎ reads the
+              context, o goes to watch)
               a CLI with many panes caps them (8) + … N more · ⏎ show
               all row
 

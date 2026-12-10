@@ -3348,6 +3348,22 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
                 KeyCode::Char('g') => c = 0,
                 KeyCode::Char('G') => c = n.saturating_sub(1),
+                KeyCode::Char('o') => {
+                    // The row's bench door (the 1030 dictionary, fleet
+                    // edition): the row CARRIES its host (the label
+                    // column) — `o` opens THAT agent's screen. ⏎ reads the
+                    // context from the row's host; this one goes to watch
+                    // and steer it. Refusal speaks, the merged hits and
+                    // the cursor stay (841/800).
+                    if let Some(r) = rows.get(c) {
+                        if let Err(e) = crate::workflows::aim_screen_at(ui, board, &r.agent) {
+                            toast(ui, e, true);
+                        } else {
+                            ui.modal = None;
+                            left = true;
+                        }
+                    }
+                }
                 KeyCode::Enter => {
                     left = true;
                     // Jump to the cited context: the hit's OWN host answers
@@ -3455,6 +3471,21 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
                 KeyCode::Char('g') => c = 0,
                 KeyCode::Char('G') => c = n.saturating_sub(1),
+                KeyCode::Char('o') => {
+                    // The row's bench door (the 1030 dictionary, hits
+                    // edition): the hit NAMES its host — `o` opens THAT
+                    // agent's screen, the product's main surface. ⏎ reads
+                    // six messages around the hit; this one goes to watch
+                    // and steer. Refusal speaks and the hits STAY (the
+                    // 841 rule — an advertised verb never swallows, the
+                    // 800 rule — a reading surface never closes itself).
+                    if let Err(e) = crate::workflows::aim_screen_at(ui, board, &agent) {
+                        toast(ui, e, true);
+                    } else {
+                        ui.modal = None;
+                        left = true;
+                    }
+                }
                 KeyCode::Enter => {
                     left = true;
                     // Jump to the cited context: a window around the hit.
@@ -4024,6 +4055,8 @@ mod fleet_search_tests;
 mod follow_tests;
 #[cfg(test)]
 mod freeze_tests;
+#[cfg(test)]
+mod hits_screen_tests;
 #[cfg(test)]
 mod hosts_card_tests;
 #[cfg(test)]
