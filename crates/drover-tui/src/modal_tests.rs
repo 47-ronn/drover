@@ -174,6 +174,7 @@ fn sample_modal(name: &str) -> Modal {
             kind: drover_core::AgentKind::Opencode,
             provider: "openrouter".into(),
             value: TextEditor::new("", true),
+            path: "/home/kkk/.local/share/opencode/auth.json".into(),
         },
         "ModelForm" => Modal::ModelForm {
             agent: "local".into(),

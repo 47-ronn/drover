@@ -68,8 +68,9 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             kind,
             provider,
             value,
+            path,
         } => {
-            let (_, rows, _) = crate::forms::key_form_rows(agent, kind, provider, value);
+            let (_, rows, _) = crate::forms::key_form_rows(agent, kind, provider, value, path);
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -462,8 +463,9 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             kind,
             provider,
             value,
+            path,
         } => {
-            let (t, l, f) = crate::forms::key_form_rows(agent, kind, provider, value);
+            let (t, l, f) = crate::forms::key_form_rows(agent, kind, provider, value, path);
             (t, l, Some(f))
         }
         Modal::DialogPicker {

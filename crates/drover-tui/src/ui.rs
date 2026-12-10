@@ -378,12 +378,17 @@ pub(crate) enum Modal {
     /// worker (the two wire reads used to park the console up to 60 s on a
     /// silent host); `drain_jobs` fills it when the reply lands.
     ModelPicker(crate::model_picker::ModelPickerState),
-    /// Set the API key of (agent, kind), for a picked provider.
+    /// Set the API key of (agent, kind), for a picked provider. `path` is
+    /// the FILE the write touches — the form says WHERE before ⏎ (wave
+    /// 1031, the live find: the frame said only "writes:" while the
+    /// write landed in the operator's own auth.json — the local
+    /// companion shares XDG_DATA_HOME with the operator by design).
     KeyForm {
         agent: String,
         kind: AgentKind,
         provider: String,
         value: TextEditor,
+        path: String,
     },
     /// Set the model as free text (no live list available).
     ModelForm {
@@ -3584,7 +3589,8 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             kind,
             provider,
             value,
-        } => crate::forms::key_form_key(ui, agent, kind, provider, value, key),
+            path,
+        } => crate::forms::key_form_key(ui, agent, kind, provider, value, path, key),
     }
 }
 

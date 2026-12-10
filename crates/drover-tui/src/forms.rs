@@ -797,13 +797,16 @@ pub(crate) fn model_form_key(
 
 /// The api-key form: Enter writes the key for (agent, kind, provider) —
 /// the toast shows the MASKED key, never the secret — esc cancels,
-/// anything else types.
+/// anything else types. `path` is the file the write touches: the form
+/// renders it (the 1031 contract — the frame names WHERE before ⏎) and
+/// every re-create carries it.
 pub(crate) fn key_form_key(
     ui: &mut Ui,
     agent: String,
     kind: AgentKind,
     provider: String,
     value: TextEditor,
+    path: String,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut v = value;
@@ -821,6 +824,7 @@ pub(crate) fn key_form_key(
                     kind,
                     provider,
                     value: v,
+                    path,
                 });
                 return Ok(());
             }
@@ -871,6 +875,7 @@ pub(crate) fn key_form_key(
                 kind,
                 provider,
                 value: v,
+                path,
             });
         }
     }
@@ -1293,6 +1298,7 @@ pub(crate) fn key_form_rows(
     kind: &AgentKind,
     provider: &str,
     value: &TextEditor,
+    path: &str,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
     (
         " set api key ",
@@ -1304,6 +1310,15 @@ pub(crate) fn key_form_rows(
                 "{} on {agent} · provider {} — ⏎ writes:",
                 kind.as_str(),
                 provider
+            )),
+            // The file the write touches (wave 1031, the live find): the
+            // frame said only "writes:" while the write landed in the
+            // operator's own auth.json — the local companion shares
+            // XDG_DATA_HOME with the operator by design (the
+            // login-survival invariant). WHERE is part of the contract.
+            Line::from(Span::styled(
+                format!("writes → {path}"),
+                Style::new().fg(PAL.subtext),
             )),
             Line::from(Span::styled(
                 "providers on this host: openrouter / anthropic / … (auth.json slots)",
@@ -1318,7 +1333,7 @@ pub(crate) fn key_form_rows(
             Line::from(""),
             Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
         ],
-        3, // the editor row
+        4, // the editor row (the writes-path line shifted it down)
     )
 }
 
@@ -1901,6 +1916,7 @@ mod rows_tests {
             &AgentKind::Opencode,
             "openrouter",
             &TextEditor::new("", true),
+            "/home/op/.local/share/opencode/auth.json",
         );
         assert!(
             rows[0].to_string().contains("local (0f089154)"),
@@ -2031,6 +2047,38 @@ mod rows_tests {
             "sk-abc123def456".chars().count(),
             "one bullet per character: {text}"
         );
+    }
+
+    /// The 1031 contract: the key form NAMES the file it will write —
+    /// the `writes →` line rides the modal's path verbatim, above the
+    /// editor row. The live find: the frame said only "writes:" while the
+    /// local companion's write landed in the OPERATOR'S OWN auth.json
+    /// (XDG_DATA_HOME is shared by design — the login-survival
+    /// invariant). WHERE is part of the ask ⏎ answers.
+    #[test]
+    fn the_key_form_names_the_file_it_writes() {
+        let (title, rows, editor) = key_form_rows(
+            "local",
+            &drover_core::models::AgentKind::Opencode,
+            "openrouter",
+            &TextEditor::new("", true),
+            "/home/kkk/.local/share/opencode/auth.json",
+        );
+        assert_eq!(title, " set api key ");
+        let path_line = rows
+            .iter()
+            .map(line_text)
+            .find(|t| t.contains("writes →"))
+            .expect("the WHERE line renders");
+        assert!(
+            path_line.contains("/home/kkk/.local/share/opencode/auth.json"),
+            "the path rides verbatim: {path_line}"
+        );
+        assert!(
+            path_line.ends_with("auth.json"),
+            "the file's name is visible: {path_line}"
+        );
+        assert_eq!(editor, 4, "the editor row moved down with the path line");
     }
 
     #[test]
@@ -2188,6 +2236,7 @@ mod form_window_tests {
             &AgentKind::Opencode,
             "openrouter",
             &TextEditor::new("", true),
+            "/home/op/.local/share/opencode/auth.json",
         );
         assert!(
             rows.last().unwrap().to_string().contains("esc cancel"),

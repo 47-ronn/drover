@@ -603,6 +603,12 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             if !providers.contains(&models::DEFAULT_KEY_PROVIDER.to_string()) {
                 providers.insert(0, models::DEFAULT_KEY_PROVIDER.into());
             }
+            // The form NAMES the file it will write (wave 1031): the
+            // operator — and the driver reading the frame — sees WHERE the
+            // write lands before ⏎ can fire. The local companion shares
+            // XDG_DATA_HOME with the operator (the login-survival
+            // invariant): "on local" does NOT mean a sandboxed file.
+            let path = models::write_target(&d).unwrap_or_default();
             ui.modal = Some(Modal::KeyForm {
                 // The row is the ADDRESS (the 913/914 family): the hybrid
                 // aim_prefill — the name when it resolves to exactly this
@@ -616,6 +622,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                     .cloned()
                     .unwrap_or_else(|| models::DEFAULT_KEY_PROVIDER.into()),
                 value: TextEditor::new("", true),
+                path,
             });
         }
         KeyCode::Char('/') => {

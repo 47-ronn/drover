@@ -190,6 +190,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             kind,
             provider,
             mut value,
+            path,
         }) => {
             value.insert(&line);
             ui.modal = Some(Modal::KeyForm {
@@ -197,6 +198,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 kind,
                 provider,
                 value,
+                path,
             });
         }
         Some(Modal::ModelForm {

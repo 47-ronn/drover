@@ -1336,6 +1336,7 @@ fn the_pane_and_key_forms_show_their_tail_hints() {
         kind: AgentKind::Opencode,
         provider: "openrouter".into(),
         value: TextEditor::new("", true),
+        path: "/home/kkk/.local/share/opencode/auth.json".into(),
     });
     let frame = form_frame(&mut ui);
     assert!(
@@ -1356,6 +1357,7 @@ fn the_key_form_never_renders_the_secret() {
         kind: AgentKind::Opencode,
         provider: "openrouter".into(),
         value: TextEditor::from("sk-abc123def456ghi789"),
+        path: "/home/kkk/.local/share/opencode/auth.json".into(),
     });
     let frame = form_frame(&mut ui);
     assert!(
@@ -1798,6 +1800,7 @@ fn modals() -> Vec<(&'static str, Modal)> {
                 kind: AgentKind::Opencode,
                 provider: "openrouter".into(),
                 value: TextEditor::new("", true),
+                path: "/home/kkk/.local/share/opencode/auth.json".into(),
             },
         ),
         (

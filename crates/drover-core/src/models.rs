@@ -455,6 +455,23 @@ pub struct ModelStatus {
     pub key: Masked,
 }
 
+/// The FILE a key write touches for this CLI — the form's word for what
+/// `⏎ writes:` means (wave 1031, found the hard way: the key form said
+/// WHAT it writes but never WHERE, and the local companion shares
+/// `XDG_DATA_HOME` with the operator by design — the login-survival
+/// invariant — so the write landed in the operator's own `auth.json`
+/// while the frame said only "writes:"). Opencode/codex keep keys in
+/// their auth.json; claude keeps the env block in its settings.json.
+/// `None` = this kind takes no key write (never offered a key form).
+pub fn write_target(d: &Detected) -> Option<String> {
+    let paths = d.paths();
+    match d.kind {
+        AgentKind::Opencode | AgentKind::Codex => paths.key_path,
+        AgentKind::Claude => Some(paths.model_path),
+        AgentKind::Gemini | AgentKind::Qwen => None,
+    }
+}
+
 /// The models a host's CLI offers (live `opencode models` / nothing for the
 /// rest — their CLIs don't list). `provider/model` lines, as printed.
 pub fn list_models<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<Vec<String>> {
@@ -1155,6 +1172,49 @@ mod tests {
             config_root: String::new(),
             data_root: String::new(),
         }
+    }
+
+    /// The 1031 contract: the key form's `writes →` line rides THIS map —
+    /// the file the write touches per kind. Opencode/codex keep keys in
+    /// their auth.json; claude keeps the env block in settings.json; the
+    /// non-editable kinds never open a key form (None). The live find
+    /// behind it: the form said WHAT it writes and never WHERE, while the
+    /// local companion shares XDG_DATA_HOME with the operator — the write
+    /// landed in the operator's own auth.json.
+    #[test]
+    fn the_write_target_names_the_file_each_kind_writes() {
+        assert_eq!(
+            write_target(&detected(AgentKind::Opencode)).as_deref(),
+            Some("/home/op/.local/share/opencode/auth.json"),
+            "opencode's key rides its data-root auth.json"
+        );
+        // An explicit XDG data root wins over the home fallback (the
+        // isolate case: the companion's own data root, not the home's).
+        let isolated = Detected {
+            kind: AgentKind::Opencode,
+            home: "/home/op".into(),
+            config_root: String::new(),
+            data_root: "/tmp/isolated/share".into(),
+        };
+        assert_eq!(
+            write_target(&isolated).as_deref(),
+            Some("/tmp/isolated/share/opencode/auth.json"),
+            "the peer's own data root is the write's address"
+        );
+        assert_eq!(
+            write_target(&detected(AgentKind::Codex)).as_deref(),
+            Some("/home/op/.codex/auth.json"),
+            "codex's key rides its own auth.json"
+        );
+        assert_eq!(
+            write_target(&detected(AgentKind::Claude)).as_deref(),
+            Some("/home/op/.claude/settings.json"),
+            "claude's env block rides settings.json (key_path is None there)"
+        );
+        assert!(
+            write_target(&detected(AgentKind::Gemini)).is_none(),
+            "a non-editable kind never opens a key form"
+        );
     }
 
     #[test]

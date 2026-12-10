@@ -1179,6 +1179,7 @@ fn the_search_and_write_forms_refuse_an_empty_enter_like_the_family() {
         kind: drover_core::models::AgentKind::Opencode,
         provider: "openrouter".into(),
         value: TextEditor::new("", true),
+        path: "/home/kkk/.local/share/opencode/auth.json".into(),
     });
     handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
     assert!(
@@ -1190,6 +1191,17 @@ fn the_search_and_write_forms_refuse_an_empty_enter_like_the_family() {
         matches!(ui.modal, Some(Modal::KeyForm { .. })),
         "the key form stays"
     );
+    // The 1031 contract: the re-created form carries the WHERE — the
+    // path survives the refusal's rebuild (every re-create must).
+    match &ui.modal {
+        Some(Modal::KeyForm { path, .. }) => {
+            assert_eq!(
+                path, "/home/kkk/.local/share/opencode/auth.json",
+                "the writes-path rides the re-create"
+            );
+        }
+        other => panic!("the key form stays, got {other:?}"),
+    }
     // The non-empty ⏎ still submits everywhere (the family guards don't
     // pinch the honest path): a real fleet query over a drivable roster
     // opens the pending ask.
