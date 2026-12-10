@@ -70,4 +70,26 @@ describe("the cut modules carry every binding the seams import", () => {
     for (const n of SESS_NAMES) expect(entry[n], `entry.${n}`).toBeDefined();
     for (const n of CORE_VALS) expect(entry[n], `entry.${n}`).toBeDefined();
   });
+  it("the dispatch table answers the moved domains before the inline tail", async () => {
+    const tauriFake = {
+      core: {
+        invoke: async (cmd: string) => {
+          if (cmd !== "state") return null;
+          return { room: "drover", connected: true, me: "drover", agents: [], workflows: [] };
+        },
+      },
+    };
+    (globalThis as Record<string, unknown>).__TAURI__ = tauriFake;
+    try {
+      const { droverFetch } = (await import("../drover-bridge")) as typeof import("../drover-bridge");
+      const account = await droverFetch("http://local/api/account");
+      expect(account.status, "account answers through routeAccount").toBe(200);
+      const sessions = await droverFetch("http://local/api/sessions");
+      expect(sessions.status, "sessions answer through routeSessions").toBe(200);
+      const unmapped = await droverFetch("http://local/api/definitely-not-mapped");
+      expect(unmapped.status, "the honest tail still refuses").toBe(503);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__TAURI__;
+    }
+  });
 });

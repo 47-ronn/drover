@@ -182,3 +182,37 @@ export function sseFrame(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
+
+/** One HTTP door as the router sees it: everything a route handler needs. */
+export type RouteCtx = {
+  method: string;
+  path: string;
+  /** the `${method} ${path}` label the registry lines speak */
+  key: string;
+  query: URLSearchParams;
+  rawBody: string | undefined;
+};
+
+
+export function parseBody(raw: string | undefined): Record<string, unknown> | null {
+  try {
+    if (typeof raw !== "string" || raw === "") return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object") return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The POST body as a string, wherever their client put it.
+ *
+ * openapi-fetch calls `fetch(new Request(url, {body}))` — `init` is
+ * undefined and the body rides the Request object. Found live in 710: the
+ * palette's approve POST carried its args in a Request the bridge never
+ * read, so every invoke argued from an empty body and the boundary
+ * honestly refused ("drover: no workflow named") twice before the black
+ * hole was seen. A Request is cloned before anyone consumes it; the
+ * ORIGINAL object still falls through to the native fetch untouched.
+ */
