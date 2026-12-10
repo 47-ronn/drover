@@ -3624,8 +3624,30 @@ impl Ui {
             } else if let Some(state) = w.state_of() {
                 match state {
                     WfState::Ended { ending } => {
-                        let ok = matches!(ending, drover_core::workflow::Ending::Done);
+                        // The toast's colour follows the core's own
+                        // verdict: `no-op` is a calm end (`is_success`),
+                        // not a failure wearing red (the 153/154 display
+                        // honesty).
+                        let ok = ending.is_success();
                         events.push((format!("{} ended: {}", w.name, ending.as_str()), !ok));
+                        // The break rings the bell (the 973 family's
+                        // fourth carrier): failed/exhausted/blocked/
+                        // stalled mean the loop broke while the operator
+                        // was elsewhere — the toast fades, the pulse
+                        // reaches them in the other window, and the hand
+                        // (R re-arm) exists. Forward progress (done) and
+                        // verdicts a human already spoke (cancelled)
+                        // stay in-band — one meaning per signal: the
+                        // pulse says "the hand is required". The seed
+                        // above never reaches this arm (history is not
+                        // news), so this is once per transition.
+                        if ending.is_break() {
+                            emit_terminal_notification(
+                                self.notify_mode,
+                                self.term_caps,
+                                &format!("drover: {} ended: {}", w.name, ending.as_str()),
+                            );
+                        }
                     }
                     WfState::Verifying => {
                         events.push((format!("{} fired → verifying", w.name), false));
@@ -10873,6 +10895,154 @@ pub(crate) mod key_close_tests {
             !sink.windows(want.len()).any(|w| w == want),
             "forward progress rang the bell — the pulse lost its meaning"
         );
+    }
+
+    fn notify_wf(id: &str, name: &str, state: &str) -> drover_core::Workflow {
+        drover_core::Workflow {
+            id: id.into(),
+            name: name.into(),
+            sources: Vec::new(),
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        }
+    }
+
+    /// The workflow's broken ending rides the same fd-1 family (the 973
+    /// neighbor, on the board's own surface): a watched run that dies
+    /// while the operator is elsewhere speaks OSC 9 into the test sink —
+    /// the toast fades, the pulse reaches the other window, and the hand
+    /// (R re-arm) exists. First sight seeds silently (history is not
+    /// news); the break lands on the transition, once.
+    #[test]
+    fn a_watched_workflows_broken_ending_rings_the_terminal_notification() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        let seed = drover_core::Board {
+            workflows: vec![notify_wf("wf-974b", "w974b", "fired")],
+            ..Default::default()
+        };
+        ui.note_changes(&seed);
+        assert!(
+            !ui.toasts.iter().any(|t| t.text.contains("ended")),
+            "a first-sight run never speaks: {:?}",
+            ui.toasts
+        );
+        let mut broken = seed.clone();
+        broken.workflows = vec![notify_wf("wf-974b", "w974b", "ended:failed")];
+        ui.note_changes(&broken);
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("w974b ended: failed") && t.err),
+            "the red toast stands: {:?}",
+            ui.toasts
+        );
+        let want = crate::notify::osc9_sequence("drover: w974b ended: failed");
+        let sink = notify_sink().lock().expect("notify sink");
+        assert_eq!(
+            sink.windows(want.len()).filter(|w| *w == want).count(),
+            1,
+            "exactly one ring per transition — sink len {}",
+            sink.len()
+        );
+    }
+
+    /// Every machine break rings; the set is the core's own verdict
+    /// (`Ending::is_break`), not a hand-picked list: exhausted (verify
+    /// budget gone), blocked (a source died under the ALL-join) and
+    /// stalled (progress stopped) are the same news as failed. Each pin
+    /// owns a unique name — the process-shared sink cannot cross-mask.
+    #[test]
+    fn every_machine_break_rings_the_bell() {
+        for (name, state) in [
+            ("w974e", "ended:exhausted"),
+            ("w974k", "ended:blocked"),
+            ("w974s", "ended:stalled"),
+        ] {
+            let mut ui = bare_ui();
+            ui.notify_mode = crate::notify::NotifyMode::Osc9;
+            ui.term_caps.osc9 = true;
+            ui.note_changes(&drover_core::Board {
+                workflows: vec![notify_wf("wf-974-x", name, "fired")],
+                ..Default::default()
+            });
+            ui.note_changes(&drover_core::Board {
+                workflows: vec![notify_wf("wf-974-x", name, state)],
+                ..Default::default()
+            });
+            let want =
+                crate::notify::osc9_sequence(&format!("drover: {name} ended: {}", &state[6..]));
+            let sink = notify_sink().lock().expect("notify sink");
+            assert!(
+                sink.windows(want.len()).any(|w| w == want),
+                "{state} never rang the bell — sink len {}",
+                sink.len()
+            );
+        }
+    }
+
+    /// Forward progress and verdicts a human already spoke stay in-band:
+    /// `done` toasts calm, `no-op` toasts calm TOO (the core calls it a
+    /// success — red was a lie, the 153/154 honesty), and `cancelled` —
+    /// even a foreign one the console only watched — keeps its words but
+    /// never rings: the hand already acted, there is nothing to rescue.
+    #[test]
+    fn forward_and_human_verdicts_never_ring_the_bell() {
+        let mut ui = bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        ui.note_changes(&drover_core::Board {
+            workflows: vec![
+                notify_wf("wf-974d", "w974done", "verifying"),
+                notify_wf("wf-974n", "w974noop", "armed"),
+                notify_wf("wf-974c", "w974cancel", "fired"),
+            ],
+            ..Default::default()
+        });
+        ui.note_changes(&drover_core::Board {
+            workflows: vec![
+                notify_wf("wf-974d", "w974done", "ended:done"),
+                notify_wf("wf-974n", "w974noop", "ended:no-op"),
+                notify_wf("wf-974c", "w974cancel", "ended:cancelled"),
+            ],
+            ..Default::default()
+        });
+        let toast_of = |needle: &str| {
+            ui.toasts
+                .iter()
+                .find(|t| t.text.contains(needle))
+                .unwrap_or_else(|| panic!("no toast for {needle}: {:?}", ui.toasts))
+        };
+        assert!(!toast_of("w974done ended: done").err, "done is calm");
+        assert!(
+            !toast_of("w974noop ended: no-op").err,
+            "no-op is a success by the core's own word — red was a lie"
+        );
+        assert!(
+            toast_of("w974cancel ended: cancelled").err,
+            "a foreign cancel keeps its red words"
+        );
+        let sink = notify_sink().lock().expect("notify sink");
+        for name in ["w974done", "w974noop", "w974cancel"] {
+            let want = format!("drover: {name} ended:").into_bytes();
+            assert!(
+                !sink.windows(want.len()).any(|w| w == want),
+                "{name} rang the bell — the pulse lost its single meaning"
+            );
+        }
     }
 
     pub(crate) fn bare_ui() -> Ui {

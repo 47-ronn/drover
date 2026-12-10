@@ -121,6 +121,22 @@ impl Ending {
     pub fn is_success(&self) -> bool {
         matches!(self, Ending::Done | Ending::NoOp)
     }
+
+    /// The machine's own verdict that the loop broke and the hand is
+    /// required: the runner died (`failed`), the verify budget ran out
+    /// (`exhausted`), a required source died under an ALL-join
+    /// (`blocked`), or progress stopped for too long (`stalled`). NOT a
+    /// break: `done`/`no-op` (forward or calm), `cancelled` — a human's
+    /// verdict, the hand already spoke. The console rings its
+    /// out-of-band pulse exactly on these (the 973 family's fourth
+    /// carrier; one meaning per signal).
+    #[must_use]
+    pub fn is_break(&self) -> bool {
+        matches!(
+            self,
+            Ending::Failed | Ending::Exhausted | Ending::Blocked | Ending::Stalled
+        )
+    }
 }
 
 /// Live states of a workflow. `Ended` is terminal; everything else can still
@@ -644,5 +660,26 @@ mod tests {
         assert!(t.ends_with("…(truncated)"));
         assert!(t.chars().count() <= 10 + 13);
         assert_eq!(truncate("short", 10), "short");
+    }
+
+    #[test]
+    fn break_endings_are_the_machine_verdicts_only() {
+        // The loop broke: the hand is required (re-arm / diagnose).
+        for e in [
+            Ending::Failed,
+            Ending::Exhausted,
+            Ending::Blocked,
+            Ending::Stalled,
+        ] {
+            assert!(e.is_break(), "{} is a break", e.as_str());
+            assert!(!e.is_success(), "{} is no success", e.as_str());
+        }
+        // Forward or calm endings never ring; a human's verdict already
+        // spoke by itself.
+        for e in [Ending::Done, Ending::NoOp, Ending::Cancelled] {
+            assert!(!e.is_break(), "{} is not a break", e.as_str());
+        }
+        assert!(Ending::Done.is_success() && Ending::NoOp.is_success());
+        assert!(!Ending::Cancelled.is_success());
     }
 }
