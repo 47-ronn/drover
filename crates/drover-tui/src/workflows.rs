@@ -144,13 +144,25 @@ fn holder(w: &Workflow, roster: &[drover_core::AgentInfo]) -> String {
         Some(WfState::NeedsHuman { .. }) => "you".into(),
         Some(WfState::Armed) => {
             if w.sources.is_empty() {
-                // The pure timer: an ungated arm with a FUTURE wake
-                // deadline has dispatched nothing yet — the deadline
-                // holds the next step, the host holds nothing. The
-                // vacuous truth below (firing and retrying at dst) is
-                // for arms WITHOUT a pending timer (the 153/154 family;
-                // wave 830: a timer mid-wait read `→ dst`).
-                if w.wake_at.is_some_and(|t| t > now) {
+                if w.require_gate {
+                    // The gated vacuous join parks on the human at the
+                    // FIRST tick — the park is store-only, no wire is
+                    // touched (step_armed → join_met → gate). The arm
+                    // receipt's own word (1026): "parks now (no sources)
+                    // — the deadline won't fire it". Neither a pending
+                    // timer nor the dst host ever holds this row: the
+                    // certain next step is the approval (wave 1045 — the
+                    // holder kept promising the timer/host through the
+                    // pre-park window, the receipt-vs-board lie 1044
+                    // fixed on the detail's wake line).
+                    "you".into()
+                } else if w.wake_at.is_some_and(|t| t > now) {
+                    // The pure timer: an UNGATED arm with a FUTURE wake
+                    // deadline has dispatched nothing yet — the deadline
+                    // holds the next step, the host holds nothing. The
+                    // vacuous truth below (firing and retrying at dst) is
+                    // for arms WITHOUT a pending timer (the 153/154 family;
+                    // wave 830: a timer mid-wait read `→ dst`).
                     "wake".into()
                 } else {
                     dst_word(&w.dst_agent, roster)
@@ -160,16 +172,17 @@ fn holder(w: &Workflow, roster: &[drover_core::AgentInfo]) -> String {
             }
         }
         Some(WfState::Approved) => {
-            if w.sources.is_empty() {
-                // Nothing to wait for: the workflow is firing (and
-                // retrying) at dst — the HOST holds the next step, not
-                // phantom sources (the vacuous-honesty family, 153/154;
-                // wave 743 live find: an ungated empty-source workflow
-                // stuck on a refusing host read `→ sources`).
-                dst_word(&w.dst_agent, roster)
-            } else {
-                "sources".into()
-            }
+            // Nothing to wait for: the gate is RELEASED and the very next
+            // tick dispatches the first iteration at dst (step_approved).
+            // The HOST holds the next step — not phantom sources (the
+            // vacuous-honesty family, 153/154; wave 743 live find: an
+            // ungated empty-source workflow stuck on a refusing host read
+            // `→ sources`). With sources the word is dst too (wave 1045,
+            // the same phantom on the approved lane): the sources are
+            // TERMINAL here — that is why the row parked and was approved;
+            // they hold nothing. Only a world that moved under the
+            // approval re-parks, and the park line speaks when it does.
+            dst_word(&w.dst_agent, roster)
         }
         Some(WfState::Fired) => dst_word(&w.dst_agent, roster),
         Some(WfState::Verifying) => "verify".into(),
@@ -715,6 +728,60 @@ mod tests {
         w.require_gate = true;
         w.state = "needs_human:no sources — the join is vacuously met".into();
         assert_eq!(holder(&w, &[]), "you");
+    }
+
+    #[test]
+    fn the_gated_vacuous_arm_holds_the_human_from_the_first_frame() {
+        // Wave 1045 (the 1026/1044 family): the gated vacuous join parks
+        // on the human at the FIRST tick — the park is store-only, the
+        // arm receipt's own word (1026): "parks now (no sources) — the
+        // deadline won't fire it". The holder kept promising the timer
+        // (`→ wake`) or the host (`→ dst`) through the pre-park window:
+        // the board contradicted the receipt, the product's core question
+        // ("who holds the next step") answered nobody who holds it.
+        let mut w = test_wf("w1045g");
+        w.dst_agent = "kkk".into();
+        w.require_gate = true;
+        w.wake_at = Some(drover_core::now_ms() + 120_000);
+        assert_eq!(
+            holder(&w, &[]),
+            "you",
+            "the deadline never holds a gated vacuous row"
+        );
+        // No timer: the park is still the certain next step.
+        w.wake_at = None;
+        assert_eq!(holder(&w, &[]), "you");
+        // Past the deadline: same park (the deadline frees the join).
+        w.wake_at = Some(drover_core::now_ms() - 500);
+        assert_eq!(holder(&w, &[]), "you");
+        // With sources the word stays the sources' — they hold the join,
+        // and the gate holds the dispatch past it.
+        w.wake_at = None;
+        w.sources = vec![drover_core::SourceRef {
+            agent: "local".into(),
+            task: "t1".into(),
+        }];
+        assert_eq!(holder(&w, &[]), "sources");
+    }
+
+    #[test]
+    fn an_approved_row_holds_the_dst_not_phantom_sources() {
+        // Wave 1045 (the 743 phantom on the approved lane): the sources
+        // are TERMINAL on an approved row — that is why it parked and was
+        // approved; they hold nothing. The next tick dispatches the first
+        // iteration at dst (step_approved); only a world that moved under
+        // the approval re-parks, and the park line speaks when it does.
+        let mut w = test_wf("w1045a");
+        w.dst_agent = "kkk".into();
+        w.state = "approved".into();
+        w.sources = vec![drover_core::SourceRef {
+            agent: "local".into(),
+            task: "t1".into(),
+        }];
+        assert_eq!(holder(&w, &[]), "kkk", "terminal sources hold nothing");
+        // The empty case keeps the 743 truth (the dispatch at dst).
+        w.sources.clear();
+        assert_eq!(holder(&w, &[]), "kkk");
     }
 
     fn test_wf(name: &str) -> Workflow {
