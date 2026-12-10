@@ -1,0 +1,349 @@
+
+//! Wave-7 find: the host card said "scanning… / indexing…" forever for a
+//! send-only peer (nothing ever scans it), so the hosts view looked broken
+//! whenever the cursor sat on drover itself. And a failed scan was
+//! indistinguishable from one still in flight.
+
+use super::*;
+
+pub(crate) fn agent(id: &str, name: &str, accepts: bool) -> drover_core::AgentInfo {
+    drover_core::AgentInfo {
+        id: id.into(),
+        name: name.into(),
+        mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        hostname: "h".into(),
+        tags: Vec::new(),
+        platform: Default::default(),
+        version: "0.3.1".into(),
+        autonomous: false,
+        accepts_commands: accepts,
+        connected_at: 0,
+        connections: None,
+        session_id: None,
+        update_available: None,
+    }
+}
+
+fn text(lines: &[Line<'static>]) -> String {
+    lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn send_only_host_says_so_instead_of_scanning_forever() {
+    let b = Board::default();
+    let a = agent("d1", "drover", false);
+    let t = text(&crate::detail::agent_detail_lines(&a, &b));
+    assert!(t.contains("send-only"), "must explain itself: {t}");
+    assert!(
+        !t.contains("scanning…") && !t.contains("indexing…"),
+        "must not pretend a scan is coming: {t}"
+    );
+}
+
+#[test]
+fn an_unscanned_host_still_says_scanning() {
+    let b = Board::default();
+    let a = agent("h1", "kkk", true);
+    let t = text(&crate::detail::agent_detail_lines(&a, &b));
+    assert!(t.contains("scanning…"), "a real host does scan: {t}");
+}
+
+#[test]
+fn a_failed_scan_is_an_error_not_an_endless_loader() {
+    let mut b = Board::default();
+    b.scan_err.insert("h1".into(), "no reply within 60s".into());
+    let a = agent("h1", "kkk", true);
+    let t = text(&crate::detail::agent_detail_lines(&a, &b));
+    assert!(t.contains("scan failed"), "the error is shown: {t}");
+    assert!(t.contains("no reply within 60s"), "and names it: {t}");
+    assert!(t.contains("d re-scans"), "and says what to do: {t}");
+}
+
+/// Wave 785: on a PANE row the card names the pane — what the cursor
+/// sits on and what ⏎ opens (the CLI row's focus line, pane edition;
+/// the reseat contract's "the card names what the cursor is on").
+#[test]
+fn the_card_names_the_pane_row_the_cursor_sits_on() {
+    let b = Board {
+        agents: vec![agent("a1", "kkk", true)],
+        ..Default::default()
+    };
+    let mut ui = super::key_close_tests::bare_ui();
+    *ui.board.blocking_write() = b.clone();
+    ui.view = View::Hosts;
+    ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+        target: "ra:bash.0".into(),
+        pane_id: "%1".into(),
+        session: "ra".into(),
+        window: "bash".into(),
+        command: "bash".into(),
+        dead: false,
+    }];
+    ui.expanded.insert("host:a1".into());
+    ui.expanded.insert("cli:a1:shell".into());
+    let rows = crate::ui::hosts_tree(&b, &ui);
+    ui.tree_idx = rows
+        .iter()
+        .position(|r| r.kind == crate::ui::TreeKind::Pane)
+        .expect("the pane row is in the tree");
+    let (w, h) = (110u16, 20u16);
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| {
+        crate::hosts::render_hosts(f, &b, &mut ui, ratatui::layout::Rect::new(0, 0, w, h))
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    let s: String = (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<String>();
+    assert!(
+        s.contains("focus ra:bash.0"),
+        "the card names the aimed pane: {s}"
+    );
+    assert!(
+        s.contains("⏎ opens this pane"),
+        "the card says what the door opens: {s}"
+    );
+}
+
+// --- the reading family, card edition (wave 867) ---------------------
+
+use crossterm::event::{KeyCode, KeyModifiers};
+use drover_core::models::{AgentKind, Detected};
+
+fn press(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// A busy host: a fistful of CLIs and a dozen dialogs — the card is
+/// 18 logical rows, taller than a low terminal's pane. The exact
+/// fixture math: 5 info + CLIs header + 2 CLIs + dialogs header +
+/// 8 shown dialogs + the more-line.
+pub(crate) fn busy_board() -> Board {
+    let mut b = Board::default();
+    b.agents.push(agent("a1", "kkk", true));
+    b.detected.insert(
+        "a1".into(),
+        vec![
+            Detected {
+                kind: AgentKind::Opencode,
+                home: "/home/kkk".into(),
+                config_root: String::new(),
+                data_root: String::new(),
+            },
+            Detected {
+                kind: AgentKind::Claude,
+                home: "/home/kkk".into(),
+                config_root: String::new(),
+                data_root: String::new(),
+            },
+        ],
+    );
+    let list: Vec<drover_core::remote_agents_shared::SessionMeta> = (0..12)
+        .map(|i| drover_core::remote_agents_shared::SessionMeta {
+            // The provider cell rides the row's FIRST 9 chars — unique
+            // per dialog, so a row is recognisable even CROPPED at a
+            // narrow card (the 24-col share at 60 wide).
+            provider: format!("oc{i}"),
+            id: format!("ses_{i}"),
+            title: format!("dialog number {i}"),
+            updated: 1_000,
+            cwd: None,
+            resumable: true,
+        })
+        .collect();
+    b.sessions.insert(
+        "a1".into(),
+        drover_core::board::HostSessions {
+            list,
+            active: Vec::new(),
+        },
+    );
+    b.updated_at = 2_000;
+    b
+}
+
+pub(crate) fn draw(ui: &mut Ui, b: &Board, w: u16, h: u16) -> String {
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| crate::hosts::render_hosts(f, b, ui, ratatui::layout::Rect::new(0, 0, w, h)))
+        .unwrap();
+    let buf = term.backend().buffer();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// THE pin: on a low terminal the card's tail — the dialogs, the very
+/// thing the card exists to show — sat below the fold with NO window
+/// and NO scroll: a wrapping paragraph ballooned display rows and the
+/// tail was unreachable. G is the card's own tail verb (the render
+/// clamps `usize::MAX` to the honest tail); the place rides the title
+/// only where it acts.
+#[test]
+fn the_card_tail_is_in_frame_at_g_on_a_low_terminal() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let b = busy_board();
+    ui.view = View::Hosts;
+    // At the head the tail is NOT in frame (110×16 → inner 14 < 18).
+    let s = draw(&mut ui, &b, 110, 16);
+    assert!(
+        !s.contains("… +4 more"),
+        "the tail starts below the fold: {s}"
+    );
+    handle_key(&mut ui, &b, press(KeyCode::Char('G'))).unwrap();
+    let s = draw(&mut ui, &b, 110, 16);
+    assert!(
+        s.contains("… +4 more — ⏎ to pick one"),
+        "G brings the dialogs tail IN FRAME: {s}"
+    );
+    assert!(
+        s.contains("scroll 5/18"),
+        "the overflow names its place: {s}"
+    );
+    assert!(
+            !s.contains("↑↓ scroll"),
+            "the card has no ↑↓ of its own — the tree's cursor owns them (the 948 word, the 866 sibling): {s}"
+        );
+    assert!(
+        !s.contains("Bypass"),
+        "the head rows scrolled out at the tail: {s}"
+    );
+    // `g` walks back to the head — the fresh card.
+    handle_key(&mut ui, &b, press(KeyCode::Char('g'))).unwrap();
+    let s = draw(&mut ui, &b, 110, 16);
+    assert!(s.contains("Bypass"), "g is back at the head: {s}");
+}
+
+/// A fitting card keeps the quiet title: a scroll counter on a card
+/// that fits is a lie about needing to scroll (the 773 rule).
+#[test]
+fn a_fitting_card_keeps_the_title_quiet() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let mut b = Board::default();
+    b.agents.push(agent("a1", "kkk", true));
+    b.updated_at = 2_000;
+    ui.view = View::Hosts;
+    let s = draw(&mut ui, &b, 110, 16);
+    assert!(s.contains("host card —"), "the card is there: {s}");
+    assert!(
+        !s.contains("↑↓ scroll"),
+        "no scroll place on a fitting card: {s}"
+    );
+    assert!(!s.contains('+'), "no crop fact on a fitting card: {s}");
+}
+
+/// The horizontal cut names the FACT `x24+` (the 866 screen word —
+/// the card has no ←/→ of its own, the tree's fold owns them): the
+/// word says "this row is cropped, more to the right", not "press
+/// something".
+#[test]
+fn a_cropped_row_names_the_fact_in_the_title() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let mut b = Board::default();
+    b.agents.push(agent("a1", "kkk", true));
+    b.updated_at = 2_000;
+    ui.view = View::Hosts;
+    // 60 wide: the tree takes 34, the card's inner is 24 — the caps
+    // row (36 chars) crops.
+    let s = draw(&mut ui, &b, 60, 16);
+    assert!(
+        s.contains("x24+"),
+        "the crop is named by the card's inner width: {s}"
+    );
+    assert!(
+        !s.contains("↑↓ scroll"),
+        "a fitting height keeps the vertical quiet: {s}"
+    );
+}
+
+/// THE no-wrap pin: over a wide row the LOGICAL rows keep their own
+/// display rows — a wrapping paragraph ballooned them and pushed the
+/// dialogs out of a narrow pane entirely.
+#[test]
+fn wide_rows_crop_and_logical_rows_keep_their_own_display_rows() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let b = busy_board();
+    ui.view = View::Hosts;
+    // 60×16, inner 24: every row wider than 24 crops instead of
+    // wrapping — the whole 14-row window reaches the 5TH dialog row
+    // (the old Wrap stopped mid-first-dialog: 13 display rows were
+    // spent by the dialogs header alone).
+    let s = draw(&mut ui, &b, 60, 16);
+    assert!(s.contains("caps"), "the head is in frame: {s}");
+    assert!(
+        s.contains("oc4"),
+        "the 5th dialog keeps its own display row over the wide ones: {s}"
+    );
+    assert!(
+        !s.contains("oc5"),
+        "the window is exact — the 6th stays below the fold: {s}"
+    );
+}
+
+/// The 862 fresh-open contract, card edition: the window belongs to
+/// the HOST — a cursor move to another host starts its card at the
+/// head, not at the previous host's tail.
+#[test]
+fn moving_to_another_host_starts_its_card_at_the_head() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let mut b = busy_board();
+    b.agents.push(agent("a2", "loc", true));
+    ui.view = View::Hosts;
+    handle_key(&mut ui, &b, press(KeyCode::Char('G'))).unwrap();
+    draw(&mut ui, &b, 110, 16); // the tail of a1's card is on screen
+    handle_key(&mut ui, &b, press(KeyCode::Char('j'))).unwrap(); // the cursor → loc
+    let s = draw(&mut ui, &b, 110, 16); // the render re-keys the window
+    assert_eq!(ui.card_agent.as_deref(), Some("a2"), "the window re-keys");
+    assert!(
+        !s.contains("↑↓ scroll"),
+        "loc's card fits — no place words from kkk's tail: {s}"
+    );
+    assert_eq!(ui.card_scroll, 0, "the fresh card starts at the head");
+}
+
+/// The wheel splits by what is under the pointer: over the card it
+/// scrolls the CARD's window, over the tree it steps the cursor (the
+/// mouse drives the visible).
+#[test]
+fn the_wheel_scrolls_the_card_over_the_card_and_steps_the_tree_elsewhere() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let mut b = busy_board();
+    b.agents.push(agent("a2", "loc", true));
+    ui.view = View::Hosts;
+    draw(&mut ui, &b, 110, 16); // the renderer records hit.card
+    let ev = |col: u16, row: u16, down: bool| crossterm::event::MouseEvent {
+        kind: if down {
+            crossterm::event::MouseEventKind::ScrollDown
+        } else {
+            crossterm::event::MouseEventKind::ScrollUp
+        },
+        column: col,
+        row,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    };
+    // Over the card (col 40 ≥ card.x 34): the card scrolls, the tree
+    // stands still.
+    crate::mouse::handle_mouse(&mut ui, &b, ev(40, 8, true));
+    assert_eq!(ui.card_scroll, 3, "wheel down scrolls the card");
+    crate::mouse::handle_mouse(&mut ui, &b, ev(40, 8, false));
+    assert_eq!(ui.card_scroll, 0, "wheel up scrolls it back");
+    assert_eq!(ui.tree_idx, 0, "the tree cursor did not move");
+    // Over the tree (col 5): the cursor steps, the card stands still.
+    crate::mouse::handle_mouse(&mut ui, &b, ev(5, 8, true));
+    assert_eq!(ui.tree_idx, 1, "the tree cursor stepped");
+    assert_eq!(ui.card_scroll, 0, "the card did not scroll");
+}

@@ -1,0 +1,415 @@
+
+//! The compose line is a REAL editor (the herdr rule for a text field):
+//! with text in the line the cursor/editing keys edit it; an empty line
+//! browses/scrolls as documented. THE pin of the regime: ←/→ switch
+//! panes only when there is nothing to edit — and the wave-637 End pin
+//! (snap to live, never leaks) holds in BOTH regimes.
+
+use super::direct_mode_tests::ui_with_engine;
+use super::*;
+
+fn press(code: KeyCode) -> KeyEvent {
+    let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+    k.kind = KeyEventKind::Press;
+    k
+}
+
+fn ctrl(c: char) -> KeyEvent {
+    let mut k = KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    k.kind = KeyEventKind::Press;
+    k
+}
+
+fn board_of(ui: &Ui) -> drover_core::Board {
+    ui.board.blocking_read().clone()
+}
+
+fn pane(target: &str, window: &str) -> drover_core::remote_agents_shared::PaneInfo {
+    drover_core::remote_agents_shared::PaneInfo {
+        target: target.into(),
+        pane_id: format!("%{}", window),
+        session: "ra".into(),
+        window: window.into(),
+        command: "bash".into(),
+        dead: false,
+    }
+}
+
+#[test]
+fn the_line_edits_midline_and_sends_the_edited_text() {
+    let (mut ui, cap) = ui_with_engine();
+    let board = board_of(&ui);
+    for ch in "echo worlg".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    assert_eq!(ui.input.as_str(), "echo worlg");
+    // ctrl+w kills the botched word back; the correction lands at the
+    // cursor; ⏎ sends WHAT THE LINE SAYS, not a stale tail.
+    handle_key(&mut ui, &board, ctrl('w')).unwrap();
+    assert_eq!(ui.input.as_str(), "echo ", "the word died, the rest stands");
+    for ch in "world".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    assert_eq!(ui.input.as_str(), "echo world");
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        ("echo world".to_string(), true, None),
+        "the edited line went to the pane"
+    );
+    assert!(
+        ui.input.as_str().is_empty(),
+        "the line emptied for the next one"
+    );
+}
+
+#[test]
+fn arrows_edit_a_line_with_text_and_browse_an_empty_one() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![direct_mode_tests::agent("local")];
+    }
+    ui.panes = vec![pane("ra:one.0", "0"), pane("ra:two.0", "2")];
+    ui.select_pane(1);
+    let board = board_of(&ui);
+    // Empty line: ← browses panes (the documented verb).
+    handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+    assert_eq!(ui.pane_idx, 0, "empty line: ← switches the pane");
+    // Type: now the line is being edited — ← moves the cursor, the
+    // pane stays put.
+    for ch in "ab".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+    assert_eq!(ui.pane_idx, 0, "a line with text: ← does not switch");
+    handle_key(&mut ui, &board, press(KeyCode::Char('X'))).unwrap();
+    assert_eq!(ui.input.as_str(), "aXb", "the insert landed at the cursor");
+    // esc clears; the browse verb returns.
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    assert!(ui.input.as_str().is_empty(), "esc clears the line");
+    handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+    assert_eq!(ui.pane_idx, 1, "empty again: → browses panes");
+}
+
+#[test]
+fn up_down_switch_agents_only_on_an_empty_line() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![
+            direct_mode_tests::agent("kkk"),
+            direct_mode_tests::agent("drover"),
+            direct_mode_tests::agent("local"),
+        ];
+    }
+    let board = board_of(&ui);
+    // Aimed at the middle agent: both directions have room.
+    ui.select_agent(1);
+    // Empty line: ↓ moves the agent (the documented verb).
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    assert_eq!(ui.agent_idx, 2, "empty line: ↓ picks the next agent");
+    // Type: the line is being edited — ↑/↓ (shifted or not) belong to
+    // it, not to the fleet. ONE arrow per assert: the old unguarded
+    // code moved the agent on every single one of them.
+    for ch in "draft852".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    assert_eq!(
+        ui.agent_idx, 2,
+        "a line with text: ↓ never switches the agent"
+    );
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(
+        ui.agent_idx, 2,
+        "a line with text: ↑ never switches the agent"
+    );
+    let mut shifted = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
+    shifted.kind = KeyEventKind::Press;
+    handle_key(&mut ui, &board, shifted).unwrap();
+    assert_eq!(
+        ui.agent_idx, 2,
+        "a shifted ↓ is the same no-op, not a fleet switch"
+    );
+    assert_eq!(
+        ui.input.as_str(),
+        "draft852",
+        "the draft survives the vertical arrows"
+    );
+    // esc clears; the verbs return.
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.agent_idx, 1, "empty again: ↑ moves the agent");
+}
+
+/// The compose line walks its sent history (readline semantics): ↑
+/// recalls older sent entries, ↓ returns, ↓ past the newest hands the
+/// interrupted draft back — and the walk never moves the fleet (the
+/// 852 contract's other half).
+#[test]
+fn a_line_with_text_walks_its_sent_history_and_the_draft_comes_back() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    ui.select_agent(1);
+    // Two lines were actually sent (the ring rides the send's own path).
+    ui.hist.push("echo FIRST");
+    ui.hist.push("echo SECOND");
+    for ch in "echo DRAFT".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    // ↑ parks the draft and recalls the newest sent line.
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.input.as_str(), "echo SECOND", "↑ recalls the newest");
+    assert_eq!(ui.agent_idx, 1, "the walk never switches the agent (852)");
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.input.as_str(), "echo FIRST", "↑ walks to the older one");
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.input.as_str(), "echo FIRST", "the oldest stops the walk");
+    // ↓ walks back…
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    assert_eq!(ui.input.as_str(), "echo SECOND", "↓ returns to the newer");
+    // …and past the newest the draft comes back, ending the walk.
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    assert_eq!(
+        ui.input.as_str(),
+        "echo DRAFT",
+        "↓ past the newest restores the interrupted draft"
+    );
+    // esc clears and ends the walk; the empty line's verbs return.
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    assert!(ui.input.as_str().is_empty(), "esc clears the line");
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.agent_idx, 0, "empty again: ↑ is the fleet verb");
+}
+
+/// The ring rides the real send path (⏎), and an EMPTY ring leaves the
+/// draft alone — the old 852 no-op is what the operator still gets
+/// before the first send.
+#[test]
+fn the_send_feeds_the_history_and_an_empty_ring_leaves_the_draft_alone() {
+    let (mut ui, cap) = ui_with_engine();
+    let board = board_of(&ui);
+    // The fixture's own agent (idx 0): a send needs a valid id.
+    for ch in "echo DRAFT-ONLY".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    // No history yet: ↑ keeps the draft (and never switches the agent).
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(
+        ui.input.as_str(),
+        "echo DRAFT-ONLY",
+        "an empty ring: the draft survives ↑ untouched"
+    );
+    assert_eq!(ui.agent_idx, 0, "an empty ring: no fleet switch either");
+    // ⏎ sends — the line enters the ring.
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        ("echo DRAFT-ONLY".to_string(), true, None),
+        "the send went to the pane"
+    );
+    assert!(
+        ui.input.as_str().is_empty(),
+        "the line emptied for the next"
+    );
+    assert!(
+        !ui.hist.is_empty(),
+        "the sent line is recallable from now on"
+    );
+    // And it comes back: type a new draft, ↑ recalls the sent line.
+    for ch in "echo two".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.input.as_str(), "echo DRAFT-ONLY", "↑ recalls the send");
+}
+
+/// A browse verb that cannot move switches nothing (wave 917, live
+/// find): ↑ at the top of the roster and ← at the first pane used to
+/// run the whole select anyway — the pane snapped to the first one,
+/// the screen cleared, the scroll reset, for an arrow that moved
+/// nothing. The ↓/→ end guards were already honest; every arm now
+/// matches them, and a REAL move still switches.
+#[test]
+fn a_browse_verb_that_cannot_move_switches_nothing() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    ui.panes = vec![pane("ra:one.0", "0"), pane("ra:two.0", "2")];
+    ui.select_pane(0);
+    ui.screen = "the last screen we had".into();
+    ui.scroll = 7;
+    // ↑ at the top agent (the fixture roster is one): the pane keeps
+    // its aim, the screen and the scroll keep their place.
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.agent_idx, 0, "the top agent has no ↑ to take");
+    assert_eq!(ui.pane_idx, 0, "the pane did NOT snap to the first");
+    assert_eq!(
+        ui.pane().as_ref().map(|p| p.target.as_str()),
+        Some("ra:one.0"),
+        "the aim stayed on the pane the operator read"
+    );
+    assert_eq!(ui.scroll, 7, "↑ that cannot move keeps the scroll");
+    assert_eq!(
+        ui.screen, "the last screen we had",
+        "↑ that cannot move does not clear the screen"
+    );
+    // ← at the first pane: the same honesty.
+    handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+    assert_eq!(ui.pane_idx, 0, "← past the first pane stays put");
+    assert_eq!(ui.scroll, 7, "← that cannot move keeps the scroll");
+    assert_eq!(
+        ui.screen, "the last screen we had",
+        "← that cannot move does not clear the screen"
+    );
+    // A REAL → still switches: the screen clears (the switch's own
+    // semantics — the fresh pane's text must not sit under this one).
+    handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+    assert_eq!(ui.pane_idx, 1, "a real → moves to the next pane");
+    assert!(
+        ui.screen.is_empty(),
+        "a real switch clears for the new pane"
+    );
+    // → at the LAST pane: the honest no-op — and the scroll/screen it
+    // regains stay untouched.
+    ui.screen = "the last screen we had".into();
+    ui.scroll = 7;
+    handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+    assert_eq!(ui.pane_idx, 1, "the last pane has no → to take");
+    assert_eq!(ui.scroll, 7);
+    assert_eq!(ui.screen, "the last screen we had");
+    // ↓ at the last agent (the fixture roster is one): the same.
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    assert_eq!(ui.agent_idx, 0);
+    assert_eq!(ui.screen, "the last screen we had");
+    // And a real ↑ agent move still switches (two agents on the board).
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![
+            direct_mode_tests::agent("local"),
+            direct_mode_tests::agent("van"),
+        ];
+    }
+    ui.select_agent(1);
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.agent_idx, 0, "a real ↑ still moves to the older agent");
+}
+
+#[test]
+fn ctrl_u_kills_to_start_and_the_empty_line_scrolls_again() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    for ch in "hello world".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    // The cursor rides at the end: ctrl+u kills the WHOLE line.
+    handle_key(&mut ui, &board, ctrl('u')).unwrap();
+    assert!(
+        ui.input.as_str().is_empty(),
+        "ctrl+u with text kills to the start"
+    );
+    // Mid-line: type again, Home, one insert — the cursor sits after
+    // it, ctrl+u kills from the start TO the cursor (not beyond).
+    for ch in "world".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, ctrl('a')).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Char('X'))).unwrap();
+    assert_eq!(ui.input.as_str(), "Xworld", "ctrl+a went home");
+    handle_key(&mut ui, &board, ctrl('u')).unwrap();
+    assert_eq!(ui.input.as_str(), "world", "ctrl+u killed to the cursor");
+    // The empty line returns ctrl+u to its documented half-page scroll.
+    ui.input.clear();
+    ui.screen = (1..=30)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    ui.screen_h = 10;
+    let before = ui.scroll;
+    assert_eq!(before, 0, "precondition: live");
+    handle_key(&mut ui, &board, ctrl('u')).unwrap();
+    assert!(
+        ui.scroll > before,
+        "empty line: ctrl+u scrolls again (the editing regime ends with the text)"
+    );
+}
+
+/// THE honesty pin of the render: however long the line grows, the
+/// `→ target` keeps its place (the old render clipped it away — a long
+/// prompt hid WHERE the line goes), and the bar-cursor stays visible.
+#[test]
+fn a_long_line_keeps_the_target_and_the_cursor_visible() {
+    let long = "x".repeat(200);
+    let editor = crate::text_editor::TextEditor::new(&long, false);
+    let hint = "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll";
+    // The cursor sits at the END of a 200-char line: the viewport
+    // follows it (the tail is visible, not the head).
+    let spans = crate::screen::compose_input_spans(&editor, "→ ra:one.0", hint, 120);
+    let text: String = spans.iter().map(|s| s.content.clone()).collect();
+    assert!(
+        text.contains("→ ra:one.0"),
+        "the target survives a long line: {text}"
+    );
+    assert!(text.contains(hint), "the hints survive: {text}");
+    assert!(
+        text.contains('…'),
+        "the viewport says it is a window: {text}"
+    );
+    assert!(
+        !text.contains(&long),
+        "the whole 200 chars cannot render — the window is honest: {text}"
+    );
+    // The cursor rides AT the end (the bar between the visible tail
+    // and the target — the target keeps its column).
+    assert!(
+        text.contains("▍ → ra:one.0   ⏎ send"),
+        "the bar sits between the tail and the target: {text}"
+    );
+    // Home: the cursor at 0 — the window follows BACK (the head shows,
+    // the bar right after the prefix).
+    let mut home = editor.clone();
+    home.handle_key(&KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+    let spans = crate::screen::compose_input_spans(&home, "→ ra:one.0", hint, 120);
+    let text: String = spans.iter().map(|s| s.content.clone()).collect();
+    assert!(
+        text.starts_with("input ▏ ▍xxx"),
+        "Home: the bar lands right after the prefix: {text}"
+    );
+}
+
+/// The same budget honesty on a CYRILLIC line (wave 846, found live):
+/// bytes paint double on cyrillic — the 813 class — and the only pin
+/// of this compositer rode an ASCII line, so a half-cut tail or an
+/// overflowing budget would have passed it. The painted spans must
+/// hold the line's width in COLUMNS (prefix + window + caret + target
+/// + hints), with the caret and the target visible.
+#[test]
+fn a_long_cyrillic_line_holds_the_budget_in_columns() {
+    let long = "кириллический-промпт-".repeat(12); // 252 chars, 504 bytes
+    let editor = crate::text_editor::TextEditor::new(&long, false);
+    let hint = "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll";
+    let width: u16 = 150;
+    let spans = crate::screen::compose_input_spans(&editor, "→ ra:one.0", hint, width);
+    let used: usize = spans.iter().map(|s| s.width()).sum();
+    assert!(
+        usize::from(width) >= used,
+        "the painted line holds the width budget: {used} > {width}"
+    );
+    let text: String = spans.iter().map(|s| s.content.clone()).collect();
+    assert!(text.contains('…'), "the window says it is a window: {text}");
+    assert!(text.contains("▍"), "the caret is painted: {text}");
+    assert!(
+        text.contains("→ ra:one.0"),
+        "the target survives a long cyrillic line: {text}"
+    );
+    // The tail to the caret is the REAL text tail (the window follows
+    // the caret): the last chars before the caret are the prompt's
+    // last chars, not a byte-cut half-glyph.
+    let caret = text.find('▍').expect("caret present");
+    let tail = text[..caret].chars().rev().take(3).collect::<String>();
+    assert_eq!(
+        tail.chars().rev().collect::<String>(),
+        "пт-",
+        "the visible tail ends on the true text (char-boundary cut): …{tail}"
+    );
+}

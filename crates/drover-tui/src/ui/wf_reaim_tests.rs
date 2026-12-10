@@ -1,0 +1,115 @@
+
+//! The board cursor follows ITS workflow through a re-sort (the
+//! agents' sel_name lesson, board edition): rows re-sort on every
+//! publish (state sections move), so a bare index slides onto a
+//! different workflow while the operator is aiming — `y` would
+//! approve a stranger. The tick re-aims by the recorded id through
+//! the same rows the cursors speak.
+
+use super::*;
+use crate::ui::direct_mode_tests::ui_with_engine;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn board_two(a_state: &str, b_state: &str) -> Board {
+    let mk = |id: &str, name: &str, state: &str| drover_core::workflow::Workflow {
+        id: id.into(),
+        name: name.into(),
+        sources: Vec::new(),
+        join: drover_core::workflow::Join::All,
+        dst_agent: "local".into(),
+        prompt: "p".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: false,
+        state: state.into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at: 0,
+        state_changed_at: 0,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    Board {
+        workflows: vec![mk("a", "wA", a_state), mk("b", "wB", b_state)],
+        ..Default::default()
+    }
+}
+
+/// THE pin: the operator aims at `b` (second parked row); a peer
+/// approval moves `a` out of NEEDS YOU, the rows re-sort to [b, a] —
+/// the cursor must still name `b`. The bare index stayed at 1 and
+/// pointed at `a`: a later `y` approved a stranger.
+#[test]
+fn the_board_cursor_follows_its_workflow_through_a_re_sort() {
+    let (mut ui, _cap) = ui_with_engine();
+    let first = board_two("needs_human", "needs_human");
+    ui.record_wf_sel(&first, 1);
+    assert_eq!(ui.wf_sel_id, "b");
+    let after = board_two("fired", "needs_human");
+    let rows = board_rows(&after);
+    assert_eq!(
+        rows.iter().map(|(w, _)| w.id.as_str()).collect::<Vec<_>>(),
+        ["b", "a"],
+        "the publish re-sorted the sections"
+    );
+    ui.retarget_workflow(&after);
+    assert_eq!(ui.wf_idx, 0, "the cursor moved WITH b");
+    assert_eq!(
+        rows.get(ui.wf_idx).map(|(w, _)| w.id.as_str()),
+        Some("b"),
+        "the cursor still names the aimed workflow"
+    );
+}
+
+/// A workflow gone from the board unpins the cursor and clamps it in
+/// range; the second tick stays quiet (idempotent, no toast spam).
+#[test]
+fn a_workflow_leaving_the_board_clamps_and_unpins() {
+    let (mut ui, _cap) = ui_with_engine();
+    let first = board_two("needs_human", "needs_human");
+    ui.record_wf_sel(&first, 1);
+    let gone = board_two("ended:ok", "ended:ok");
+    let mut gone = gone;
+    gone.workflows.pop(); // only `a` remains
+    ui.retarget_workflow(&gone);
+    assert!(ui.wf_sel_id.is_empty(), "the gone identity unpins");
+    assert_eq!(ui.wf_idx, 0, "the cursor clamped into what remains");
+    ui.retarget_workflow(&gone);
+    assert!(ui.wf_sel_id.is_empty(), "the second tick stays quiet");
+}
+
+/// A filter that hides the watched row leaves the narrowed list
+/// alone — the identity stays recorded for when the filter clears.
+#[test]
+fn a_filter_hiding_the_watched_row_leaves_the_shown_list_alone() {
+    let (mut ui, _cap) = ui_with_engine();
+    let first = board_two("needs_human", "needs_human");
+    ui.record_wf_sel(&first, 1);
+    let after = board_two("fired", "needs_human");
+    ui.wf_idx = 0;
+    ui.wf_filter.set_text("wA"); // shows only `a`; hides the watched `b`
+    ui.wf_filter.typing = false;
+    ui.retarget_workflow(&after);
+    assert_eq!(ui.wf_idx, 0, "the narrowed list keeps its cursor");
+    assert_eq!(ui.wf_sel_id, "b", "the identity survives the filter");
+}
+
+/// The real key path records what it moves onto (the wheel and the
+/// jump share record_wf_sel — one writer, one truth).
+#[test]
+fn the_cursor_records_what_it_moves_onto() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_two("needs_human", "needs_human");
+    ui.view = View::Workflows;
+    handle_key(&mut ui, &board, key(KeyCode::Char('j'))).unwrap();
+    assert_eq!(ui.wf_idx, 1);
+    assert_eq!(ui.wf_sel_id, "b", "j recorded the workflow under it");
+    handle_key(&mut ui, &board, key(KeyCode::Char('k'))).unwrap();
+    assert_eq!(ui.wf_idx, 0);
+    assert_eq!(ui.wf_sel_id, "a");
+}

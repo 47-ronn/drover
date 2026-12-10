@@ -1,0 +1,392 @@
+
+//! P2 #9: F3 opens the orchestrator event journal, type filters by
+//! host/text on the REAL handler (`modal_key`), j/k + PgUp/PgDn + g/G move
+//! the cursor, Esc closes for real. Guards the "journal swallows the
+//! keyboard after Esc" class of bug.
+use super::*;
+
+fn press(code: KeyCode) -> KeyEvent {
+    let mut k = KeyEvent::new(code, KeyModifiers::NONE);
+    k.kind = KeyEventKind::Press;
+    k
+}
+
+fn esc() -> KeyEvent {
+    let mut k = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    k.kind = KeyEventKind::Press;
+    k
+}
+
+fn ev(agent: Option<&str>, line: &str) -> drover_core::board::JournalLine {
+    drover_core::board::JournalLine {
+        t: 1_700_000_000_000,
+        agent: agent.map(String::from),
+        line: line.into(),
+    }
+}
+
+fn board_with_journal() -> (Ui, drover_core::board::Board) {
+    let ui = Ui {
+        own_session: None,
+        board: drover_core::board::shared(),
+        store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal.db"))),
+        wake: mpsc::channel::<()>(1).0,
+        locally_failed_mail: Vec::new(),
+        locally_cancelled_wf: Vec::new(),
+        req: mpsc::channel::<UiRequest>(1).0,
+        job_tx: std::sync::mpsc::channel::<JobDone>().0,
+        jobs: std::sync::mpsc::channel::<JobDone>().1,
+        send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
+        read_tx: std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP).0,
+        strip_host: None,
+        view: View::Workflows,
+        agent_idx: 0,
+        sel_id: String::new(),
+        sel_name: String::new(),
+        panes: Vec::new(),
+        pane_idx: 0,
+        pane_sel: None,
+        pending_pane: None,
+        fleet_search: None,
+        screen: String::new(),
+        scroll: 0,
+        screen_h: 0,
+        screen_w: 150,
+        tree_h: 0,
+        history: 0,
+        input: crate::text_editor::TextEditor::new("", false),
+        hist: crate::input_history::InputHistory::default(),
+        direct: false,
+        direct_buf: String::new(),
+        ticks: 0,
+        wf_idx: 0,
+        wf_sel_id: String::new(),
+        wf_filter: crate::wf_filter::WfFilter::default(),
+        seen_wf: std::collections::HashMap::new(),
+        seen_env: std::collections::HashMap::new(),
+        mail_boot_seeded: false,
+        hit: Hit::default(),
+        wf_item_of: Vec::new(),
+        tree_idx: 0,
+        tree_sel: None,
+        tree_offset: 0,
+        expanded: std::collections::HashSet::new(),
+        pane_activity: std::collections::HashMap::new(),
+        fleet: Default::default(),
+        copy: None,
+        copy_search: None,
+        copy_last: None,
+        copy_hit: None,
+        mouse_sel: None,
+        mouse_gest: Default::default(),
+        modal: None,
+        detail: None,
+        detail_scroll: 0,
+        detail_hx: 0,
+        detail_h: 0,
+        card_scroll: 0,
+        card_h: 0,
+        card_agent: None,
+        modal_h: 0,
+        toasts: Vec::new(),
+        notify_mode: crate::notify::NotifyMode::Off,
+        term_caps: crate::notify::TermCaps::default(),
+        notif_prev: None,
+        cfg: drover_core::config::UiConfig::default(),
+        scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+        poll_ticks: 1,
+    };
+    {
+        let mut b = ui.board.blocking_write();
+        b.journal = vec![
+            ev(Some("kkk"), "host joined"),
+            ev(Some("kkk"), "scanned · 3 clis"),
+            ev(None, "connected · session ab12"),
+            ev(Some("beta"), "task t-9 → Failed"),
+        ];
+    }
+    let board = ui.board.blocking_read().clone();
+    (ui, board)
+}
+
+#[test]
+fn f3_opens_the_journal_tail_from_a_list_view() {
+    let (mut ui, board) = board_with_journal();
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal {
+            entries,
+            query,
+            cursor,
+            hx,
+            ..
+        }) => {
+            assert_eq!(entries.len(), 4, "the board tail is snapshotted");
+            assert_eq!(query.as_str(), "", "fresh filter");
+            assert_eq!(*cursor, 0);
+            assert_eq!(*hx, 0, "fresh journal starts un-scrolled");
+        }
+        other => panic!("F3 must open the journal, got {other:?}"),
+    }
+}
+
+#[test]
+fn f3_on_the_open_journal_closes_it_for_real() {
+    // The 890 live trap: the operator reads the journal and presses F3
+    // again to leave — the header's "F3 journal" reads as a toggle, and
+    // the whole F-family behaves that way (F1/F4 close theirs on any
+    // key, ctrl+k closes the palette — the 759 family). The key landed
+    // NOWHERE: the fall-through editor arm ate it, the journal stayed,
+    // and the next typing went into the filter. The repeated opener
+    // closes — and the close arm RETURNS (no re-creation: the
+    // invisible-modal class).
+    let (mut ui, board) = board_with_journal();
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    assert!(
+        matches!(&ui.modal, Some(Modal::Journal { .. })),
+        "the journal is open"
+    );
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    assert!(ui.modal.is_none(), "F3 again closes — no invisible modal");
+    // The keys are free: the next F3 re-opens (a toggle, not a dead
+    // state).
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    assert!(
+        matches!(&ui.modal, Some(Modal::Journal { .. })),
+        "F3 re-opens after its own close"
+    );
+    // Mid-filter too: F-keys are not letters (the 884 rule is about
+    // LETTERS) — the toggle answers on a typed query the same way.
+    handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal { query, .. }) => {
+            assert_eq!(query.as_str(), "e", "the letter types first");
+        }
+        _ => panic!("modal stays open for the letter"),
+    }
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    assert!(ui.modal.is_none(), "F3 closes mid-filter as well");
+}
+
+#[test]
+fn typing_filters_and_arrows_move_for_real() {
+    let (mut ui, board) = board_with_journal();
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    // Type `e` — only the beta host's line matches ("beta", "Failed");
+    // a, d, l, t would also type.
+    handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal { query, cursor, .. }) => {
+            assert_eq!(query.as_str(), "e");
+            assert_eq!(*cursor, 0);
+        }
+        _ => panic!("modal stays open"),
+    }
+    // Wave 884 (the live find: "w884-blocked" landed as
+    // "w884-bloced"): with a typed query the letters are the
+    // filter's — `j` TYPES; the shown rows move with the ARROWS.
+    handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal { query, cursor, .. }) => {
+            assert_eq!(query.as_str(), "ej", "j types into the query");
+            assert_eq!(*cursor, 0, "typing does not move the cursor");
+        }
+        _ => panic!("modal stays open"),
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal { query, cursor, .. }) => {
+            assert_eq!(query.as_str(), "e", "backspace edits, the arrow moves");
+            assert_eq!(*cursor, 1, "↓ walks the shown rows mid-filter");
+        }
+        _ => panic!("modal stays open"),
+    }
+    // Backspace clears the filter; the full tail is visible again and
+    // j/k browse once more (the empty line keeps the browse grammar).
+    handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal { query, cursor, .. }) => {
+            assert_eq!(query.as_str(), "");
+            assert_eq!(*cursor, 2, "j walks the visible rows");
+        }
+        _ => panic!("modal stays open"),
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Char('k'))).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal { cursor, .. }) => {
+            assert_eq!(*cursor, 1, "k walks back up");
+        }
+        _ => panic!("modal stays open"),
+    }
+    // A nonsense query empties the visible set and clamps to 0.
+    handle_key(&mut ui, &board, press(KeyCode::Char('z'))).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Char('z'))).unwrap();
+    match &ui.modal {
+        Some(Modal::Journal { query, cursor, .. }) => {
+            assert_eq!(query.as_str(), "zz");
+            assert_eq!(*cursor, 0, "clamped when nothing matches");
+        }
+        _ => panic!("modal stays open"),
+    }
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(ui.modal.is_none(), "Esc must close the journal");
+}
+
+#[test]
+fn page_home_end_and_esc_for_real() {
+    let mut ui = Ui {
+        own_session: None,
+        board: drover_core::board::shared(),
+        store: Arc::new(Store::load(std::env::temp_dir().join("drover-journal2.db"))),
+        wake: mpsc::channel::<()>(1).0,
+        locally_failed_mail: Vec::new(),
+        locally_cancelled_wf: Vec::new(),
+        req: mpsc::channel::<UiRequest>(1).0,
+        job_tx: std::sync::mpsc::channel::<JobDone>().0,
+        jobs: std::sync::mpsc::channel::<JobDone>().1,
+        send_tx: std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP).0,
+        read_tx: std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP).0,
+        strip_host: None,
+        view: View::Workflows,
+        agent_idx: 0,
+        sel_id: String::new(),
+        sel_name: String::new(),
+        panes: Vec::new(),
+        pane_idx: 0,
+        pane_sel: None,
+        pending_pane: None,
+        fleet_search: None,
+        screen: String::new(),
+        scroll: 0,
+        screen_h: 0,
+        screen_w: 150,
+        tree_h: 0,
+        history: 0,
+        input: crate::text_editor::TextEditor::new("", false),
+        hist: crate::input_history::InputHistory::default(),
+        direct: false,
+        direct_buf: String::new(),
+        ticks: 0,
+        wf_idx: 0,
+        wf_sel_id: String::new(),
+        wf_filter: crate::wf_filter::WfFilter::default(),
+        seen_wf: std::collections::HashMap::new(),
+        seen_env: std::collections::HashMap::new(),
+        mail_boot_seeded: false,
+        hit: Hit::default(),
+        wf_item_of: Vec::new(),
+        tree_idx: 0,
+        tree_sel: None,
+        tree_offset: 0,
+        expanded: std::collections::HashSet::new(),
+        pane_activity: std::collections::HashMap::new(),
+        fleet: Default::default(),
+        copy: None,
+        copy_search: None,
+        copy_last: None,
+        copy_hit: None,
+        mouse_sel: None,
+        mouse_gest: Default::default(),
+        modal: None,
+        detail: None,
+        detail_scroll: 0,
+        detail_hx: 0,
+        detail_h: 0,
+        card_scroll: 0,
+        card_h: 0,
+        card_agent: None,
+        modal_h: 0,
+        toasts: Vec::new(),
+        notify_mode: crate::notify::NotifyMode::Off,
+        term_caps: crate::notify::TermCaps::default(),
+        notif_prev: None,
+        cfg: drover_core::config::UiConfig::default(),
+        scrollback: drover_core::config::DEFAULT_SCROLLBACK,
+        poll_ticks: 1,
+    };
+    {
+        let mut b = ui.board.blocking_write();
+        b.journal = (0..25)
+            .map(|i| ev(Some("kkk"), &format!("event {i}")))
+            .collect();
+    }
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    // PgDn steps by a page; PgUp back; Home/End jump.
+    handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 10, .. })));
+    handle_key(&mut ui, &board, press(KeyCode::PageDown)).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 20, .. })));
+    handle_key(&mut ui, &board, press(KeyCode::End)).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 24, .. })));
+    handle_key(&mut ui, &board, press(KeyCode::Home)).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
+    // g/G too.
+    handle_key(&mut ui, &board, press(KeyCode::Char('G'))).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 24, .. })));
+    handle_key(&mut ui, &board, press(KeyCode::Char('g'))).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
+    // Esc closes for real — the guard class (see key_close_tests).
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(ui.modal.is_none(), "Esc must close the journal");
+}
+
+#[test]
+fn f3_journal_refreshes_live_against_a_growing_board() {
+    let (mut ui, board) = board_with_journal();
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
+    // A peer event lands after the snapshot was taken.
+    let mut live = board.journal.clone();
+    live.insert(0, ev(None, "host beta left"));
+    if let Some(Modal::Journal {
+        entries, cursor, ..
+    }) = &mut ui.modal
+    {
+        crate::journal::refresh(entries, &live, cursor); // render() each frame
+        assert_eq!(entries.len(), 5, "new events are picked up live");
+        assert_eq!(entries[0].line, "host beta left", "newest on top");
+        assert_eq!(*cursor, 0, "pinned at the newest end auto-follows");
+    }
+}
+
+#[test]
+fn journal_arrows_scroll_long_lines_and_esc_still_closes() {
+    // P2 #9 dobór on the real handler: ←/→ must scroll the hx offset
+    // (so a long event line's tail is readable), saturate at 0, survive a
+    // filter, and Esc must still close — no regression to the esc guard.
+    let (mut ui, board) = board_with_journal();
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    // Left at 0 saturates; Right advances.
+    handle_key(&mut ui, &board, press(KeyCode::Left)).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 0, .. })));
+    handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Right)).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
+    // hx survives a filter narrowing; with text the letters type
+    // (wave 884) and the shown rows move with the ARROWS.
+    handle_key(&mut ui, &board, press(KeyCode::Char('e'))).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
+    handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+    assert!(matches!(&ui.modal, Some(Modal::Journal { hx: 2, .. })));
+    let typed = match &ui.modal {
+        Some(Modal::Journal { query, .. }) => query.as_str().to_string(),
+        _ => String::new(),
+    };
+    assert_eq!(typed, "ej", "j types mid-filter");
+    handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    assert!(matches!(
+        &ui.modal,
+        Some(Modal::Journal {
+            hx: 2,
+            cursor: 1,
+            ..
+        })
+    ));
+    // Esc still closes for real (the invisible-modal guard).
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    assert!(ui.modal.is_none(), "Esc closes the journal after hscroll");
+}
