@@ -1020,4 +1020,257 @@ impl Ui {
             self.toasts
         );
     }
+    /// Fill the open model picker from its job. The picker that started the
+    /// job upgrades; anything else (esc'd, swapped, a NEWER picker) drops the
+    /// result.
+    /// The pane form's CLI probe landed (wave 822): patch the OPEN form's
+    /// carried list — identity-guarded on the job id and the agent word, a
+    /// closed or re-aimed form is never resurrected (the invisible-modal
+    /// class, by construction). A failed probe keeps the shell-only
+    /// snapshot and says so once — the form works, shell is always offered.
+    pub(super) fn fill_pane_form_clis(
+        &mut self,
+        job: u64,
+        agent: String,
+        clis: Vec<usize>,
+        err: Option<String>,
+    ) {
+        let verdict = {
+            let Some(Modal::PaneForm {
+                job: j,
+                agent: form_agent,
+                clis: form_clis,
+                ..
+            }) = &mut self.modal
+            else {
+                return;
+            };
+            if *j != Some(job) || form_agent.as_str() != agent {
+                return;
+            }
+            *j = None; // the probe answered — done, whatever it said
+            match err {
+                Some(e) => Err(e), // keep the [0] snapshot — the probe said "no news"
+                None => {
+                    *form_clis = clis;
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = verdict {
+            toast(self, format!("clis: {e} — shell offered"), true);
+        }
+    }
+
+    pub(super) fn fill_models(
+        &mut self,
+        job: u64,
+        current: Option<String>,
+        list: Vec<String>,
+        err: Option<String>,
+    ) {
+        let Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            job: j,
+            agent,
+            kind,
+            query,
+            typing,
+            ..
+        })) = self.modal.clone()
+        else {
+            return;
+        };
+        if j != Some(job) {
+            return;
+        }
+        if let Some(e) = err {
+            // The probe never answered: a silent host. Say it and close —
+            // don't fall back to the free-text form for a host that isn't
+            // there (it would look like the key "worked").
+            self.modal = None;
+            toast(self, format!("models: {e}"), true);
+            return;
+        }
+        if list.is_empty() {
+            // A host that answered but has no model list (CLI without one):
+            // the free-text form, prefilled with the current model.
+            self.modal = Some(Modal::ModelForm {
+                agent,
+                kind,
+                value: TextEditor::new(current.as_deref().unwrap_or(""), true),
+            });
+        } else {
+            let cursor = current
+                .as_ref()
+                .and_then(|c| list.iter().position(|m| m == c))
+                .unwrap_or(0);
+            // A query pre-typed while the list loaded applies now; the
+            // cursor reseats onto a shown model (an applied filter that
+            // hides the current model never strands the cursor).
+            let shown = crate::model_picker::shown_models(&list, query.as_str());
+            let cursor = crate::wf_filter::shown_reseat(&shown, cursor);
+            self.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+                agent,
+                kind,
+                job: None,
+                models: list,
+                current,
+                cursor,
+                query,
+                typing,
+                win: 0, // fresh open: the const applies until the first paint
+            }));
+        }
+    }
+
+    /// Fill the open task transcript from its job: the task, a "task not
+    /// found" toast, or the wire error — only for the modal that started
+    /// it. Wave 798: the job may also be the live refresher's re-fetch on
+    /// a HELD snapshot — then "not found"/error must not close the
+    /// reading surface: the snapshot stays as the honest last-known state
+    /// and the polling stops (the 639/797 rule — a reading surface never
+    /// closes itself). Only the initial fill answers hard.
+    pub(super) fn fill_task(
+        &mut self,
+        job: u64,
+        task: std::result::Result<
+            Option<drover_core::remote_agents_shared::AutonomousTask>,
+            String,
+        >,
+    ) {
+        let Some(Modal::TaskTranscript {
+            job: j,
+            wf_name,
+            agent,
+            scroll,
+            hx,
+            verify,
+            wf_id,
+            verify_ts,
+            receipt,
+            task: held,
+            restore,
+            ..
+        }) = self.modal.clone()
+        else {
+            return;
+        };
+        if j != Some(job) {
+            return;
+        }
+        match task {
+            Ok(Some(t)) => {
+                self.modal = Some(Modal::TaskTranscript {
+                    wf_name,
+                    agent,
+                    task: Some(t),
+                    scroll,
+                    hx,
+                    verify,
+                    wf_id,
+                    verify_ts,
+                    receipt,
+                    job: None,
+                    restore,
+                });
+            }
+            Ok(None) => {
+                // A resume modal carries the store's receipt (wave 771):
+                // the host forgetting the task is not a dead end — the
+                // receipt IS the honest answer, the modal stays. A board
+                // transcript closes with the toast, as before — but a
+                // REFRESH on a held snapshot keeps the snapshot (wave 798).
+                if receipt.is_some() || held.is_some() {
+                    self.modal = Some(Modal::TaskTranscript {
+                        wf_name,
+                        agent,
+                        task: held,
+                        scroll,
+                        hx,
+                        verify,
+                        wf_id,
+                        verify_ts,
+                        receipt,
+                        job: None,
+                        restore,
+                    });
+                } else {
+                    self.modal = None;
+                    toast(
+                        self,
+                        format!("task not found on {agent} (host restarted?)"),
+                        true,
+                    );
+                }
+            }
+            Err(e) => {
+                // The initial fill failing is the honest dead end; a
+                // refresh failing (host blinked mid-read) just stops the
+                // polling — the held snapshot is what the reader has.
+                if held.is_none() {
+                    self.modal = None;
+                    toast(self, format!("transcript: {e}"), true);
+                } else {
+                    self.modal = Some(Modal::TaskTranscript {
+                        wf_name,
+                        agent,
+                        task: held,
+                        scroll,
+                        hx,
+                        verify,
+                        wf_id,
+                        verify_ts,
+                        receipt,
+                        job: None,
+                        restore,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Wave 798: the open transcript's quiet re-fetch. Called every idle
+    /// tick; [`crate::transcript::refresh_due`] gates it to ~2 s and to a
+    /// held queued/running snapshot with nothing in flight. Spawns the
+    /// same detached bounded `TaskGet` worker as the open (BACKLOG #15) —
+    /// the console never waits on the wire.
+    pub(super) fn refresh_transcript(&mut self, ticks: u32) {
+        use drover_core::remote_agents_shared::Command;
+        let (agent, task_id) = match &self.modal {
+            Some(Modal::TaskTranscript {
+                task: Some(t),
+                agent,
+                job,
+                receipt,
+                ..
+            }) => {
+                if !crate::transcript::refresh_due(ticks, Some(t), job.is_some(), receipt.is_some())
+                {
+                    return;
+                }
+                (agent.clone(), t.id.clone())
+            }
+            _ => return,
+        };
+        let job = next_job_id();
+        let tx = self.job_tx.clone();
+        let req = self.req.clone();
+        std::thread::spawn(move || {
+            let res = models::task_get_outcome(
+                models::run_bounded(
+                    &req,
+                    &agent,
+                    Command::TaskGet {
+                        id: task_id.clone(),
+                    },
+                    drover_core::models::CMD_REPLY_TIMEOUT,
+                ),
+                &task_id,
+            );
+            let _ = tx.send(JobDone::Task { job, task: res });
+        });
+        if let Some(Modal::TaskTranscript { job: j, .. }) = &mut self.modal {
+            *j = Some(job);
+        }
+    }
 }
