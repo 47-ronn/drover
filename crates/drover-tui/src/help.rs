@@ -76,7 +76,8 @@ drover — the console
                 y yank (OSC52) · o open the link under the cursor (the
                 row it sits on; xdg-open) · esc exit
 
-[2] workflows  the board (grouped NEEDS YOU / running / waiting / ended)
+[2] workflows  the board (grouped NEEDS YOU / running / verifying /
+              waiting / ended)
               j/k move · PgUp/PgDn page · n next NEEDS YOU (wraps; the
               walk rides the SHOWN rows — a narrowed board walks its
               own;
@@ -134,8 +135,8 @@ drover — the console
               dropped WITH a warning toast, never silently
               verify on = the host the verify command runs on
               (empty = dst — the CLI's --verify-on)
-              wake in = seconds to the fire deadline even unmet
-              (empty = no timer — the CLI's --wake-in)
+              wake in = seconds to the deadline (empty = no timer —
+              the CLI's --wake-in)
               the deadline escapes the JOIN, never the HUMAN: a parked
               (gated) workflow holds past its wake deadline until you
               approve — and approving after the world moved re-checks
@@ -459,6 +460,42 @@ mod info_tests {
         )
         .unwrap();
         assert!(slot.is_none(), "any other key closes the info");
+    }
+
+    #[test]
+    fn help_speaks_the_real_board_groups_and_the_1026_wake_grammar() {
+        // Wave 1046: two help drifts, both "the surface says what the
+        // product does not". (1) The board's real sections are NEEDS YOU /
+        // running / verifying / waiting / ended — verifying exists since
+        // the verify step (the 1040 live frame painted `── verifying ──`
+        // in the section rail); the help's groups line omitted it. (2) The
+        // wake-in field line still sold "the fire deadline even unmet" —
+        // the same words 1026 strangled on the form hint ("the hint sold
+        // 'fire at the deadline even unmet' while the SAME form carries a
+        // gate row"); the receipt, the form hint and the detail speak the
+        // one grammar now, and the help line was the LAST survivor of that
+        // sweep (the 1044 lesson: an invariant changed later leaves OLD
+        // words on the surfaces that were not combed). The invariant
+        // paragraph right below the field line already teaches the whole
+        // law; the field line keeps the mechanics.
+        // HELP hand-wraps at 72 columns — compare whitespace-normalized.
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("grouped NEEDS YOU / running / verifying / waiting / ended"),
+            "the groups line names every real section"
+        );
+        assert!(
+            !HELP.contains("fire deadline even unmet"),
+            "the fire promise is gone from the field line"
+        );
+        assert!(
+            HELP.contains("wake in = seconds to the deadline"),
+            "the field line keeps the mechanics"
+        );
+        assert!(
+            HELP.contains("the deadline escapes the JOIN, never the HUMAN"),
+            "the invariant paragraph keeps teaching the law"
+        );
     }
 
     #[test]

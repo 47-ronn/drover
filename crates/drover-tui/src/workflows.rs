@@ -784,6 +784,53 @@ mod tests {
         assert_eq!(holder(&w, &[]), "kkk");
     }
 
+    #[test]
+    fn the_board_groups_speak_the_real_sections_and_the_help_says_so() {
+        // Wave 1046: the board's real sections — NEEDS YOU / running /
+        // verifying / waiting / ended (the verifying section exists since
+        // the verify step; the 1040 live frame) — and the help's groups
+        // line must speak THE SAME words. The pin composes the phrase from
+        // the labels themselves: a future group change flips this test and
+        // forces the help comb (the 1044 lesson — old words survive on
+        // surfaces nobody combed).
+        let states = [
+            "needs_human:no sources — the join is vacuously met",
+            "fired",
+            "verifying",
+            "armed",
+            "ended:done",
+        ];
+        let workflows = states
+            .iter()
+            .map(|s| {
+                let mut w = test_wf(s);
+                w.state = s.to_string();
+                w
+            })
+            .collect();
+        let b = Board {
+            workflows,
+            ..Default::default()
+        };
+        let labels: Vec<&str> = board_rows(&b).iter().map(|(_, g)| *g).collect();
+        assert_eq!(
+            labels,
+            vec!["NEEDS YOU", "running", "verifying", "waiting", "ended"],
+            "the sections in board order"
+        );
+        // HELP hand-wraps at 72 columns (the wrap contract), so the phrase
+        // may be split across lines — compare whitespace-normalized.
+        let phrase = format!("grouped {}", labels.join(" / "));
+        let help_flat = crate::help::HELP
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            help_flat.contains(&phrase),
+            "HELP's groups line speaks the real sections: {phrase}"
+        );
+    }
+
     fn test_wf(name: &str) -> Workflow {
         Workflow {
             id: uuid::Uuid::new_v4().to_string(),
