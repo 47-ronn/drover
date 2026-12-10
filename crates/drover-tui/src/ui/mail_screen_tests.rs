@@ -271,7 +271,7 @@ fn o_in_the_detail_speaks_and_the_reading_place_stands_on_a_ghost() {
 #[test]
 fn the_detail_title_sells_the_door_and_leads_with_the_identity() {
     let e = letter("local");
-    let t = crate::inbox::envelope_title(&e, false, false, 0, 9, 0);
+    let t = crate::inbox::envelope_title(&e, false, false, 0, 9, 0, 92);
     assert!(
         t.contains("drover-kkk → local · t1034"),
         "identity first: {t}"
@@ -285,4 +285,46 @@ fn the_detail_title_sells_the_door_and_leads_with_the_identity() {
         "the verbs stay: {t}"
     );
     assert!(!t.contains("envelope —"), "the prefix is spent: {t}");
+}
+
+/// The 868 contract reaches the detail's title (wave 1036): a WIDE
+/// topic does not clip the way out mid-word — the verbs yield WHOLE
+/// segments from the tail (the door first — it also sells in the list's
+/// title), the identity and the way out keep their columns, and the
+/// painted line fits the budget it was given.
+#[test]
+fn a_wide_topic_yields_whole_verbs_and_keeps_the_way_out() {
+    let mut e = letter("local");
+    e.topic = "a-wide-topic-for-the-budget-pin".into();
+    let t = crate::inbox::envelope_title(&e, false, false, 0, 9, 0, 90);
+    assert!(
+        t.contains("a-wide-topic-for-the-budget-pin"),
+        "the identity never yields (the 741 priority): {t}"
+    );
+    assert!(
+        t.contains("s send · x withdraw · esc inbox"),
+        "the way out stays, whole: {t}"
+    );
+    assert!(
+        !t.contains("o screen") && !t.contains("y yank") && !t.contains("R resend"),
+        "the yield is whole segments, tail-first (the door first): {t}"
+    );
+    let painted = unicode_width::UnicodeWidthStr::width(t.as_str());
+    assert!(
+        painted <= 90,
+        "the budget wraps the paint: {painted} ≤ 90: {t}"
+    );
+}
+
+/// The grammar's documented limit (the 741 priority's own edge): an
+/// identity wider than the whole row keeps its words in the STRING and
+/// the way out keeps its words too — the paint decides what fits, the
+/// function never half-words a segment away.
+#[test]
+fn an_identity_wider_than_the_row_keeps_its_words_in_the_string() {
+    let mut e = letter("local");
+    e.topic = "w".repeat(100);
+    let t = crate::inbox::envelope_title(&e, false, false, 0, 9, 0, 90);
+    assert!(t.contains(&"w".repeat(100)), "identity whole: {t}");
+    assert!(t.contains("esc inbox"), "the way out's words stay: {t}");
 }

@@ -644,16 +644,19 @@ pub fn inbox_detail(e: &Envelope) -> Vec<String> {
 }
 
 /// The envelope title's words (the 773 rule — a hint only where it acts,
-/// the 862 family vocabulary): the identity and the verb set always; the
-/// reading place only where it acts — a vertical overflow names the
-/// position (`↑↓ scroll 5/18`), a horizontal cut names the window (`x3+`;
-/// `x0+` = at the head, more to the right — ← reaches it). A letter that
-/// fits whole keeps the quiet line: a `1/9` on a fitting page is a lie
-/// about needing to scroll. The place sits FIRST after the identity — the
-/// verbs trail, so a narrow terminal clips the verbs and keeps the place
-/// (the 741 priority). The identity leads bare (`from → to` — the 1034
-/// swap: the `envelope — ` prefix's 11 columns are the door's
-/// advertisement price; the popup names itself by being the ⏎ surface).
+/// the 862 family vocabulary): the identity and the place ALWAYS (the 741
+/// priority — they sit first), the verbs fill the REST under the REAL
+/// paint budget (the 868 contract — `width` is the popup's inner width)
+/// and yield WHOLE segments from the tail when the identity is wide — the
+/// old quoted format clipped mid-word: a wide identity ate "esc inb" off
+/// the paint, the way out half-painted. `esc inbox` sits last and never
+/// yields (the verbs_line grammar); the reading place only where it acts
+/// — a vertical overflow names the position (`↑↓ scroll 5/18`), a
+/// horizontal cut names the window (`x3+`; `x0+` = at the head, more to
+/// the right — ← reaches it). A letter that fits whole keeps the quiet
+/// line: a `1/9` on a fitting page is a lie about needing to scroll. An
+/// identity wider than the whole row still clips (the 741 priority's own
+/// limit: the words stay in the string, the paint decides).
 pub(crate) fn envelope_title(
     e: &Envelope,
     overflow_v: bool,
@@ -661,6 +664,7 @@ pub(crate) fn envelope_title(
     scroll: usize,
     total: usize,
     hx: usize,
+    width: usize,
 ) -> String {
     let (from, to, topic) = (&e.from, &e.to_agent, &e.topic);
     let mut pos = Vec::new();
@@ -670,14 +674,25 @@ pub(crate) fn envelope_title(
     if overflow_h {
         pos.push(format!("x{hx}+"));
     }
-    if pos.is_empty() {
-        format!(" {from} → {to} · {topic} · s send · x withdraw · R resend · y yank · o screen · esc inbox ")
-    } else {
-        format!(
-            " {from} → {to} · {topic} · {} · s send · x withdraw · R resend · y yank · o screen · esc inbox ",
-            pos.join(" · ")
-        )
+    let mut head = format!(" {from} → {to} · {topic}");
+    if !pos.is_empty() {
+        head.push_str(&format!(" · {}", pos.join(" · ")));
     }
+    let budget = width.saturating_sub(unicode_width::UnicodeWidthStr::width(head.as_str()) + 3);
+    let verbs = crate::ui::verbs_line(
+        budget,
+        [
+            "s send",
+            "x withdraw",
+            "R resend",
+            "y yank",
+            "o screen",
+            "esc inbox",
+        ]
+        .as_slice(),
+        1,
+    );
+    format!("{head} · {verbs} ")
 }
 
 /// The full detail of one letter, the reading family's way (the 862
@@ -719,7 +734,7 @@ pub(crate) fn render_envelope_detail(
     *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
     let overflow_v = total > inner_h;
     let overflow_h = widest > inner_w;
-    let title = envelope_title(env, overflow_v, overflow_h, *scroll, total, *hx);
+    let title = envelope_title(env, overflow_v, overflow_h, *scroll, total, *hx, inner_w);
     let rows: Vec<Line> = lines
         .iter()
         .skip(*scroll)
@@ -1093,38 +1108,41 @@ pub(crate) fn render_inbox(
         Block::new()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(PAL.border))
-            .title(format!(
-                " inbox — {} · {} ",
-                if mail.len() == 1 {
+            .title({
+                // The budget is the PAINT, not a const (the 868 contract,
+                // wave 1036 — the detail title's grammar): the count words
+                // (" inbox — N envelope(s) · ") grow with the mailbox, and
+                // a fixed budget either starved the verbs or bet on a
+                // worst-case prefix forever — the verbs line gets exactly
+                // the columns the prefix leaves.
+                let count_words = if mail.len() == 1 {
                     "1 envelope".to_string()
                 } else {
                     format!("{} envelope(s)", mail.len())
-                },
+                };
+                let head = format!(" inbox — {count_words} · ");
+                let budget =
+                    inner_w.saturating_sub(unicode_width::UnicodeWidthStr::width(head.as_str()));
                 // Wave 773: the title speaks the inbox's verbs, yielding
-                // whole segments when narrow (the fixed 92-col modal gives
-                // a title line of ~90). The verbs SPEAK THE STATE (the
-                // journal's typed footer grammar): while the caret holds
-                // the filter s/R/x/y/j/k are dead (they gate on
+                // whole segments when narrow. The verbs SPEAK THE STATE
+                // (the journal's typed footer grammar): while the caret
+                // holds the filter s/R/x/y/o/j/k are dead (they gate on
                 // `!typing`) — the words name what acts NOW.
-                if typing {
+                let verbs = if typing {
                     crate::ui::verbs_line(
-                        72,
+                        budget,
                         ["letters filter", "←/→ caret", "⏎ keep", "esc close"].as_slice(),
                         1,
                     )
                 } else {
-                    // The door sells second (the 1033 grammar — the bench
-                    // verb rides the open verb); the budget wraps the REAL
-                    // painted line (the 868 contract): prefix " inbox — N
-                    // envelope(s) · " + the survivors must fit the 92-col
-                    // popup — at 72 the survivor line (71) clipped `esc
-                    // close` off the paint. R resend yields here and is
-                    // taught by the detail's title (where the verb lives —
-                    // its own comment says so); / and j/k yield first
-                    // (navigation: the filter line and the body teach
-                    // them). Widths: survivors 60, worst prefix 27 → 87 ≤ 90.
+                    // The door sells second (the 1033 grammar); R resend
+                    // yields before the door and is taught by the DETAIL's
+                    // title (where the verb lives — its own comment says
+                    // so); / and j/k yield first (navigation: the filter
+                    // line and the body teach them). Measured, the paint
+                    // holds the same survivors at every count.
                     crate::ui::verbs_line(
-                        63,
+                        budget,
                         [
                             "⏎ open",
                             "o screen",
@@ -1139,8 +1157,9 @@ pub(crate) fn render_inbox(
                         .as_slice(),
                         1,
                     )
-                }
-            )),
+                };
+                format!("{head}{verbs} ")
+            }),
     );
     f.render_widget(p, area);
 }
@@ -1352,6 +1371,36 @@ mod render_smoke_tests {
         assert!(s.contains("esc close"), "the way out stays: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
+    }
+
+    /// The measured budget (the 868 contract, wave 1036): a BIG mailbox
+    /// grows the count words (" inbox — 40 envelope(s) · ") and the verb
+    /// set must keep its columns — the budget is the prefix the paint
+    /// really lays down, not a const that bet on one worst case.
+    #[test]
+    fn a_big_mailbox_keeps_the_verb_set_at_its_measured_budget() {
+        let mail: Vec<Envelope> = (0..40)
+            .map(|i| {
+                let mut e = env();
+                e.id = format!("e{i}");
+                e.created_at = i as u64;
+                e
+            })
+            .collect();
+        let s = frame_string(92, 14, |f, a| {
+            render_inbox(
+                f,
+                a,
+                &mail,
+                0,
+                &crate::text_editor::TextEditor::default(),
+                false,
+            );
+        });
+        assert!(s.contains("40 envelope(s)"), "the count speaks: {s}");
+        assert!(s.contains("o screen"), "the door keeps its columns: {s}");
+        assert!(s.contains("x withdraw"), "the stop hand stays: {s}");
+        assert!(s.contains("esc close"), "the way out stays: {s}");
     }
 
     /// The title speaks the TYPING state (the journal's typed footer
@@ -3303,7 +3352,7 @@ mod reading_family_tests {
         e.reply = None;
         // A fitting letter keeps the quiet line: no scroll words, no x0+ —
         // a `1/9` on a fitting page is a lie about needing to scroll.
-        let t = envelope_title(&e, false, false, 0, 9, 0);
+        let t = envelope_title(&e, false, false, 0, 9, 0, 92);
         assert!(!t.contains("scroll"), "fits: the title stays quiet: {t}");
         assert!(!t.contains("x0+"), "fits: no slice words: {t}");
         assert!(
@@ -3328,16 +3377,16 @@ mod reading_family_tests {
         );
         // Vertical overflow names the position; horizontal names the
         // window (`x0+` = at the head, more to the right).
-        let t = envelope_title(&e, true, false, 4, 18, 0);
+        let t = envelope_title(&e, true, false, 4, 18, 0, 92);
         assert!(t.contains("↑↓ scroll 5/18"), "{t}");
         assert!(!t.contains("x0+"), "no horizontal words without a cut: {t}");
-        let t = envelope_title(&e, false, true, 0, 5, 0);
+        let t = envelope_title(&e, false, true, 0, 5, 0, 92);
         assert!(t.contains("x0+"), "{t}");
         assert!(
             !t.contains("scroll"),
             "no vertical words without overflow: {t}"
         );
-        let t = envelope_title(&e, true, true, 0, 18, 5);
+        let t = envelope_title(&e, true, true, 0, 18, 5, 92);
         assert!(t.contains("↑↓ scroll 1/18"), "{t}");
         assert!(t.contains("x5+"), "{t}");
     }
