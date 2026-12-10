@@ -49,12 +49,16 @@ pub struct Envelope {
     /// Delivered timestamp (Unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<u64>,
-    /// WHY a QUEUED letter still waits: the engine's newest delivery word
-    /// ("delivery retry: …" / "delivery timed out — …"), verbatim with the
-    /// ANSI stripped (the store fills it on read; wave 742 live find — the
-    /// inbox could only say "waiting for delivery", the host's refusal
-    /// lived in `drover log`). `None` on every other state: delivered /
-    /// replied / failed carry their own visible truths.
+    /// WHY a WAITING letter still waits: the engine's newest word on the
+    /// WAITING half, verbatim with the ANSI stripped (the store fills it
+    /// on every read). A QUEUED letter carries its newest delivery word
+    /// (742: "delivery retry: …" / "delivery timed out — …"); a DELIVERED
+    /// letter carries its newest answer word (970/968: "the answer did
+    /// not come from {dst}: … — still waiting" — a dead host holding the
+    /// answer must not render as a fresh one). LANDED states keep None:
+    /// replied/failed carry their own visible truths (the reply / the ✗
+    /// mark), and a delivered row whose newest word is a stale queued-side
+    /// retry stays None too (the 742 pin).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_note: Option<String>,
 }

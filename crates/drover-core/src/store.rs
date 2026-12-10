@@ -1109,16 +1109,13 @@ impl Store {
         Ok(out)
     }
 
-    /// For every QUEUED envelope: its newest journal event, when that is a
-    /// delivery word ("delivery retry: …" / "delivery timed out — …"),
-    /// ANSI-stripped (the board-notes invariant), verbatim otherwise.
-    /// Other states keep `None` — delivered/replied/failed say their truth
-    /// through task_id/reply/the ✗ mark; a stale why would be noise.
     /// The why slot of the WAITING halves (the 742 read-model contract,
-    /// extended by 968/970): a QUEUED letter carries its newest delivery
-    /// word; a DELIVERED letter carries its newest ANSWER word (the 968
-    /// silence — a dead host holding the answer must not render as a
-    /// fresh one). Landed states speak through their own channels
+    /// extended by 968/970): a QUEUED letter carries its newest DELIVERY
+    /// word (the judge is [`delivery_word`]); a DELIVERED letter carries
+    /// its newest ANSWER word (the 968 silence — a dead host holding the
+    /// answer must not render as a fresh one; the judge is
+    /// [`answer_word`]), ANSI-stripped (the board-notes invariant),
+    /// verbatim otherwise. LANDED states speak through their own channels
     /// (task_id / reply / the ✗ mark) and keep None — a delivered row
     /// whose newest word is a stale queued-side retry stays None too
     /// (the 742 pin). The judge is the row's CURRENT state: the read

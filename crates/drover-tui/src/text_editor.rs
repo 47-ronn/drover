@@ -185,6 +185,19 @@ impl TextEditor {
         editor
     }
 
+    /// `new` for a VERBATIM field: a prefilled LETTER body — newlines
+    /// survive as `\n` (the payload's contract, `insert_verbatim`), the
+    /// replace-on-type prefill semantics stay `new`'s (the first
+    /// keystroke replaces, the 136 family). This is the resend arm's
+    /// constructor: the resend prefills the stored letter, rows and all.
+    #[must_use]
+    pub fn new_verbatim(text: &str, replace_on_type: bool) -> Self {
+        let mut editor = Self::default();
+        editor.insert_verbatim(text);
+        editor.replace_on_type = replace_on_type;
+        editor
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.text
@@ -461,6 +474,19 @@ mod tests {
         e.insert_verbatim("\nmore");
         assert_eq!(e.as_str(), "letter\nmore", "append after the first");
         assert_eq!(e.cursor(), "letter\nmore".len());
+    }
+
+    #[test]
+    fn new_verbatim_prefills_a_multiline_letter_with_replace_on_type() {
+        // The resend arm's constructor: the stored letter's rows survive
+        // the prefill (new() folds them), and the 136 semantics hold —
+        // the first keystroke replaces the whole letter.
+        let e = TextEditor::new_verbatim("line one\nline two", true);
+        assert_eq!(e.as_str(), "line one\nline two", "the rows ride");
+        assert_eq!(e.cursor(), "line one\nline two".len());
+        let mut e = e;
+        e.handle_key(&KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(e.as_str(), "x", "the first keystroke replaces");
     }
 
     #[test]

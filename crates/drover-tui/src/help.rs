@@ -229,6 +229,11 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
   s in the inbox: the letter form opens where you read (the selected
              envelope's host prefills) — the submit and esc both return
              to YOUR row (the filter and the place ride along).
+  R resend:  a SPENT letter (✗ failed / ✓ replied) re-opens the form
+             prefilled — same to/topic/payload, a FRESH envelope (the
+             old letter keeps its verdict); a letter still in flight
+             refuses (x withdraws it first). The list's R and the
+             detail's R are the same verb.
 forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
              a prefilled field (ctrl+p, s, R re-arm) is typed OVER — the
@@ -427,6 +432,28 @@ mod info_tests {
         assert!(
             HELP.contains("aims a row + its palette (no unfold)"),
             "the [3] section names the aim-without-reshape difference"
+        );
+    }
+
+    #[test]
+    fn help_names_the_resend_verb_and_its_spent_only_rule() {
+        // Wave 972 shipped R (resend) on the mail carrier — the board's
+        // R re-arm twin. The M-inbox section must say WHAT it resends
+        // (a spent letter), what the prefill carries, and the in-flight
+        // refusal (a live letter's verb is x). Any word dropped leaves
+        // the operator hand-copying payloads again.
+        assert!(HELP.contains("R resend:"), "the verb is in HELP");
+        assert!(
+            HELP.contains("SPENT letter (✗ failed / ✓ replied)"),
+            "the resendable states are named"
+        );
+        assert!(
+            HELP.contains("a FRESH envelope"),
+            "the fresh-envelope truth (the old verdict stands)"
+        );
+        assert!(
+            HELP.contains("x withdraws it first"),
+            "the in-flight refusal names the live letter's verb"
         );
     }
 

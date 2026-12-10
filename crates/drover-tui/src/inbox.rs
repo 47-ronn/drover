@@ -248,6 +248,61 @@ pub fn yankable(e: &Envelope) -> Option<String> {
     (!payload.is_empty()).then(|| payload.to_string())
 }
 
+/// `R` (resend): a SPENT letter (✗ failed / ✓ replied) re-opens the send
+/// form prefilled with the same to/topic/payload — a FRESH envelope (a new
+/// id; the old letter keeps its verdict, the 884 family: the operator's
+/// hand never rewrites it). This is the board's `R re-arm` twin on the mail
+/// carrier: after the verdict the operator has a hand, not a hand-copy
+/// (yank the payload, open `s`, retype the topic).
+/// The branch reads the STORE row, not the snapshot (the 963 rule on the
+/// new verb: the board row is a 5-s display; a QUEUED snapshot that already
+/// delivered would otherwise let a duplicate letter fly while the original
+/// is still in the agent's context). A letter still in flight refuses —
+/// x is its verb; a letter gone from the store refuses too.
+/// The reader's place rides as identity (the 930/960 contract): submit and
+/// esc return the reader to their row through the inbox, the way `s` keeps.
+/// Returns true when the form armed (the caller must return past its
+/// modal-re-put tail); false leaves the caller's modal standing (the
+/// refusal keeps the list / the detail the reader sits on).
+pub(crate) fn open_resend_form(
+    ui: &mut Ui,
+    e: &Envelope,
+    row: usize,
+    query: &crate::text_editor::TextEditor,
+) -> bool {
+    let verdict = ui
+        .store
+        .envelopes()
+        .ok()
+        .and_then(|all| all.into_iter().find(|m| m.id == e.id))
+        .map(|r| r.state)
+        .unwrap_or_else(|| "gone".into());
+    match verdict.as_str() {
+        "failed" | "replied" => {
+            ui.modal = Some(Modal::SendForm {
+                field: 0,
+                to: crate::text_editor::TextEditor::new(e.to_agent.as_str(), true),
+                topic: crate::text_editor::TextEditor::new(e.topic.as_str(), true),
+                payload: crate::text_editor::TextEditor::new_verbatim(&e.payload, true),
+                inbox_return: Some(InboxReturn {
+                    row,
+                    id: Some(e.id.clone()),
+                    query: query.clone(),
+                }),
+            });
+            true
+        }
+        "queued" | "delivered" => {
+            toast(ui, "still in flight — x withdraws it first".into(), true);
+            false
+        }
+        _ => {
+            toast(ui, "gone from the store — nothing to resend".into(), true);
+            false
+        }
+    }
+}
+
 /// The envelope detail's keys: scroll (j/k, PgUp/PgDn/space, g/G Home/End),
 /// the horizontal slice (←/→ — the reading family's contract, wave 19/862:
 /// window by logical lines, slice the wide ones, no re-wrap), `y` yank
@@ -298,6 +353,17 @@ pub(crate) fn detail_key(
             }
             None => toast(ui, "nothing to copy".into(), true),
         },
+        // `R`: resend the letter you are reading — the verb lives here
+        // because the detail is where the why (and the payload) are read.
+        // The store truth decides (the 963 rule, the same helper the list
+        // keeps); a refusal falls to the tail and this detail stands, an
+        // arm swaps to the form and returns — the reader's row rides in
+        // the return (the inbox is the family's home; the 930 contract).
+        KeyCode::Char('R') => {
+            if open_resend_form(ui, &env, row, &query) {
+                return Ok(());
+            }
+        }
         KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
         KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
         KeyCode::PageDown | KeyCode::Char(' ') => {
@@ -389,10 +455,10 @@ pub(crate) fn envelope_title(
         pos.push(format!("x{hx}+"));
     }
     if pos.is_empty() {
-        format!(" envelope — {from} → {to} · {topic} · y yank · esc inbox ")
+        format!(" envelope — {from} → {to} · {topic} · R resend · y yank · esc inbox ")
     } else {
         format!(
-            " envelope — {from} → {to} · {topic} · {} · y yank · esc inbox ",
+            " envelope — {from} → {to} · {topic} · {} · R resend · y yank · esc inbox ",
             pos.join(" · ")
         )
     }
@@ -741,6 +807,21 @@ pub(crate) fn modal_key(
             // that swaps the modal must return through it (Esc/Enter do).
             return Ok(());
         }
+        // `R`: resend a SPENT letter — the board's R re-arm twin (the
+        // verdict is on the row; the hand follows it). The helper decides
+        // by the STORE row (the 963 rule: a stale queued-looking snapshot
+        // must not arm a duplicate letter); a refusal keeps this list (the
+        // tail re-put below), an arm swaps to the form and returns past
+        // the tail — the same door `s` goes through.
+        KeyCode::Char('R') if !typing => {
+            if let Some(e) = visible.get(cursor) {
+                if open_resend_form(ui, e, cursor, &query) {
+                    return Ok(());
+                }
+            } else {
+                toast(ui, row_missing_words(&mail), true);
+            }
+        }
         KeyCode::PageDown if !typing => {
             cursor = crate::wf_filter::page_cursor(cursor, n, crate::inbox::INBOX_PAGE, true);
         }
@@ -902,6 +983,7 @@ pub(crate) fn render_inbox(
                     [
                         "⏎ open",
                         "s send",
+                        "R resend",
                         "x withdraw",
                         "y yank",
                         "/ filter",
@@ -1087,7 +1169,7 @@ mod render_smoke_tests {
             );
         });
         assert!(s.contains(" inbox — 1 envelope "), "title: {s}");
-        assert!(s.contains("x withdraw"), "the title speaks the verbs: {s}");
+        assert!(s.contains("R resend"), "the title speaks the verbs: {s}");
         assert!(s.contains("filter ▏"), "the filter line: {s}");
         assert!(s.contains("wave156"), "the row renders");
     }
@@ -2141,6 +2223,168 @@ mod tests {
         );
     }
 
+    // --- R (resend): the spent letter's hand (wave 972) --------------------
+
+    #[test]
+    fn r_resends_a_spent_letter_whole() {
+        // A failed letter re-opens the form prefilled with the SAME
+        // to/topic/payload — rows and all (the payload is a letter; the
+        // new_verbatim prefill must not fold it). A fresh envelope, the
+        // old verdict untouched.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.store
+            .queue_envelope("local", "review", "line one\nline two", "me")
+            .unwrap();
+        let id = ui.store.envelopes().unwrap()[0].id.clone();
+        ui.store
+            .set_envelope_failed(&id, "delivery refused: quota out")
+            .unwrap();
+        let mail = ui.store.envelopes().unwrap();
+        ui.modal = Some(Modal::Inbox {
+            mail,
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('R')));
+        match &ui.modal {
+            Some(Modal::SendForm {
+                to,
+                topic,
+                payload,
+                inbox_return,
+                ..
+            }) => {
+                assert_eq!(to.as_str(), "local", "the to rides");
+                assert_eq!(topic.as_str(), "review", "the topic rides");
+                assert_eq!(
+                    payload.as_str(),
+                    "line one\nline two",
+                    "the payload rides WHOLE — the rows survive the prefill"
+                );
+                let back = inbox_return.as_ref().expect("the reader's place rides");
+                assert_eq!((back.row, back.id.as_deref()), (0, Some(id.as_str())));
+            }
+            other => panic!("the form opens prefilled, got {other:?}"),
+        }
+        // The store's verdict is untouched: no second failed row, no
+        // phantom write — R arms a form, it does not judge the letter.
+        assert_eq!(ui.store.envelopes().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn r_refuses_a_letter_still_in_flight_and_reads_the_store_truth() {
+        // The 963 rule on the new verb: the branch reads the STORE row.
+        // (a) a live queued letter refuses (a resend would double-deliver);
+        // (b) a STALE FAILED snapshot over a queued store row refuses too —
+        // the snapshot is a display, the store is the hand's truth;
+        // (c) the mirror: a stale QUEUED snapshot over a failed store row
+        // ARMS — the verdict that exists lets the hand through.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.store
+            .queue_envelope("local", "review", "in flight", "me")
+            .unwrap();
+        let id = ui.store.envelopes().unwrap()[0].id.clone();
+        let mut stale_failed = ui.store.envelopes().unwrap().remove(0);
+        stale_failed.state = "failed".into();
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![stale_failed],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('R')));
+        assert!(
+            matches!(ui.modal, Some(Modal::Inbox { .. })),
+            "the stale ✗ row does not arm a duplicate letter"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("still in flight")),
+            "the refusal speaks: {:?}",
+            ui.toasts
+        );
+
+        // (c) the mirror stale: the store's failed verdict arms through a
+        // stale queued-looking snapshot.
+        ui.store
+            .set_envelope_failed(&id, "withdrawn by operator")
+            .unwrap();
+        let mut stale_queued = ui.store.envelopes().unwrap().remove(0);
+        stale_queued.state = "queued".into();
+        let mut ui2 = ui;
+        ui2.modal = Some(Modal::Inbox {
+            mail: vec![stale_queued],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui2, &plain(KeyCode::Char('R')));
+        assert!(
+            matches!(ui2.modal, Some(Modal::SendForm { .. })),
+            "the store's spent verdict lets the hand through"
+        );
+    }
+
+    #[test]
+    fn r_from_the_detail_arms_and_esc_returns_the_reader_to_their_row() {
+        // The verb lives on the detail too (the why is read there); the
+        // return rides the id — the inbox is the family's home, the
+        // reader lands on THEIR row with the filter intact.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.store
+            .queue_envelope("local", "review", "read me, then resend", "me")
+            .unwrap();
+        let id = ui.store.envelopes().unwrap()[0].id.clone();
+        ui.store
+            .set_envelope_failed(&id, "the host is gone")
+            .unwrap();
+        let mail = ui.store.envelopes().unwrap();
+        let env = mail[0].clone();
+        ui.board.blocking_write().envelopes = mail;
+        ui.modal = Some(Modal::EnvelopeDetail {
+            env,
+            scroll: 0,
+            hx: 0,
+            row: 0,
+            query: crate::text_editor::TextEditor::new("review", true),
+        });
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Char('R'))).unwrap();
+        assert!(matches!(ui.modal, Some(Modal::SendForm { .. })));
+        let board = ui.board.blocking_read().clone();
+        crate::ui::handle_key(&mut ui, &board, plain(KeyCode::Esc)).unwrap();
+        match &ui.modal {
+            Some(Modal::Inbox { cursor, query, .. }) => {
+                assert_eq!(*cursor, 0, "the reader is back on their row");
+                assert_eq!(query.as_str(), "review", "the filter rides along");
+            }
+            other => panic!("esc returns the inbox, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn r_on_a_gone_letter_refuses() {
+        // A snapshot whose letter left the store: nothing to resend.
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        ui.modal = Some(Modal::Inbox {
+            mail: vec![env("failed", None, 100)],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+        });
+        feed_key(&mut ui, &plain(KeyCode::Char('R')));
+        assert!(matches!(ui.modal, Some(Modal::Inbox { .. })));
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("gone from the store")),
+            "the refusal is honest: {:?}",
+            ui.toasts
+        );
+    }
+
     /// Drive one key the way the dispatcher does: take the modal apart,
     /// call `modal_key`, let it put the modal back.
     fn feed_key(ui: &mut Ui, key: &KeyEvent) {
@@ -2484,6 +2728,10 @@ mod reading_family_tests {
         assert!(!t.contains("scroll"), "fits: the title stays quiet: {t}");
         assert!(!t.contains("x0+"), "fits: no slice words: {t}");
         assert!(t.contains("y yank · esc inbox"), "the verbs stay: {t}");
+        assert!(
+            t.contains("R resend · y yank"),
+            "the resend verb is advertised where it acts (the 773 rule): {t}"
+        );
         assert!(
             t.contains("drover-kkk → local · w865"),
             "identity first: {t}"
