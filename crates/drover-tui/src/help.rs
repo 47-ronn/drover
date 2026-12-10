@@ -231,8 +231,10 @@ M inbox (any list view): the envelopes `s` sent — state marks, reply
              closes.
   ⏎ in the inbox: the envelope full-screen — the detail LIVES like the
              list: a reply landing while you read shows up, y yanks what
-             exists now; esc returns to YOUR row (the filter and the
-             place ride along).
+             exists now; x withdraws the letter you are reading (the
+             same hand the list's x is: queued stops, a delivered one
+             cancels its task on the host); esc returns to YOUR row
+             (the filter and the place ride along).
   s in the inbox: the letter form opens where you read (the selected
              envelope's host prefills) — the submit and esc both return
              to YOUR row (the filter and the place ride along).

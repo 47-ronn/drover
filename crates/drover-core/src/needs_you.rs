@@ -34,7 +34,7 @@ pub struct NeedsYou {
 /// The words every needs-you mouth speaks — one sentence, one spelling
 /// (the 925 lesson): the console toast, the console's byte pulse and the
 /// app's desktop notification are three mouths of ONE announcement. The
-/// sentence carries the hand — "[2] then n·y", the 975 law: the bell
+/// sentence carries the hand — "\[2\] then n·y", the 975 law: the bell
 /// says come back, the words say what to press, and the desktop words
 /// outlive the 5-s toast (the notification center is where the hand is
 /// worth most). The pulse used to re-spell a shorter sentence and lost
