@@ -1095,6 +1095,138 @@ fn send_form_refuses_empty_payload_and_empty_to() {
     );
 }
 
+/// The empty-submit refusal family CLOSES (wave 1011): resume (77), send
+/// (816) and arm (808/958) already refuse an empty ⏎ with words and keep
+/// the form. Four siblings still broke the contract — the two SEARCH forms
+/// swallowed the Enter whole (TextEditor ate it, silence), and the two
+/// WRITE forms closed and let the worker's boundary bail speak late. All
+/// four now speak at the form: words + the form stays, nothing spawns.
+#[test]
+fn the_search_and_write_forms_refuse_an_empty_enter_like_the_family() {
+    let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+    let board = ui.board.blocking_read().clone();
+    ui.view = View::Hosts;
+    // 1. The FLEET search (S): empty ⏎ — words + the form stays. A
+    //    whitespace-only query is the same refusal (trim decides).
+    ui.modal = Some(Modal::FleetSearchForm {
+        query: TextEditor::new("", true),
+    });
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.toasts.iter().any(|t| t.text.contains("query is empty")),
+        "the empty fleet query is called out: {:?}",
+        ui.toasts
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::FleetSearchForm { .. })),
+        "the fleet form stays"
+    );
+    assert!(
+        ui.fleet_search.is_none(),
+        "no search went out — no pending ask"
+    );
+    ui.toasts.clear();
+    ui.modal = Some(Modal::FleetSearchForm {
+        query: TextEditor::from("   "),
+    });
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.toasts.iter().any(|t| t.text.contains("query is empty")),
+        "the whitespace-only fleet query is the same refusal: {:?}",
+        ui.toasts
+    );
+    // 2. The host's own search (/): the agent's name rides the words.
+    ui.toasts.clear();
+    ui.modal = Some(Modal::SearchForm {
+        agent: "local".into(),
+        query: TextEditor::new("", true),
+    });
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.toasts
+            .iter()
+            .any(|t| { t.text.contains("query is empty") && t.text.contains("local") }),
+        "the empty host query names the host: {:?}",
+        ui.toasts
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::SearchForm { .. })),
+        "the host search form stays"
+    );
+    // 3. The model form: the empty write refuses ON the form — no job, no
+    //    late drain words (the core's boundary bail stays as the brace).
+    ui.toasts.clear();
+    ui.modal = Some(Modal::ModelForm {
+        agent: "local".into(),
+        kind: drover_core::models::AgentKind::Opencode,
+        value: TextEditor::new("", true),
+    });
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.toasts.iter().any(|t| t.text.contains("model is empty")),
+        "the empty model is called out: {:?}",
+        ui.toasts
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::ModelForm { .. })),
+        "the model form stays"
+    );
+    // 4. The key form: same words-shape — and the EMPTY SECRET never rides
+    //    to the worker at all.
+    ui.toasts.clear();
+    ui.modal = Some(Modal::KeyForm {
+        agent: "local".into(),
+        kind: drover_core::models::AgentKind::Opencode,
+        provider: "openrouter".into(),
+        value: TextEditor::new("", true),
+    });
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.toasts.iter().any(|t| t.text.contains("key is empty")),
+        "the empty key is called out: {:?}",
+        ui.toasts
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::KeyForm { .. })),
+        "the key form stays"
+    );
+    // The non-empty ⏎ still submits everywhere (the family guards don't
+    // pinch the honest path): a real fleet query over a drivable roster
+    // opens the pending ask.
+    ui.toasts.clear();
+    use drover_core::remote_agents_shared::AgentInfo;
+    {
+        let mut b = ui.board.blocking_write();
+        let mk = |id: &str, name: &str, cmds: bool| AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: false,
+            accepts_commands: cmds,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        };
+        b.agents = vec![mk("l1", "local", true)];
+    }
+    let board = ui.board.blocking_read().clone();
+    ui.modal = Some(Modal::FleetSearchForm {
+        query: TextEditor::from("drover"),
+    });
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.fleet_search.is_some(),
+        "a real query opens the fleet ask"
+    );
+}
+
 #[test]
 fn the_workflow_detail_answers_y_and_x() {
     let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();

@@ -86,6 +86,17 @@ pub(crate) fn search_form_key(
 ) -> Result<()> {
     match key.code {
         KeyCode::Esc => ui.modal = None,
+        KeyCode::Enter if q.trim().is_empty() => {
+            // The family's empty-submit refusal (see the fleet twin below):
+            // the advertised ⏎ speaks and keeps the form — silence was the
+            // TextEditor eating the Enter whole.
+            toast(
+                ui,
+                format!("query is empty — what should {agent} search for?"),
+                true,
+            );
+            ui.modal = Some(Modal::SearchForm { agent, query: q });
+        }
         KeyCode::Enter if !q.trim().is_empty() => {
             // The host's own BM25 index answers — ranked, snippeted.
             // Detached (wave 747): the form STAYS with the query on
@@ -713,6 +724,20 @@ pub(crate) fn model_form_key(
     match key.code {
         KeyCode::Esc => ui.modal = None,
         KeyCode::Enter => {
+            if v.trim().is_empty() {
+                // The family's empty-submit refusal: the form refuses HERE
+                // — words + the form stays — instead of closing and letting
+                // the worker's boundary bail speak late. The core's
+                // `model must not be empty` stays as the boundary (belt and
+                // braces); this press never spawns the job at all.
+                toast(ui, "model is empty — nothing to write".into(), true);
+                ui.modal = Some(Modal::ModelForm {
+                    agent,
+                    kind,
+                    value: v,
+                });
+                return Ok(());
+            }
             // Wave 822: the write is a wire read+write (detect + set_model)
             // — it used to ride ON the ⏎, the console parked up to two
             // reply bounds before the toast. The press re-guards send-only
@@ -777,6 +802,20 @@ pub(crate) fn key_form_key(
     match key.code {
         KeyCode::Esc => ui.modal = None,
         KeyCode::Enter => {
+            if v.trim().is_empty() {
+                // The family's empty-submit refusal (the model twin above):
+                // words + the form stays, and the EMPTY SECRET never rides
+                // to the worker at all. The core's `key must not be empty`
+                // stays as the boundary.
+                toast(ui, "key is empty — nothing to write".into(), true);
+                ui.modal = Some(Modal::KeyForm {
+                    agent,
+                    kind,
+                    provider,
+                    value: v,
+                });
+                return Ok(());
+            }
             // Wave 822: the write is a wire read+write (detect + set_key)
             // — the press re-guards send-only instantly, spawns the job,
             // closes; the drain speaks the MASKED key — the secret never
@@ -1388,6 +1427,17 @@ pub(crate) fn fleet_search_form_key(ui: &mut Ui, mut q: TextEditor, key: &KeyEve
         KeyCode::Esc => {
             ui.modal = None;
             ui.fleet_search = None;
+        }
+        KeyCode::Enter if q.trim().is_empty() => {
+            // The family's empty-submit refusal (the 77/816 shape — resume
+            // "prompt is empty", send "to is empty"): the advertised ⏎
+            // never swallows — it speaks the words and KEEPS the form.
+            toast(
+                ui,
+                "query is empty — what should the fleet search for?".into(),
+                true,
+            );
+            ui.modal = Some(Modal::FleetSearchForm { query: q });
         }
         KeyCode::Enter if !q.trim().is_empty() => {
             // One ask per DRIVABLE host, in roster order (the merge's
