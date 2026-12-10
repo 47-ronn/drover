@@ -3045,6 +3045,131 @@ async fn an_unknown_source_host_stays_the_wire_s_judge() {
     );
 }
 
+// === the wave-1009 stop carrier (the cancel sweep's letters' honesty) =
+
+/// The refusal fleet for the stop carrier: the roster refuses `drover`,
+/// task_cancel records every knock it is spared, and its errors never
+/// read as the peer's not-found words (a refused stop is not a gone
+/// task).
+struct RefusedStopFleet {
+    cancels: Mutex<Vec<String>>,
+}
+
+impl RefusedStopFleet {
+    fn new() -> Self {
+        Self {
+            cancels: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Fleet for RefusedStopFleet {
+    async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+        Ok(None)
+    }
+    async fn delivery_refusal(&self, agent: &str) -> Option<String> {
+        (agent == "drover").then(|| "drover is send-only (it runs nothing)".to_string())
+    }
+    async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+        Err(anyhow::anyhow!("nothing dispatches here"))
+    }
+    async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+        Err(anyhow::anyhow!("nothing runs here"))
+    }
+    async fn task_cancel(&self, agent: &str, task_id: &str) -> Result<()> {
+        self.cancels
+            .lock()
+            .unwrap()
+            .push(format!("{agent}#{task_id}"));
+        Err(anyhow::anyhow!("nothing cancels here"))
+    }
+}
+
+#[tokio::test]
+async fn a_proven_send_only_dst_closes_the_stop_sweep_with_the_roster_s_words() {
+    // The stop carrier (wave 1009): a cancelled workflow hands its STOP
+    // to the dispatched task — but a roster-PROVEN send-only dst can
+    // never receive it. The sweep closes its arc with the roster's
+    // words (the same closure the not-found answer earns) instead of
+    // knocking every tick forever; the words keep the 744 honesty —
+    // the task KEEPS RUNNING there.
+    let s = tmp_store("stop-refused");
+    let mut wf = wf_all(&[]);
+    wf.dst_agent = "drover".into();
+    wf.state = "ended:cancelled".into();
+    wf.fired_task = Some("cccc3333-20d8-47ba-88d3-3cdee39d8020".into());
+    s.insert(&wf).unwrap();
+    let fleet = RefusedStopFleet::new();
+
+    tick(&s, &fleet, "drover").await;
+    let ev = s.events(&wf.id).unwrap();
+    let line = ev
+        .iter()
+        .find(|e| e.kind == "task-cancel")
+        .expect("the sweep closed its arc")
+        .detail
+        .clone();
+    assert!(
+        line.contains("the stop can never land on drover"),
+        "the closure names the dst: {line}"
+    );
+    assert!(
+        line.contains("drover is send-only (it runs nothing)"),
+        "the roster's words ride: {line}"
+    );
+    assert!(
+        line.contains("the task keeps running there"),
+        "the 744 honesty: the stop did not land, the task lives on: {line}"
+    );
+    assert!(
+        fleet.cancels.lock().unwrap().is_empty(),
+        "the wire is never knocked past a proven refusal"
+    );
+
+    // The arc is closed: the next tick adds nothing (the journal is
+    // the dedup, the same marker the not-found closure uses).
+    let before = s.events(&wf.id).unwrap().len();
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        s.events(&wf.id).unwrap().len(),
+        before,
+        "a closed sweep does not knock again"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_dst_stays_the_stop_s_judge_the_retry_retries() {
+    // The contrast that keeps the closure honest: an UNKNOWN host is
+    // not provable impossibility — the stop attempt runs, its failure
+    // rides the journal honestly, and the sweep keeps retrying (the
+    // host may come back; the task may still be stopped).
+    let s = tmp_store("stop-unknown");
+    let mut wf = wf_all(&[]);
+    wf.dst_agent = "ghost1009".into();
+    wf.state = "ended:cancelled".into();
+    wf.fired_task = Some("dddd4444-20d8-47ba-88d3-3cdee39d8020".into());
+    s.insert(&wf).unwrap();
+    let fleet = RefusedStopFleet::new(); // refusal only for "drover"
+
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        fleet.cancels.lock().unwrap().len(),
+        1,
+        "the wire judged the unknown host"
+    );
+    let ev = s.events(&wf.id).unwrap();
+    assert!(
+        ev.iter().any(|e| e.kind == "task-cancel-failed"
+            && e.detail.contains("the stop did not land on ghost1009")
+            && e.detail.contains("retrying")),
+        "the failure rides honestly and the retry continues: {ev:?}"
+    );
+    assert!(
+        !ev.iter().any(|e| e.kind == "task-cancel"),
+        "absence is not proof — the arc stays open"
+    );
+}
+
 /// The channel discipline: the witness rides the NOTE (a status the
 /// row overwrites every pass), not the journal — no event lines, no
 /// flood (the 81 rule; the fired carrier speaks its unreachable the

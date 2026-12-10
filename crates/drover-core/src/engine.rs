@@ -285,6 +285,25 @@ pub(crate) async fn tick_at<F: Fleet>(
             if already {
                 continue;
             }
+            // The stop carrier of the letters' honesty (wave 1009): a
+            // roster-PROVEN send-only dst can never receive the stop —
+            // the sweep closes its arc with the roster's words instead
+            // of knocking every tick forever. The task KEEPS RUNNING
+            // there and the words must say so (the 744 honesty): the
+            // host's own limits end it, or a hand stops it if the peer
+            // rejoins command-capable. The row's verdict (ended:
+            // cancelled) stands either way.
+            if let Some(why) = fleet.delivery_refusal(&wf.dst_agent).await {
+                let _ = store.record(
+                    "task-cancel",
+                    &wf.id,
+                    &format!(
+                        "the stop can never land on {}: {why} — the task keeps running there",
+                        wf.dst_agent
+                    ),
+                );
+                continue;
+            }
             let attempt = fleet.task_cancel(&wf.dst_agent, &task);
             match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, attempt).await {
                 Ok(Ok(())) => {
