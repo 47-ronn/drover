@@ -196,6 +196,10 @@ views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              keyboard);
              esc from the management views ([2]/[3]) returns to the
              agent's screen — the wrapper is home
+r            forces a tick on the list views ([2]/[3]): the engine
+             wakes and re-judges now — after an arm from the CLI or
+             any change the idle cadence hasn't caught; inert while a
+             filter is typing (letters belong to it)
 mouse:       click a host / a workflow / needs-you · wheel scrolls,
              on [3] the wheel walks the tree (focus follows)
              (copy mode: the wheel moves the cursor) · drag

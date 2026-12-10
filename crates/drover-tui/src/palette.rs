@@ -118,6 +118,9 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "1",
             key: k(KeyCode::Char('1')),
         },
+        // The engine nudge rides BOTH catalogs (the verb is global on the
+        // management views) — an asymmetric catalog is the 985 hole class.
+        crate::palette::force_tick_cmd(),
         Cmd {
             label: "help",
             hint: "?",
@@ -174,12 +177,29 @@ pub fn host_cmds() -> Vec<Cmd> {
             hint: "1",
             key: k(KeyCode::Char('1')),
         },
+        // The engine nudge rides BOTH catalogs (the verb is global on the
+        // management views) — an asymmetric catalog is the 985 hole class.
+        crate::palette::force_tick_cmd(),
         Cmd {
             label: "help",
             hint: "?",
             key: k(KeyCode::Char('?')),
         },
     ]
+}
+
+/// The engine nudge, both list views (`r` in handle_key — global on the
+/// management views, gated while a filter is typing): the tick wakes and
+/// re-judges now. Plumbing with a word — the README's quick-ref carried
+/// it, the console surfaces (HELP, palette) said nothing (wave 997 find:
+/// an operator who read the README had a verb nobody at the console
+/// could discover).
+pub(crate) fn force_tick_cmd() -> Cmd {
+    Cmd {
+        label: "force a tick",
+        hint: "r",
+        key: k(KeyCode::Char('r')),
+    }
 }
 
 /// Commands for a view (`View` lives in ui.rs; we match by a bool here to
@@ -200,7 +220,10 @@ pub fn cmds_for(is_workflows: bool) -> Vec<Cmd> {
 /// room, and a smaller terminal already paints fewer rows through the
 /// content clamp and the sliding window (942) — the cap never governed
 /// those.
-pub const PAL_PAGE: usize = 13;
+/// one-screen budget at the standard 150×44 (997: the board carries 14 —
+/// the cap follows the honest content, the clamp and the sliding window
+/// cover the narrow terminals).
+pub const PAL_PAGE: usize = 14;
 
 /// Filter commands by a case-insensitive substring of label or hint.
 /// An empty query shows everything. The result is clamped to `PAL_PAGE`.
@@ -637,8 +660,8 @@ mod render_smoke_tests {
                 &mut cursor,
             );
         });
-        assert!(s.contains("cmd 12"), "the 13th item paints: {s}");
-        assert!(!s.contains("cmd 13"), "the page cap holds: {s}");
+        assert!(s.contains("cmd 13"), "the 14th item paints: {s}");
+        assert!(!s.contains("cmd 14"), "the page cap holds: {s}");
         let lines: Vec<&str> = s.lines().collect();
         let hint = lines
             .iter()
@@ -659,10 +682,10 @@ mod render_smoke_tests {
         let cmds = workflow_cmds();
         assert_eq!(
             cmds.len(),
-            13,
-            "the board palette: the jump family rides both views (985)"
+            14,
+            "the board palette: the jump family rides both views (985), r joins (997)"
         );
-        let mut cursor = 12usize;
+        let mut cursor = 13usize;
         let s = frame_string(50, 14, |f, a| {
             render_palette(
                 f,
@@ -680,7 +703,7 @@ mod render_smoke_tests {
             !s.contains("arm workflow"),
             "the window slid past the yielded head:\n{s}"
         );
-        assert!(s.contains("13 of 13"), "the counter survives the fold: {s}");
+        assert!(s.contains("14 of 14"), "the counter survives the fold: {s}");
         assert!(
             s.contains("type to filter"),
             "the hint survives the fold: {s}"
@@ -704,16 +727,16 @@ mod render_smoke_tests {
         assert!(!s.contains("help"), "the tail is folded at the top:\n{s}");
     }
 
-    /// Standard stability: the popup paints every filtered row (16 tall —
-    /// `popup_height(12, 42)` at the 150×44 body), so the window is INERT
+    /// Standard stability: the popup paints every filtered row (18 tall —
+    /// `popup_height(14, 42)` at the 150×44 body), so the window is INERT
     /// with the cursor anywhere — the narrow fix must not move the
     /// standard frame a row.
     #[test]
     fn the_standard_palette_still_paints_every_row() {
         let cmds = workflow_cmds();
-        // The frame holds the whole 13-row catalog (985): the standard
+        // The frame holds the whole 14-row catalog (997): the standard
         // palette is the whole list, and the walk keeps it painted.
-        for &cursor in &[0usize, 5, 12] {
+        for &cursor in &[0usize, 5, 13] {
             let mut cursor = cursor;
             let s = frame_string(50, 18, |f, a| {
                 render_palette(
@@ -728,6 +751,7 @@ mod render_smoke_tests {
                 "arm workflow",
                 "re-arm ended workflow",
                 "this workflow's journal",
+                "force a tick",
                 "jump to screen",
                 "help",
             ] {
@@ -916,12 +940,12 @@ mod tests {
             query: crate::text_editor::TextEditor::default(),
             cursor: 0,
         });
-        for _ in 0..12 {
+        for _ in 0..13 {
             feed_key(&mut ui, &board, &k(KeyCode::Down));
         }
         match &ui.modal {
             Some(Modal::Palette { cursor, .. }) => {
-                assert_eq!(*cursor, 12, "↓ walks onto the folded row");
+                assert_eq!(*cursor, 13, "↓ walks onto the folded row");
             }
             other => panic!("the palette stays open for the walk, got {other:?}"),
         }
@@ -1054,6 +1078,20 @@ mod tests {
             cmd_filter(&wf, "hosts").iter().any(|c| c.hint == "3"),
             "\"hosts\" finds the jump (the hosts list has its own jumps)"
         );
+        // Wave 997 (the sweep find): `r` forced ticks since the wake landed,
+        // but the only doc was the README's closing paragraph — an operator
+        // at the console could not discover it. The verb rides BOTH
+        // catalogs (it is global on the management views), findable by the
+        // README's own words ("tick") and by the verb's word.
+        for cmds in [&workflow_cmds(), &host_cmds()] {
+            let found = cmd_filter(cmds, "tick");
+            assert!(
+                found
+                    .iter()
+                    .any(|c| c.label == "force a tick" && c.hint == "r"),
+                "\"tick\" finds force a tick: {found:?}"
+            );
+        }
     }
 
     #[test]
