@@ -3582,10 +3582,16 @@ impl Ui {
         let edges =
             drover_core::needs_you::needs_you_transitions(self.notif_prev.as_ref(), &cur_views);
         for n in &edges {
+            // The pulse speaks the toast's sentence (the 978 share: one
+            // builder, every mouth — the pointer rides the longest-lived
+            // channel too; the 975 law the needs-you bell now keeps).
             emit_terminal_notification(
                 self.notify_mode,
                 self.term_caps,
-                &format!("drover: {} needs you", n.name),
+                &format!(
+                    "drover: {}",
+                    drover_core::needs_you::needs_you_words(&n.name)
+                ),
             );
         }
         self.notif_prev = Some(now.clone());
@@ -3602,7 +3608,7 @@ impl Ui {
                 // workflow that is ALREADY parked on a human between two
                 // snapshots is news — say it.
                 if w.is_needs_human() {
-                    events.push((format!("!! {} needs you — [2] then n·y", w.name), true));
+                    events.push((drover_core::needs_you::needs_you_words(&w.name), true));
                 }
                 continue;
             };
@@ -3620,7 +3626,7 @@ impl Ui {
                 continue;
             }
             if w.is_needs_human() {
-                events.push((format!("!! {} needs you — [2] then n·y", w.name), true));
+                events.push((drover_core::needs_you::needs_you_words(&w.name), true));
             } else if let Some(state) = w.state_of() {
                 match state {
                     WfState::Ended { ending } => {
@@ -10756,13 +10762,80 @@ pub(crate) mod key_close_tests {
         let mut parked = seed.clone();
         parked.workflows.push(wf("needs_human"));
         ui.note_changes(&parked);
-        let want = crate::notify::osc9_sequence("drover: w845-notify needs you");
+        let want = crate::notify::osc9_sequence("drover: !! w845-notify needs you — [2] then n·y");
         // Other notification tests share this process's sink — the pin
         // owns its payload, and the message never carries the bytes.
         let sink = notify_sink().lock().expect("notify sink");
         assert!(
             sink.windows(want.len()).any(|w| w == want),
             "the OSC 9 needs-you bytes never reached the sink — sink len {}",
+            sink.len()
+        );
+    }
+
+    /// The 978 share, structural: the needs-you TOAST and the needs-you
+    /// PULSE are two mouths of one sentence — both spellings come from
+    /// `needs_you_words` (the 975 law the oldest carrier now keeps). A
+    /// re-spelled pulse ("shorter words, no pointer") or a paraphrased
+    /// toast fails here, not just at the literal pins above: the builder
+    /// is the only place the sentence lives.
+    #[test]
+    fn the_needs_you_toast_and_pulse_speak_one_builder_sentence() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        ui.notify_mode = crate::notify::NotifyMode::Osc9;
+        ui.term_caps.osc9 = true;
+        let wf = |state: &str| drover_core::Workflow {
+            id: "wf-978".into(),
+            name: "w978-parity".into(),
+            sources: Vec::new(),
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        // Pass 1: the row LANDS as `armed` — seeding, silent (history is
+        // not news; both mouths stay quiet). Pass 2: it parks — ONE
+        // transition feeding BOTH mouths (toast + pulse), which is exactly
+        // the parity under test.
+        let armed = drover_core::Board::default();
+        let mut armed = armed;
+        armed.workflows.push(wf("armed"));
+        ui.note_changes(&armed);
+        assert!(ui.toasts.is_empty(), "landing is silent");
+        let mut parked = armed.clone();
+        parked.workflows[0].state = "needs_human".into();
+        ui.note_changes(&parked);
+        // The toast mouth: the transition event's words ARE the builder's.
+        let toast = ui
+            .toasts
+            .iter()
+            .find(|t| t.text.contains("w978-parity"))
+            .map(|t| t.text.clone())
+            .expect("the needs-you toast spoke");
+        assert_eq!(
+            toast,
+            drover_core::needs_you::needs_you_words("w978-parity"),
+            "the toast re-spells the sentence — one builder, every mouth"
+        );
+        // The pulse mouth: the bytes carry prefix + the SAME sentence.
+        let want = crate::notify::osc9_sequence(&format!(
+            "drover: {}",
+            drover_core::needs_you::needs_you_words("w978-parity")
+        ));
+        let sink = notify_sink().lock().expect("notify sink");
+        assert!(
+            sink.windows(want.len()).any(|w| w == want),
+            "the pulse re-spells the sentence — sink len {}",
             sink.len()
         );
     }

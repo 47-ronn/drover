@@ -31,6 +31,18 @@ pub struct NeedsYou {
     pub name: String,
 }
 
+/// The words every needs-you mouth speaks — one sentence, one spelling
+/// (the 925 lesson): the console toast, the console's byte pulse and the
+/// app's desktop notification are three mouths of ONE announcement. The
+/// sentence carries the hand — "[2] then n·y", the 975 law: the bell
+/// says come back, the words say what to press, and the desktop words
+/// outlive the 5-s toast (the notification center is where the hand is
+/// worth most). The pulse used to re-spell a shorter sentence and lost
+/// the pointer; now every mouth rides this builder.
+pub fn needs_you_words(name: &str) -> String {
+    format!("!! {name} needs you — [2] then n·y")
+}
+
 /// `state` is a parked-on-human `needs_human[...]` state.
 pub fn is_needs_human_state(state: &str) -> bool {
     matches!(
@@ -74,6 +86,20 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
+    }
+
+    #[test]
+    fn needs_you_words_carry_the_hand_not_just_the_fact() {
+        // The 975 family law: the bell says COME BACK, the words say WHAT
+        // TO PRESS. The needs-you sentence is the family's pattern-bearer —
+        // the toast has spoken "[2] then n·y" since P1.3; the pulse used to
+        // re-spell a shorter sentence and lost the hand (wave 978: one
+        // builder, every mouth). The exact spelling is the contract — a
+        // "better" paraphrase would break the one-spelling rule.
+        let words = needs_you_words("w978a");
+        assert_eq!(words, "!! w978a needs you — [2] then n·y");
+        assert!(words.contains("[2] then n·y"), "the hand rides: {words}");
+        assert!(words.contains("w978a"), "the name rides: {words}");
     }
 
     #[test]
