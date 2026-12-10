@@ -40,6 +40,32 @@ jobs:
       # The old self-built front's node pins died with frontend/ (the
       # owner's call, commit 441b37d).
 
+  # BACKLOG 0.10: the bridge (the layer whose silence was "no button
+  # works") gets its contract grid in the repo and a CI job that runs it
+  # — a red test is a red push. The seam is their own design
+  # ("globalThis.fetch at call time — so tests can stub it after module
+  # import"). The runner needs bun for the workspace install and node
+  # for vitest itself: under bun's runtime vitest's threads pool fails
+  # to spawn a worker (found live on the dev machine; the same suite
+  # runs green under node).
+  bridge-tests:
+    name: bridge contract tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/drover-app/compozy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: install the compozy workspace
+        run: bun install --frozen-lockfile
+      - name: vitest (the bridge's contracts live in src/integrations)
+        working-directory: crates/drover-app/compozy/web
+        run: node node_modules/vitest/vitest.mjs run src/integrations
+
   # The BACKLOG's own CI threshold (stage 0, the owner's words): the
   # console's static musl binary and the app's Android scaffold are
   # surfaces that otherwise build ONLY at release time or on the dev

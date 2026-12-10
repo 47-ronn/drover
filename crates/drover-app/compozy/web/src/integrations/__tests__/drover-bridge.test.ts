@@ -1,0 +1,326 @@
+// The bridge's contract grid (BACKLOG 0.10): every mapped door answers
+// in THEIR schema (the OpenAPI types their views read), refusals ride
+// THEIR error envelope, the data source is drover's `state` snapshot —
+// and non-API traffic keeps their daemon rule untouched. The transport
+// seam is their own design ("globalThis.fetch at call time — so tests
+// can stub it after module import"): the native fetch is captured at
+// module load, so the stub goes up BEFORE the import and the bridge is
+// imported dynamically once.
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { components } from "../../../../packages/client/src/generated/openapi/compozy-openapi";
+
+type ComputerListResponse = components["schemas"]["ComputerListResponse"];
+type AgentInstanceListResponse = components["schemas"]["AgentInstanceListResponse"];
+
+// The native fetch every passthrough lands on — captured by the bridge
+// at module load, so it is OUR stub, not jsdom's network.
+const nativeFetch = vi.hoisted(() => vi.fn(async () => new Response("native-ok")));
+
+// The shell seam: `state` returns the fleet snapshot, `front_report`
+// collects the registry lines (mapped/unmapped) for assertion.
+const tauri = vi.hoisted(() => {
+  const state: { snap: unknown; throwOnState: boolean; reports: string[]; stateCalls: number } = {
+    snap: null,
+    throwOnState: false,
+    reports: [],
+    stateCalls: 0,
+  };
+  const shell = {
+    core: {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "state") {
+          state.stateCalls += 1;
+          if (state.throwOnState) throw new Error("dead wire");
+          return state.snap;
+        }
+        if (cmd === "front_report") {
+          state.reports.push(String(args?.detail ?? ""));
+          return null;
+        }
+        return null;
+      },
+    },
+  };
+  return { state, shell };
+});
+
+type Bridge = typeof import("../drover-bridge");
+type Snapshot = Parameters<typeof import("../drover-bridge").computerRows>[0];
+
+let bridge: Bridge;
+
+beforeAll(async () => {
+  vi.stubGlobal("fetch", nativeFetch);
+  bridge = await import("../drover-bridge");
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
+
+// A fleet of three: kkk works with a waiting pane and live dialogs,
+// local idles, drover is the send-only peer that runs nothing. One
+// gated workflow aims at kkk (NEEDS YOU), one is done.
+function fleetSnapshot(): Snapshot {
+  return {
+    room: "drover",
+    connected: true,
+    me: "kkk",
+    updated_at: 1_700_000_000_000,
+    agents: [
+      {
+        id: "kkk-id",
+        name: "kkk",
+        hostname: "kkk-host",
+        os: "linux",
+        send_only: false,
+        autonomous: true,
+        panes: [
+          { target: "kkk:shell.0", window: "shell", command: "bash", state: "working" },
+          { target: "kkk:ask.1", window: "ask", command: "opencode", state: "waiting" },
+        ],
+        dialogs: [
+          { provider: "opencode", id: "d-live", title: "live chat", updated: 5_000, live: true },
+          { provider: "opencode", id: "d-old", title: "old chat", updated: 1_000 },
+        ],
+      },
+      {
+        id: "local-id",
+        name: "local",
+        hostname: "local-host",
+        os: "linux",
+        send_only: false,
+        autonomous: false,
+        panes: [],
+        dialogs: [{ provider: "claude", id: "d-dead", title: "old local", updated: 2_000 }],
+      },
+      {
+        id: "drover-id",
+        name: "drover",
+        hostname: "drover-host",
+        os: "linux",
+        send_only: true,
+        autonomous: false,
+        panes: [],
+      },
+    ],
+    workflows: [
+      {
+        id: "w-gate",
+        name: "gated",
+        lane: "needs_you",
+        state: "parked",
+        dst_agent: "kkk",
+        note: "gate",
+      },
+      {
+        id: "w-done",
+        name: "done one",
+        lane: "done",
+        state: "ended:done",
+        dst_agent: "local",
+        note: null,
+      },
+    ],
+  };
+}
+
+async function api(path: string, init?: RequestInit): Promise<Response> {
+  return globalThis.fetch(path, init);
+}
+
+describe("drover-bridge contracts", () => {
+  beforeAll(() => {
+    (globalThis as { __TAURI__?: unknown }).__TAURI__ = tauri.shell;
+    bridge.installDroverBridge();
+  });
+
+  // Order-independent tests: every test starts with no snapshot and a
+  // clean registry — the data source is set (or deliberately refused)
+  // BY the test that asserts it.
+  beforeEach(() => {
+    tauri.state.reports.length = 0;
+    tauri.state.throwOnState = false;
+    tauri.state.stateCalls = 0;
+    tauri.state.snap = null;
+  });
+
+  it("hands non-API traffic to the native fetch untouched", async () => {
+    nativeFetch.mockClear();
+    const res = await api("/about");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("native-ok");
+    expect(nativeFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the plain-browser dev rule: no shell, /api goes to the proxy", async () => {
+    const real = (globalThis as { __TAURI__?: unknown }).__TAURI__;
+    delete (globalThis as { __TAURI__?: unknown }).__TAURI__;
+    try {
+      nativeFetch.mockClear();
+      await api("/api/computers");
+      expect(nativeFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      (globalThis as { __TAURI__?: unknown }).__TAURI__ = real;
+    }
+  });
+
+  it("answers the account gate with their sign-in hand-over word", async () => {
+    const res = await api("/api/account");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as components["schemas"]["AccountStatusResponse"];
+    // Their own rule (use-sign-in-page): gate "off" hands straight over.
+    expect(body.gate).toBe("off");
+    expect(body.state).toBe("signed_in");
+  });
+
+  it("maps computers off the fleet snapshot and speaks their schema", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/computers");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ComputerListResponse;
+    expect(body.computers).toHaveLength(3);
+    const kkk = body.computers.find((c) => c.name === "kkk");
+    expect(kkk).toMatchObject({ id: "kkk-id", platform: "linux", status: "connected", enabled: true });
+    const sendOnly = body.computers.find((c) => c.name === "drover");
+    expect(sendOnly).toMatchObject({ status: "offline", enabled: false });
+    for (const c of body.computers) {
+      expect(typeof c.id).toBe("string");
+      expect(typeof c.added_at).toBe("string");
+      expect(Array.isArray(c.routes)).toBe(true);
+      expect(c.diagnosis).toBeNull();
+    }
+    expect(body.local).toEqual({ load_balancing: false, load_balancing_weight: 1, run_agents: true });
+    // The data source is drover's state snapshot, not a wire read.
+    expect(tauri.state.stateCalls).toBeGreaterThan(0);
+  });
+
+  it("answers computers with the wire error when the snapshot is gone", async () => {
+    tauri.state.snap = null;
+    tauri.state.throwOnState = true;
+    const res = await api("/api/computers");
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as components["schemas"]["ErrorPayload"];
+    expect(body.message).toBe("drover: no snapshot");
+    expect(body.code).toBeDefined();
+  });
+
+  it("maps agent-instances with activity and attention from the panes", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/agent-instances");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AgentInstanceListResponse;
+    // The send-only peer runs nothing — it is not an instance.
+    expect(body.instances).toHaveLength(2);
+    const kkk = body.instances.find((i) => i.agent_name === "kkk");
+    expect(kkk).toMatchObject({
+      state: "running",
+      activity: "waiting",
+      needs_attention: true,
+      // kkk holds BOTH a waiting pane and the gated workflow: a NEEDS YOU
+      // the fleet holds is not dismissible (`!gated` wins).
+      attention_dismissible: false,
+      profile_name: "kkk",
+    });
+    const local = body.instances.find((i) => i.agent_name === "local");
+    expect(local).toMatchObject({ activity: "idle", needs_attention: false });
+  });
+
+  it("marks the gated host's attention as theirs (not dismissible)", async () => {
+    // The gated flag rides the workflow lane, not a pane: the dismiss
+    // affordance must not offer itself for a NEEDS YOU the fleet holds.
+    const snap = fleetSnapshot();
+    snap.agents = snap.agents.filter((a) => a.name !== "drover");
+    snap.agents[0].panes = []; // no pane says waiting; only the gate speaks
+    tauri.state.snap = snap;
+    const res = await api("/api/agent-instances");
+    const body = (await res.json()) as AgentInstanceListResponse;
+    const kkk = body.instances.find((i) => i.agent_name === "kkk");
+    expect(kkk?.needs_attention).toBe(true);
+    expect(kkk?.attention_dismissible).toBe(false);
+  });
+
+  it("refuses terminal creation in their envelope with their code", async () => {
+    const res = await api("/api/workspaces/drover/terminals", { method: "POST" });
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    // Their parseTerminalResponse accepts exactly this shape — the pill
+    // must say the honest word, not "invalid terminal response".
+    expect(body.error.code).toBe("terminal_interactive_unavailable");
+    expect(body.error.message).toContain("tmux");
+  });
+
+  it("answers unmapped doors with the wire's own error shape", async () => {
+    const res = await api("/api/definitely-not-mapped");
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as components["schemas"]["ErrorPayload"];
+    expect(body.message).toBe("drover: /api/definitely-not-mapped is not mapped yet");
+    // The registry line is the evidence the next mapping chunk reads.
+    expect(tauri.state.reports.some((r) => r.includes("/api/definitely-not-mapped"))).toBe(true);
+  });
+
+  it("maps the session catalog off the dialogs with the envelope counts", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/sessions");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      page: { has_more: boolean; total: number; needs_you: number; working: number };
+      sessions: Array<{ id: string; name: string; agent_name: string; state: string; updated_at: string }>;
+    };
+    expect(body.page.has_more).toBe(false);
+    expect(body.page.total).toBe(3);
+    expect(body.page.needs_you).toBe(1);
+    expect(body.page.working).toBe(1);
+    // The row's agent is the host whose autoscan holds the dialog —
+    // their render crashes without it (wave 760's live find).
+    const live = body.sessions.find((s) => s.id === "d-live");
+    expect(live).toMatchObject({ agent_name: "kkk", state: "active" });
+    // Newest activity first — their list is a "what moved last" board.
+    const times = body.sessions.map((s) => s.updated_at);
+    expect([...times].sort().reverse()).toEqual(times);
+  });
+
+  it("counts the fleet's lanes and live dialogs", () => {
+    const snap = fleetSnapshot();
+    const counts = bridge.fleetCounts(snap);
+    expect(counts).toEqual({
+      needs_you: 1,
+      working: 1,
+      waiting: 1,
+      done: 1,
+      live_dialogs: 1,
+      instances_needing_attention: 1,
+    });
+  });
+
+  it("speaks the one workspace under every scope label", () => {
+    const detail = bridge.workspaceDetailOf(fleetSnapshot()) as {
+      workspace: { id: string; name: string };
+    };
+    expect(detail.workspace).toMatchObject({ id: "drover", name: "drover" });
+  });
+
+  it("lists terminals as the fleet's panes in pipe mode", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/terminals");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      terminals: Array<{ id: string; mode: string; state: string; profile_name: string }>;
+    };
+    // A tmux pane is not a PTY we spawned — the honest mode is "pipe".
+    expect(body.terminals).toHaveLength(2);
+    const deadPane = body.terminals.find((t) => t.id === "kkk:shell.0");
+    expect(deadPane).toMatchObject({ mode: "pipe", state: "running", profile_name: "kkk" });
+  });
+
+  it("reads the terminal read door as the tail view only", async () => {
+    // The read door serves view=tail alone; any other view word refuses
+    // in their envelope with their journal code.
+    const res = await api("/api/workspaces/drover/terminals/t1/read?view=intro");
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("journal_unavailable");
+    expect(body.error.message).toContain("tail view");
+  });
+});
