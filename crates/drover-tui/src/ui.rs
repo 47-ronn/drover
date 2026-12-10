@@ -3629,7 +3629,23 @@ impl Ui {
                         // not a failure wearing red (the 153/154 display
                         // honesty).
                         let ok = ending.is_success();
-                        events.push((format!("{} ended: {}", w.name, ending.as_str()), !ok));
+                        // The signpost rides the words ONLY where a hand
+                        // exists (the needs-you toast's grammar): a break
+                        // says "[2] then R to re-arm" — the bell and the
+                        // desktop notification carry the verb too, so the
+                        // words survive the toast's 5 s life. Done/no-op/
+                        // cancelled have no hand → no arrow (one meaning
+                        // per signal: the signpost names a hand).
+                        let words = if ending.is_break() {
+                            format!(
+                                "{} ended: {} — [2] then R to re-arm",
+                                w.name,
+                                ending.as_str()
+                            )
+                        } else {
+                            format!("{} ended: {}", w.name, ending.as_str())
+                        };
+                        events.push((words.clone(), !ok));
                         // The break rings the bell (the 973 family's
                         // fourth carrier): failed/exhausted/blocked/
                         // stalled mean the loop broke while the operator
@@ -3645,7 +3661,7 @@ impl Ui {
                             emit_terminal_notification(
                                 self.notify_mode,
                                 self.term_caps,
-                                &format!("drover: {} ended: {}", w.name, ending.as_str()),
+                                &format!("drover: {words}"),
                             );
                         }
                     }
@@ -10825,12 +10841,19 @@ pub(crate) mod key_close_tests {
             "the toast stands: {:?}",
             ui.toasts
         );
-        let want = crate::notify::osc9_sequence("drover: mail → local FAILED");
+        let want = crate::notify::osc9_sequence("drover: mail → local FAILED — M then R to resend");
         let sink = notify_sink().lock().expect("notify sink");
         assert!(
             sink.windows(want.len()).any(|w| w == want),
             "the OSC 9 mail-failed bytes never reached the sink — sink len {}",
             sink.len()
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("M then R to resend")),
+            "the loud toast signposts the hand: {:?}",
+            ui.toasts
         );
     }
 
@@ -10858,7 +10881,8 @@ pub(crate) mod key_close_tests {
             "our own recall is not a failure: {:?}",
             ui.toasts
         );
-        let want = crate::notify::osc9_sequence("drover: mail → quiet-972q FAILED");
+        let want =
+            crate::notify::osc9_sequence("drover: mail → quiet-972q FAILED — M then R to resend");
         let sink = notify_sink().lock().expect("notify sink");
         assert!(
             !sink.windows(want.len()).any(|w| w == want),
@@ -10950,13 +10974,21 @@ pub(crate) mod key_close_tests {
             "the red toast stands: {:?}",
             ui.toasts
         );
-        let want = crate::notify::osc9_sequence("drover: w974b ended: failed");
+        let want =
+            crate::notify::osc9_sequence("drover: w974b ended: failed — [2] then R to re-arm");
         let sink = notify_sink().lock().expect("notify sink");
         assert_eq!(
             sink.windows(want.len()).filter(|w| *w == want).count(),
             1,
             "exactly one ring per transition — sink len {}",
             sink.len()
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text.contains("[2] then R to re-arm")),
+            "the break toast signposts the hand: {:?}",
+            ui.toasts
         );
     }
 
@@ -10983,8 +11015,10 @@ pub(crate) mod key_close_tests {
                 workflows: vec![notify_wf("wf-974-x", name, state)],
                 ..Default::default()
             });
-            let want =
-                crate::notify::osc9_sequence(&format!("drover: {name} ended: {}", &state[6..]));
+            let want = crate::notify::osc9_sequence(&format!(
+                "drover: {name} ended: {} — [2] then R to re-arm",
+                &state[6..]
+            ));
             let sink = notify_sink().lock().expect("notify sink");
             assert!(
                 sink.windows(want.len()).any(|w| w == want),
@@ -11035,6 +11069,18 @@ pub(crate) mod key_close_tests {
             toast_of("w974cancel ended: cancelled").err,
             "a foreign cancel keeps its red words"
         );
+        // No hand → no signpost: the arrow names a hand, so calm ends and
+        // verdicts a human already spoke must not carry it (one meaning
+        // per signal — the signpost IS an offer of help).
+        for name in ["w974done", "w974noop", "w974cancel"] {
+            assert!(
+                !ui.toasts
+                    .iter()
+                    .any(|t| t.text.contains(name) && t.text.contains("then R")),
+                "{name} signposted a hand it does not have: {:?}",
+                ui.toasts
+            );
+        }
         let sink = notify_sink().lock().expect("notify sink");
         for name in ["w974done", "w974noop", "w974cancel"] {
             let want = format!("drover: {name} ended:").into_bytes();

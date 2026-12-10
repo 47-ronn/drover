@@ -242,7 +242,15 @@ pub fn envelope_transitions(
                 // follows the board — the quiet set, not the map, is
                 // what keeps the recall silent (the 961 live ghost).
             }
-            "failed" => events.push((format!("mail → {} FAILED", e.to_agent), true)),
+            "failed" => events.push((
+                // The signpost rides the loud words (the needs-you toast's
+                // grammar, "[2] then n·y"): the bell brings the operator
+                // back — desktop notifications sit in the notification
+                // centre long after the toast died, so the words name the
+                // hand (M inbox, R resend — the 972 verb).
+                format!("mail → {} FAILED — M then R to resend", e.to_agent),
+                true,
+            )),
             _ => {}
         }
     }
@@ -467,9 +475,23 @@ mod tests {
         // The empty-reply fallback (e2 again: replied → FAILED keeps prev).
         let (events, _) = envelope_transitions(&prev, &[mk("e2", "failed")], &[]);
         assert!(events[0].1, "the failure stays loud: {events:?}");
-        // → FAILED: loud.
+        // → FAILED: loud, AND the words signpost the hand (the needs-you
+        // grammar: the bell brings the operator back, the words name the
+        // verb — M inbox, R resend).
         let (events, _) = envelope_transitions(&prev, &[mk("e1", "failed")], &[]);
         assert!(events[0].1, "the failure is loud: {events:?}");
         assert!(events[0].0.contains("FAILED"));
+        assert!(
+            events[0].0.contains("M then R to resend"),
+            "the failed letter's words carry the hand: {events:?}"
+        );
+        // The signpost is an offer of help — no failure, no arrow.
+        let (events, prev) = envelope_transitions(&prev, &[mk("e3", "queued")], &[]);
+        assert!(events.is_empty());
+        let (events, _) = envelope_transitions(&prev, &[mk("e3", "delivered")], &[]);
+        assert!(
+            !events[0].0.contains("then R"),
+            "forward progress never signposts a hand: {events:?}"
+        );
     }
 }
