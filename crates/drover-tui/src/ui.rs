@@ -11747,7 +11747,7 @@ pub(crate) mod key_close_tests {
         }));
         let frame = form_frame(&mut ui);
         assert!(
-            frame.contains("tab next · ⏎ arm · esc cancel"),
+            frame.contains("tab next · ⏎ arm · ctrl+j newline · esc cancel"),
             "the submit hint renders at the standard size:\n{frame}"
         );
     }

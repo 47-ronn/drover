@@ -80,7 +80,8 @@ drover — the console
               own;
               landing is the feedback, y then approves) · y approve ·
               x cancel · a arm ·
-              R re-arm an ENDED workflow (pre-fills the arm form) ·
+              R re-arm an ENDED workflow (pre-fills the arm form;
+              the prompt's rows ride verbatim, verify host included) ·
               s message — the form refuses an empty payload/to (an empty
               prompt would waste an agent run); the payload is a letter:
               ctrl+j breaks a line, a paste keeps its newlines ·
@@ -102,6 +103,9 @@ drover — the console
               keeps, esc clears) · N of M keeps its place in the header
               a → arm form: ctrl+n jumps to the gate row
               (after R re-arm: one press lands on the gate)
+              the prompt is multi-line: ctrl+j breaks a line
+              (a paste keeps its newlines; an R re-arm keeps the
+              contract's rows verbatim — the form arms what it shows)
               a refused submit lands the caret on the row
               that refused (empty name/dst/prompt, bad max-iter/wake-in)
               dst row (p) = pick the host the workflow runs on —
@@ -435,6 +439,27 @@ mod info_tests {
         assert!(
             HELP.contains("aims a row + its palette (no unfold)"),
             "the [3] section names the aim-without-reshape difference"
+        );
+    }
+
+    /// The arm form's prompt speaks its contract (the 972 style, the
+    /// 976 verb): ctrl+j breaks a line, a paste keeps its newlines, an
+    /// R re-arm keeps the contract's rows verbatim — the form arms what
+    /// it shows. Any word dropped and the operator re-arms a flattened
+    /// prompt again (the 976 defect the words guard).
+    #[test]
+    fn help_names_the_arm_prompts_multiline_contract() {
+        assert!(
+            HELP.contains("the prompt is multi-line: ctrl+j breaks a line"),
+            "the arm form's newline verb is in HELP"
+        );
+        assert!(
+            HELP.contains("an R re-arm keeps the\n              contract's rows verbatim"),
+            "the verbatim re-arm rule is in HELP"
+        );
+        assert!(
+            HELP.contains("the prompt's rows ride verbatim"),
+            "the R entry names what the prefill carries"
         );
     }
 

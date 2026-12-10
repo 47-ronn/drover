@@ -1091,7 +1091,7 @@ pub(crate) fn arm_form_rows(f: &ArmFormData) -> (&'static str, Vec<Line<'static>
     ]));
     rows.push(Line::from(""));
     rows.push(Line::from(Span::styled(
-        "tab next · ⏎ arm · esc cancel",
+        "tab next · ⏎ arm · ctrl+j newline · esc cancel",
         Style::new().fg(PAL.subtext),
     )));
     (" arm a workflow ", rows, focus)
