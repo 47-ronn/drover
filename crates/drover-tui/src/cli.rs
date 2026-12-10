@@ -73,24 +73,35 @@ pub(crate) fn resolve_short_handle(store: &Store, tok: &str) -> Result<HandleRes
     })
 }
 
-/// The honest refusal when a short handle names more than one row: the
-/// candidates with their full ids (pass one of those, or type longer).
-fn print_handle_refusal(tok: &str, hits: &[HandleHit]) {
-    println!(
+/// The honest refusal LINES when a short handle names more than one row:
+/// the header names the count and the remedy; each candidate row carries
+/// its kind, full id and label; the list caps at eight and the cap is
+/// honest (`… +N more` says what was withheld). Pure — the pins hold the
+/// exact words; `print_handle_refusal` only speaks them.
+fn handle_refusal_lines(tok: &str, hits: &[HandleHit]) -> Vec<String> {
+    let mut lines = vec![format!(
         "  '{tok}' names {} records — type a longer prefix or pass the full id:",
         hits.len()
-    );
+    )];
     for h in hits.iter().take(8) {
-        println!(
+        lines.push(format!(
             "    {:<9} {} ({})",
             h.kind,
             h.id,
             crate::ui::shorten(&h.label, 40)
-        );
+        ));
     }
     let rest = hits.len().saturating_sub(8);
     if rest > 0 {
-        println!("    … +{rest} more");
+        lines.push(format!("    … +{rest} more"));
+    }
+    lines
+}
+
+/// The refusal, spoken: every caller prints the same pinned words.
+fn print_handle_refusal(tok: &str, hits: &[HandleHit]) {
+    for line in handle_refusal_lines(tok, hits) {
+        println!("{line}");
     }
 }
 
@@ -253,13 +264,16 @@ fn message_owner_name(e: &drover_core::envelope::Envelope) -> String {
     }
 }
 
-/// The ambiguity note, printed when a name matched more than one run.
-fn ambiguity_note(id_or_name: &str, named: usize) {
-    if named > 1 {
-        println!(
-            "  ({named} workflows named '{id_or_name}' — the newest chosen; pass the id to disambiguate)"
-        );
-    }
+/// The ambiguity note (the 909-names contract's saying leg): when a name
+/// matched more than one run the verb SAYS so — the count, the honest
+/// "the newest chosen", the way out. None (silence) when there is no
+/// choice: an unambiguous name or an id match makes no noise. Pure — the
+/// pins hold the exact words; approve/cancel/log all ride this one fn
+/// (log's inline copy was a second mouth, merged in the 1003 sweep).
+fn ambiguity_note(id_or_name: &str, named: usize) -> Option<String> {
+    (named > 1).then(|| {
+        format!("  ({named} workflows named '{id_or_name}' — the newest chosen; pass the id to disambiguate)")
+    })
 }
 
 /// Store-only subcommands: no relay connection needed. (`config_dir` is used
@@ -449,10 +463,8 @@ pub(crate) async fn manage(
                     },
                 }
             };
-            if named_count > 1 {
-                println!(
-                    "  ({named_count} workflows named '{id}' — the newest chosen; pass the id to disambiguate)"
-                );
+            if let Some(note) = ambiguity_note(id, named_count) {
+                println!("{note}");
             }
             if let Some(hits) = ambiguous {
                 print_handle_refusal(id, &hits);
@@ -539,7 +551,9 @@ pub(crate) async fn manage(
                 }
                 return Ok(());
             };
-            ambiguity_note(id, named);
+            if let Some(note) = ambiguity_note(id, named) {
+                println!("{note}");
+            }
             if store.approve(&wf.id)? {
                 println!(
                     "approved {} ({}): the engine dispatches on its next tick",
@@ -559,7 +573,9 @@ pub(crate) async fn manage(
                 }
                 return Ok(());
             };
-            ambiguity_note(id, named);
+            if let Some(note) = ambiguity_note(id, named) {
+                println!("{note}");
+            }
             if store.cancel(&wf.id)? {
                 println!("cancelled {} ({})", wf.id, wf.name);
             } else {
@@ -577,6 +593,9 @@ pub(crate) async fn manage(
 
 #[cfg(test)]
 mod cli_tests {
+    use super::age_stamp;
+    use super::ambiguity_note;
+    use super::handle_refusal_lines;
     use super::inbox_row;
     use super::inbox_tail;
     use super::list_row;
@@ -784,6 +803,102 @@ mod cli_tests {
             "the verdict stands"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The saying leg of the 909-names contract (the 1003 sweep's gap —
+    /// the resolve legs were pinned, the WORDS were not): the note names
+    /// the count, the honest "newest chosen" and the way out; silence
+    /// when there is no choice is part of the contract.
+    #[test]
+    fn the_ambiguity_note_names_the_count_the_choice_and_the_way_out() {
+        let two = ambiguity_note("dup", 2).expect("two runs named dup — the note rides");
+        assert!(
+            two.contains("2 workflows named 'dup'"),
+            "the count and the name ride: {two}"
+        );
+        assert!(
+            two.contains("the newest chosen; pass the id to disambiguate"),
+            "the honest choice and the remedy ride: {two}"
+        );
+        assert!(
+            ambiguity_note("dup", 5).is_some(),
+            "five is still ambiguous"
+        );
+        assert!(ambiguity_note("dup", 1).is_none(), "one run — no noise");
+        assert!(ambiguity_note("dup", 0).is_none(), "an id match — no noise");
+    }
+
+    /// The handle refusal's exact words (the second gap of the same
+    /// class): the header names the count and the remedy; each row
+    /// carries kind, full id and label; the eight-row cap is honest —
+    /// `… +N more` says exactly what was withheld.
+    #[test]
+    fn the_handle_refusal_names_the_candidates_and_the_withheld_count() {
+        let hit = |kind: &'static str, id: &str, label: &str| HandleHit {
+            kind,
+            id: id.into(),
+            label: label.into(),
+        };
+        let lines = handle_refusal_lines(
+            "aedd",
+            &[
+                hit("workflow", "aedd2bf8-0001", "w-a"),
+                hit("task", "aedd9f00-0002", "Fleet-chat"),
+            ],
+        );
+        assert_eq!(lines.len(), 3, "a header + one row per candidate");
+        assert!(
+            lines[0].contains("'aedd' names 2 records")
+                && lines[0].contains("type a longer prefix or pass the full id"),
+            "the header names the count and the remedy: {}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("workflow")
+                && lines[1].contains("aedd2bf8-0001")
+                && lines[1].contains("w-a"),
+            "each row carries kind, id and label: {}",
+            lines[1]
+        );
+        assert!(
+            lines[2].contains("task") && lines[2].contains("aedd9f00-0002"),
+            "a foreign kind still shows — the operator reads: {}",
+            lines[2]
+        );
+        // Eleven candidates: header + eight rows + the honest withheld count.
+        let many: Vec<HandleHit> = (0..11)
+            .map(|i| hit("task", &format!("aaaaaaaa-00{i:02}"), "w-x"))
+            .collect();
+        let capped = handle_refusal_lines("aaaaaaaa", &many);
+        assert_eq!(capped.len(), 10, "header + eight rows + one … +N more line");
+        assert!(
+            capped[8].contains("aaaaaaaa-0007"),
+            "the last printed row is the eighth candidate: {}",
+            capped[8]
+        );
+        assert!(
+            capped[9].contains("… +3 more"),
+            "the tail names exactly what was withheld: {}",
+            capped[9]
+        );
+        assert!(
+            !capped.iter().any(|l| l.contains("aaaaaaaa-0008")),
+            "past the cap nothing prints"
+        );
+    }
+
+    /// The log's timestamp stamp (the last unpinned print helper in the
+    /// module — pinned, so the class closes): UTC wall time HH:MM:SS
+    /// inside a day-counter that tells runs apart.
+    #[test]
+    fn age_stamp_speaks_utc_wall_time_inside_a_day_counter() {
+        assert_eq!(age_stamp(0), "[d00000 00:00:00]", "the epoch is day zero");
+        // 2026-12-10 12:02:05 UTC = 1_796_904_125 s = d20797 + 43_325 s.
+        assert_eq!(
+            age_stamp(1_796_904_125_000),
+            "[d20797 12:02:05]",
+            "wall time rides modulo the day"
+        );
     }
 
     /// The card's handle opens the gate: the id8 the board card speaks
