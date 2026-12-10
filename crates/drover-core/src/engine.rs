@@ -1171,6 +1171,25 @@ async fn step_verify<F: Fleet>(
         });
         return Ok(());
     };
+    // The letters' two-layer honesty at the verify (wave 1007): the
+    // verify exec is a command too — a PROVEN send-only verifier can
+    // never run it, so the workflow ends failed with the roster's words
+    // instead of re-erroring every tick down to the stalled backstop.
+    // An unknown host is not provable absence: the bounded exec below
+    // retries next tick, the wire stays the judge.
+    if let Some(why) = fleet.delivery_refusal(&verify.agent).await {
+        let note =
+            format!("{why} — the verify can never run there (pick a command-capable verifier)");
+        if store.set_ended(&wf.id, Ending::Failed, Some(&note))? {
+            let _ = store.record("verify-refused", &wf.id, &why);
+            events.push(WfNote {
+                agent: Some(wf.dst_agent.clone()),
+                line: verify_refusal_line(&wf.name, &why),
+            });
+            tracing::info!("drover: workflow {} verify refused: {why}", wf.id);
+        }
+        return Ok(());
+    }
     // BOUNDED (the wave-104/105 pattern, the last unbounded wire call):
     // the host runs the command within its budget; a FROZEN host fails
     // the wire in the budget + probe slack, and the verify retries next
@@ -1274,6 +1293,25 @@ async fn step_redispatch<F: Fleet>(
 ) -> Result<()> {
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, &[], iteration, previous);
+    // The letters' two-layer honesty at the re-fire (wave 1007): the
+    // verify-loop's retry and the crash recovery both enter here, and a
+    // PROVEN send-only dst ends the workflow failed with the roster's
+    // words — exactly like the first fire (wave 1005, whose "all fire
+    // entries" claim this gate makes true). Without it the retry
+    // re-errors every tick down to the 6 h stalled backstop. The wire
+    // never sees a command the dst cannot receive.
+    if let Some(why) = fleet.delivery_refusal(&wf.dst_agent).await {
+        let note = format!("{why} — the retry can never fire there (pick a command-capable dst)");
+        if store.set_ended(&wf.id, Ending::Failed, Some(&note))? {
+            let _ = store.record("fire-refused", &wf.id, &why);
+            events.push(WfNote {
+                agent: Some(wf.dst_agent.clone()),
+                line: fire_refusal_line(&wf.name, &why),
+            });
+            tracing::info!("drover: workflow {} re-fire refused: {why}", wf.id);
+        }
+        return Ok(());
+    }
     // BOUNDED (the wave-104 pattern): the re-fire fails in probe time on
     // a frozen dst and the verify loop retries next tick.
     let fire = fleet.dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()));
@@ -1417,6 +1455,18 @@ pub fn re_fire_line(
     dst: &str,
 ) -> String {
     format!("workflow {name} re-fired · iter {iteration}/{max_iterations} → {task_short} on {dst}")
+}
+
+/// Journal row for a verify the roster refuses before the wire (wave
+/// 1007): a send-only verifier can never run the check — the workflow
+/// ends at once with the roster's words, the same honesty as the fire
+/// refusal.
+#[must_use]
+pub fn verify_refusal_line(name: &str, why: &str) -> String {
+    format!(
+        "workflow {name} verify refused — {}",
+        crate::workflow::truncate(why, 200)
+    )
 }
 
 /// Journal row for a terminal ending. Pure (unit-tested).
