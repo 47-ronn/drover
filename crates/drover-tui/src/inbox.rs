@@ -42,10 +42,22 @@ fn inbox_line(e: &Envelope, now: u64) -> String {
     } else {
         format!("{}m", age_s / 60)
     };
-    let preview = match e.reply.as_deref() {
-        Some(r) if !r.trim().is_empty() => r.trim(),
-        _ => e.payload.trim(),
-    };
+    let reply = e.reply.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    // The why outranks the payload head on the quick-scan row (the 742
+    // contract, its last surface): a stuck queued / silently-waiting
+    // delivered letter must not read as a fresh one. The CLI grid tail
+    // and the detail already spoke (the read model's why slot); the row
+    // previewed the payload head — the one place "2h silent" still
+    // rendered as "just sent". The reply still wins; a clean letter
+    // previews the payload as before.
+    let preview = reply
+        .or_else(|| {
+            e.delivery_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+        })
+        .unwrap_or_else(|| e.payload.trim());
     // Single-line preview: ANSI styling is garbage in a cell (the wave-720
     // live find), and a raw \n inside one Line is not a row break (716).
     // Collapse, then clip with `…` — truncate's newline-marked suffix would
@@ -1389,6 +1401,44 @@ mod tests {
         let row = inbox_line(&multiline, now_ms());
         assert_eq!(row.matches('\n').count(), 0, "flattened: {row}");
         assert!(row.contains("line one line two"), "spaces join: {row}");
+    }
+
+    /// The row says the WHY on a stuck letter (the 742 contract's last
+    /// surface, waves 968/970 behind it): a queued letter whose host
+    /// refuses previews the delivery word, a delivered letter whose host
+    /// holds the answer previews the silence word — `2h silent` must not
+    /// render as `just sent`. The reply still wins; a clean letter keeps
+    /// the payload head.
+    #[test]
+    fn inbox_row_says_the_why_on_a_stuck_letter() {
+        let mut stuck = env("queued", None, now_ms() - 65_000);
+        stuck.delivery_note =
+            Some("delivery retry: 057b6cd4: autonomous mode is not enabled".into());
+        let row = inbox_line(&stuck, now_ms());
+        assert!(
+            row.contains("delivery retry: 057b6cd4"),
+            "the delivery why is the preview (clipped to the cell): {row}"
+        );
+        assert!(
+            !row.contains("take another look"),
+            "the payload head steps aside: {row}"
+        );
+        let mut quiet = env("delivered", None, now_ms() - 5_000);
+        quiet.delivery_note =
+            Some("the answer did not come from local: probe timed out — still waiting".into());
+        let row = inbox_line(&quiet, now_ms());
+        assert!(
+            row.contains("the answer did not come from local"),
+            "the silence is the preview (clipped to the cell): {row}"
+        );
+        // Empty note — no why, the payload previews (the fresh world).
+        let mut blank = env("queued", None, now_ms());
+        blank.delivery_note = Some("  ".into());
+        let row = inbox_line(&blank, now_ms());
+        assert!(
+            row.contains("take another look"),
+            "a blank why is no why: {row}"
+        );
     }
 
     #[test]
