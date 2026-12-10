@@ -9,7 +9,8 @@ use super::*;
 // === workflows board rows =================================================
 
 /// (workflow, group label) in board order: NEEDS YOU first, then running/
-/// waiting, then ended (compozy's board as a flat grouped list).
+/// verifying, then waiting, then ended (compozy's board as a flat grouped
+/// list; the labels are the help's own words — the 1046 pin cross-checks).
 pub(crate) fn board_rows(board: &Board) -> Vec<(Workflow, &'static str)> {
     let label = |s: &str| match WfState::parse(s) {
         Some(WfState::NeedsHuman { .. }) => "NEEDS YOU",

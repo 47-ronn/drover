@@ -22,7 +22,8 @@
 //!   type + ⏎ to send a line into the pane, Ctrl+P start a pane,
 //!   Ctrl+K kill it.
 //! - **Workflows** — the board, grouped by state (NEEDS YOU / RUNNING /
-//!   WAITING / ENDED): y approve, x cancel, a arm, s message, ⏎ details.
+//!   VERIFYING / WAITING / ENDED): y approve, x cancel, a arm, s message,
+//!   ⏎ details.
 //! - **Hosts** — the fleet's hosts as they really are: CLIs, models, keys,
 //!   and the host's EXISTING dialogs (auto-indexed at startup via the
 //!   remote agent's own history index — nobody presses "detect"):

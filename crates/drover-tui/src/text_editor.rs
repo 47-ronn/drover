@@ -3,7 +3,8 @@
 //!
 //! What a real TUI input needs that a `String` + push/pop does not:
 //! - a **cursor** that rides grapheme clusters (never lands mid-emoji),
-//! - **editing keys** — arrows, home/end, word-jumps (ctrl+arrows), delete
+//! - **editing keys** — arrows, home/end, word-jumps (ctrl+arrows and the
+//!   readline twins ctrl+b/f), delete
 //!   forward/backward, ctrl+k kill-to-end / ctrl+y yank, ctrl+u kill line,
 //! - **replace-on-type** (a fresh field selects its content: typing replaces),
 //! - a **viewport** — when the text outgrows the field width the visible
@@ -357,6 +358,19 @@ impl TextEditor {
                 self.cursor = self.word_boundary(true);
             }
             KeyCode::Right if ctrl => {
+                self.cursor = self.word_boundary(false);
+            }
+            // The readline twins of the ctrl-arrows above (the same
+            // word_boundary halves): ctrl+b/f are ADVERTISED word steps in
+            // three places — the F1 help ("ctrl+b/f word step"), the README's
+            // input-line row, and the screen router's arm ("the editor takes
+            // it in both regimes") — and the editor refused them all (a
+            // documented dead key, the wave-637 End class: the frame's words
+            // name a key the code must own).
+            KeyCode::Char('b') if ctrl => {
+                self.cursor = self.word_boundary(true);
+            }
+            KeyCode::Char('f') if ctrl => {
                 self.cursor = self.word_boundary(false);
             }
             KeyCode::Left => self.cursor = self.previous(),
@@ -720,6 +734,82 @@ mod tests {
         let mut k = KeyEvent::new(code, KeyModifiers::CONTROL);
         k.kind = KeyEventKind::Press;
         k
+    }
+
+    /// Wave 1047 (the 637 class): ctrl+b/f are ADVERTISED word steps — the
+    /// F1 help ("ctrl+b/f word step"), the README's input-line row and the
+    /// screen router's arm all speak them, and the editor refused them all
+    /// (a documented dead key: the router fed the editor, the editor's
+    /// `_ => handled = false` dropped it, the caret never moved). The fix
+    /// makes the advertised grammar REAL — the same word_boundary halves as
+    /// the ctrl-arrows, byte-for-byte the same landings.
+    #[test]
+    fn ctrl_b_and_f_step_words_like_their_arrow_twins() {
+        // b lands on the word's FIRST char (vim `b`), f on the word's END
+        // (vim `e`-like) — exactly the ctrl+←/→ landings on the same line.
+        let mut e = TextEditor::from("one two three");
+        e.cursor = e.text.len();
+        assert!(
+            e.handle_key(&ctrl(KeyCode::Char('b'))),
+            "b is the editor's grammar"
+        );
+        assert_eq!(
+            &e.as_str()[e.cursor()..],
+            "three",
+            "b lands on the word's head"
+        );
+        assert!(e.handle_key(&ctrl(KeyCode::Char('b'))));
+        assert_eq!(&e.as_str()[e.cursor()..], "two three");
+        // f walks back forward, to the same spot the ctrl-arrows take.
+        assert!(e.handle_key(&ctrl(KeyCode::Char('f'))));
+        assert_eq!(
+            &e.as_str()[e.cursor()..],
+            " three",
+            "f lands at the word's end"
+        );
+        // The arrow twins ride the same boundaries — one grammar, two hands.
+        let mut a = TextEditor::from("one two three");
+        a.cursor = a.text.len();
+        a.handle_key(&ctrl(KeyCode::Left));
+        a.handle_key(&ctrl(KeyCode::Left));
+        a.handle_key(&ctrl(KeyCode::Right));
+        assert_eq!(a.cursor, e.cursor, "the arrows land where b/f land");
+        assert_eq!(
+            a.as_str(),
+            "one two three",
+            "stepping moves the caret, not the text"
+        );
+        // The ends clamp: b at the head stays, f at the tail stays — never
+        // a panic, never a move past the line.
+        let mut e = TextEditor::from("word");
+        assert!(e.handle_key(&ctrl(KeyCode::Char('b'))));
+        assert_eq!(e.cursor, 0, "b at the head clamps");
+        assert!(e.handle_key(&ctrl(KeyCode::Char('b'))));
+        assert_eq!(e.cursor, 0, "b stays clamped");
+        e.cursor = e.text.len();
+        assert!(e.handle_key(&ctrl(KeyCode::Char('f'))));
+        assert_eq!(e.cursor, e.text.len(), "f at the tail clamps");
+        // The cyrillic fixture (the 846 vocabulary) — the same word rule.
+        // f from the LAST word's head runs past its end: the tail clamps.
+        let mut e = TextEditor::from("раз два три");
+        e.cursor = e.text.len();
+        assert!(e.handle_key(&ctrl(KeyCode::Char('b'))));
+        assert_eq!(&e.as_str()[e.cursor()..], "три");
+        assert!(e.handle_key(&ctrl(KeyCode::Char('f'))));
+        assert_eq!(
+            e.cursor(),
+            e.text.len(),
+            "f over the last word lands at the tail"
+        );
+        // The mid-line landing (the arrow test's own): b, b, then f lands
+        // before the following space.
+        let mut e = TextEditor::from("раз два три");
+        e.cursor = e.text.len();
+        assert!(e.handle_key(&ctrl(KeyCode::Char('b'))));
+        assert!(e.handle_key(&ctrl(KeyCode::Char('b'))));
+        assert_eq!(&e.as_str()[e.cursor()..], "два три");
+        assert!(e.handle_key(&ctrl(KeyCode::Char('f'))));
+        assert_eq!(&e.as_str()[e.cursor()..], " три");
     }
 
     /// The word vocabulary on CYRILLIC text (found live on the compose

@@ -1132,6 +1132,107 @@ fn end_snaps_the_screen_to_live_and_never_leaks_into_the_input() {
     assert_eq!(ui.scroll, 0, "ctrl+e unchanged");
 }
 
+/// Wave 1047 (the 637 class): ctrl+b/f are ADVERTISED word steps — the F1
+/// help ("ctrl+b/f word step"), the README's input-line row, and the
+/// router's own arm ("the editor takes it in both regimes") — and the
+/// editor refused them: the router fed the editor, the editor's
+/// `_ => handled = false` dropped the key, the caret stood still. A
+/// documented dead key on the product's main keyboard. The pin holds the
+/// REAL grammar through the REAL router: with a draft the caret steps
+/// words and NOTHING else moves (the fleet/pane aim stays — the
+/// no-switch-under-a-draft rule); on an empty line the keys change
+/// nothing at all (no browse, no fleet switch, no typing).
+#[test]
+fn ctrl_b_f_word_step_moves_the_caret_and_never_the_fleet() {
+    let mut ui = crate::ui::key_close_tests::bare_ui();
+    ui.view = View::Screen;
+    ui.screen = "PINBODY".into();
+    ui.screen_h = 10;
+    ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+        target: "ra:1.0".into(),
+        pane_id: "%1".into(),
+        session: "ra".into(),
+        window: "1".into(),
+        command: "bash".into(),
+        dead: false,
+    }];
+    let board = drover_core::board::shared();
+    let board = board.blocking_read().clone();
+    // A draft on the line: the editor owns ctrl+b/f — the caret steps
+    // words, the pane aim (and the view, and the text) stay put.
+    for ch in "two words here".chars() {
+        handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+    }
+    assert_eq!(
+        ui.input.as_str(),
+        "two words here",
+        "the draft rode in whole"
+    );
+    assert_eq!(
+        ui.input.cursor(),
+        ui.input.as_str().len(),
+        "caret at the tail"
+    );
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('b'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
+    assert_eq!(
+        &ui.input.as_str()[ui.input.cursor()..],
+        "here",
+        "ctrl+b stepped to the word's head"
+    );
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('b'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
+    assert_eq!(
+        &ui.input.as_str()[ui.input.cursor()..],
+        "words here",
+        "the second b crossed the space"
+    );
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('f'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
+    assert_eq!(
+        &ui.input.as_str()[ui.input.cursor()..],
+        " here",
+        "ctrl+f stepped to the word's end"
+    );
+    assert_eq!(ui.pane_idx, 0, "the pane aim never moved");
+    assert_eq!(ui.view, View::Screen, "no view switch under a draft");
+    // The empty line: the router's arm feeds the editor in BOTH regimes —
+    // and the editor's word step on an empty line is an honest no-op (no
+    // pane browse, no fleet move, no stray typing).
+    handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+    assert!(ui.input.as_str().is_empty(), "esc cleared the draft");
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('b'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('f'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
+    assert!(
+        ui.input.as_str().is_empty(),
+        "b/f on an empty line type nothing"
+    );
+    assert_eq!(ui.pane_idx, 0, "the empty line's b/f never browses panes");
+    assert_eq!(ui.view, View::Screen, "no view switch on the empty regime");
+}
+
 /// The 726 live find: the board's `/` filter is a typing context, but
 /// the global digit arm ran first — `w726` lost the `2` (same view,
 /// invisible) and `1` yanked the console to [screen] mid-word. While

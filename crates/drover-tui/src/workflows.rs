@@ -1,5 +1,6 @@
 //! The \[2\] workflows view — the board: the list on the left (grouped
-//! NEEDS YOU / running / waiting / ended), the selected workflow's full
+//! NEEDS YOU / running / verifying / waiting / ended), the selected
+//! workflow's full
 //! contract and who holds the next step on the right.
 
 use crate::board::Board;
