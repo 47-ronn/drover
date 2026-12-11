@@ -553,6 +553,84 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/loops");
   });
 
+  // ---- the dock pages (their Go menu surfaces with no fleet subject) ----
+  // ---- Marketplace and Automations: the honest empty, their words. ----
+
+  it("answers the marketplace catalog with their no-sources empty", async () => {
+    const res = await api("/api/marketplace?q=ssh&category=network");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      total: number;
+      revision: string;
+      stale: boolean;
+      sources: unknown[];
+      categories: unknown[];
+      items: unknown[];
+    };
+    // No feed registered — no items, no categories, nothing stale; the
+    // revision is the stable empty fingerprint (their 409 restart rule
+    // never fires on a catalog that cannot change).
+    expect(body).toEqual({ total: 0, revision: "", stale: false, sources: [], categories: [], items: [] });
+    // The category page reads the SAME door with a category filter —
+    // the same empty under every filter word.
+    const paged = await api("/api/marketplace/sections");
+    expect(paged.status).toBe(200);
+    const sBody = (await paged.json()) as { revision: string; stale: boolean; sources: unknown[]; sections: unknown[] };
+    expect(sBody).toEqual({ revision: "", stale: false, sources: [], sections: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/marketplace");
+    expect(tauri.state.reports).toContain("mapped GET /api/marketplace/sections");
+  });
+
+  it("answers the marketplace sources and refresh with their nothing-registered words", async () => {
+    const sources = await api("/api/marketplace/sources");
+    expect(sources.status).toBe(200);
+    expect(await sources.json()).toEqual({ sources: [] });
+    // The refresh button refreshes nothing — a truthful 200, not a
+    // lying 503 (the affordance stays usable and honest).
+    const refresh = await api("/api/marketplace/refresh", { method: "POST" });
+    expect(refresh.status).toBe(200);
+    expect(await refresh.json()).toEqual({ sources: [] });
+    expect(tauri.state.reports).toContain("mapped POST /api/marketplace/refresh");
+  });
+
+  it("answers the automations lists with their empty scheduled words", async () => {
+    const triggers = await api("/api/automation/triggers?enabled=true");
+    expect(triggers.status).toBe(200);
+    const tBody = (await triggers.json()) as {
+      page: { has_more: boolean; limit: number; total: number };
+      triggers: unknown[];
+    };
+    expect(tBody).toEqual({ page: { has_more: false, limit: 50, total: 0 }, triggers: [] });
+    const jobs = await api("/api/automation/jobs");
+    expect(jobs.status).toBe(200);
+    const jBody = (await jobs.json()) as {
+      page: { has_more: boolean; limit: number; total: number };
+      jobs: unknown[];
+    };
+    expect(jBody).toEqual({ jobs: [], page: { has_more: false, limit: 50, total: 0 } });
+    // Their own handler's word omits the page field — the fixture
+    // speaks, not the type.
+    const runs = await api("/api/automation/runs?live=true");
+    expect(runs.status).toBe(200);
+    expect(await runs.json()).toEqual({ runs: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/automation/triggers");
+    expect(tauri.state.reports).toContain("mapped GET /api/automation/jobs");
+    expect(tauri.state.reports).toContain("mapped GET /api/automation/runs");
+  });
+
+  it("answers the automation suggestions empty under every scope label", async () => {
+    // The fleet's asks speak in loop-requests — none of them are
+    // automation suggestions; one fleet under every scope label.
+    const aggregate = await api("/api/automation/suggestions");
+    expect(aggregate.status).toBe(200);
+    expect(await aggregate.json()).toEqual({ suggestions: [] });
+    const scoped = await api("/api/workspaces/drover/automation/suggestions?status=pending");
+    expect(scoped.status).toBe(200);
+    expect(await scoped.json()).toEqual({ suggestions: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/automation/suggestions");
+    expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/automation/suggestions");
+  });
+
   // ---- the composer sends' tracked journey (the queue strip's truth) ----
   // The send's entry is the app's memory; the store's tracked row (the
   // engine polls it to its end, BACKLOG #29) is the journey's truth —

@@ -18,6 +18,7 @@ import { routeAccount } from "./bridge-account";
 import type { Listen, RouteCtx, Snapshot, Tauri } from "./bridge-core";
 import { BOOTED_AT, errorPayload, instanceRows, iso, json, nowIso, parseBody, report, snapshot, sse, sseFrame, tauri, terminalError } from "./bridge-core";
 import { computerRows, fleetCatalogRows, fleetModelEntries, mapAgentCatalog, mapComputers, mapInstances, mapProfiles, routeFleet, workspaceDetailOf } from "./bridge-fleet";
+import { routeDock } from "./bridge-dock";
 import type { JournalLine } from "./bridge-observe";
 import { activityRow, routeObserve } from "./bridge-observe";
 import { paletteRevisionOf, routePalette } from "./bridge-palette";
@@ -29,6 +30,7 @@ import { installEventSourceShim } from "./bridge-ws-seam";
 
 export * from "./bridge-core";
 export * from "./bridge-account";
+export * from "./bridge-dock";
 export * from "./bridge-fleet";
 export * from "./bridge-window-commands";
 
@@ -85,7 +87,7 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   // doors are exact-path disjoint across domains, so handler order is free;
   // the contract grid pins the answers either way.
   const ctx: RouteCtx = { method, path, key, query, rawBody };
-  for (const route of [routeAccount, routeSessions, routeObserve, routePalette, routeFleet, routeTerminals]) {
+  for (const route of [routeAccount, routeSessions, routeObserve, routePalette, routeFleet, routeTerminals, routeDock]) {
     const answered = await route(ctx);
     if (answered) return answered;
   }
