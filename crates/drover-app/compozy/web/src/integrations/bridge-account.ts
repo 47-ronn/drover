@@ -28,6 +28,23 @@ export function accountStatus(): Response {
 // false). computerRows is the one mapping behind both doors: the REST
 // list and the stream's changed frames.
 
+/** The worktrees roster — the ONE derivation behind both doors: the
+ * per-workspace list and the All projects aggregate say the same words
+ * byte-for-byte (the 1051 law: their chrome cannot see two worlds
+ * through one open palette). No repository is indexed — their launcher
+ * reads the honest diagnostic, not a fake repo. */
+export function worktreesRoster(): Record<string, unknown> {
+  return {
+    discovered: [],
+    repo: {
+      git_available: false,
+      git_backed: false,
+      diagnostic: "drover: the desk is the fleet — no repository is indexed",
+    },
+    worktrees: [],
+  };
+}
+
 /** The account/onboarding doors: the app's own truth, no wire involved. */
 export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key } = ctx;
@@ -82,23 +99,25 @@ export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(json(200, { folders: [] }));
   }
+  // The worktrees roster (1076): ONE truth, TWO doors (the 1075 law).
+  // The aggregate door is the hot one — the OS palette burns it on every
+  // open (workspace-catalogs + entities) and the terminal launcher /
+  // window controller read it for their "where it opens" groups — and
+  // it must say exactly what its per-workspace twin says: the desk is
+  // the fleet, no repository is indexed, no worktree is adopted or
+  // discovered. The empty roster answers every filter (all_workspaces,
+  // workspace_ids, include_removed) the same way.
+  if (method === "GET" && path === "/api/worktrees") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, worktreesRoster()));
+  }
   const wsWorktrees = /^\/api\/workspaces\/([^/]+)\/worktrees$/.exec(path);
   if (wsWorktrees && method === "GET") {
     // The desk is the fleet — no repository is indexed. Their launcher
     // reads repo truth for its "where it opens" groups; the honest word
     // rides their own diagnostic field, not a fake repo.
     report(key, "mapped");
-    return Promise.resolve(
-      json(200, {
-        discovered: [],
-        repo: {
-          git_available: false,
-          git_backed: false,
-          diagnostic: "drover: the desk is the fleet — no repository is indexed",
-        },
-        worktrees: [],
-      }),
-    );
+    return Promise.resolve(json(200, worktreesRoster()));
   }
   if (method === "GET" && path === "/api/settings/update") {
     // The app updates are drover's business (the owner releases) — the

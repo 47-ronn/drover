@@ -1700,6 +1700,81 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  // ---- the worktrees aggregate (1076): the OS palette burns
+  // ---- GET /api/worktrees on EVERY open (workspace-catalogs +
+  // ---- entities) and the terminal launcher / window controller read it
+  // ---- for their "where it opens" groups; the door answered the lying
+  // ---- 503. The fleet adopts no worktree (dispatch lives in the
+  // ---- pane's own directory — the run rows' worktree word "none"):
+  // ---- the aggregate speaks its per-workspace twin's words byte for
+  // ---- byte, ONE truth in TWO doors; the write family and the
+  // ---- catalog stream stay on the honest tail.
+
+  it("answers the worktrees aggregate with its twin's words", async () => {
+    const res = await api("/api/worktrees");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    // The aggregate and the per-workspace list are one roster: their
+    // chrome cannot see two worlds through one open palette (the 1051
+    // law in both directions).
+    const twin = await api("/api/workspaces/drover/worktrees");
+    expect(twin.status).toBe(200);
+    expect(body).toEqual(await twin.json());
+    expect(body).toEqual({
+      discovered: [],
+      repo: {
+        git_available: false,
+        git_backed: false,
+        diagnostic: "drover: the desk is the fleet — no repository is indexed",
+      },
+      worktrees: [],
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/worktrees");
+  });
+
+  it("answers the worktrees aggregate's filters with the same roster", async () => {
+    // all_workspaces / workspace_ids / include_removed ride the URL —
+    // an empty roster answers them all the same way (the vault rule).
+    const filtered = await api(
+      "/api/worktrees?all_workspaces=true&workspace_ids=drover&include_removed=true",
+    );
+    expect(filtered.status).toBe(200);
+    expect(await filtered.json()).toEqual({
+      discovered: [],
+      repo: {
+        git_available: false,
+        git_backed: false,
+        diagnostic: "drover: the desk is the fleet — no repository is indexed",
+      },
+      worktrees: [],
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/worktrees");
+  });
+
+  it("refuses the worktrees' write verbs; the stream and sub-doors stay unmapped", async () => {
+    // Create/adopt/remove would pretend to mutate a repository the
+    // fleet does not index (the PATCH rule); the inspect/status/exit
+    // sub-doors are unreachable from an empty roster (no worktree id
+    // exists to name), and the catalog stream has no live consumer —
+    // the tail answers each honestly.
+    for (const [method, path] of [
+      ["POST", "/api/workspaces/drover/worktrees"],
+      ["POST", "/api/workspaces/drover/worktrees/adopt"],
+      ["POST", "/api/workspaces/drover/worktrees/remove"],
+      ["POST", "/api/workspaces/drover/worktrees/w1/cancel"],
+      ["GET", "/api/workspaces/drover/worktrees/w1"],
+      ["GET", "/api/workspaces/drover/worktrees/w1/status"],
+      ["GET", "/api/worktrees/catalog-stream"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("refuses the catalog's write verbs; the tree read stays unmapped", async () => {
     // The writes would pretend to drive the board the operator drives
     // from the console (the PATCH rule): a stored profile override the
