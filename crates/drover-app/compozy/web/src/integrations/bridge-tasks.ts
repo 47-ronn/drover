@@ -1,0 +1,268 @@
+// The tasks catalog's honest words (the tasks-depth hunt, piece A: the
+// three surfaces the tasks ROUTE itself drives — the list tab, the
+// inbox badge and its lane groups, and the detail+runs reads the
+// dashboard's live rows already drive by hover and click). Unmapped,
+// every navigation of the tasks route preloaded a lying 503 and the
+// detail page showed an error banner for a row the board itself had
+// rendered. The rows are the SAME derivation the dashboard door
+// speaks: a workflow IS the task, the states translate through
+// taskStateOf, the run rows ride the task doors' own words
+// (taskPayloadOf / runPayloadOf) — agreement by construction (1051).
+// The lanes are their inbox's own truth table: a parked gate IS an
+// approval, a failed end IS a failed run, the live work IS my_work;
+// done and cancelled rows have no lane (their work is over, nothing
+// left to triage). Triage reads TRUE — the operator watches the
+// console, reading happens there; the badge stays quiet while the
+// attention door keeps the !! N loud. The deeper detail tabs (inspect,
+// timeline, tree, reviews, execution-profile) and every WRITE verb are
+// the next piece / the refusal family.
+import type { RouteCtx, Snapshot } from "./bridge-core";
+import { errorPayload, iso, json, report, snapshot } from "./bridge-core";
+import { runPayloadOf, TASK_STATES, taskPayloadOf, taskStateOf } from "./bridge-observe";
+import { SESSION_WORKSPACE_ID } from "./bridge-sessions";
+
+type Workflow = Snapshot["workflows"][number];
+
+/** Their inbox lane for a workflow, or null when the row has no lane:
+ * done and cancelled ends fall out of every lane (their fixture puts
+ * completed work in none), the fleet sets no triage state. */
+function laneOf(state: string): "approvals" | "failed_runs" | "my_work" | null {
+  if (state.startsWith("needs_human")) return "approvals";
+  if (state === "ended:failed") return "failed_runs";
+  if (state === "armed" || state === "approved" || state === "fired" || state === "verifying") {
+    return "my_work";
+  }
+  return null;
+}
+
+/** The run's status word for ANY state — runPayloadOf speaks the
+ * pre-fire ("pending") and live ("running") words its consumers ask
+ * for, but the catalog and the runs door also meet ENDED rows, where
+ * "running" would be the lie. Their enum, the board's truth. */
+function runStatusOf(state: string): string {
+  if (state === "fired" || state === "verifying") return "running";
+  if (state === "ended:done") return "completed";
+  if (state === "ended:failed") return "failed";
+  if (state.startsWith("ended:")) return "canceled";
+  return "pending";
+}
+
+/** The run row in TaskRunPayload words, state-aware. task_id joins the
+ * row to its workflow — the detail link the dashboard's rows already
+ * speak. */
+function runRowOf(wf: Workflow, now: number): Record<string, unknown> {
+  return { ...runPayloadOf(wf, now), status: runStatusOf(wf.state) };
+}
+
+/** The run row in TaskCatalogRunPayload words (their catalog and inbox
+ * run): adds the required max_attempts — the workflow's own iteration
+ * budget, the dashboard's word. */
+function catalogRunRowOf(wf: Workflow, now: number): Record<string, unknown> {
+  return { ...runRowOf(wf, now), max_attempts: wf.max_iterations ?? 1 };
+}
+
+/** Their catalog row: taskPayloadOf's words + the desk label every
+ * surface filters by (one fleet behind every label, 1062), the live
+ * dispatch's ids, and for a live dispatch the active_run their rows
+ * render. A live dispatch is the only run their active_run means —
+ * ended rows speak their history through the runs door, not here. */
+function catalogRowOf(wf: Workflow, now: number): Record<string, unknown> {
+  const live = wf.state === "fired" || wf.state === "verifying";
+  return {
+    ...taskPayloadOf(wf, now),
+    workspace_id: SESSION_WORKSPACE_ID,
+    ...(live && wf.fired_task ? { current_run_id: wf.fired_task } : {}),
+    ...(live ? { active_run: catalogRunRowOf(wf, now) } : {}),
+  };
+}
+
+/** Their TaskInboxTaskPayload: the row's identity words, scoped to the
+ * one desk. */
+function inboxTaskOf(wf: Workflow): Record<string, unknown> {
+  return {
+    id: wf.id,
+    latest_event_seq: 0,
+    owner: null, // the fleet keeps no ownership rows (the dashboard's
+    // owner selectors honestly aggregate nothing)
+    scope: "workspace",
+    status: taskStateOf(wf.state),
+    title: wf.name,
+    workspace_id: SESSION_WORKSPACE_ID,
+  };
+}
+
+/** Their TaskInboxItemPayload. Triage: read TRUE — the console showed
+ * it (reading happens in the console, the fleet's primary surface);
+ * archived/dismissed false — the fleet sets no triage state. The
+ * actor is the operator, the same created_by word the task rows
+ * speak. An approval row carries their manual/pending words; a failed
+ * run row carries the run and the board's note — the same WHY the
+ * console shows. */
+function inboxItemOf(wf: Workflow, lane: string, seenAt: number): Record<string, unknown> {
+  const failed = lane === "failed_runs";
+  return {
+    lane,
+    latest_activity_at: iso(wf.state_changed_at ?? seenAt),
+    ...(lane === "approvals" ? { approval_policy: "manual", approval_state: "pending" } : {}),
+    ...(failed
+      ? {
+          run: {
+            ...catalogRunRowOf(wf, seenAt),
+            // The board's note is the same WHY the console shows — the
+            // run's error word only when the board actually said one.
+            ...(wf.note ? { error: wf.note } : {}),
+          },
+        }
+      : {}),
+    task: inboxTaskOf(wf),
+    triage: {
+      actor: { kind: "human", ref: "drover" }, // the operator decided
+      archived: false,
+      dismissed: false,
+      read: true,
+      task_id: wf.id,
+      updated_at: iso(wf.state_changed_at ?? seenAt),
+    },
+  };
+}
+
+/** Their TasksResponse: the whole board as their catalog, under their
+ * filters. The status filter speaks the fleet's OWN translated words
+ * (taskStateOf), query matches the workflow's name, limit is their
+ * page — the board serves whole (has_more false, next_cursor unsaid,
+ * the loopRequests precedent). The facets are the corpus's real
+ * counts (non-zero rows, the dashboard's breakdown precedent); owners
+ * stay empty — no ownership rows exist. */
+export function tasksCatalogOf(
+  snap: Snapshot,
+  query: URLSearchParams,
+  now: number = Date.now()
+): Record<string, unknown> {
+  let rows = snap.workflows;
+  const status = (query.get("status") ?? "").trim();
+  if (status !== "") rows = rows.filter((w) => taskStateOf(w.state) === status);
+  const q = (query.get("query") ?? "").trim().toLowerCase();
+  if (q !== "") rows = rows.filter((w) => w.name.toLowerCase().includes(q));
+  const limitRaw = Number(query.get("limit") ?? 0);
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 50;
+  const statuses = TASK_STATES.map((s) => ({
+    count: snap.workflows.filter((w) => taskStateOf(w.state) === s).length,
+    status: s,
+  })).filter((r) => r.count > 0);
+  return {
+    facets: { owners: [], statuses },
+    page: { has_more: false, limit, total: rows.length },
+    tasks: rows.slice(0, limit).map((w) => catalogRowOf(w, now)),
+  };
+}
+
+/** Their TaskInboxResponse: the board mirrored into their lanes. The
+ * totals are honest zeros — nothing is unread (the console is where
+ * reading happens) and nothing was archived (no triage state exists);
+ * the !! N loudness lives in the attention door, not in a badge. The
+ * groups carry only the lanes that have rows (their populated fixture
+ * drops empty lanes; their default fixture speaks groups [] for a
+ * quiet board). */
+export function taskInboxOf(
+  snap: Snapshot,
+  query: URLSearchParams,
+  now: number = Date.now()
+): Record<string, unknown> {
+  const seenAt = snap.updated_at;
+  const lanes: Record<string, Record<string, unknown>[]> = {};
+  for (const w of snap.workflows) {
+    const lane = laneOf(w.state);
+    if (!lane) continue;
+    (lanes[lane] ??= []).push(inboxItemOf(w, lane, seenAt));
+  }
+  const order = ["approvals", "failed_runs", "my_work"];
+  let total = 0;
+  const groups = order
+    .filter((lane) => (lanes[lane]?.length ?? 0) > 0)
+    .map((lane) => {
+      total += lanes[lane]!.length;
+      return { lane, count: lanes[lane]!.length, unread_count: 0, items: lanes[lane] };
+    });
+  const limitRaw = Number(query.get("limit") ?? 0);
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 50;
+  return {
+    archived_total: 0,
+    facets: { priorities: [], statuses: [] },
+    groups,
+    page: { has_more: false, limit, total },
+    unread_total: 0,
+  };
+}
+
+/** Their TaskDetailResponse: the summary and the record speak the same
+ * taskPayloadOf words (their two slots, one row — the workflow), the
+ * runs slot carries the workflow's current dispatch. children and
+ * dependencies stay unsaid — the fleet has none. An unknown id is
+ * their own not-found word, the gate-decision reply's shape. */
+export function taskDetailOf(wf: Workflow, now: number): Record<string, unknown> {
+  const row = catalogRowOf(wf, now);
+  return {
+    task: {
+      summary: row,
+      task: row,
+      runs: [runRowOf(wf, now)],
+    },
+  };
+}
+
+/** The tasks catalog domain: the route-driven reads. The WRITE verbs
+ * (create, delete, pause/resume, publish, recover, cancel, blocks,
+ * children, dependencies, triage) fall through to the honest refusal
+ * tail — they would pretend to drive the fleet's board, which the
+ * operator drives from the console (the PATCH rule); the deeper detail
+ * tabs (inspect, timeline, tree, reviews, execution-profile) are the
+ * next piece. */
+export async function routeTasks(ctx: RouteCtx): Promise<Response | null> {
+  const { method, path, key, query } = ctx;
+  if (method === "GET" && path === "/api/tasks") {
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? json(200, tasksCatalogOf(s, query)) : errorPayload(503, "drover: no snapshot")
+    );
+  }
+  if (method === "GET" && path === "/api/observe/tasks/inbox") {
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? json(200, { inbox: taskInboxOf(s, query) }) : errorPayload(503, "drover: no snapshot")
+    );
+  }
+  const id = /^\/api\/tasks\/([^/]+)$/.exec(path);
+  if (id && method === "GET") {
+    const wfId = decodeURIComponent(id[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s?.workflows.find((w) => w.id === wfId);
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_not_found", message: `drover: no workflow ${wfId}` },
+        });
+      }
+      report(key, "mapped");
+      return json(200, taskDetailOf(wf, Date.now()));
+    });
+  }
+  const runs = /^\/api\/tasks\/([^/]+)\/runs$/.exec(path);
+  if (runs && method === "GET") {
+    const wfId = decodeURIComponent(runs[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s?.workflows.find((w) => w.id === wfId);
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_not_found", message: `drover: no workflow ${wfId}` },
+        });
+      }
+      report(key, "mapped");
+      let rows = [runRowOf(wf, Date.now())];
+      const status = (query.get("status") ?? "").trim();
+      if (status !== "") rows = rows.filter((r) => r.status === status);
+      const limitRaw = Number(query.get("limit") ?? 0);
+      if (Number.isFinite(limitRaw) && limitRaw > 0) rows = rows.slice(0, limitRaw);
+      return json(200, { runs: rows });
+    });
+  }
+  return null;
+}

@@ -105,6 +105,8 @@ describe("the cut modules carry every binding the seams import", () => {
       expect(terminals.status, "terminals answer through routeTerminals").toBe(200);
       const scheduler = await droverFetch("http://local/api/scheduler");
       expect(scheduler.status, "scheduler answers through routeDaemon").toBe(200);
+      const catalog = await droverFetch("http://local/api/tasks");
+      expect(catalog.status, "catalog answers through routeTasks").toBe(200);
       const unmapped = await droverFetch("http://local/api/definitely-not-mapped");
       expect(unmapped.status, "the honest tail still refuses").toBe(503);
     } finally {

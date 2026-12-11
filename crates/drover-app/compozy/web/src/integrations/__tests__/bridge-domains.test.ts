@@ -1039,6 +1039,229 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  // ---- the tasks-depth hunt, piece A (1069): the route-driven reads ----
+  // Every navigation of the tasks route preloaded the list, the inbox
+  // badge and (dashboard mode) the queue reads; the board's live rows
+  // drove detail+runs by hover and click — all of them answered the
+  // lying 503. The catalog now speaks the dashboard's own derivation.
+
+  it("speaks the catalog from the board: the dashboard's rows, their list words", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/tasks?limit=2");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      facets: { owners: unknown[]; statuses: Array<{ count: number; status: string }> };
+      page: { has_more: boolean; limit: number; total: number };
+      tasks: Array<{
+        id: string;
+        status: string;
+        workspace_id: string;
+        current_run_id?: string;
+        active_run?: { id: string; status: string; max_attempts: number };
+      }>;
+    };
+    // The facets count the WHOLE board (the corpus, not the page) —
+    // the same numbers the dashboard's breakdown speaks; no owner
+    // facets (no ownership rows exist).
+    expect(body.facets.owners).toEqual([]);
+    expect(body.facets.statuses.map((r) => [r.status, r.count])).toEqual([
+      ["in_progress", 1],
+      ["needs_attention", 1],
+      ["completed", 1],
+    ]);
+    // The board serves whole: has_more false, their limit spoken back.
+    expect(body.page).toEqual({ has_more: false, limit: 2, total: 3 });
+    expect(body.tasks).toHaveLength(2);
+    expect(body.tasks[0]).toMatchObject({
+      id: "w-gate",
+      status: "needs_attention",
+      workspace_id: "drover",
+    });
+    // The live dispatch's run: the iteration budget and the desk label.
+    const fired = body.tasks.find((t) => t.id === "w-loop");
+    expect(fired).toBeDefined();
+    expect(fired?.current_run_id).toBe("task-live");
+    expect(fired?.active_run).toMatchObject({ id: "task-live", status: "running", max_attempts: 3 });
+    // An ended row carries no active_run (their active_run means live).
+    expect(body.tasks[0]?.active_run).toBeUndefined();
+    expect(tauri.state.reports).toContain("mapped GET /api/tasks");
+  });
+
+  it("filters the catalog by their status word and their query", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const byStatus = await api("/api/tasks?status=needs_attention");
+    const s = (await byStatus.json()) as { page: { total: number }; tasks: Array<{ id: string }> };
+    expect(s.page.total).toBe(1);
+    expect(s.tasks[0]?.id).toBe("w-gate");
+    const byQuery = await api("/api/tasks?query=loop");
+    const q = (await byQuery.json()) as { page: { total: number }; tasks: Array<{ id: string }> };
+    expect(q.page.total).toBe(1);
+    expect(q.tasks[0]?.id).toBe("w-loop");
+    const none = await api("/api/tasks?status=failed");
+    const n = (await none.json()) as { page: { total: number }; tasks: unknown[] };
+    expect(n.page.total).toBe(0);
+    expect(n.tasks).toEqual([]);
+  });
+
+  it("mirrors the board into the inbox lanes: gates ask, failures speak, live work is mine", async () => {
+    const snap = fleetSnapshot();
+    snap.workflows.push({
+      id: "w-fail",
+      name: "failed one",
+      lane: "ended",
+      state: "ended:failed",
+      dst_agent: "local",
+      note: "partner refused the replay",
+      iterations: 1,
+      max_iterations: 1,
+      require_gate: false,
+      fired_task: "task-f1",
+      created_at: 1_699_998_000_000,
+      state_changed_at: 1_699_998_600_000,
+      join: "all",
+      sources: [],
+      prompt: "x",
+    });
+    tauri.state.snap = snap;
+    const res = await api("/api/observe/tasks/inbox?limit=1");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      inbox: {
+        archived_total: number;
+        unread_total: number;
+        page: { has_more: boolean; total: number };
+        groups: Array<{
+          lane: string;
+          count: number;
+          unread_count: number;
+          items?: Array<{
+            lane: string;
+            approval_state?: string;
+            run?: { id: string; status: string; error?: string };
+            task: { id: string; status: string };
+            triage: { read: boolean; archived: boolean };
+          }>;
+        }>;
+      };
+    };
+    // Reading happens in the console: nothing is unread, nothing was
+    // archived — the badge stays quiet while the attention door keeps
+    // the !! N loud.
+    expect(body.inbox.unread_total).toBe(0);
+    expect(body.inbox.archived_total).toBe(0);
+    // The done row has no lane (their work is over, nothing to triage).
+    expect(body.inbox.page).toEqual({ has_more: false, limit: 1, total: 3 });
+    expect(body.inbox.groups.map((g) => g.lane)).toEqual(["approvals", "failed_runs", "my_work"]);
+    const lanes = Object.fromEntries(body.inbox.groups.map((g) => [g.lane, g]));
+    // The gate IS an approval ask — their manual/pending words.
+    expect(lanes.approvals).toMatchObject({ count: 1, unread_count: 0 });
+    expect(lanes.approvals?.items?.[0]).toMatchObject({
+      lane: "approvals",
+      approval_state: "pending",
+      task: { id: "w-gate", status: "needs_attention" },
+    });
+    // The failed end IS a failed run, the board's note as the error.
+    expect(lanes.failed_runs?.items?.[0]?.run).toMatchObject({
+      id: "task-f1",
+      status: "failed",
+      error: "partner refused the replay",
+    });
+    // The live dispatches are my_work.
+    expect(lanes.my_work?.items?.[0]?.task).toMatchObject({ id: "w-loop", status: "in_progress" });
+    // Triage reads true — the operator watches the console.
+    expect(lanes.approvals?.items?.[0]?.triage).toMatchObject({ read: true, archived: false });
+    expect(tauri.state.reports).toContain("mapped GET /api/observe/tasks/inbox");
+  });
+
+  it("speaks the task detail and their not-found word for unknown ids", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/tasks/w-loop");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      task: {
+        summary: { id: string; title: string };
+        task: { id: string; status: string };
+        runs: Array<{ id: string; status: string }>;
+      };
+    };
+    // The summary and the record are the same row — the workflow.
+    expect(body.task.summary).toMatchObject({ id: "w-loop", title: "looping" });
+    expect(body.task.task).toMatchObject({ id: "w-loop", status: "in_progress" });
+    // The runs slot carries the current dispatch.
+    expect(body.task.runs).toHaveLength(1);
+    expect(body.task.runs[0]).toMatchObject({ id: "task-live", status: "running" });
+    const missing = await api("/api/tasks/nope");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "task_not_found", message: "drover: no workflow nope" },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-loop");
+  });
+
+  it("speaks the run rows state-aware: running live, pending armed, completed done", async () => {
+    const snap = fleetSnapshot();
+    snap.workflows.push({
+      id: "w-arm",
+      name: "armed one",
+      lane: "armed",
+      state: "armed",
+      dst_agent: "local",
+      note: null,
+      iterations: 0,
+      max_iterations: 1,
+      require_gate: false,
+      created_at: 1_699_999_000_000,
+      state_changed_at: 1_699_999_900_000,
+      join: "all",
+      sources: [],
+      prompt: "wait",
+    });
+    tauri.state.snap = snap;
+    const live = await api("/api/tasks/w-loop/runs");
+    const l = (await live.json()) as { runs: Array<{ id: string; status: string }> };
+    expect(l.runs[0]).toMatchObject({ id: "task-live", status: "running" });
+    // The armed row speaks the pre-fire family — the same word the
+    // queue's backlog row speaks next door.
+    const armed = await api("/api/tasks/w-arm/runs");
+    const a = (await armed.json()) as { runs: Array<{ id: string; status: string }> };
+    expect(a.runs[0]).toMatchObject({ id: "w-arm#next", status: "pending" });
+    // An ended dispatch is NOT running: the end word, state-aware.
+    const done = await api("/api/tasks/w-done/runs");
+    const d = (await done.json()) as { runs: Array<{ id: string; status: string }> };
+    expect(d.runs[0]).toMatchObject({ id: "task-9", status: "completed" });
+    // Their status filter applies to the rows.
+    const filtered = await api("/api/tasks/w-loop/runs?status=failed");
+    const f = (await filtered.json()) as { runs: unknown[] };
+    expect(f.runs).toEqual([]);
+    expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-done/runs");
+  });
+
+  it("refuses the catalog's write verbs; the deeper tab reads stay for the next piece", async () => {
+    // The writes would pretend to drive the board the operator drives
+    // from the console (the PATCH rule). The inspect/timeline/tree
+    // tabs are the tasks-depth piece Б — a pin here makes the next
+    // piece flip these words consciously.
+    for (const [method, path] of [
+      ["POST", "/api/tasks"],
+      ["DELETE", "/api/tasks/w-gate"],
+      ["POST", "/api/tasks/w-gate/pause"],
+      ["POST", "/api/tasks/w-gate/recover"],
+      ["POST", "/api/tasks/w-gate/cancel"],
+      ["POST", "/api/tasks/w-gate/publish"],
+      ["POST", "/api/tasks/w-gate/runs"],
+      ["GET", "/api/tasks/w-gate/inspect"],
+      ["GET", "/api/tasks/w-gate/timeline"],
+      ["GET", "/api/tasks/w-gate/tree"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("answers the settings sections with the fleet's own truth", async () => {
     const automation = await api("/api/settings/automation");
     expect(automation.status).toBe(200);
