@@ -13,8 +13,8 @@
 // (PATCH/PUT/DELETE and the apply/restart family) stay unmapped: the
 // fleet's settings live in config.toml, and a lying 200 would pretend
 // a save that never happened (the PATCH rule).
-import type { RouteCtx } from "./bridge-core";
-import { BOOTED_AT, json, report } from "./bridge-core";
+import type { RouteCtx, Snapshot } from "./bridge-core";
+import { BOOTED_AT, json, report, snapshot } from "./bridge-core";
 
 /**
  * The scope label echoed back (their normalizeSettingsLayerFilter sends
@@ -186,11 +186,124 @@ export function runtimeMCPInventory(): Response {
   return json(200, { generated_at: BOOTED_AT, runtimes: [] });
 }
 
+// ---- the general section (chunk Б): the fleet's own words, slot by ----
+// ---- slot — the design-truth chunk the 1064 boundary deferred.      ----
+
+/** The boot in milliseconds, taken once beside BOOTED_AT. Uptime is a
+ * measured word that GROWS (their card renders it); it never rewinds,
+ * and two polls in the same second agree (the 678 law — a poll never
+ * looks like a restart; the diffed words are the stamps, not this). */
+const BOOT_MS = Date.parse(BOOTED_AT);
+
+export function generalUptimeSeconds(): number {
+  return Math.max(0, Math.floor((Date.now() - BOOT_MS) / 1000));
+}
+
+/**
+ * Their SettingsDaemonRuntimePayload, measured off the live roster. The
+ * card speaks the fleet's real words and repeats the words the doors
+ * next door already say (the 1051 law): started_at/version/pid are the
+ * identity door's words, the session unit is the sessions catalog's
+ * (dialogs — the live ones are the active count), and "agents working"
+ * counts hosts holding a working pane (the instance activity words).
+ * The fleet listens on no socket and no HTTP port — those serving words
+ * stay unsaid (their optional design omits unavailable words, the 1064
+ * law). A dead snapshot speaks the unavailable card with honest zeros.
+ */
+export function generalRuntimeOf(snap: Snapshot | null): Record<string, unknown> {
+  if (snap === null) {
+    return {
+      active_agents: 0,
+      active_sessions: 0,
+      available: false,
+      total_sessions: 0,
+      uptime_seconds: generalUptimeSeconds(),
+    };
+  }
+  const dialogs = snap.agents.flatMap((a) => a.dialogs ?? []);
+  const agentsWorking = snap.agents.filter((a) =>
+    a.panes.some((p) => p.state === "working"),
+  ).length;
+  return {
+    active_agents: agentsWorking,
+    active_sessions: dialogs.filter((d) => d.live).length,
+    available: true,
+    pid: 0,
+    started_at: BOOTED_AT,
+    total_sessions: dialogs.length,
+    uptime_seconds: generalUptimeSeconds(),
+    version: "0.3.1",
+  };
+}
+
+/**
+ * Their SettingsGeneralResponse, slot by slot. The daemon machinery the
+ * fleet does not run (socket, HTTP, memory reports, reload timeouts,
+ * the deprecated session timeout) speaks the off word "0s" and the
+ * unsaid "" — no borrowed defaults. The terminal payload frames THEIR
+ * daemon's PTY registry, and the fleet keeps none: panes belong to the
+ * hosts' tmux (the terminal doors already speak those — pane_scrollback,
+ * wave 680), so every registry word is off/zero; the hosts' real
+ * scrollback lives in tmux lines, and a byte number here would be an
+ * invented translation. The two LIVE truths: redact ON (keys are masked
+ * on every surface — the house law) and permissions "approve-reads"
+ * (their plain word: reading is automatic, changes and commands still
+ * ask — the NEEDS YOU gate is exactly this posture for the dispatch
+ * verb). config_paths are the fleet's REAL files (config.rs). The
+ * restart verb stays unmapped behind this API (the PATCH rule family) —
+ * available false. The WRITE doors (PATCH) stay unmapped: the fleet's
+ * settings live in config.toml.
+ */
+export function generalSection(snap: Snapshot | null): Response {
+  return json(200, {
+    section: "general",
+    scope: "user",
+    available_scopes: ["user"],
+    actions: { restart: { available: false, behavior: "action_trigger", name: "restart" } },
+    config: {
+      daemon: {
+        memory_report_interval: "0s",
+        reload_timeouts: { mcp: "0s", providers: "0s" },
+        socket: "",
+      },
+      http: { host: "", port: 0 },
+      limits: { max_concurrent_agents: 0 },
+      permissions: { mode: "approve-reads" },
+      redact: { enabled: true },
+      session_timeout: "0s",
+      terminal: {
+        default_shell: "",
+        detached_ttl: "0s",
+        exit_retention: "0s",
+        max_per_daemon: 0,
+        max_per_workspace: 0,
+        max_subscribers: 0,
+        recording: false,
+        recording_retention_days: 0,
+        scrollback_bytes: 0,
+        shell_integration: false,
+      },
+    },
+    config_paths: {
+      daemon_info: "",
+      global_config: "~/.config/drover/config.toml",
+      global_mcp_sidecar: "",
+      home_dir: "~/.config/drover",
+      log_file: "~/.local/share/drover/drover.log",
+    },
+    runtime: generalRuntimeOf(snap),
+  });
+}
+
 /** The Settings pages' part-2 doors. Exact-path disjoint from the other
  * domains (the {name} sub-doors stay unmapped on purpose — unreachable
  * on an empty collection, where an honest 503 does not burn). */
 export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key, query } = ctx;
+  if (method === "GET" && path === "/api/settings/general") {
+    report(key, "mapped");
+    return snapshot().then(generalSection);
+  }
   if (method === "GET" && path === "/api/settings/persona") {
     report(key, "mapped");
     return personaSection(query);

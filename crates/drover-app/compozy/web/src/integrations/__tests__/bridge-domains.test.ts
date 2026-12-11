@@ -1240,6 +1240,117 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/settings/runtime-mcp-servers");
   });
 
+  it("speaks the general section slot by slot: the fleet's real files, the off daemon, the live truths", async () => {
+    tauri.state.snap = null;
+    const res = await api("/api/settings/general");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      section: string;
+      scope: string;
+      available_scopes: string[];
+      actions: { restart: { available: boolean; behavior: string; name: string } };
+      config: Record<string, unknown>;
+      config_paths: Record<string, string>;
+      runtime: Record<string, unknown>;
+    };
+    // The config words: the daemon machinery the fleet does not run says
+    // the off word "0s" and the unsaid ""; the two LIVE truths are
+    // redact ON (keys are masked on every surface) and the gate posture
+    // (reads automatic, changes and commands ask — the NEEDS YOU gate).
+    // The terminal block frames their daemon's PTY registry, which the
+    // fleet keeps none of — off/zero, not the hosts' tmux scrollback.
+    expect(body.section).toBe("general");
+    expect(body.available_scopes).toEqual(["user"]);
+    expect(body.actions).toEqual({
+      restart: { available: false, behavior: "action_trigger", name: "restart" },
+    });
+    expect(body.config).toEqual({
+      busy_input: undefined,
+      daemon: { memory_report_interval: "0s", reload_timeouts: { mcp: "0s", providers: "0s" }, socket: "" },
+      desktop: undefined,
+      http: { host: "", port: 0 },
+      idle_release_after: undefined,
+      limits: { max_concurrent_agents: 0 },
+      permissions: { mode: "approve-reads" },
+      redact: { enabled: true },
+      session_timeout: "0s",
+      terminal: {
+        default_shell: "",
+        detached_ttl: "0s",
+        exit_retention: "0s",
+        max_per_daemon: 0,
+        max_per_workspace: 0,
+        max_subscribers: 0,
+        recording: false,
+        recording_retention_days: 0,
+        scrollback_bytes: 0,
+        shell_integration: false,
+      },
+    });
+    expect(body.config.busy_input).toBeUndefined();
+    expect(body.config.desktop).toBeUndefined();
+    expect(body.config.idle_release_after).toBeUndefined();
+    // The paths are the fleet's REAL files (config.rs): the [ui]
+    // config.toml under the config dir, the console log next to the
+    // store. The daemon-info and mcp-sidecar files do not exist — the
+    // unsaid word.
+    expect(body.config_paths).toEqual({
+      daemon_info: "",
+      global_config: "~/.config/drover/config.toml",
+      global_mcp_sidecar: "",
+      home_dir: "~/.config/drover",
+      log_file: "~/.local/share/drover/drover.log",
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/general");
+  });
+
+  it("measures the general runtime card off the roster: the doors agree, a dead wire speaks the unavailable card", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const live = await api("/api/settings/general");
+    expect(live.status).toBe(200);
+    const rt = ((await live.json()) as { runtime: Record<string, unknown> }).runtime;
+    // The measured words: "agents working" counts hosts holding a
+    // working pane (kkk only — 1, not the whole roster of 3), sessions
+    // speak the catalog's unit (dialogs: 1 live of 3 total). The
+    // process words repeat the identity door (started_at/version/pid —
+    // the 1051 law); uptime grows from the boot and never rewinds; the
+    // serving words (socket/http) stay unsaid — the fleet listens
+    // nowhere.
+    expect(rt).toMatchObject({
+      active_agents: 1,
+      active_sessions: 1,
+      available: true,
+      pid: 0,
+      started_at: bridge.BOOTED_AT,
+      total_sessions: 3,
+      version: "0.3.1",
+    });
+    expect(rt.socket).toBeUndefined();
+    expect(rt.http_host).toBeUndefined();
+    expect(rt.http_port).toBeUndefined();
+    expect(rt.status).toBeUndefined();
+    expect(rt.uptime_seconds).toBeGreaterThanOrEqual(0);
+    expect(rt.uptime_seconds).toBeLessThan(300);
+    const identity = await api("/api/status/identity");
+    const idBody = (await identity.json()) as { daemon: { started_at: string; version: string } };
+    expect(idBody.daemon.started_at).toBe(rt.started_at);
+    expect(idBody.daemon.version).toBe(rt.version);
+
+    // A dead wire: the card says the runtime is away, every count zero
+    // — their own unavailable rendering ("CompozyOS isn't reachable").
+    tauri.state.snap = null;
+    const dead = await api("/api/settings/general");
+    expect(dead.status).toBe(200);
+    const deadRt = ((await dead.json()) as { runtime: Record<string, unknown> }).runtime;
+    expect(deadRt).toEqual({
+      active_agents: 0,
+      active_sessions: 0,
+      available: false,
+      total_sessions: 0,
+      uptime_seconds: expect.any(Number),
+    });
+  });
+
   // ---- the journal ring (the shell's journal_tail doors) -------------------
 
   it("speaks the journal as their feed: the fleet's own words, the dedupe id, agent-less relay rows", async () => {
