@@ -1602,6 +1602,58 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  // ---- the vault hunt (1074): their OS chrome grew live vault
+  // ---- consumers since 1064 — the palette's Vault section, the vault
+  // ---- window/route preload, the MCP add-dialogs and the loop input
+  // ---- catalogs. The fleet keeps no secret vault: the empty roster IS
+  // ---- the truth, the metadata door speaks the not-found word for any
+  // ---- ref, the write family stays on the refusal tail.
+
+  it("answers the vault roster with the honest empty, under every filter", async () => {
+    const res = await api("/api/vault/secrets");
+    expect(res.status).toBe(200);
+    // No secret store exists: no namespaces with rows, no keys spoken —
+    // the console masks keys and the hosts keep them (auth.json).
+    expect(await res.json()).toEqual({ secrets: [] });
+    const filtered = await api("/api/vault/secrets?namespace=mcp&prefix=providers%2Fopenrouter");
+    expect(filtered.status).toBe(200);
+    // The filters ride the URL — an empty roster answers them all the
+    // same way.
+    expect(await filtered.json()).toEqual({ secrets: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/vault/secrets");
+  });
+
+  it("speaks the vault metadata door's not-found word for any ref", async () => {
+    const res = await api("/api/vault/secrets/metadata?ref=providers%2Fopenrouter%2Fkey");
+    expect(res.status).toBe(404);
+    // No secret exists to describe — the empty roster's per-ref form,
+    // their own not-found word (the adapter reads the status).
+    expect(await res.json()).toEqual({
+      error: {
+        code: "vault_secret_not_found",
+        message: "drover: no vault secret providers/openrouter/key",
+      },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/vault/secrets/metadata");
+  });
+
+  it("refuses the vault's write verbs", async () => {
+    // A stored secret the next GET wouldn't return is the lie chain
+    // (the PATCH rule): the operator's keys live on the hosts, not in a
+    // vault file the fleet keeps.
+    for (const [method, path] of [
+      ["PUT", "/api/vault/secrets"],
+      ["DELETE", "/api/vault/secrets"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("refuses the catalog's write verbs; the tree read stays unmapped", async () => {
     // The writes would pretend to drive the board the operator drives
     // from the console (the PATCH rule): a stored profile override the
