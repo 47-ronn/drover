@@ -591,9 +591,86 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
       s ? json(200, workspaceDetailOf(s)) : errorPayload(503, "drover: no snapshot"),
     );
   }
-  if (method === "GET" && path === "/api/agents/catalog") {
+  const catalogDoor = /^\/(?:c\/[^/]+\/)?api\/agents\/catalog$/.exec(path);
+  if (catalogDoor !== null && method === "GET") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapAgentCatalog(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  // The aggregate door: the OS palette's workspace catalogs read it on
+  // EVERY palette open (the 1075 lesson — the palette is the hottest
+  // surface), and the agents window's global view reads it too. Their
+  // AgentCatalogResponse is the catalog door's own shape — the fleet
+  // answers the catalog's own body: one truth, N doors, the two
+  // answers cannot disagree (the grid compares their bodies). The
+  // filters (workspace_ids, profile, limit, the infinite page) are the
+  // read's business and ride the URL; the fleet's rows are the same
+  // under every filter.
+  const aggregateDoor = /^\/(?:c\/[^/]+\/)?api\/agents\/aggregate$/.exec(path);
+  if (aggregateDoor !== null && method === "GET") {
+    report(key, "mapped");
+    return snapshot().then((s) => (s ? mapAgentCatalog(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  // The definitions registry's write verbs (create, update, delete,
+  // duplicate). The definitions registry is the list door's own truth
+  // — {agents: []}, "the fleet has no agent files": the fleet's agent
+  // rows are DISCOVERED hosts (the catalog's runtime view), not stored
+  // definitions, and a written definition would not survive the next
+  // list (the PATCH rule). Their flows render the failure's message
+  // slot (the create dialog's inline error, the settings page's save
+  // error, the delete confirm's error line), and their adapters key
+  // exactly two statuses — 409 target-exists/digest-conflict and 404
+  // not-found — whose stories are FALSE here (no stored definition
+  // exists to collide with, and "Agent not found" beside a visible
+  // catalog row would be the 1083 lie again), so the honest refusal
+  // borrows neither and speaks the registry's word at 503 — their
+  // delete's own declared slot ("definition sync unavailable"). Both
+  // transports (the 1062 law). The editors' sub-doors (authority,
+  // history, tools, the memory family) stay on the tail: they live
+  // only inside a loaded editor, and the fleet never serves one.
+  const agentWrite =
+    method === "POST" || method === "PUT" || method === "DELETE"
+      ? /^\/(?:c\/[^/]+\/)?api\/agents(?:\/([^/]+)(?:\/(duplicate))?)?$/.exec(path)
+      : null;
+  if (agentWrite !== null) {
+    const [, name, duplicate] = agentWrite;
+    // The four verb forms their schema declares; any other shape
+    // (POST on a bare name, DELETE on the collection) is not a door —
+    // it falls through unmapped.
+    const isCreate = method === "POST" && name === undefined;
+    const isDuplicate = method === "POST" && name !== undefined && duplicate === "duplicate";
+    const isUpdate = method === "PUT" && name !== undefined;
+    const isDelete = method === "DELETE" && name !== undefined;
+    if (isCreate || isDuplicate || isUpdate || isDelete) {
+      report(key, "mapped");
+      if (isCreate) {
+        return Promise.resolve(
+          json(503, {
+            error:
+              "drover: the fleet registers no agent definitions — its agents are the room's discovered hosts; a stored definition would not survive the next list",
+          }),
+        );
+      }
+      if (isDuplicate) {
+        return Promise.resolve(
+          json(503, {
+            error:
+              "drover: the fleet registers no agent definitions — a duplicated definition has no store to live in",
+          }),
+        );
+      }
+      if (isUpdate) {
+        return Promise.resolve(
+          json(503, {
+            error: `drover: no stored definition '${decodeURIComponent(name ?? "")}' to update — the fleet's rows are discovered hosts, not definitions`,
+          }),
+        );
+      }
+      return Promise.resolve(
+        json(503, {
+          error: `drover: '${decodeURIComponent(name ?? "")}' is a discovered host, not a stored definition — there is no definition file to remove; the roster keeps its rows`,
+        }),
+      );
+    }
   }
   // The agent detail: their Agents window's rows ARE the fleet's hosts
   // (the catalog door serves them), and clicking a row deep-links the

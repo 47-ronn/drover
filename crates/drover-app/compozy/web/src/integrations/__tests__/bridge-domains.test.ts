@@ -4176,6 +4176,99 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  it("answers the aggregate with the catalog's body and refuses the definitions registry's write verbs", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The OS palette's workspace catalogs read the aggregate on EVERY
+    // palette open (the 1075 lesson — the hottest surface), and the
+    // agents window's global view reads it too. Their schema is the
+    // catalog door's own shape: the fleet answers the catalog's body —
+    // one truth, N doors, the grid compares them.
+    const aggregate = await api("/api/agents/aggregate?all_workspaces=true&limit=50");
+    expect(aggregate.status).toBe(200);
+    const catalog = await api("/api/agents/catalog");
+    expect(aggregate.status).toBe(catalog.status);
+    const catalogBody = await catalog.text();
+    expect(await aggregate.text()).toBe(catalogBody);
+    expect(tauri.state.reports).toContain("mapped GET /api/agents/aggregate");
+
+    // The definitions registry's write verbs: the list door says
+    // {agents: []} — no stored definitions exist (the catalog rows are
+    // discovered hosts, a different truth), so a written definition
+    // would not survive the next list (the PATCH rule). Their flows
+    // render the failure's message slot; their keyed 409/404 stories
+    // are false here, so the refusal speaks the registry's word at
+    // 503 — their delete's own declared slot.
+    const create = await api("/api/agents", { method: "POST" });
+    expect(create.status).toBe(503);
+    expect((await create.json()) as { error: string }).toEqual({
+      error:
+        "drover: the fleet registers no agent definitions — its agents are the room's discovered hosts; a stored definition would not survive the next list",
+    });
+    expect(tauri.state.reports).toContain("mapped POST /api/agents");
+    const duplicate = await api("/api/agents/kkk/duplicate", { method: "POST" });
+    expect(duplicate.status).toBe(503);
+    expect((await duplicate.json()) as { error: string }).toEqual({
+      error:
+        "drover: the fleet registers no agent definitions — a duplicated definition has no store to live in",
+    });
+    const update = await api("/api/agents/kkk", { method: "PUT" });
+    expect(update.status).toBe(503);
+    expect((await update.json()) as { error: string }).toEqual({
+      error:
+        "drover: no stored definition 'kkk' to update — the fleet's rows are discovered hosts, not definitions",
+    });
+    const remove = await api("/api/agents/kkk", { method: "DELETE" });
+    expect(remove.status).toBe(503);
+    expect((await remove.json()) as { error: string }).toEqual({
+      error:
+        "drover: 'kkk' is a discovered host, not a stored definition — there is no definition file to remove; the roster keeps its rows",
+    });
+
+    // The remote-computer transport label reaches the same doors (the
+    // 1062 law).
+    const cAggregate = await api("/c/kkk-id/api/agents/aggregate");
+    expect(cAggregate.status).toBe(200);
+    expect(await cAggregate.text()).toBe(catalogBody);
+    const cCreate = await api("/c/kkk-id/api/agents", { method: "POST" });
+    expect(cCreate.status).toBe(503);
+    expect(((await cCreate.json()) as { error: string }).error).toContain(
+      "registers no agent definitions",
+    );
+
+    // Shapes their schema does not declare are not doors — they fall
+    // through unmapped (no "mapped" registry line for a refused call).
+    for (const [method, path] of [
+      ["POST", "/api/agents/kkk"],
+      ["DELETE", "/api/agents"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+    expect(tauri.state.reports).not.toContain(`mapped POST /api/agents/kkk`);
+
+    // The check-ins authority and history sub-doors stay on the tail
+    // CONSCIOUSLY: they live only inside the loaded check-ins editor
+    // (its LoadedEditor renders only after a heartbeat read succeeds —
+    // which the fleet never serves; their load-error state owns the
+    // render for any failure).
+    for (const [method, path] of [
+      ["GET", "/api/agents/kkk/heartbeat/authority"],
+      ["POST", "/api/agents/kkk/heartbeat/authority/approve"],
+      ["GET", "/api/agents/kkk/heartbeat/history"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("speaks the model catalog from the app's memory, never a wire burn", async () => {
     tauri.state.catalog.providers = [
       {
