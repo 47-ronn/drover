@@ -243,7 +243,9 @@ describe("drover-bridge contracts", () => {
       // kkk holds BOTH a waiting pane and the gated workflow: a NEEDS YOU
       // the fleet holds is not dismissible (`!gated` wins).
       attention_dismissible: false,
-      profile_name: "kkk",
+      // The profile word is the REGISTRY'S one permanent profile, not
+      // the host's name — their scope filters match it (the 1051 law).
+      profile_name: "default",
     });
     const local = body.instances.find((i) => i.agent_name === "local");
     expect(local).toMatchObject({ activity: "idle", needs_attention: false });

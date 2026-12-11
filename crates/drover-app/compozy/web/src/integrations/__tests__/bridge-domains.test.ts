@@ -1674,6 +1674,33 @@ describe("drover-bridge domain contracts", () => {
     expect(profilesBody[0]?.created_at).toBe(bridge.BOOTED_AT);
   });
 
+  it("keeps the doors agreed on what a profile is: every instance runs under the registry's one profile", async () => {
+    // The registry serves ONE profile ("default" — their PERMANENT_PROFILE,
+    // the destination their scope filters match); the instance rows used to
+    // claim the HOST'S name as their profile — a profile the registry
+    // doesn't serve — so every profile-scoped lookup (the open agent's
+    // instances, the in-scope binding) missed and instance links bound to a
+    // phantom profile. The instance's profile word is the registry's.
+    tauri.state.snap = fleetSnapshot();
+    const instances = await api("/api/agent-instances");
+    const instancesBody = (await instances.json()) as {
+      instances: Array<{ profile_id: string; profile_name: string; agent_name: string; label: string }>;
+    };
+    expect(instancesBody.instances).toHaveLength(2);
+    const profiles = await api("/api/profiles");
+    const profilesBody = (await profiles.json()) as Array<{ id: string; name: string }>;
+    expect(profilesBody).toHaveLength(1);
+    const registry = profilesBody[0]!;
+    for (const instance of instancesBody.instances) {
+      expect(instance.profile_name).toBe(registry.name);
+      expect(instance.profile_name).toBe("default");
+      expect(instance.profile_id).toBe(registry.id);
+      // The HOST's own name keeps riding its own words — the profile
+      // word was never its label.
+      expect(instance.label).toBe(instance.agent_name);
+    }
+  });
+
   // ---- the WM desk's change stamp (the window-commands reading hunt) ----
   // Their runtime re-reads the desk on every poll, heartbeat and command
   // result; the snapshot's updated_at used to say "changed right now" on

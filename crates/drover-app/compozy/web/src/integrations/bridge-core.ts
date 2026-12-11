@@ -171,8 +171,17 @@ export function instanceRows(snap: Snapshot) {
         next_wake: null,
         now,
         main_session_id: "",
+        // The instance runs under the REGISTRY'S one permanent profile —
+        // the word /api/profiles serves ("default"). Their scope filters
+        // match instance.profile_name against the read scope's
+        // destination (PERMANENT_PROFILE under our empty selection), and
+        // a host's name here claimed a profile the registry doesn't
+        // serve: every profile-scoped lookup missed and instance links
+        // bound to a phantom profile (the 1051 law — the doors agree on
+        // what a profile IS). The host's own name rides label and
+        // agent_name; the word below is the profile's.
         profile_id: "drover",
-        profile_name: a.name,
+        profile_name: "default",
         provider: "drover",
         quiet_streak: 0,
         failure_streak: 0,
