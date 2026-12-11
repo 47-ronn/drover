@@ -1454,6 +1454,76 @@ describe("drover-bridge domain contracts", () => {
     es.close();
   });
 
+  it("wakes the palette catalog on a rename: content moves the revision when counts cannot", async () => {
+    // The revision is the catalog's FINGERPRINT, not a census: a rename
+    // changes the dropdown's own word with no count change — a
+    // count-only revision would reconcile to nothing and their palette
+    // would serve the old label until another count moved.
+    tauri.state.snap = fleetSnapshot();
+    const before = paletteRevisionOf(fleetSnapshot());
+    const es = new DroverEventSource("/api/cmd-palette/stream", tauri.shell);
+    const frames: Array<{ workspace: string; catalog_revision: string }> = [];
+    es.addEventListener("cmd_palette.catalog.changed", (e) => {
+      frames.push(JSON.parse(String((e as MessageEvent).data)));
+    });
+    await flush();
+    // The same fleet: silence.
+    tauri.push("state", fleetSnapshot());
+    await flush();
+    expect(frames).toEqual([]);
+    // The rename: parked 1, live 1, hosts 2 — the counts CANNOT move,
+    // the catalog's word does.
+    const renamed = fleetSnapshot();
+    const gated = renamed.workflows.find((w) => w.id === "w-gate");
+    if (gated) gated.name = "gate of the hour";
+    tauri.push("state", renamed);
+    await flush();
+    expect(frames).toHaveLength(1);
+    expect(frames[0]?.workspace).toBe("drover");
+    expect(frames[0]?.catalog_revision).toBe(paletteRevisionOf(renamed));
+    expect(frames[0]?.catalog_revision).not.toBe(before);
+    // The frame's word names the new label — their reconciliation
+    // converges on a revision that IS the renamed catalog.
+    expect(frames[0]?.catalog_revision).toContain("gate of the hour");
+    es.close();
+  });
+
+  it("serves the catalog's own words: the dropdown options are the rows' labels and a rename rebuilds them", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/cmd-palette/commands");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      catalog_revision: string;
+      commands: Array<{
+        id: string;
+        arguments: Array<{ name: string; options?: string[] }>;
+      }>;
+    };
+    expect(body.catalog_revision).toBe(paletteRevisionOf(fleetSnapshot()));
+    const byId = (id: string) => body.commands.find((c) => c.id === id);
+    // The approve targets speak the parked rows' labels ("name · id8" —
+    // readable at the row, the id the truth at the wire).
+    expect(byId("drover.workflow.approve")?.arguments[0]?.options).toEqual(["gated · w-gate"]);
+    // The cancel targets are the LIVE rows by state word — an ended
+    // workflow is neither parked nor live (their lane words, not ours).
+    expect(byId("drover.workflow.cancel")?.arguments[0]?.options).toEqual(["looping · w-loop"]);
+    // The arm form's dst offers the command-capable hosts by name — the
+    // send-only peer is not a destination.
+    expect(byId("drover.workflow.arm")?.arguments[1]?.options).toEqual(["kkk", "local"]);
+    // The rename: the same counts, a new word — the options rebuild and
+    // the revision moves with them.
+    const renamed = fleetSnapshot();
+    const gated = renamed.workflows.find((w) => w.id === "w-gate");
+    if (gated) gated.name = "gate of the hour";
+    tauri.state.snap = renamed;
+    const again = await api("/api/cmd-palette/commands");
+    const againBody = (await again.json()) as typeof body;
+    expect(againBody.catalog_revision).not.toBe(body.catalog_revision);
+    expect(againBody.catalog_revision).toContain("gate of the hour");
+    const approveAgain = againBody.commands.find((c) => c.id === "drover.workflow.approve");
+    expect(approveAgain?.arguments[0]?.options).toEqual(["gate of the hour · w-gate"]);
+  });
+
   it("speaks the session live-tail's one honest reset frame and then stays quiet", async () => {
     tauri.state.snap = fleetSnapshot();
     const es = new DroverEventSource("/api/workspaces/drover/sessions/d-live/stream", tauri.shell);

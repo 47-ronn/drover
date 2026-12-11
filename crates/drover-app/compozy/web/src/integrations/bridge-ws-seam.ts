@@ -98,11 +98,13 @@ export function eventSourceDoor(
   // the cancel/approve dropdowns — their empty-options free-text trap
   // (707) in its natural habitat, seen live in 710's cancel attempt.
   // The frame's news is the fleet's own revision word
-  // (paletteRevisionOf: parked/live/hosts counts), so a park or a fire
-  // wakes their invalidateQueries and the arg-bar options rebuild
-  // before the palette is even opened. A push that moves no count is
-  // silence (the 676 rule), and the OPEN event carries no frame —
-  // their handler reconciles on open by itself. The payload speaks
+  // (paletteRevisionOf: the catalog's own words — the dropdown labels
+  // and the host names — with their counts), so a park, a fire or a
+  // RENAME wakes their invalidateQueries and the arg-bar options
+  // rebuild before the palette is even opened. A push that moves no
+  // catalog word is silence (the 676 rule), and the OPEN event carries
+  // no frame — their handler reconciles on open by itself. The payload
+  // speaks
   // their parseCatalogChanged field rules verbatim (workspace +
   // catalog_revision, both non-empty; a frame for another workspace is
   // dropped on their side) — one desk, one truth under every lens the

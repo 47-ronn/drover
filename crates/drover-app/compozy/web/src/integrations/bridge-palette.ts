@@ -104,12 +104,24 @@ export function paletteCommand(
   };
 }
 
-/** The catalog's fingerprint: changed targets move the revision (a live catalog). */
+/** The catalog's fingerprint: the CATALOG'S OWN WORDS (the labels their
+ * dropdowns serve and the host names the arm form offers), not just
+ * their counts — a rename is a content change with no count change, and
+ * a count-only revision would reconcile to nothing, serving the old
+ * label until another count moved (the 678 law: a stamp their cache
+ * reads must not lie). No per-answer clocks ride in it (the 676 rule):
+ * labels and names are stable per snapshot, so a push that moves no
+ * catalog word is still silence. */
 export function paletteRevisionOf(snap: Snapshot | null): string {
-  const parked = snap ? parkedWorkflows(snap).length : 0;
-  const live = snap ? liveWorkflows(snap).length : 0;
-  const hosts = snap ? snap.agents.filter((a) => !a.send_only).length : 0;
-  return `drover-${BOOTED_AT}-${parked}.${live}.${hosts}`;
+  const parked = snap ? parkedWorkflows(snap) : [];
+  const live = snap ? liveWorkflows(snap) : [];
+  const hosts = snap ? snap.agents.filter((a) => !a.send_only).map((a) => a.name) : [];
+  const content = [
+    ...parked.map(paletteWorkflowLabel),
+    ...live.map(paletteWorkflowLabel),
+    ...hosts,
+  ].join("|");
+  return `drover-${BOOTED_AT}-${parked.length}.${live.length}.${hosts.length}-${content}`;
 }
 
 /** The fleet's verbs as their palette commands. */
@@ -462,17 +474,6 @@ export async function paletteInvokeOf(
   }
   return paletteError(404, "command_not_found", `drover: no such command ${id}`);
 }
-
-// ---- the tasks dashboard (0.6 slice 12): the fleet's board IS their
-// ---- dashboard. ----
-// Their shell polls /api/observe/tasks/dashboard every second — the
-// loudest unmapped door in a real window (76 registry lines in two
-// minutes). The fleet HAS the numbers: a workflow IS a task, its live
-// dispatch IS a run, and the states already speak close words. The
-// mapping is workflow-level (a run = the workflow's current dispatch;
-// per-iteration history is not in the snapshot), every number derives
-// from the board, nothing clamps (the wave-154 rule).
-
 
 /** The palette domain: the fleet's verbs as their palette commands, chrome catalog, invoke. */
 export async function routePalette(ctx: RouteCtx): Promise<Response | null> {
