@@ -1073,6 +1073,173 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/settings/observability");
   });
 
+  it("speaks the persona defaults with no default agent, under every scope label", async () => {
+    for (const [label, query] of [
+      ["user", ""],
+      ["profile", "?scope=profile&profile=kkk"],
+    ] as const) {
+      const res = await api(`/api/settings/persona${query}`);
+      expect(res.status, label).toBe(200);
+      const body = (await res.json()) as {
+        section: string;
+        scope: string;
+        profile?: string;
+        available_scopes: string[];
+        config: { agent: string; model?: string; provider?: string; reasoning_effort?: string };
+      };
+      // No default agent exists: the one required slot speaks the unsaid
+      // word, the optional runtime words stay absent (nothing configured
+      // is not-said), and one fleet answers under every scope label —
+      // the profile's address rides back untouched (the 1062 law).
+      expect(body.section, label).toBe("persona");
+      expect(body.scope, label).toBe(label === "user" ? "user" : "profile");
+      if (label === "profile") expect(body.profile).toBe("kkk");
+      expect(body.available_scopes, label).toEqual(["user", "profile", "workspace"]);
+      expect(body.config, label).toEqual({ agent: "" });
+      expect(body.config.model, label).toBeUndefined();
+      expect(body.config.provider, label).toBeUndefined();
+      expect(body.config.reasoning_effort, label).toBeUndefined();
+    }
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/persona");
+  });
+
+  it("speaks the roles section and the status projection off one truth: no background role runs", async () => {
+    const section = await api("/api/settings/roles");
+    expect(section.status).toBe(200);
+    const sec = (await section.json()) as {
+      section: string;
+      scope: string;
+      available_scopes: string[];
+      config: {
+        coordinator: Record<string, unknown>;
+        auto_title: Record<string, unknown>;
+      };
+    };
+    // Their defaults fixture's own words for the dormant slots (empty
+    // agent/model/provider words, the coordinator numbers at their
+    // defaults) with the fleet's one divergence: both enabled flags off —
+    // no auto-titling, no coordinator routing (their vocabulary for a
+    // disabled role is coordinator's own enabled: false).
+    expect(sec).toEqual({
+      section: "roles",
+      scope: "user",
+      available_scopes: ["user", "workspace"],
+      config: {
+        coordinator: {
+          acp_options: [],
+          agent: "",
+          enabled: false,
+          fallback_chain: [],
+          max_active_sessions_per_workspace: 5,
+          max_children: 5,
+          model: "",
+          provider: "",
+          reasoning_effort: "",
+          ttl: "2h",
+        },
+        auto_title: {
+          acp_options: [],
+          agent: "",
+          enabled: false,
+          fallback_chain: [],
+          model: "",
+          provider: "",
+          reasoning_effort: "",
+        },
+      },
+    });
+
+    const status = await api("/api/roles");
+    expect(status.status).toBe(200);
+    const st = (await status.json()) as {
+      roles: Array<{
+        role: string;
+        enabled: boolean;
+        resolution_mode: string;
+        agent: string | null;
+        provenance: Record<string, string>;
+        diagnostics: unknown[];
+      }>;
+    };
+    // The projection agrees with the section (the 1051 law): both roles
+    // present in their daemon's lexical order, both off, provenance
+    // "default" — the fleet's config.toml has no [roles], so off IS the
+    // default state, and their roster gate (both names present) reads a
+    // complete projection instead of a degraded one.
+    expect(st.roles.map(role => role.role)).toEqual(["auto_title", "coordinator"]);
+    for (const role of st.roles) {
+      expect(role.enabled).toBe(false);
+      expect(role.diagnostics).toEqual([]);
+      expect(role.provenance.enabled).toBe("default");
+    }
+    expect(st.roles[0]?.resolution_mode).toBe("inherit");
+    expect(st.roles[1]?.agent).toBe("coordinator");
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/roles");
+    expect(tauri.state.reports).toContain("mapped GET /api/roles");
+  });
+
+  it("speaks the marketplace settings with no feed configured", async () => {
+    const res = await api("/api/settings/marketplace");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      section: string;
+      scope: string;
+      available_scopes: string[];
+      config: { base_url: string; ttl: string; timeout: string };
+    };
+    // No feed registered: the unsaid base_url (nothing configured) and
+    // their off word "0s" on the timing slots (their general fixture's
+    // own disabled word). The catalog's half of the marketplace speaks
+    // next door (bridge-dock) with the same truth.
+    expect(body).toEqual({
+      section: "marketplace",
+      scope: "user",
+      available_scopes: ["user"],
+      config: { base_url: "", timeout: "0s", ttl: "0s" },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/marketplace");
+  });
+
+  it("answers the mcp-servers and hooks collections with their empty words, and the runtime inventory off the boot stamp", async () => {
+    for (const [door, word] of [
+      ["/api/settings/mcp-servers", "mcp_servers"],
+      ["/api/settings/hooks", "hooks"],
+    ] as const) {
+      for (const query of ["", "?scope=user", "?scope=profile&profile=kkk", "?scope=workspace&workspace_id=drover"]) {
+        const res = await api(`${door}${query}`);
+        expect(res.status, door).toBe(200);
+        const body = (await res.json()) as {
+          collection: string;
+          scope: string;
+          profile?: string;
+          workspace_id?: string;
+          available_scopes: string[];
+        };
+        // One collection under every scope label: the address echoes,
+        // the fleet's empty roster answers all of them.
+        expect(body.collection, door).toBe(door.endsWith("hooks") ? "hooks" : "mcp-servers");
+        expect(body.available_scopes, door).toEqual(["user", "profile", "workspace"]);
+        const params = new URLSearchParams(query);
+        const asked = params.get("scope") ?? "user";
+        expect(body.scope, door).toBe(asked);
+        if (params.get("profile")) expect(body.profile).toBe(params.get("profile"));
+        if (params.get("workspace_id")) expect(body.workspace_id).toBe(params.get("workspace_id"));
+        const full = (await (await api(`${door}${query}`)).json()) as Record<string, unknown>;
+        expect(full[word], door).toEqual([]);
+      }
+    }
+    const inv = await api("/api/settings/runtime-mcp-servers");
+    expect(inv.status).toBe(200);
+    const inventory = (await inv.json()) as { generated_at: string; runtimes: unknown[] };
+    // No runtime config file inventoried; the freshness word is the boot
+    // stamp — two polls, one word (the 678 law: a poll never looks like
+    // a regeneration).
+    expect(inventory).toEqual({ generated_at: bridge.BOOTED_AT, runtimes: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/mcp-servers");
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/hooks");
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/runtime-mcp-servers");
+  });
+
   // ---- the journal ring (the shell's journal_tail doors) -------------------
 
   it("speaks the journal as their feed: the fleet's own words, the dedupe id, agent-less relay rows", async () => {

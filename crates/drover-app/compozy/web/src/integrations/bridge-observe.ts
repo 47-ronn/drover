@@ -826,12 +826,16 @@ export async function routeObserve(ctx: RouteCtx): Promise<Response | null> {
     return Promise.resolve(settingsAttentionSection());
   }
   // The settings section doors (their Settings pages): the mechanically
-  // empty ones speak here. General/persona/roles/mcp/marketplace are
-  // NOT here yet — each needs a per-field truth decision (the daemon
-  // runtime card, the persona defaults), a later wave's work. The WRITE
-  // doors (PATCH) stay unmapped: the fleet's settings live in
-  // config.toml, and a lying 200 would pretend a save that never
-  // happened (the PATCH rule).
+  // empty ones speak here — and their part 2 (persona / roles / the
+  // roles status / marketplace / the mcp-servers and hooks collections /
+  // the runtime-mcp inventory) speaks next door, in bridge-settings.
+  // GENERAL is the leftover chunk on purpose: the daemon runtime card
+  // (socket / http / uptime), the limits and the permissions word each
+  // need a per-field truth decision (the 1064 lesson: the chunk boundary
+  // is where mechanics end and truth design begins). The WRITE doors
+  // (PATCH) stay unmapped: the fleet's settings live in config.toml, and
+  // a lying 200 would pretend a save that never happened (the PATCH
+  // rule).
   if (method === "GET" && path === "/api/settings/skills") {
     report(key, "mapped");
     return Promise.resolve(settingsSkillsSection());
