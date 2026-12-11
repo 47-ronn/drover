@@ -1654,6 +1654,52 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  // ---- the resource rosters (1075, the sweep hunt): the palette's
+  // ---- remaining sections and the loop input catalogs. The same
+  // ---- honest-empty class as the vault — and the SAME words their
+  // ---- settings sections already speak next door.
+
+  it("answers the extensions roster with the honest empty", async () => {
+    const res = await api("/api/extensions");
+    expect(res.status).toBe(200);
+    // No extensions installed — the hooks-extensions section's word
+    // (installed []) as the roster door; the marketplace pages'
+    // installed-state projection reads the same emptiness.
+    expect(await res.json()).toEqual({ extensions: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/extensions");
+  });
+
+  it("answers the skills roster with the honest empty", async () => {
+    const res = await api("/api/skills?workspace=drover");
+    expect(res.status).toBe(200);
+    // No skill files discovered, the runtime away — the skills
+    // section's word (discovered 0) as the roster door; the loop input
+    // catalogs and the skill windows read the same emptiness.
+    expect(await res.json()).toEqual({ skills: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/skills");
+  });
+
+  it("refuses the rosters' write verbs and sub-doors", async () => {
+    // Install/enable/expose would pretend to mutate registries the
+    // fleet keeps none of (the PATCH rule); the {name} sub-doors are
+    // unreachable from an empty roster — the honest tail answers them.
+    for (const [method, path] of [
+      ["POST", "/api/extensions"],
+      ["POST", "/api/extensions/update"],
+      ["GET", "/api/extensions/alpha/logs"],
+      ["GET", "/api/skills/alpha"],
+      ["POST", "/api/skills/alpha/enable"],
+      ["POST", "/api/skills/alpha/expose"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("refuses the catalog's write verbs; the tree read stays unmapped", async () => {
     // The writes would pretend to drive the board the operator drives
     // from the console (the PATCH rule): a stored profile override the

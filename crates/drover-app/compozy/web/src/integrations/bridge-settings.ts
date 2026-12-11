@@ -152,6 +152,29 @@ export function marketplaceSettingsSection(): Response {
   });
 }
 
+// ---- the resource rosters (1075, the sweep hunt): the OS chrome's
+// ---- roster doors beside their settings-section truths. The palette's
+// ---- Extension section reads /api/extensions on every palette open
+// ---- with the domain enabled (the same mechanism the Vault section
+// ---- rides), the marketplace pages read it for installed-state
+// ---- projection, the loop input catalogs read /api/skills when the
+// ---- input names a skill, and the skill windows read the roster. The
+// ---- fleet installs no extensions and discovers no skill files — the
+// ---- SAME words their settings sections speak next door above
+// ---- (hooks-extensions installed [], skills discovered 0 with the
+// ---- runtime away): the empty rosters ARE the truth, and the write
+// ---- verbs (install, enable, expose...) ride the honest refusal tail.
+
+/** Their ExtensionsResponse: no extensions installed. */
+export function extensionsRoster(): Response {
+  return json(200, { extensions: [] });
+}
+
+/** Their SkillsResponse: no skill files discovered. */
+export function skillsRoster(): Response {
+  return json(200, { skills: [] });
+}
+
 /** Their SettingsMCPServersResponse: no server definitions — the empty
  * collection under every scope label (their session surfaces read the
  * same door with workspace/profile labels; one fleet answers all). */
@@ -331,6 +354,14 @@ export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
   if (method === "GET" && path === "/api/settings/runtime-mcp-servers") {
     report(key, "mapped");
     return runtimeMCPInventory();
+  }
+  if (method === "GET" && path === "/api/extensions") {
+    report(key, "mapped");
+    return extensionsRoster();
+  }
+  if (method === "GET" && path === "/api/skills") {
+    report(key, "mapped");
+    return skillsRoster();
   }
   return null;
 }
