@@ -159,7 +159,10 @@ export function eventSourceDoor(
 }
 
 // Their EventSource surface: named listeners dispatched per event,
-// onmessage only for unnamed events (our doors never send those),
+// onmessage only for the unnamed channel (the "message" type — the real
+// grammar dispatches named events to THEIR listeners alone; a consumer
+// could never have relied on a named event landing in onmessage, a real
+// daemon never sends it there — the grid caught the drift, wave 1052),
 // onerror once on refusal, url resolved-absolute, readyState words.
 export class DroverEventSource {
   onopen: ((event: Event) => void) | null = null;
@@ -225,7 +228,14 @@ export class DroverEventSource {
   }
 
   private fire(type: string, event: Event): void {
-    const handler = type === "open" ? this.onopen : type === "error" ? this.onerror : this.onmessage;
+    const handler =
+      type === "open"
+        ? this.onopen
+        : type === "error"
+          ? this.onerror
+          : type === "message"
+            ? this.onmessage
+            : null; // a named event rides ITS listener — never onmessage
     if (handler !== null) handler(event);
     for (const listener of this.listeners.get(type) ?? []) {
       if (typeof listener === "function") listener(event);

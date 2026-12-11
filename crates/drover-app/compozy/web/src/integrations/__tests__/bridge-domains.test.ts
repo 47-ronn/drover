@@ -22,6 +22,14 @@ import type { components } from "../../../../packages/client/src/generated/opena
 
 import type { JournalLine } from "../bridge-observe";
 import { overviewOf } from "../bridge-observe";
+import { paletteRevisionOf } from "../bridge-palette";
+import { DroverEventSource } from "../bridge-ws-seam";
+
+// One macrotask: the sources wire their doors in a queued microtask over
+// awaited invokes — a setTimeout(0) settles the whole chain.
+const flush = (): Promise<void> => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+
+type Bus = (e: { payload: unknown }) => void;
 
 type ErrorPayload = components["schemas"]["ErrorPayload"];
 
@@ -46,6 +54,7 @@ const tauri = vi.hoisted(() => {
     scrollback: Record<string, string>;
     throwOnScrollback: boolean;
     scrollCalls: string[];
+    unlistens: number;
   } = {
     snap: null,
     throwOnState: false,
@@ -56,7 +65,12 @@ const tauri = vi.hoisted(() => {
     scrollback: {},
     throwOnScrollback: false,
     scrollCalls: [],
+    unlistens: 0,
   };
+  // The app's own event bus: the streams' source (`t.event.listen`).
+  // `push` is the test's hand on the bus; `unlistens` counts the
+  // unsubscribes (a closed stream stops listening — the teardown law).
+  const bus = new Map<string, Set<(e: { payload: unknown }) => void>>();
   const shell = {
     core: {
       invoke: async (cmd: string, args?: Record<string, unknown>) => {
@@ -85,8 +99,31 @@ const tauri = vi.hoisted(() => {
         return null;
       },
     },
+    event: {
+      listen: async (name: string, cb: (e: { payload: unknown }) => void) => {
+        let set = bus.get(name);
+        if (!set) {
+          set = new Set();
+          bus.set(name, set);
+        }
+        set.add(cb);
+        return () => {
+          set?.delete(cb);
+          state.unlistens += 1;
+        };
+      },
+    },
   };
-  return { state, shell };
+  return {
+    state,
+    shell,
+    push(name: string, payload: unknown): void {
+      for (const cb of bus.get(name) ?? []) void cb({ payload });
+    },
+    clearBus(): void {
+      bus.clear();
+    },
+  };
 });
 
 type Bridge = typeof import("../drover-bridge");
@@ -245,6 +282,8 @@ describe("drover-bridge domain contracts", () => {
     tauri.state.scrollback = {};
     tauri.state.throwOnScrollback = false;
     tauri.state.scrollCalls.length = 0;
+    tauri.state.unlistens = 0;
+    tauri.clearBus();
   });
 
   // ---- the sessions depth -------------------------------------------------
@@ -1134,6 +1173,212 @@ describe("drover-bridge domain contracts", () => {
       );
       await reader?.cancel();
     }
+  });
+
+  // ---- the ws-seam family (the EventSource doors) --------------------------
+
+  it("wakes the computers view only on real change: the envelope, the leaver, silence otherwise", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const es = new DroverEventSource("/api/computers/stream", tauri.shell);
+    const opens: string[] = [];
+    const frames: Array<{ data: { computer: unknown; computer_id: string; removed?: boolean } }> = [];
+    es.onopen = () => opens.push("open");
+    es.addEventListener("computer.changed", (e) => {
+      const me = e as MessageEvent;
+      frames.push({ data: JSON.parse(String(me.data)) });
+    });
+    await flush();
+    // The open event IS wired (their hooks re-read every list on open —
+    // the facade has no snapshot frame; open is the re-read signal).
+    expect(opens).toEqual(["open"]);
+    expect(es.readyState).toBe(1);
+    expect(frames).toEqual([]);
+
+    // The same fleet again: no news, no frame (the 676 rule).
+    tauri.push("state", fleetSnapshot());
+    await flush();
+    expect(frames).toEqual([]);
+
+    // A REAL change — a host flips its roster word (send_only) — speaks
+    // their change envelope: the row, its id.
+    const changed = fleetSnapshot();
+    const kkk = changed.agents[0];
+    if (kkk) kkk.send_only = true;
+    tauri.push("state", changed);
+    await flush();
+    expect(frames).toHaveLength(1);
+    expect(frames[0]?.data.computer_id).toBe("kkk-id");
+    expect(frames[0]?.data.computer).toMatchObject({ id: "kkk-id", status: "offline" });
+    expect(frames[0]?.data.removed).toBeUndefined();
+
+    // The LEAVER: their removed word, no row. (Built on the changed
+    // roster — the previous push's truth is what "removed" diffs from.)
+    const left = changed;
+    left.agents.splice(1, 1); // local leaves the roster
+    tauri.push("state", left);
+    await flush();
+    expect(frames).toHaveLength(2);
+    expect(frames[1]?.data).toEqual({ computer: null, computer_id: "local-id", removed: true });
+
+    es.close();
+    expect(es.readyState).toBe(2);
+    expect(tauri.state.unlistens).toBe(1); // the teardown law: closed = unsubscribed
+    tauri.push("state", fleetSnapshot());
+    await flush();
+    expect(frames).toHaveLength(2); // a closed stream stays silent
+  });
+
+  it("never wakes the computers view on a moving stamp: the signature excludes the per-answer clocks", async () => {
+    // added_at and last_connected_at are per-call nowIso() stamps — the
+    // signature diffs them OUT (COMPUTER_STAMP_KEYS), so the re-mapped
+    // fleet's fresh clocks are not news. The 676/677 family's second
+    // carrier: a signature that included the stamps would fire their
+    // computers view on every poll.
+    tauri.state.snap = fleetSnapshot();
+    const es = new DroverEventSource("/api/computers/stream", tauri.shell);
+    const frames: unknown[] = [];
+    es.addEventListener("computer.changed", (e) => {
+      frames.push(JSON.parse(String((e as MessageEvent).data)));
+    });
+    await flush();
+    tauri.push("state", fleetSnapshot()); // same fleet, fresh clocks inside
+    await flush();
+    expect(frames).toEqual([]);
+    es.close();
+  });
+
+  it("wakes the palette catalog with the revision word only when the fleet's counts move", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const es = new DroverEventSource("/api/cmd-palette/stream", tauri.shell);
+    const frames: Array<{ workspace: string; catalog_revision: string }> = [];
+    es.addEventListener("cmd_palette.catalog.changed", (e) => {
+      frames.push(JSON.parse(String((e as MessageEvent).data)));
+    });
+    await flush();
+    expect(es.readyState).toBe(1);
+    // No frame at open — their handler reconciles on open by itself.
+    expect(frames).toEqual([]);
+
+    // The same fleet: silence.
+    tauri.push("state", fleetSnapshot());
+    await flush();
+    expect(frames).toEqual([]);
+
+    // A park MOVES the revision (parked.1.2.2 under this desk's boot
+    // word): the frame speaks their parseCatalogChanged field rules
+    // verbatim — workspace + catalog_revision, both non-empty.
+    const parked = fleetSnapshot();
+    const armed = parked.workflows.find((w) => w.id === "w-loop");
+    if (armed) {
+      armed.lane = "needs_you";
+      armed.state = "needs_human:no sources — the join is vacuously met: approve to dispatch";
+    }
+    tauri.push("state", parked);
+    await flush();
+    expect(frames).toHaveLength(1);
+    expect(frames[0]?.workspace).toBe("drover");
+    expect(frames[0]?.catalog_revision).toBe(paletteRevisionOf(parked));
+    expect(frames[0]?.catalog_revision).toContain(`drover-${bridge.BOOTED_AT}-`);
+    es.close();
+  });
+
+  it("speaks the session live-tail's one honest reset frame and then stays quiet", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const es = new DroverEventSource("/api/workspaces/drover/sessions/d-live/stream", tauri.shell);
+    const frames: Array<{ event: string; data: Record<string, unknown> }> = [];
+    es.addEventListener("transcript_snapshot", (e) => {
+      frames.push({ event: (e as MessageEvent).type, data: JSON.parse(String((e as MessageEvent).data)) });
+    });
+    const messages: unknown[] = [];
+    es.onmessage = (e) => messages.push(e);
+    await flush();
+    // The ONE connect frame: their snapshot vocabulary, the fleet's whole
+    // transcript truth (nothing was ever sequenced — reset), the id the
+    // URL named.
+    expect(frames).toEqual([
+      {
+        event: "transcript_snapshot",
+        data: {
+          entries: [],
+          epoch: 0,
+          generation: 0,
+          has_older: false,
+          max_sequence: 0,
+          reset: true,
+          session_id: "d-live",
+          reason: "boot",
+        },
+      },
+    ]);
+    // Then quiet: nothing ever sequences under this shell — pushes are
+    // not news, and the unnamed channel stays empty.
+    tauri.push("state", fleetSnapshot());
+    tauri.push("journal", [{ t: 1, agent: null, line: "host joined" }]);
+    await flush();
+    expect(frames).toHaveLength(1);
+    expect(messages).toEqual([]);
+    es.close();
+  });
+
+  it("feeds the dashboard's live journal one unnamed row per line, nothing at open", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const es = new DroverEventSource("/api/logs/stream", tauri.shell);
+    const rows: Array<{ summary: string; type: string; agent_name: string }> = [];
+    es.onmessage = (e) => {
+      const me = e as MessageEvent;
+      rows.push(JSON.parse(String(me.data)));
+    };
+    await flush();
+    // No frame at open: history is the LIST's job (/api/logs) — a
+    // replaying stream would double-feed rows their id-dedupe then hides.
+    expect(rows).toEqual([]);
+    tauri.push("journal", [
+      { t: 1_700_000_000_000, agent: "kkk", line: "workflow loop two ended done" },
+      { t: 1_700_000_060_000, agent: null, line: "connected · session a1b2c3d4" },
+    ]);
+    await flush();
+    // One unnamed message per line (their SSE grammar: unnamed = onmessage),
+    // each row the feed's own shape — the same words /api/logs serves.
+    expect(rows.map((r) => r.summary)).toEqual(["workflow loop two ended done", "connected · session a1b2c3d4"]);
+    expect(rows[0]).toMatchObject({ type: "task.completed", agent_name: "kkk" });
+    expect(rows[1]).toMatchObject({ type: "fleet.connected", agent_name: "" });
+    // A junk payload is silence, not a crash (the row guard).
+    tauri.push("journal", "not-an-array");
+    await flush();
+    expect(rows).toHaveLength(2);
+    es.close();
+  });
+
+  it("refuses an unmapped stream with the honest network word — never silence", async () => {
+    const es = new DroverEventSource("/api/definitely-not-a-stream", tauri.shell);
+    const events: string[] = [];
+    es.onopen = () => events.push("open");
+    es.onerror = () => events.push("error");
+    es.onmessage = () => events.push("message");
+    await flush();
+    // Their EventSource consumers treat an error as "reconnect or poll"
+    // — the honest refusal KEEPS THEIR POLL BEAT alive. Silence would
+    // strand a waiting view.
+    expect(events).toEqual(["error"]);
+    expect(es.readyState).toBe(2);
+  });
+
+  it("keeps the account stream open and quiet: the desktop app IS the peer", async () => {
+    const es = new DroverEventSource("/api/account/stream", tauri.shell);
+    const events: string[] = [];
+    es.onopen = () => events.push("open");
+    es.onerror = () => events.push("error");
+    es.onmessage = () => events.push("message");
+    await flush();
+    // Open (the transport chip comes off "Reconnecting") and quiet BY
+    // TRUTH: the gate is off, the account can never change under this
+    // shell — a stream that never fires is what their daemon would run.
+    expect(events).toEqual(["open"]);
+    tauri.push("state", fleetSnapshot());
+    tauri.push("journal", []);
+    await flush();
+    expect(events).toEqual(["open"]);
+    es.close();
   });
 
   // ---- the fleet extras ----------------------------------------------------
