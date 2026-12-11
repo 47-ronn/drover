@@ -360,7 +360,11 @@ describe("drover-bridge contracts", () => {
     // A tmux pane is not a PTY we spawned — the honest mode is "pipe".
     expect(body.terminals).toHaveLength(2);
     const deadPane = body.terminals.find((t) => t.id === "kkk:shell.0");
-    expect(deadPane).toMatchObject({ mode: "pipe", state: "running", profile_name: "kkk" });
+    // The profile word is the REGISTRY'S ("default" — the word their
+    // terminal consumers profile-filter by; the 1051 law, the 1057
+    // precedent). The pin carried the HOST'S name and pinned the lie.
+    // The host word rides the id — the pane's own address.
+    expect(deadPane).toMatchObject({ mode: "pipe", state: "running", profile_name: "default" });
   });
 
   it("reads the terminal read door as the tail view only", async () => {

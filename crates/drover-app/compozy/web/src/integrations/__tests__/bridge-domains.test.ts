@@ -23,6 +23,7 @@ import type { components } from "../../../../packages/client/src/generated/opena
 import type { JournalLine } from "../bridge-observe";
 import { overviewOf, taskDashboardOf } from "../bridge-observe";
 import { DroverUsageSocket } from "../bridge-fleet";
+import { DroverTerminalSocket, TERMINAL_SERVER_OP } from "../bridge-terminals";
 import { paletteRevisionOf } from "../bridge-palette";
 import { DroverEventSource } from "../bridge-ws-seam";
 
@@ -1126,7 +1127,10 @@ describe("drover-bridge domain contracts", () => {
     expect(body.terminals[0]).toMatchObject({
       workspace_id: "drover",
       profile_id: "drover",
-      profile_name: "kkk",
+      // The REGISTRY'S profile word (the 1051 law — their terminal
+      // consumers profile-filter by their read scope's word "default";
+      // the host name rode here and every profile-scoped lookup missed).
+      profile_name: "default",
       title: "shell",
       shell: "bash",
       mode: "pipe",
@@ -1181,7 +1185,8 @@ describe("drover-bridge domain contracts", () => {
     expect(oneBody.terminal).toMatchObject({
       id: "kkk:ask.1",
       state: "running",
-      profile_name: "kkk",
+      // The REGISTRY'S profile word (the 1051 law — see the list pin).
+      profile_name: "default",
       title: "ask",
       shell: "opencode",
     });
@@ -1216,6 +1221,69 @@ describe("drover-bridge domain contracts", () => {
     const expires = new Date(ticketBody.expires_at).getTime();
     expect(expires).toBeGreaterThan(started + 59 * 60_000);
     expect(expires).toBeLessThan(started + 61 * 60_000);
+  });
+
+  it("keeps the doors agreed on what a profile is: every terminal runs under the registry's one profile", async () => {
+    // The terminal row used to claim the HOST'S name as its profile —
+    // the word the registry doesn't serve (the 1057 law on the pane
+    // carrier). Their terminal consumers profile-filter the rows (the
+    // catalog stream's reconcileTerminalProfileSnapshot replaces "one
+    // owner's rows" by profile_name, the window's app state counts the
+    // profile's running terminals, the scope cleanup prunes by it) and
+    // their read scope's word is PERMANENT_PROFILE "default" — every
+    // fleet pane missed every profile-scoped read. The HOST's word
+    // rides the id, the pane's own address.
+    tauri.state.snap = fleetSnapshot();
+    const terminals = await api("/api/terminals");
+    const terminalsBody = (await terminals.json()) as {
+      terminals: Array<{ id: string; profile_id: string; profile_name: string }>;
+    };
+    const profiles = await api("/api/profiles");
+    const profilesBody = (await profiles.json()) as Array<{ id: string; name: string }>;
+    const registry = profilesBody[0]!;
+    expect(terminalsBody.terminals.length).toBeGreaterThan(0);
+    for (const row of terminalsBody.terminals) {
+      expect(row.profile_name).toBe(registry.name);
+      expect(row.profile_name).toBe("default");
+      expect(row.profile_id).toBe(registry.id);
+      // The pane's own address carries the host word.
+      expect(/^(kkk|local|drover):/.test(row.id)).toBe(true);
+    }
+  });
+
+  it("speaks the pane's catalog word in the attach's title frame, never the id", async () => {
+    // The first socket contracts in the grid. The attach sequence is
+    // attached → title → the screen read; the title used to say the
+    // TARGET (the id as a stand-in — their own rule refuses exactly
+    // that: useKnownTerminalTitle "never the id as a stand-in"). The
+    // word is the pane's window name — the same one the REST rows and
+    // the catalog stream serve.
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.scrollback["kkk:ask.1"] = "screen words";
+    const frames: Uint8Array[] = [];
+    const socket = new DroverTerminalSocket("/api/terminals/kkk%3Aask.1/stream", tauri.shell);
+    socket.onmessage = (e: MessageEvent<unknown>) => frames.push(e.data as Uint8Array);
+    await flush();
+    const ops = frames.map((f) => f[0]);
+    expect(ops).toEqual([
+      TERMINAL_SERVER_OP.attached,
+      TERMINAL_SERVER_OP.title,
+      TERMINAL_SERVER_OP.output,
+    ]);
+    const title = JSON.parse(new TextDecoder().decode(frames[1]!.subarray(1))) as { title: string };
+    expect(title.title).toBe("ask");
+    // An unknown pane says NOTHING ("" — the unsaid word), not the id.
+    const ghostFrames: Uint8Array[] = [];
+    const ghost = new DroverTerminalSocket("/api/terminals/ghost%3Anope.9/stream", tauri.shell);
+    ghost.onmessage = (e: MessageEvent<unknown>) => ghostFrames.push(e.data as Uint8Array);
+    await flush();
+    const ghostTitle = JSON.parse(new TextDecoder().decode(ghostFrames[1]!.subarray(1))) as { title: string };
+    expect(ghostTitle.title).toBe("");
+    expect(ghostTitle.title).not.toBe("ghost:nope.9");
+    socket.close();
+    ghost.close();
+    // A closed stream stops listening (the teardown law).
+    expect(tauri.state.unlistens).toBeGreaterThanOrEqual(2);
   });
 
   it("keeps the input queue honest and the sub-path words uneaten", async () => {

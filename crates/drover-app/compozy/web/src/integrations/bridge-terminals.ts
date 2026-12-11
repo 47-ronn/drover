@@ -3,7 +3,7 @@
 import type { Listen, RouteCtx, Snapshot, Tauri } from "./bridge-core";
 import { BOOTED_AT, iso, json, report, snapshot, sseFrame, tauri, terminalError } from "./bridge-core";
 import { DroverUsageSocket, isUsageStreamUrl } from "./bridge-fleet";
-import { DroverSessionCatalogSocket, SESSION_WORKSPACE_ID, isSessionCatalogStreamUrl } from "./bridge-sessions";
+import { DroverSessionCatalogSocket, SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID, isSessionCatalogStreamUrl } from "./bridge-sessions";
 import { DroverWindowManagerSocket } from "./bridge-window-commands";
 
 
@@ -50,8 +50,19 @@ export function terminalRows(snap: Snapshot): TerminalRow[] {
         // under the focused desk their scoped reads would filter every
         // pane away ("still connecting" was only the first symptom).
         workspace_id: SESSION_WORKSPACE_ID,
-        profile_id: "drover",
-        profile_name: agent.name,
+        // The profile word is the REGISTRY'S (the 1051 law — the doors
+        // agree on what a profile IS; the instance row learned it in
+        // 1057). Their terminal consumers profile-filter the rows —
+        // reconcileTerminalProfileSnapshot replaces "one owner's rows"
+        // by profile_name, the window's app state counts running
+        // terminals of the profile, the scope cleanup prunes by it —
+        // and their read scope's word is PERMANENT_PROFILE ("default").
+        // The HOST's name rode here and every profile-scoped lookup
+        // missed the fleet's panes; the host word rides the id (the
+        // pane's own address "host:window.index" — their row carries no
+        // host slot).
+        profile_id: SESSION_PROFILE_ID,
+        profile_name: SESSION_PROFILE_NAME,
         title: p.window,
         shell: p.command,
         cwd: "",
@@ -157,7 +168,23 @@ export class DroverTerminalSocket {
         mode: "pipe",
       }),
     );
-    this.deliver(terminalControlFrame(TERMINAL_SERVER_OP.title, { title: this.target }));
+    // The title speaks the CATALOG's word — the pane's window name, the
+    // same word the REST rows and the catalog stream serve. The id was
+    // the stand-in here, and their own rule refuses exactly that
+    // (useKnownTerminalTitle: "never the id as a stand-in"); when the
+    // snapshot cannot name the pane, the slot stays unsaid (""). One
+    // state read per ATTACH — the attach sequence's own step, not a
+    // poll (the 676 rule prices polls, not attaches; the scrollback
+    // read below is the same class).
+    let titleWord = "";
+    try {
+      const s = (await this.t.core.invoke("state").catch(() => null)) as Snapshot | null;
+      if (this.closed) return;
+      titleWord = s ? (terminalRows(s).find((r) => r.id === this.target)?.title ?? "") : "";
+    } catch {
+      if (this.closed) return;
+    }
+    this.deliver(terminalControlFrame(TERMINAL_SERVER_OP.title, { title: titleWord }));
     try {
       const text = (await this.t.core.invoke("pane_scrollback", {
         target: this.target,
