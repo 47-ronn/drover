@@ -1236,11 +1236,123 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-done/runs");
   });
 
-  it("refuses the catalog's write verbs; the deeper tab reads stay for the next piece", async () => {
+  it("speaks the timeline from the journal: the workflow's own lines, their task.* words", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The journal tail newest-first (the peer pushes to the front —
+    // the console's F3 order). Two lines belong to "looping", one to
+    // another workflow, one is fleet noise.
+    tauri.state.journal = [
+      { t: 1_700_000_400_000, agent: null, line: "relay link lost — reconnecting" },
+      { t: 1_700_000_300_000, agent: "kkk", line: "workflow looping tick error retry 1" },
+      {
+        t: 1_700_000_200_000,
+        agent: "kkk",
+        line: "workflow looping fired · iter 1/3 → task-live on kkk",
+      },
+      { t: 1_700_000_100_000, agent: "kkk", line: "workflow done one ended done" },
+    ];
+    const res = await api("/api/tasks/w-loop/timeline");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      timeline: Array<{
+        actor: { kind: string; ref: string };
+        event_id: string;
+        event_type: string;
+        origin: { kind: string };
+        sequence: number;
+        task: { id: string; identifier: string };
+        timestamp: string;
+      }>;
+    };
+    // Only THIS workflow's lines, the journal's own order (newest
+    // first), classified by the feed's activityKind.
+    expect(body.timeline).toHaveLength(2);
+    expect(body.timeline[0]).toMatchObject({
+      event_type: "task.error",
+      sequence: 1_700_000_300_000,
+      task: { id: "w-loop", identifier: "looping" },
+      actor: { kind: "daemon", ref: "drover" },
+    });
+    expect(body.timeline[1]).toMatchObject({
+      event_type: "task.started",
+      sequence: 1_700_000_200_000,
+    });
+    // A name boundary: another workflow's lines stay out.
+    const other = await api("/api/tasks/w-done/timeline");
+    const o = (await other.json()) as { timeline: Array<{ event_type: string }> };
+    expect(o.timeline).toHaveLength(1);
+    expect(o.timeline[0]?.event_type).toBe("task.completed");
+    // A workflow the journal never spoke: an honest empty, not a 503.
+    const quiet = await api("/api/tasks/w-gate/timeline");
+    const q = (await quiet.json()) as { timeline: unknown[] };
+    expect(q.timeline).toEqual([]);
+    expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-loop/timeline");
+  });
+
+  it("speaks the inspect drawer: their tokens where true, the fleet's where only they exist", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The live dispatch: their "running" token (their copy is true),
+    // the current_run riding the fired task.
+    const live = await api("/api/tasks/w-loop/inspect");
+    const l = (await live.json()) as {
+      inspect: {
+        as_of: string;
+        target: string;
+        next_action: string;
+        scheduler: { paused: boolean; updated_at: string };
+        current_run?: { run_id: string; status: string };
+        recent_runs?: Array<{ run_id: string; status: string }>;
+      };
+    };
+    expect(l.inspect.target).toBe("w-loop");
+    expect(l.inspect.next_action).toBe("running");
+    expect(l.inspect.scheduler).toEqual({
+      paused: false,
+      updated_at: bridge.iso(1_700_000_000_000),
+    });
+    expect(l.inspect.current_run).toMatchObject({ run_id: "task-live", status: "running" });
+    expect(l.inspect.recent_runs).toHaveLength(1);
+    // The parked gate: the fleet's own token (their drawer renders it
+    // by its words), and NO run record — nothing has run yet.
+    const gate = await api("/api/tasks/w-gate/inspect");
+    const g = (await gate.json()) as {
+      inspect: { next_action: string; current_run?: unknown; recent_runs?: unknown[] };
+    };
+    expect(g.inspect.next_action).toBe("waiting_for_human");
+    expect(g.inspect.current_run).toBeUndefined();
+    expect(g.inspect.recent_runs).toBeUndefined();
+    // The ended row is terminal, its run speaking the end word.
+    const done = await api("/api/tasks/w-done/inspect");
+    const d = (await done.json()) as {
+      inspect: { next_action: string; recent_runs?: Array<{ status: string }> };
+    };
+    expect(d.inspect.next_action).toBe("terminal");
+    expect(d.inspect.recent_runs?.[0]).toMatchObject({ run_id: "task-9", status: "completed" });
+    expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-gate/inspect");
+  });
+
+  it("answers the reviews door with the fleet's empty machinery", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/tasks/w-loop/reviews");
+    expect(res.status).toBe(200);
+    // No judge profiles, no reviewed runs — the empty list IS the
+    // truth.
+    expect(await res.json()).toEqual({ reviews: [] });
+    const missing = await api("/api/tasks/nope/reviews");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "task_not_found", message: "drover: no workflow nope" },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-loop/reviews");
+  });
+
+  it("refuses the catalog's write verbs; the profile and tree reads stay for their pieces", async () => {
     // The writes would pretend to drive the board the operator drives
-    // from the console (the PATCH rule). The inspect/timeline/tree
-    // tabs are the tasks-depth piece Б — a pin here makes the next
-    // piece flip these words consciously.
+    // from the console (the PATCH rule). The execution profile is
+    // piece В — their six sub-policies each need a per-field truth
+    // decision; the tree door has no live consumer (useTaskTree is
+    // uncalled). A pin here makes the next piece flip these words
+    // consciously.
     for (const [method, path] of [
       ["POST", "/api/tasks"],
       ["DELETE", "/api/tasks/w-gate"],
@@ -1249,8 +1361,7 @@ describe("drover-bridge domain contracts", () => {
       ["POST", "/api/tasks/w-gate/cancel"],
       ["POST", "/api/tasks/w-gate/publish"],
       ["POST", "/api/tasks/w-gate/runs"],
-      ["GET", "/api/tasks/w-gate/inspect"],
-      ["GET", "/api/tasks/w-gate/timeline"],
+      ["GET", "/api/tasks/w-gate/execution-profile"],
       ["GET", "/api/tasks/w-gate/tree"],
     ] as const) {
       const res = await api(path, { method });

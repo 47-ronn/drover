@@ -16,9 +16,10 @@
 // attention door keeps the !! N loud. The deeper detail tabs (inspect,
 // timeline, tree, reviews, execution-profile) and every WRITE verb are
 // the next piece / the refusal family.
-import type { RouteCtx, Snapshot } from "./bridge-core";
-import { errorPayload, iso, json, report, snapshot } from "./bridge-core";
-import { runPayloadOf, TASK_STATES, taskPayloadOf, taskStateOf } from "./bridge-observe";
+import type { RouteCtx, Snapshot, Tauri } from "./bridge-core";
+import { errorPayload, iso, json, report, snapshot, tauri } from "./bridge-core";
+import { activityEventId, activityKind, runPayloadOf, TASK_STATES, taskPayloadOf, taskStateOf } from "./bridge-observe";
+import type { JournalLine } from "./bridge-observe";
 import { SESSION_WORKSPACE_ID } from "./bridge-sessions";
 
 type Workflow = Snapshot["workflows"][number];
@@ -210,13 +211,124 @@ export function taskDetailOf(wf: Workflow, now: number): Record<string, unknown>
   };
 }
 
+// ---- the detail tabs (piece Б): the reads their detail page fires on
+// ---- open (timeline / inspect poll with the detail; reviews answers
+// ---- its empty machinery). The timeline speaks the fleet's RETAINED
+// ---- history — the console journal's own lines for this workflow's
+// ---- name, classified by the same activityKind the feed speaks.
+
+/** Their next_action token for the state: their six tokens speak where
+ * their copy is TRUE (running, terminal); the gate and the armed wait
+ * speak the fleet's own tokens — their drawer renders an unknown token
+ * by its own words (underscores become spaces), which is exactly the
+ * graceful word the fallback was built for. */
+function nextActionOf(state: string): string {
+  if (state === "fired" || state === "verifying") return "running";
+  if (state.startsWith("ended:")) return "terminal";
+  if (state.startsWith("needs_human")) return "waiting_for_human";
+  return "ready_to_fire"; // armed / approved — the engine's tick fires it
+}
+
+/** The run's record in TaskInspectRunPayload words. A run record
+ * EXISTS only where a dispatch happened — the fleet keeps no pre-run
+ * records, so a never-fired workflow's recent_runs is empty (their
+ * daemon's own meaning: nothing has run yet). */
+function inspectRunRowOf(wf: Workflow, now: number): Record<string, unknown> | null {
+  if (!wf.fired_task) return null;
+  const ended = wf.state.startsWith("ended:");
+  return {
+    run_id: wf.fired_task,
+    attempt: wf.iterations ?? 0,
+    status: runStatusOf(wf.state),
+    queued_at: iso(wf.state_changed_at ?? now),
+    ...(ended ? { ended_at: iso(wf.state_changed_at ?? now) } : {}),
+    ...(wf.state === "ended:failed" && wf.note ? { last_error_summary: wf.note } : {}),
+  };
+}
+
+/** Their TaskInspectPayload: what the fleet's engine is doing with this
+ * workflow right now. The scheduler slot speaks paused false — the
+ * fleet pauses nothing; both stamps ride the SNAPSHOT's own word (678:
+ * no per-answer clock churn). */
+export function taskInspectOf(wf: Workflow, snapAt: number): Record<string, unknown> {
+  const run = inspectRunRowOf(wf, snapAt);
+  const live = wf.state === "fired" || wf.state === "verifying";
+  return {
+    as_of: iso(snapAt),
+    target: wf.id,
+    task: catalogRowOf(wf, snapAt),
+    scheduler: { paused: false, updated_at: iso(snapAt) },
+    next_action: nextActionOf(wf.state),
+    ...(run && live ? { current_run: run } : {}),
+    ...(run ? { recent_runs: [run] } : {}),
+  };
+}
+
+/** The journal's grammar lines AFTER a workflow name — the keyword
+ * boundary keeps "loop" from matching "loop two" (the engine writes
+ * the keyword right after the name; the spaced-name lesson, wave
+ * 1049). */
+const WF_LINE_KEYWORDS = [
+  " fired",
+  " re-fired",
+  " ended ",
+  " stalled",
+  " tick error ",
+  " cancelled its task",
+];
+
+function journalForWorkflow(line: string, name: string): boolean {
+  if (!line.startsWith("workflow ")) return false;
+  const rest = line.slice("workflow ".length);
+  if (!rest.startsWith(name)) return false;
+  const after = rest.slice(name.length);
+  return WF_LINE_KEYWORDS.some((k) => after.startsWith(k));
+}
+
+/** Their TaskTimelineResponse: the fleet's retained history for this
+ * workflow — the journal's own lines for the name, classified by the
+ * SAME activityKind the feed speaks (their task.* lifecycle words).
+ * The journal is a tail: rotated lines are simply absent — an empty
+ * timeline is an honest empty, not a failure. sequence rides the
+ * journal's own clock: stable across polls, monotonic in fact. */
+export function taskTimelineOf(
+  wf: Workflow,
+  journal: JournalLine[],
+  now: number = Date.now()
+): Record<string, unknown> {
+  const lines = journal.filter((e) => journalForWorkflow(e.line, wf.name));
+  return {
+    timeline: lines.map((e) => {
+      const kind = activityKind(e.line);
+      return {
+        actor: { kind: "daemon", ref: "drover" }, // the engine's own act
+        event_id: activityEventId(e),
+        event_type: kind.type,
+        origin: { kind: "daemon", ref: "drover" },
+        sequence: e.t,
+        task: { id: wf.id, identifier: wf.name, latest_event_seq: 0 },
+        timestamp: iso(e.t),
+      };
+    }),
+  };
+}
+
+function journalTail(): Promise<JournalLine[]> {
+  const t = tauri();
+  if (!t) return Promise.resolve([]);
+  return t.core
+    .invoke("journal_tail", { limit: 400 })
+    .then((journal) => (Array.isArray(journal) ? (journal as JournalLine[]) : []));
+}
+
 /** The tasks catalog domain: the route-driven reads. The WRITE verbs
  * (create, delete, pause/resume, publish, recover, cancel, blocks,
  * children, dependencies, triage) fall through to the honest refusal
  * tail — they would pretend to drive the fleet's board, which the
- * operator drives from the console (the PATCH rule); the deeper detail
- * tabs (inspect, timeline, tree, reviews, execution-profile) are the
- * next piece. */
+ * operator drives from the console (the PATCH rule); the execution
+ * profile is the next piece (their six sub-policies each need a
+ * per-field truth decision — the 1064 lesson); the tree door has no
+ * live consumer (useTaskTree is uncalled under their chrome). */
 export async function routeTasks(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key, query } = ctx;
   if (method === "GET" && path === "/api/tasks") {
@@ -262,6 +374,50 @@ export async function routeTasks(ctx: RouteCtx): Promise<Response | null> {
       const limitRaw = Number(query.get("limit") ?? 0);
       if (Number.isFinite(limitRaw) && limitRaw > 0) rows = rows.slice(0, limitRaw);
       return json(200, { runs: rows });
+    });
+  }
+  const timeline = /^\/api\/tasks\/([^/]+)\/timeline$/.exec(path);
+  if (timeline && method === "GET") {
+    const wfId = decodeURIComponent(timeline[1] ?? "");
+    return Promise.all([snapshot(), journalTail()]).then(([s, journal]) => {
+      const wf = s?.workflows.find((w) => w.id === wfId);
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_not_found", message: `drover: no workflow ${wfId}` },
+        });
+      }
+      report(key, "mapped");
+      return json(200, taskTimelineOf(wf, journal));
+    });
+  }
+  const inspect = /^\/api\/tasks\/([^/]+)\/inspect$/.exec(path);
+  if (inspect && method === "GET") {
+    const wfId = decodeURIComponent(inspect[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s?.workflows.find((w) => w.id === wfId);
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_not_found", message: `drover: no workflow ${wfId}` },
+        });
+      }
+      report(key, "mapped");
+      return json(200, { inspect: taskInspectOf(wf, s.updated_at) });
+    });
+  }
+  const reviews = /^\/api\/tasks\/([^/]+)\/reviews$/.exec(path);
+  if (reviews && method === "GET") {
+    const wfId = decodeURIComponent(reviews[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s?.workflows.find((w) => w.id === wfId);
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_not_found", message: `drover: no workflow ${wfId}` },
+        });
+      }
+      // The fleet runs no review machinery (no judge profiles, no
+      // reviewed runs) — the empty list IS the truth.
+      report(key, "mapped");
+      return json(200, { reviews: [] });
     });
   }
   return null;
