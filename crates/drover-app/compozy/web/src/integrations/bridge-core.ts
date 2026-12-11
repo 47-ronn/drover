@@ -142,8 +142,32 @@ export const nowIso = (): string => new Date().toISOString();
 // daemon restart and refetched everything, ~900 calls/s in a real window.
 export const BOOTED_AT = nowIso();
 
+// The instance's "what is it doing right now" word, in THEIR vocabulary:
+// their fixtures pin `now` as present-progressive prose ("Waiting for
+// your answer" is their needs-you phrase; "" means nothing to say —
+// their paused/idle fixtures) and their crew popover, hover card and
+// profile copy render or interpolate it verbatim ("${place.now} in
+// ${where}") — nobody parses it as a clock. The fleet's own words drive
+// the phrase: a NEEDS YOU aimed at the host leads (their URGENCY puts
+// needs-you first), a pane waiting on your input is next, working
+// panes say their own fallback word, silence otherwise. The 1057-precision
+// rule: the slot's word is THEIRS, the truth is OURS — an ISO stamp here
+// rendered as `2026-…Z` in their popover and starved their fallback
+// words of their one empty-slot word.
+export function instanceNowPhrase(gated: boolean, paneStates: string[]): string {
+  if (gated) return "Waiting for your answer";
+  if (paneStates.includes("waiting")) return "Waiting for your input";
+  if (paneStates.includes("working")) return "Working";
+  return "";
+}
+
 export function instanceRows(snap: Snapshot) {
-  const now = nowIso();
+  // The stamps speak the fleet's own words: created_at — the boot (the
+  // desk's word since 1053: one process that never restarted), updated_at
+  // — the SNAPSHOT's publish stamp (the board's updated_at, moved only
+  // when the engine published new truth), not a per-answer clock (the
+  // 678 rewind class on the instance row).
+  const updated = iso(snap.updated_at);
   return snap.agents
     .filter((a) => !a.send_only)
     .map((a) => {
@@ -155,7 +179,12 @@ export function instanceRows(snap: Snapshot) {
         id: a.id,
         agent_name: a.name,
         label: a.name,
-        state: "running",
+        // THEIR enum word for a live instance (AgentInstanceState:
+        // starting|active|paused). "running" matches nothing of theirs —
+        // agentInstanceHoldsSlot (active|starting) counted every fleet
+        // instance as holding NO slot, and their capacity/slotMoved math
+        // argued from that lie.
+        state: "active",
         activity: waiting ? "waiting" : working ? "working" : "idle",
         needs_attention: waiting || gated,
         attention_dismissible: !gated,
@@ -164,12 +193,18 @@ export function instanceRows(snap: Snapshot) {
         checks_enabled: false,
         skill_auto_approve: false,
         created: true,
-        created_at: now,
-        updated_at: now,
-        last_wake_at: iso(0),
-        next_wake_at: iso(0),
+        created_at: BOOTED_AT,
+        updated_at: updated,
+        // The fleet runs no heartbeats — THEIR empty word is "" (their
+        // type docs: "Empty until the first check" / "Empty when no check
+        // is scheduled"; formatRelativeClock says null for "" → their
+        // lines render "No heartbeats yet"). iso(0) was the epoch: their
+        // relative clock rendered "Checked in 20715d ago · next in
+        // 20715d" from it.
+        last_wake_at: "",
+        next_wake_at: "",
         next_wake: null,
-        now,
+        now: instanceNowPhrase(gated, paneStates),
         main_session_id: "",
         // The instance runs under the REGISTRY'S one permanent profile —
         // the word /api/profiles serves ("default"). Their scope filters

@@ -212,7 +212,28 @@ describe("drover-bridge contracts", () => {
       expect(typeof c.added_at).toBe("string");
       expect(Array.isArray(c.routes)).toBe(true);
       expect(c.diagnosis).toBeNull();
+      // The host row's stamps speak the BOOT (the 1053 law — one process
+      // that never restarted): the fleet's computers were "added" when
+      // this process learned the roster, the current link began at the
+      // boot. A per-call stamp said "added 0m ago · connected 0m ago" on
+      // every refetch (the 678 rewind class) — their computers view
+      // renders formatRelativeLabel from last_connected_at.
+      expect(c.added_at).toBe(bridge.BOOTED_AT);
+      expect(c.last_connected_at).toBe(bridge.BOOTED_AT);
     }
+    // A second poll says the SAME words — no age churn on the host row.
+    const again = await api("/api/computers");
+    const againBody = (await again.json()) as ComputerListResponse;
+    expect(againBody.computers[0]?.added_at).toBe(bridge.BOOTED_AT);
+    expect(againBody.computers[0]?.last_connected_at).toBe(bridge.BOOTED_AT);
+    // The link down → their nullable word: null (their label says
+    // "never"), not a stamp pretending a connection.
+    const downSnap = fleetSnapshot();
+    downSnap.connected = false;
+    tauri.state.snap = downSnap;
+    const down = await api("/api/computers");
+    const downBody = (await down.json()) as ComputerListResponse;
+    expect(downBody.computers[0]?.last_connected_at).toBeNull();
     expect(body.local).toEqual({ load_balancing: false, load_balancing_weight: 1, run_agents: true });
     // The data source is drover's state snapshot, not a wire read.
     expect(tauri.state.stateCalls).toBeGreaterThan(0);
@@ -237,7 +258,11 @@ describe("drover-bridge contracts", () => {
     expect(body.instances).toHaveLength(2);
     const kkk = body.instances.find((i) => i.agent_name === "kkk");
     expect(kkk).toMatchObject({
-      state: "running",
+      // THEIR enum word for a live instance (starting|active|paused):
+      // agentInstanceHoldsSlot counts slots from "active" — "running"
+      // matched nothing of theirs and every fleet instance claimed to
+      // hold NO slot (the pin corrected — it pinned the lie).
+      state: "active",
       activity: "waiting",
       needs_attention: true,
       // kkk holds BOTH a waiting pane and the gated workflow: a NEEDS YOU

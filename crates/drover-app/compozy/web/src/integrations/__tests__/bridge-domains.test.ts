@@ -1701,6 +1701,126 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  // ---- the instance row speaks THEIR vocabulary (the host-entity hunt) ----
+  // The row used to invent clock words where their vocabulary has other
+  // words: `now` was a per-answer ISO stamp (their fixtures pin it as
+  // present-progressive prose — "Waiting for your answer" is their
+  // needs-you phrase, "" means nothing to say — and their crew popover,
+  // hover card and profile copy render it verbatim), `state` said
+  // "running" outside their enum (AgentInstanceState: starting|active|
+  // paused — agentInstanceHoldsSlot counted every fleet instance as
+  // holding NO slot), `last_wake_at`/`next_wake_at` said iso(0) (their
+  // relative clock rendered "Checked in 20715d ago"; their word for
+  // "no heartbeats" is the EMPTY string — formatRelativeClock returns
+  // null for "" and their lines say "No heartbeats yet").
+
+  it("speaks the instance row in their vocabulary: the doing-phrase, the live-state word, the empty wake words", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/agent-instances");
+    const body = (await res.json()) as {
+      instances: Array<{
+        agent_name: string;
+        now: string;
+        state: string;
+        last_wake_at: string;
+        next_wake_at: string;
+      }>;
+    };
+    const byName = new Map(body.instances.map((row) => [row.agent_name, row]));
+    // kkk holds BOTH a waiting pane and the gated workflow: needs-you
+    // leads (their URGENCY puts needs-you first) — their exact phrase.
+    expect(byName.get("kkk")?.now).toBe("Waiting for your answer");
+    // THEIR enum word for a live instance — the word their slot math
+    // (agentInstanceHoldsSlot: active|starting) counts.
+    expect(byName.get("kkk")?.state).toBe("active");
+    // The fleet runs no heartbeats: THEIR empty word is "" (their type
+    // docs: "Empty until the first check" / "Empty when no check is
+    // scheduled") — never the epoch.
+    expect(byName.get("kkk")?.last_wake_at).toBe("");
+    expect(byName.get("kkk")?.next_wake_at).toBe("");
+    // A waiting pane without a gate says the input phrase; a working
+    // pane their own fallback word; silence ("" — their paused/idle
+    // fixtures) when nothing is to say. Never a clock stamp.
+    const local = byName.get("local");
+    expect(local?.now).toBe("");
+    expect(local?.state).toBe("active");
+    const workSnap = fleetSnapshot();
+    workSnap.workflows = workSnap.workflows.filter((w) => w.dst_agent !== "kkk");
+    workSnap.agents[0]!.panes = [{ target: "kkk:shell.0", window: "shell", command: "bash", state: "working" }];
+    tauri.state.snap = workSnap;
+    const workRes = await api("/api/agent-instances");
+    const workBody = (await workRes.json()) as { instances: Array<{ agent_name: string; now: string }> };
+    expect(workBody.instances.find((row) => row.agent_name === "kkk")?.now).toBe("Working");
+    const waitSnap = fleetSnapshot();
+    waitSnap.workflows = waitSnap.workflows.filter((w) => w.dst_agent !== "kkk");
+    tauri.state.snap = waitSnap;
+    const waitRes = await api("/api/agent-instances");
+    const waitBody = (await waitRes.json()) as { instances: Array<{ agent_name: string; now: string }> };
+    expect(waitBody.instances.find((row) => row.agent_name === "kkk")?.now).toBe("Waiting for your input");
+  });
+
+  it("speaks the instance row's stamps from the boot and the snapshot's publish, and a stamp-only move is not instance news", async () => {
+    // The 678 law on the row: created_at is the BOOT (the desk's word —
+    // one process that never restarted), updated_at the SNAPSHOT's
+    // publish stamp (the board's updated_at, moved only when the engine
+    // published truth) — never a per-answer clock.
+    tauri.state.snap = fleetSnapshot();
+    const first = await api("/api/agent-instances");
+    const firstBody = (await first.json()) as {
+      instances: Array<{ agent_name: string; created_at: string; updated_at: string }>;
+    };
+    for (const row of firstBody.instances) {
+      expect(row.created_at).toBe(bridge.BOOTED_AT);
+      expect(row.updated_at).toBe(bridge.iso(1_700_000_000_000));
+    }
+    // A second poll says the SAME words — no age churn between reads.
+    const second = await api("/api/agent-instances");
+    const secondBody = (await second.json()) as typeof firstBody;
+    expect(secondBody.instances[0]?.created_at).toBe(firstBody.instances[0]?.created_at);
+    expect(secondBody.instances[0]?.updated_at).toBe(firstBody.instances[0]?.updated_at);
+    // The fleet republishes (only the snapshot stamp moves): the row's
+    // updated_at moves with it, the boot word stays — and the signature
+    // does NOT move (a stamp-only move is not instance news; the
+    // session-catalog stream must stay quiet).
+    const republished = fleetSnapshot();
+    republished.updated_at = 1_700_000_500_000;
+    const before = bridge.instanceSignatures(fleetSnapshot());
+    const after = bridge.instanceSignatures(republished);
+    expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
+    for (const [id, sig] of before) expect(after.get(id)).toBe(sig);
+    tauri.state.snap = republished;
+    const third = await api("/api/agent-instances");
+    const thirdBody = (await third.json()) as typeof firstBody;
+    expect(thirdBody.instances[0]?.updated_at).toBe(bridge.iso(1_700_000_500_000));
+    expect(thirdBody.instances[0]?.created_at).toBe(bridge.BOOTED_AT);
+  });
+
+  it("signs the doing-phrase: a gate over an ALREADY-waiting pane moves the instance signature", async () => {
+    // The law in its own words: the doing-phrase is instance NEWS, not a
+    // stamp — it stays in the signature. (The set's name is honest: only
+    // stamps ride it.)
+    expect(bridge.INSTANCE_STAMP_KEYS.has("now")).toBe(false);
+    // The phrase table, pinned directly (their vocabulary words).
+    expect(bridge.instanceNowPhrase(true, ["waiting", "working"])).toBe("Waiting for your answer");
+    expect(bridge.instanceNowPhrase(false, ["working", "waiting"])).toBe("Waiting for your input");
+    expect(bridge.instanceNowPhrase(false, ["working"])).toBe("Working");
+    expect(bridge.instanceNowPhrase(false, [])).toBe("");
+    // The move itself: the baseline pane says waiting (activity
+    // "waiting", needs_attention true — both static), the gate upgrades
+    // the PHRASE ("Waiting for your input" → "Waiting for your
+    // answer"). Their frames carry the row — a phrase-only move must
+    // wake one, so the signature moves with it.
+    const baseline = fleetSnapshot();
+    baseline.workflows = baseline.workflows.filter((w) => w.dst_agent !== "kkk");
+    const before = bridge.instanceSignatures(baseline);
+    const gated = fleetSnapshot(); // the gate on kkk is back
+    const after = bridge.instanceSignatures(gated);
+    const id = baseline.agents.find((a) => a.name === "kkk")!.id;
+    expect(after.get(id)).not.toBe(before.get(id));
+    // The same truth twice — the same signature (stable push stays quiet).
+    expect(bridge.instanceSignatures(fleetSnapshot()).get(id)).toBe(after.get(id));
+  });
+
   // ---- the WM desk's change stamp (the window-commands reading hunt) ----
   // Their runtime re-reads the desk on every poll, heartbeat and command
   // result; the snapshot's updated_at used to say "changed right now" on

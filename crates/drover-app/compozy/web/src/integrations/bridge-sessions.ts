@@ -496,10 +496,14 @@ export function sessionChanged(
   return payload;
 }
 
-// The instance diff reads only what an instance IS, never the per-answer
-// stamps: now/created_at/updated_at are fresh on every mapping, and a
-// signature over them would turn every snapshot push into a frame storm.
-export const INSTANCE_STAMP_KEYS = new Set(["now", "created_at", "updated_at"]);
+// The instance diff reads what an instance IS, not the stamps:
+// created_at speaks the boot, updated_at the snapshot's publish stamp —
+// neither churns per answer, and a stamp-only move is not instance
+// news. The now-phrase IS news and stays signed: a gate landing on an
+// ALREADY-waiting pane moves the phrase ("Waiting for your input" →
+// "Waiting for your answer") while activity and needs_attention stand
+// still — only the signature catches it (the pin holds this).
+export const INSTANCE_STAMP_KEYS = new Set(["created_at", "updated_at"]);
 
 export function instanceSignatures(snap: Snapshot | null): Map<string, string> {
   const signatures = new Map<string, string>();

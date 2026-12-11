@@ -1,13 +1,20 @@
 // The fleet's read mappers: computers, instances, the agent catalog, profiles, the honest empties.
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
 import type { RouteCtx, Snapshot } from "./bridge-core";
-import { BOOTED_AT, errorPayload, instanceRows, iso, json, nowIso, report, snapshot, sseFrame, tauri } from "./bridge-core";
+import { BOOTED_AT, errorPayload, instanceRows, iso, json, report, snapshot, sseFrame, tauri } from "./bridge-core";
 import { SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID, sessionDetailOf, sessionRows } from "./bridge-sessions";
 import { emptyAgents, emptyWorkspaceFolders } from "./bridge-terminals";
 
 
 export function computerRows(snap: Snapshot) {
-  const now = nowIso();
+  // The host row's stamps speak the boot word (the 1053 law — the desk's
+  // word): the fleet's computers "were added" when this process learned
+  // the roster, and the current link began at the boot; a per-call now
+  // said "added 0m ago · connected 0m ago" on every refetch (the 678
+  // rewind class — their computers view renders formatRelativeLabel
+  // from last_connected_at). No link → their nullable word: null (their
+  // label falls back to "never").
+  const boot = BOOTED_AT;
   return snap.agents.map((a) => ({
     id: a.id,
     name: a.name,
@@ -15,8 +22,8 @@ export function computerRows(snap: Snapshot) {
     status: a.send_only ? "offline" : "connected",
     enabled: !a.send_only,
     account_id: "drover",
-    added_at: now,
-    last_connected_at: snap.connected ? now : null,
+    added_at: boot,
+    last_connected_at: snap.connected ? boot : null,
     load_balancing_weight: 1,
     plan_state: "",
     protocol: null,
