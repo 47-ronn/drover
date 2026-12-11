@@ -50,9 +50,13 @@ export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
     return Promise.resolve(json(200, { onboarding: { completed: true, completed_at: nowIso() } }));
   }
   if (method === "GET" && path === "/api/workspaces") {
-    // One workspace: the room. Sessions/agents organize under it.
+    // One workspace: the room. Sessions/agents organize under it. The
+    // desk never changes — created_at/updated_at are THE process boot,
+    // the detail door's own law ("the boot stamp — not a per-answer
+    // churn"): a per-call stamp said "created 0m ago" on every poll and
+    // disagreed with the detail door (the 677/678 class; the grid
+    // caught it, wave 1053).
     report(key, "mapped");
-    const now = nowIso();
     return Promise.resolve(
       json(200, {
         workspaces: [
@@ -61,8 +65,8 @@ export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
             name: "drover",
             root_dir: "/",
             add_dirs: [],
-            created_at: now,
-            updated_at: now,
+            created_at: BOOTED_AT,
+            updated_at: BOOTED_AT,
           },
         ],
       }),

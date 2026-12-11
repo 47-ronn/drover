@@ -22,6 +22,7 @@ import type { components } from "../../../../packages/client/src/generated/opena
 
 import type { JournalLine } from "../bridge-observe";
 import { overviewOf } from "../bridge-observe";
+import { DroverUsageSocket } from "../bridge-fleet";
 import { paletteRevisionOf } from "../bridge-palette";
 import { DroverEventSource } from "../bridge-ws-seam";
 
@@ -48,7 +49,7 @@ const tauri = vi.hoisted(() => {
     snap: unknown;
     throwOnState: boolean;
     reports: string[];
-    catalog: { providers: unknown[] };
+    catalog: { updated_at: number; providers: unknown[] };
     journal: unknown[];
     throwOnJournal: boolean;
     scrollback: Record<string, string>;
@@ -59,7 +60,7 @@ const tauri = vi.hoisted(() => {
     snap: null,
     throwOnState: false,
     reports: [],
-    catalog: { providers: [] },
+    catalog: { updated_at: 1_700_000_000_000, providers: [] },
     journal: [],
     throwOnJournal: false,
     scrollback: {},
@@ -83,7 +84,7 @@ const tauri = vi.hoisted(() => {
           return null;
         }
         if (cmd === "provider_catalog") {
-          return { providers: state.catalog.providers };
+          return { updated_at: state.catalog.updated_at, providers: state.catalog.providers };
         }
         if (cmd === "journal_tail") {
           if (state.throwOnJournal) throw new Error("dead journal");
@@ -277,6 +278,7 @@ describe("drover-bridge domain contracts", () => {
     tauri.state.throwOnState = false;
     tauri.state.snap = null;
     tauri.state.catalog.providers = [];
+    tauri.state.catalog.updated_at = 1_700_000_000_000;
     tauri.state.journal = [];
     tauri.state.throwOnJournal = false;
     tauri.state.scrollback = {};
@@ -1379,6 +1381,184 @@ describe("drover-bridge domain contracts", () => {
     await flush();
     expect(events).toEqual(["open"]);
     es.close();
+  });
+
+  // ---- the fleet's stamp words (the 677/678 law on the fleet doors) ------
+
+  it("speaks the desk's two doors off ONE boot stamp: the list and the detail agree", async () => {
+    // The desk never changes — created_at/updated_at are THE process
+    // boot. The list door said "created 0m ago" on every poll (a per-call
+    // nowIso) while the detail door said the boot stamp — one desk, two
+    // laws; the 678 rewind class, caught by reading (wave 1053).
+    tauri.state.snap = fleetSnapshot();
+    const list = await api("/api/workspaces");
+    expect(list.status).toBe(200);
+    const listBody = (await list.json()) as {
+      workspaces: Array<{
+        id: string;
+        name: string;
+        root_dir: string;
+        add_dirs: string[];
+        created_at: string;
+        updated_at: string;
+      }>;
+    };
+    expect(listBody.workspaces).toEqual([
+      {
+        id: "drover",
+        name: "drover",
+        root_dir: "/",
+        add_dirs: [],
+        created_at: bridge.BOOTED_AT,
+        updated_at: bridge.BOOTED_AT,
+      },
+    ]);
+    // A second poll says the SAME word — the desk has no age churn.
+    const again = await api("/api/workspaces");
+    expect((await again.json()).workspaces[0]?.created_at).toBe(bridge.BOOTED_AT);
+    // The detail door's row agrees — one desk, one stamp across doors.
+    const detail = await api("/api/workspaces/drover");
+    const detailBody = (await detail.json()) as {
+      workspace: { id: string; created_at: string; updated_at: string; root_missing: boolean };
+    };
+    expect(detailBody.workspace).toMatchObject({
+      id: "drover",
+      created_at: bridge.BOOTED_AT,
+      updated_at: bridge.BOOTED_AT,
+      root_missing: false,
+    });
+    expect(listBody.workspaces[0]?.created_at).toBe(detailBody.workspace.created_at);
+    // The one permanent profile carries the boot stamp too.
+    const profiles = await api("/api/profiles");
+    const profilesBody = (await profiles.json()) as Array<{ created_at: string }>;
+    expect(profilesBody[0]?.created_at).toBe(bridge.BOOTED_AT);
+  });
+
+  it("speaks the providers collection off the scan stamp: last_probe_at moves only when a real probe happened", async () => {
+    tauri.state.catalog.providers = [
+      {
+        name: "openrouter@kkk-id",
+        provider: "openrouter",
+        host: "kkk",
+        host_id: "kkk-id",
+        command_available: true,
+        authenticated: true,
+        default_model: "openrouter/big",
+        models: ["openrouter/big"],
+      },
+      {
+        name: "claude@local-id",
+        provider: "claude",
+        host: "local",
+        host_id: "local-id",
+        command_available: false,
+        authenticated: false,
+        default_model: null,
+        models: [],
+      },
+    ];
+    const res = await api("/api/settings/providers");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      scope: string;
+      collection: string;
+      providers: Array<{
+        name: string;
+        runtime_strategy: string;
+        auth_status: { state: string; last_probe_at: string; message: string; login: { presence: string } };
+        source_metadata: { effective_source: { agent_name: string } };
+      }>;
+    };
+    expect(body.scope).toBe("user");
+    expect(body.collection).toBe("providers");
+    expect(body.providers).toHaveLength(2);
+    // The scan stamp rides as last_probe_at — the catalog's own
+    // updated_at (a stamp that moves only when a real probe happened,
+    // the 678 rule), not a per-answer clock.
+    const ok = body.providers[0];
+    expect(ok).toMatchObject({
+      name: "openrouter@kkk-id",
+      runtime_strategy: "provider_managed",
+    });
+    expect(ok?.auth_status).toMatchObject({
+      state: "authenticated",
+      last_probe_at: new Date(1_700_000_000_000).toISOString(),
+    });
+    expect(ok?.auth_status.message).toContain("the host's own CLI holds the key");
+    expect(ok?.source_metadata.effective_source.agent_name).toBe("kkk");
+    const missing = body.providers[1];
+    expect(missing?.auth_status).toMatchObject({
+      state: "missing_credential",
+      last_probe_at: new Date(1_700_000_000_000).toISOString(),
+    });
+    expect(missing?.auth_status.message).toContain("no key in the host's auth slot");
+    expect(missing?.auth_status.login.presence).toBe("missing");
+
+    // The detail door serves the SAME row (their own rule — a refetch
+    // updates the open dialog from the collection); an unknown name is
+    // their flat 404 word.
+    const one = await api("/api/settings/providers/openrouter@kkk-id");
+    expect(one.status).toBe(200);
+    const oneBody = (await one.json()) as { provider: { name: string; auth_status: unknown } };
+    expect(oneBody.provider).toEqual(body.providers[0]);
+    const unknown = await api("/api/settings/providers/nope@x");
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: "Provider not found: nope@x" });
+  });
+
+  it("answers the usage doors with the boot truth: one envelope word, their refusal words, one ready frame", async () => {
+    // The fleet meters no tokens — the envelope IS the boot truth.
+    const env = await api("/api/provider-usage");
+    expect(env.status).toBe(200);
+    expect(await env.json()).toEqual({
+      profile_id: "default",
+      revision: 0,
+      generated_at: bridge.BOOTED_AT,
+      enabled: false,
+      keychain_supported: false,
+      tray: null,
+      targets: [],
+    });
+    // An explicit refresh asks for a collector that does not exist —
+    // their 409 word (their adapter parses the flat {error, code} shape).
+    const refresh = await api("/api/provider-usage/refresh", { method: "POST" });
+    expect(refresh.status).toBe(409);
+    expect(await refresh.json()).toEqual({
+      error: "provider usage is turned off",
+      code: "provider_usage_disabled",
+    });
+    // A filtered read names a row that does not exist — their 404.
+    const prov = await api("/api/provider-usage/providers/openrouter");
+    expect(prov.status).toBe(404);
+    expect(await prov.json()).toEqual({
+      error: 'provider "openrouter" not found',
+      code: "provider_not_found",
+    });
+    // An unknown profile — their nested 404.
+    const profile = await api("/api/provider-usage?profile=other");
+    expect(profile.status).toBe(404);
+    expect(await profile.json()).toEqual({
+      error: { code: "profile_not_found", message: 'profile "other" not found' },
+    });
+
+    // The stream says ready ONCE (the boot_id word) and then stays quiet
+    // — a quiet fleet sends no frames (the 676 rule).
+    const sock = new DroverUsageSocket();
+    const events: string[] = [];
+    let frame = "";
+    sock.onopen = () => events.push("open");
+    sock.onmessage = (e) => {
+      events.push("message");
+      frame = String((e as MessageEvent).data);
+    };
+    sock.onerror = () => events.push("error");
+    await flush();
+    expect(events).toEqual(["open", "message"]);
+    expect(frame).toBe(`event: ready\ndata: ${JSON.stringify({ revision: 0, boot_id: `drover-${bridge.BOOTED_AT}` })}\n\n`);
+    await flush();
+    expect(events).toEqual(["open", "message"]); // quiet stays quiet
+    sock.close();
+    expect(sock.readyState).toBe(3);
   });
 
   // ---- the fleet extras ----------------------------------------------------
