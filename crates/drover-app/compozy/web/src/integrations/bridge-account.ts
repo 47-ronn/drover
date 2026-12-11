@@ -1,7 +1,8 @@
 // The account/onboarding domain: its mapper (accountStatus) and route family.
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
-import type { RouteCtx } from "./bridge-core";
-import { BOOTED_AT, json, nowIso, report, sse } from "./bridge-core";
+import type { RouteCtx, Snapshot } from "./bridge-core";
+import { BOOTED_AT, errorPayload, instanceRows, json, nowIso, report, snapshot, sse } from "./bridge-core";
+import { sessionRows } from "./bridge-sessions";
 
 
 export function accountStatus(): Response {
@@ -42,6 +43,103 @@ export function worktreesRoster(): Record<string, unknown> {
       diagnostic: "drover: the desk is the fleet — no repository is indexed",
     },
     worktrees: [],
+  };
+}
+
+/** The boot in milliseconds — the one clock the bridge owns. */
+const BOOTED_AT_MS = Date.parse(BOOTED_AT);
+
+// ---- the runtime status door (1079): the About dialog's one read
+// ---- (os-about-dialog reads daemon.* and config.config_file; enabled
+// ---- while the dialog is open). The app IS the runtime — every slot
+// ---- says what a mapped door next door already says (one truth, N
+// ---- doors): the daemon block repeats the identity door's words, the
+// ---- counts derive from the snapshot the board serves (sessions are
+// ---- the dialogs, their live word "active"; active agents are the
+// ---- instances door's own count), the automation and skills slots
+// ---- repeat their settings sections, and the health counters speak
+// ---- the honest zeros of stores the fleet keeps none of.
+
+export function statusPayloadOf(snap: Snapshot): Record<string, unknown> {
+  const rows = sessionRows(snap);
+  const live = rows.filter((r) => r.state === "active").length;
+  const now = Date.now();
+  return {
+    schema_version: "v1", // the identity door's word — one truth, two doors
+    generated_at: BOOTED_AT, // the 1053 law: no per-answer churn
+    daemon: {
+      status: "running", // their word — true: the app runs
+      version: "0.3.1", // the shell's own word (identity + the update door agree)
+      min_app_version: "0.3.1", // the desk's own floor is itself
+      pid: 0, // the identity door's words: the app process is the peer
+      http_host: "drover",
+      http_port: 0,
+      socket: "", // no socket exists to name
+      started_at: BOOTED_AT,
+      user_home_dir: "/",
+      active_sessions: live, // the dialogs' own counts
+      total_sessions: rows.length,
+      schema_streams: [], // the fleet keeps no schema streams
+    },
+    sessions: { active: live, total: rows.length }, // the catalog rows' own split
+    health: {
+      status: "ok",
+      version: "0.3.1",
+      // The one meter that ages with time (their uptime moves too);
+      // it matches started_at by construction.
+      uptime_seconds: Math.max(0, Math.floor((now - BOOTED_AT_MS) / 1000)),
+      active_agents: instanceRows(snap).length, // the instances door's own count
+      active_sessions: live,
+      global_db_size_bytes: 0, // the fleet keeps no observe store — 0 bytes stored is true
+      session_db_size_bytes: 0,
+      persistence: { status: "ok", global_db_size_bytes: 0, session_db_size_bytes: 0 },
+      retention: {
+        enabled: false, // nothing is retained, nothing swept, nothing failed
+        retention_days: 0,
+        sweep_interval_seconds: 0,
+        last_sweep_status: "ok",
+        deleted_event_summaries: 0,
+        deleted_token_stats: 0,
+        deleted_token_usage_daily: 0,
+        deleted_permission_log_rows: 0,
+      },
+      failures: { status: "ok", total: 0 }, // no failure ledger to count
+    },
+    automation: {
+      // The settings automation section's words next door (agreement
+      // by construction): no scheduler, no jobs, no triggers.
+      enabled: false,
+      scheduler_running: false,
+      jobs: { enabled: 0, total: 0 },
+      triggers: { enabled: 0, total: 0 },
+    },
+    config: {
+      // The config loaded at boot and the app runs on it; the path is
+      // the console's word — unsaid, their "—" fallback renders.
+      status: "ok",
+      validated: true,
+      restart_required: false,
+      apply_state: "current",
+    },
+    log_tail: { available: true, status: "available" }, // the journal bus exists (the streams seam)
+    skills: {
+      // The skills section's words next door (1075): discovered 0,
+      // the runtime away.
+      runtime_available: false,
+      discovered_count: 0,
+      disabled_count: 0,
+    },
+    subprocess_health: { status: "ok", monitored: 0, healthy: 0, unhealthy: 0 },
+    tasks: {
+      // Their scheduler's queue — the fleet dispatches from the board,
+      // not their scheduler: the honest zeros of an absent queue.
+      status: "ok",
+      queue_depth_total: 0,
+      oldest_queue_age_ms: 0,
+      active_orphan_runs: 0,
+      forced_stops_since_start: 0,
+      recovery_since_start: { requeued: 0, marked_running: 0, failed: 0 },
+    },
   };
 }
 
@@ -135,6 +233,14 @@ export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
           install_method: "direct-binary",
         },
       }),
+    );
+  }
+  if (method === "GET" && path === "/api/status") {
+    // The About dialog's read: the runtime's own truth off the board's
+    // snapshot (the counts) and the doors next door (the words).
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? json(200, statusPayloadOf(s)) : errorPayload(503, "drover: no snapshot"),
     );
   }
   if (method === "GET" && path === "/api/status/identity") {

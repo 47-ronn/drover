@@ -3020,6 +3020,100 @@ describe("drover-bridge domain contracts", () => {
     expect(secondBody.daemon.started_at).toBe(bridge.BOOTED_AT);
   });
 
+  // ---- the runtime status door (1079): the About dialog's one read.
+  // ---- The app IS the runtime — the daemon block repeats the identity
+  // ---- door's words, the counts derive from the board's snapshot, and
+  // ---- the automation/skills slots repeat their settings sections.
+
+  it("answers the About dialog with the runtime's own words", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/status");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      schema_version: string;
+      daemon: Record<string, unknown>;
+      config: Record<string, unknown>;
+    };
+    // One schema word with the identity door (their two doors cannot
+    // disagree under one open About).
+    expect(body.schema_version).toBe("v1");
+    const identity = await api("/api/status/identity");
+    expect(((await identity.json()) as { schema_version: string }).schema_version).toBe(
+      body.schema_version,
+    );
+    // The daemon block IS the identity block plus the fleet's counts
+    // and its no-socket word — one truth, two doors (the 1051 law).
+    expect(body.daemon).toEqual({
+      status: "running",
+      version: "0.3.1",
+      min_app_version: "0.3.1",
+      pid: 0,
+      http_host: "drover",
+      http_port: 0,
+      socket: "",
+      started_at: bridge.BOOTED_AT,
+      user_home_dir: "/",
+      active_sessions: 1,
+      total_sessions: 3,
+      schema_streams: [],
+    });
+    // The config path is the console's word — unsaid, their "—"
+    // fallback renders; the config itself loaded and the app runs on it.
+    expect(body.config).toEqual({
+      status: "ok",
+      validated: true,
+      restart_required: false,
+      apply_state: "current",
+    });
+    expect("config_file" in body.config).toBe(false);
+    expect(tauri.state.reports).toContain("mapped GET /api/status");
+  });
+
+  it("derives the status counts from the snapshot and agrees with the sections", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/status");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      sessions: { active: number; total: number };
+      health: {
+        status: string;
+        version: string;
+        uptime_seconds: number;
+        active_agents: number;
+        active_sessions: number;
+      };
+      automation: { enabled: boolean; scheduler_running: boolean; jobs: { total: number } };
+      skills: { runtime_available: boolean; discovered_count: number };
+      log_tail: { available: boolean };
+      tasks: { queue_depth_total: number; recovery_since_start: Record<string, number> };
+    };
+    // Sessions are the dialogs (their live word "active"): one live,
+    // three total; active agents are the instances door's own count
+    // (the send-only peer runs nothing — it is not an instance).
+    expect(body.sessions).toEqual({ active: 1, total: 3 });
+    expect(body.health.active_agents).toBe(2);
+    expect(body.health.active_sessions).toBe(1);
+    expect(body.health.status).toBe("ok");
+    expect(body.health.version).toBe("0.3.1");
+    // The uptime ages with time and matches started_at by construction.
+    expect(body.health.uptime_seconds).toBeGreaterThanOrEqual(0);
+    expect(body.health.uptime_seconds).toBeLessThan(120);
+    // The automation and skills slots repeat their sections' words
+    // next door (no scheduler; discovered 0, the runtime away).
+    expect(body.automation).toEqual({
+      enabled: false,
+      scheduler_running: false,
+      jobs: { enabled: 0, total: 0 },
+      triggers: { enabled: 0, total: 0 },
+    });
+    expect(body.skills).toEqual({ runtime_available: false, discovered_count: 0, disabled_count: 0 });
+    // The journal bus exists; their scheduler's queue keeps its
+    // honest zeros (the fleet dispatches from the board).
+    expect(body.log_tail).toEqual({ available: true, status: "available" });
+    expect(body.tasks.queue_depth_total).toBe(0);
+    expect(body.tasks.recovery_since_start).toEqual({ requeued: 0, marked_running: 0, failed: 0 });
+  });
+
   it("speaks the update sheet's checked_at off the SAME boot stamp: the settings page never diffs a partial restart", async () => {
     // Their use-settings-general-page diffs checked_at — the same law as
     // the identity stamp: one process, one word, and the two doors agree
