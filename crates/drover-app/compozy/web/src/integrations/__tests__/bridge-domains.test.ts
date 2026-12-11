@@ -56,6 +56,14 @@ const tauri = vi.hoisted(() => {
     throwOnScrollback: boolean;
     scrollCalls: string[];
     unlistens: number;
+    // The tracked-send truth (the `dialog_task_state` door): task id →
+    // the store's status word, missing = untracked (None). The invoke
+    // counters pin the no-wire-burn and the no-second-dispatch laws.
+    taskWords: Record<string, string>;
+    resumeCalls: number;
+    cancelCalls: number;
+    truthCalls: number;
+    nextTask: string;
   } = {
     snap: null,
     throwOnState: false,
@@ -67,6 +75,11 @@ const tauri = vi.hoisted(() => {
     throwOnScrollback: false,
     scrollCalls: [],
     unlistens: 0,
+    taskWords: {},
+    resumeCalls: 0,
+    cancelCalls: 0,
+    truthCalls: 0,
+    nextTask: "task-strip-1",
   };
   // The app's own event bus: the streams' source (`t.event.listen`).
   // `push` is the test's hand on the bus; `unlistens` counts the
@@ -96,6 +109,19 @@ const tauri = vi.hoisted(() => {
           const target = String(args?.target ?? "");
           if (target in state.scrollback) return state.scrollback[target];
           throw new Error(`no pane ${target}`);
+        }
+        if (cmd === "dialog_task_state") {
+          state.truthCalls += 1;
+          const word = state.taskWords[String(args?.task ?? "")];
+          return word === undefined ? null : word;
+        }
+        if (cmd === "dialog_resume") {
+          state.resumeCalls += 1;
+          return state.nextTask;
+        }
+        if (cmd === "dialog_cancel") {
+          state.cancelCalls += 1;
+          return null;
         }
         return null;
       },
@@ -285,6 +311,12 @@ describe("drover-bridge domain contracts", () => {
     tauri.state.throwOnScrollback = false;
     tauri.state.scrollCalls.length = 0;
     tauri.state.unlistens = 0;
+    tauri.state.taskWords = {};
+    tauri.state.resumeCalls = 0;
+    tauri.state.cancelCalls = 0;
+    tauri.state.truthCalls = 0;
+    tauri.state.nextTask = "task-strip-1";
+    bridge.resetDialogTasks();
     tauri.clearBus();
   });
 
@@ -446,6 +478,143 @@ describe("drover-bridge domain contracts", () => {
     const answeredBody = (await answered.json()) as { items: unknown[]; aggregates: { pending: number } };
     expect(answeredBody.items).toHaveLength(0);
     expect(answeredBody.aggregates.pending).toBe(1);
+  });
+
+  // ---- the composer sends' tracked journey (the queue strip's truth) ----
+  // The send's entry is the app's memory; the store's tracked row (the
+  // engine polls it to its end, BACKLOG #29) is the journey's truth —
+  // the doors ask it instead of spinning "Sending…" past the end. Their
+  // queue row's status is a CLOSED set (queued | dispatching | sent |
+  // failed | canceled): the live journey speaks "dispatching" (the
+  // host's middle word is the TASK's lane, not the entry's), an end
+  // word empties the strip the way their daemon's pending-only list
+  // does.
+
+  async function sendLivePrompt(): Promise<void> {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/workspaces/drover/sessions/d-live/prompt", {
+      method: "POST",
+      body: JSON.stringify({ messages: [{ parts: [{ text: "continue the work" }] }] }),
+    });
+    expect(res.status).toBe(202);
+  }
+
+  it("serves the queue strip's one dispatching row while the tracked send is live", async () => {
+    await sendLivePrompt();
+    // The strip's row speaks the ENTRY's word, not the task's lane: the
+    // store's row is live, so the closed set's only honest word for a
+    // handed-off entry is "dispatching" — the host's queued/running
+    // middle words never leak into the queue strip.
+    tauri.state.taskWords["task-strip-1"] = "live";
+    const res = await api("/api/workspaces/drover/sessions/d-live/prompt/queue");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { inputs: Array<Record<string, unknown>> };
+    expect(body.inputs).toHaveLength(1);
+    expect(body.inputs[0]).toMatchObject({
+      id: "task-strip-1",
+      session_id: "d-live",
+      status: "dispatching",
+      mode: "queue",
+      delivery: "after_turn",
+      held: false,
+      queue_generation: 0,
+    });
+    expect(body.inputs[0]?.text).toBe("continue the work");
+    // The 690 stamp law: the second poll reads the same enqueued_at —
+    // a stamp their cache reads must not move without news.
+    const again = await api("/api/workspaces/drover/sessions/d-live/prompt/queue");
+    const againBody = (await again.json()) as { inputs: Array<Record<string, unknown>> };
+    expect(againBody.inputs[0]?.enqueued_at).toBe(body.inputs[0]?.enqueued_at);
+    // The clear never cancels implicitly: the row survives, cleared 0.
+    const clear = await api("/api/workspaces/drover/sessions/d-live/prompt/queue", {
+      method: "DELETE",
+    });
+    const clearBody = (await clear.json()) as { cleared_count: number; inputs: unknown[] };
+    expect(clearBody.cleared_count).toBe(0);
+    expect(clearBody.inputs).toHaveLength(1);
+  });
+
+  it("closes the strip's row when the store's poll speaks the end — and forgets it", async () => {
+    await sendLivePrompt();
+    tauri.state.taskWords["task-strip-1"] = "done";
+    const res = await api("/api/workspaces/drover/sessions/d-live/prompt/queue");
+    const body = (await res.json()) as { inputs: unknown[] };
+    expect(body.inputs).toEqual([]);
+    // The memory forgot the ended send: the next poll asks the store
+    // no more (one truth read per journey, none after its end).
+    const before = tauri.state.truthCalls;
+    const second = await api("/api/workspaces/drover/sessions/d-live/prompt/queue");
+    const secondBody = (await second.json()) as { inputs: unknown[] };
+    expect(secondBody.inputs).toEqual([]);
+    expect(tauri.state.truthCalls).toBe(before);
+  });
+
+  it("ends a stop at the tracked truth: an ended send says nothing-in-flight without the wire", async () => {
+    // A live journey's stop rides the cancel wire — the real verb.
+    await sendLivePrompt();
+    tauri.state.taskWords["task-strip-1"] = "live";
+    const liveStop = await api("/api/workspaces/drover/sessions/d-live/prompt/cancel", {
+      method: "POST",
+    });
+    expect(await liveStop.json()).toMatchObject({ outcome: "canceled", session_id: "d-live" });
+    expect(tauri.state.cancelCalls).toBe(1);
+    // A second stop finds nothing — the stop closed the journey's memory.
+    const again = await api("/api/workspaces/drover/sessions/d-live/prompt/cancel", {
+      method: "POST",
+    });
+    expect(await again.json()).toMatchObject({ outcome: "nothing-in-flight", session_id: "d-live" });
+    expect(tauri.state.cancelCalls).toBe(1);
+    // An ended send's stop is the same verdict WITHOUT burning a cancel
+    // on a task the fleet already spoke to its end (the 676 rule).
+    tauri.state.nextTask = "task-strip-2";
+    await sendLivePrompt();
+    tauri.state.taskWords["task-strip-2"] = "failed";
+    const deadStop = await api("/api/workspaces/drover/sessions/d-live/prompt/cancel", {
+      method: "POST",
+    });
+    expect(await deadStop.json()).toMatchObject({ outcome: "nothing-in-flight", session_id: "d-live" });
+    expect(tauri.state.cancelCalls).toBe(1);
+  });
+
+  it("replays only an open journey: the same key over an ended task dispatches fresh", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const send = () =>
+      api("/api/workspaces/drover/sessions/d-live/prompt", {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: "k-1054",
+          messages: [{ parts: [{ text: "go on" }] }],
+        }),
+      });
+    const first = await send();
+    const firstBody = (await first.json()) as { prompt: { entry_id: string; replayed: boolean } };
+    expect(firstBody.prompt).toMatchObject({ entry_id: "task-strip-1", replayed: false });
+    // The retry with the SAME key rides the same queued task — no
+    // second dispatch, the daemon's replayed word.
+    const retry = await send();
+    const retryBody = (await retry.json()) as { prompt: { entry_id: string; replayed: boolean } };
+    expect(retryBody.prompt).toMatchObject({ entry_id: "task-strip-1", replayed: true });
+    expect(tauri.state.resumeCalls).toBe(1);
+    // The store's poll spoke the end: the key is a consumed entry — the
+    // retry is a NEW send (a replayed:true over a dead task would pin
+    // their chip to an entry no queue serves).
+    tauri.state.taskWords["task-strip-1"] = "done";
+    tauri.state.nextTask = "task-strip-2";
+    const fresh = await send();
+    const freshBody = (await fresh.json()) as { prompt: { entry_id: string; replayed: boolean } };
+    expect(freshBody.prompt).toMatchObject({ entry_id: "task-strip-2", replayed: false });
+    expect(tauri.state.resumeCalls).toBe(2);
+  });
+
+  it("steers only an open journey: an ended (unpolled) entry meets their not-found word", async () => {
+    await sendLivePrompt();
+    tauri.state.taskWords["task-strip-1"] = "vanished";
+    const res = await api("/api/workspaces/drover/sessions/d-live/prompt/queue/task-strip-1/steer", {
+      method: "POST",
+      body: JSON.stringify({ text: "skip the tests" }),
+    });
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "Queued input not found: task-strip-1" });
   });
 
   it("maps the board onto their dashboard: the gate is attention, the fire is a run", async () => {

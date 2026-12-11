@@ -719,6 +719,29 @@ async fn dialog_steer(
     Ok(())
 }
 
+/// `dialog_task_state` — the queue strip's truth door: the store's own
+/// status word for the tracked resume task (BACKLOG #29), `None` when the
+/// id is untracked. The store IS the poll's truth — the engine keeps the
+/// row current (live | done | failed | stalled | vanished) — so the
+/// strip's memory asks here instead of spinning past the end. The log
+/// carries the task id and the word — never dialog text.
+#[tauri::command]
+async fn dialog_task_state(
+    fleet: tauri::State<'_, Fleet>,
+    task: String,
+) -> Result<Option<String>, String> {
+    dialog_task_state_impl(&fleet.store, &task)
+}
+
+fn dialog_task_state_impl(store: &Store, task: &str) -> Result<Option<String>, String> {
+    let row = store
+        .resume_task_by_task_id(task)
+        .map_err(|e| e.to_string())?;
+    let status = row.map(|r| r.status);
+    tracing::info!(task = %task, status = ?status, "dialog_task_state");
+    Ok(status)
+}
+
 /// `wf_approve` — the board's `y` (0.4): release a gate a human has read.
 /// The store IS the workflow truth and the write is LOCAL — exactly the
 /// console's `y` (no wire, no UiRequest; the engine ticks the row and
@@ -1540,6 +1563,7 @@ pub fn run() {
             dialog_resume,
             dialog_cancel,
             dialog_steer,
+            dialog_task_state,
             provider_catalog,
             open_external
         ])
@@ -2266,6 +2290,37 @@ mod boot_tests {
         assert!(
             first_state_call_log(true).is_none(),
             "warm calls stay quiet"
+        );
+    }
+
+    // --- the queue strip's truth door: the store's tracked row is the
+    // --- poll's truth the strip's memory asks (live → its dispatching
+    // --- row, an end word → the journey closed) ------------------------------
+
+    #[test]
+    fn dialog_task_state_speaks_the_tracked_row_both_ways() {
+        let (_fleet, store) = fleet_with_store("dialog-task-state");
+        store
+            .track_resume_task("local", "Echo w1054", "task-1054")
+            .expect("track");
+        let live = dialog_task_state_impl(&store, "task-1054").expect("the store read");
+        assert_eq!(
+            live.as_deref(),
+            Some("live"),
+            "a tracked row's journey is open"
+        );
+        let id = store.live_resume_tasks().unwrap()[0].id;
+        store.end_resume_task(id, "done").unwrap();
+        let ended = dialog_task_state_impl(&store, "task-1054").expect("the store read");
+        assert_eq!(
+            ended.as_deref(),
+            Some("done"),
+            "the end word is the store's own"
+        );
+        assert_eq!(
+            dialog_task_state_impl(&store, "task-nope").expect("the store read"),
+            None,
+            "an untracked id is no verdict"
         );
     }
 

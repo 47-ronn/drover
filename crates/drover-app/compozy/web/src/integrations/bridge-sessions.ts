@@ -374,7 +374,10 @@ export function queuedPromptEnvelopeOf(
 // journey closed (steered into the running task). Module state like
 // wmRevision — the bridge speaks for THIS app's sends, not for the
 // whole fleet's (a dialog resumed from the console has no entry here,
-// and their strip honestly shows an empty queue).
+// and their strip honestly shows an empty queue). The memory is not the
+// whole truth: the store's tracked row (BACKLOG #29) is what the engine
+// polls to its end, and the doors below ask it (trackedDialogEntry) —
+// an end word closes the entry, so the strip never spins past the end.
 export interface DialogTaskEntry {
   key: string;
   task: string;
@@ -397,12 +400,37 @@ export function resetDialogTasks(): void {
   dialogTasks.clear();
 }
 
+// The tracked send's journey: the store's resume row is the truth the
+// engine polls to its end (live | done | failed | stalled | vanished —
+// the `dialog_task_state` door). An end word closes the app's entry and
+// forgets it (a second ask honestly finds nothing); no row, no shell or
+// a failed read keep the entry — no news is not an end. A steered entry
+// still rides back (its task lives — the stop door may end it); the
+// queue doors filter `closed` themselves.
+export async function trackedDialogEntry(sessionId: string): Promise<DialogTaskEntry | null> {
+  const seen = dialogTaskOf(sessionId);
+  if (!seen) return null;
+  const t = tauri();
+  if (!t) return seen;
+  const status = await t.core
+    .invoke("dialog_task_state", { task: seen.task })
+    .catch(() => null);
+  if (typeof status === "string" && status !== "live") {
+    dialogTasks.delete(sessionId);
+    return null;
+  }
+  return seen;
+}
+
 // Their SessionInputPayload for the fleet's one row. The fleet holds NO
 // send-queue of its own — a composer send is handed to the host at once
 // (SessionResume → TaskQueued) — so the row's only honest status is
-// "dispatching": handed off, no completion news. enqueued_at is the
-// send moment, stamped once; a stamp their cache reads must not move
-// without news (the 690 rule).
+// "dispatching": handed off. The row lives while the store's tracked
+// row says live (trackedDialogEntry reads it); the poll still reads no
+// HOST wire — the app's own memory and the store's row (the 676 rule —
+// a quiet fleet must not burn polls). enqueued_at is the send moment,
+// stamped once; a stamp their cache reads must not move without news
+// (the 690 rule).
 export function sessionInputRowOf(entry: DialogTaskEntry, sessionId: string): Record<string, unknown> {
   return {
     delivery: "after_turn",
@@ -685,7 +713,7 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
     const body = parseBody(rawBody) ?? {};
     const idem = typeof body.idempotency_key === "string" ? body.idempotency_key : "";
     const mid = typeof body.message_id === "string" ? body.message_id : "";
-    return snapshot().then((s) => {
+    return snapshot().then(async (s) => {
       if (!s) return errorPayload(503, "drover: no snapshot");
       const found = findDialog(s, sid);
       if (!found) {
@@ -696,8 +724,13 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
       // Replay honesty: their client retries a lost answer with the SAME
       // idempotency key expecting the daemon's replayed word — a second
       // dispatch would be a second task and a lie about it. Same key =
-      // the same queued task, replayed:true, no second invoke.
-      const seen = dialogTaskOf(sid);
+      // the same queued task, replayed:true, no second invoke — while
+      // the send's journey is OPEN. Their idempotency window covers
+      // in-flight entries: a task the store's poll already spoke to its
+      // end is a consumed entry, the retry is a new send, and the fleet
+      // dispatches it (a replayed:true over a dead task would pin their
+      // chip to an entry no queue serves).
+      const seen = await trackedDialogEntry(sid);
       if (seen && idem !== "" && seen.key === idem) {
         report(key, "mapped");
         return json(202, queuedPromptEnvelopeOf(idem, mid, seen.task, true));
@@ -762,7 +795,7 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
     /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/prompt\/cancel$/.exec(path);
   if (sessionPromptCancel && method === "POST") {
     const sid = decodeURIComponent(sessionPromptCancel[2] ?? "");
-    return snapshot().then((s) => {
+    return snapshot().then(async (s) => {
       if (!s) return errorPayload(503, "drover: no snapshot");
       const found = findDialog(s, sid);
       if (!found) {
@@ -770,13 +803,16 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
           error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
         });
       }
-      const seen = dialogTaskOf(sid);
+      const seen = await trackedDialogEntry(sid);
       const t = tauri();
       if (!t) return Promise.resolve(errorPayload(503, "drover: no shell"));
       if (!seen) {
         // Their own verdict for a stop with nothing in flight
-        // (US-009.EC-2): this app never sent a prompt for this dialog —
-        // the fleet says so instead of cancelling a turn it cannot see.
+        // (US-009.EC-2): this app never sent a prompt for this dialog,
+        // or the fleet's poll spoke its end already (the store's tracked
+        // row is not live — the 676 rule: the local truth ends the stop
+        // before the wire) — the fleet says so instead of cancelling a
+        // turn it cannot see or burning a cancel on a dead task.
         report(key, "mapped");
         return json(200, { outcome: "nothing-in-flight", session_id: sid });
       }
@@ -797,27 +833,32 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
   // The queue strip (0.6 slice 19): their pending-input doors. The
   // fleet holds NO send-queue of its own — a composer send is handed to
   // the host at once (SessionResume → TaskQueued) — so the strip's
-  // whole truth is ONE row, status "dispatching" (handed off, no
-  // completion news), answered from the app's own memory: a POLL reads
-  // no wire (the 676 rule — a quiet fleet must not burn polls). Their
-  // per-entry verbs meet the fleet's one state: a dispatched entry is
-  // never replaceable nor queue-cancellable (their own entry_dispatching
-  // refusal — the stop door above is the way to end it), and steer IS
-  // the fleet's word for injecting a line into the running turn
-  // (TaskInput — the line goes into the task's stdin NOW).
+  // whole truth is ONE row, status "dispatching" (handed off), answered
+  // from the app's own memory: a POLL reads no HOST wire (the 676 rule
+  // — a quiet fleet must not burn polls). The row lives while the
+  // journey does: the store's tracked row (the engine polls it to its
+  // end, BACKLOG #29) closes the entry — their daemon's list carries
+  // pending entries, the end words ride the mutation answers, so an
+  // ended send empties the strip instead of spinning "Sending…" past
+  // the end. Their per-entry verbs meet the fleet's one state: a
+  // dispatched entry is never replaceable nor queue-cancellable (their
+  // own entry_dispatching refusal — the stop door above is the way to
+  // end it), and steer IS the fleet's word for injecting a line into
+  // the running turn (TaskInput — the line goes into the task's stdin
+  // NOW).
   const sessionQueue = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/prompt\/queue$/.exec(path);
   const sessionQueueEntry =
     /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/prompt\/queue\/([^/]+)(\/steer)?$/.exec(path);
   if (sessionQueue && method === "GET") {
     const sid = decodeURIComponent(sessionQueue[2] ?? "");
-    return snapshot().then((s) => {
+    return snapshot().then(async (s) => {
       if (!s) return errorPayload(503, "drover: no snapshot");
       if (!findDialog(s, sid)) {
         return json(404, {
           error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
         });
       }
-      const seen = dialogTaskOf(sid);
+      const seen = await trackedDialogEntry(sid);
       const rows = seen && !seen.closed ? [sessionInputRowOf(seen, sid)] : [];
       report(key, "mapped");
       return json(200, { inputs: rows });
@@ -825,14 +866,14 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
   }
   if (sessionQueue && method === "DELETE") {
     const sid = decodeURIComponent(sessionQueue[2] ?? "");
-    return snapshot().then((s) => {
+    return snapshot().then(async (s) => {
       if (!s) return errorPayload(503, "drover: no snapshot");
       if (!findDialog(s, sid)) {
         return json(404, {
           error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
         });
       }
-      const seen = dialogTaskOf(sid);
+      const seen = await trackedDialogEntry(sid);
       const rows = seen && !seen.closed ? [sessionInputRowOf(seen, sid)] : [];
       // The one entry is already dispatching — their ADR-003 word: a
       // dispatched row is never canceled implicitly, the cache keeps
@@ -856,7 +897,7 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
         code: "entry_dispatching",
         error: "queued input is already dispatching",
       });
-    return snapshot().then((s) => {
+    return snapshot().then(async (s) => {
       if (!s) return errorPayload(503, "drover: no snapshot");
       const found = findDialog(s, sid);
       if (!found) {
@@ -864,7 +905,10 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
           error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
         });
       }
-      const seen = dialogTaskOf(sid);
+      // The tracked truth before the wire: a task the store's poll spoke
+      // to its end is no steer target (their not-found word — the strip's
+      // row only lingers until its next poll).
+      const seen = await trackedDialogEntry(sid);
       const live = seen !== null && !seen.closed;
       if (steerSuffix && method === "POST") {
         // Steer: their "promote queued input to steering" is the
