@@ -500,6 +500,59 @@ describe("drover-bridge domain contracts", () => {
     expect(answeredBody.aggregates.pending).toBe(1);
   });
 
+  // ---- the loops catalog (their Go → Loops page): the fleet runs ----
+  // ---- workflows, not loop definitions — the honest empty speaks ----
+  // ---- their words; the asks stay in loop-requests above. ----
+
+  it("answers the loops aggregate with their honest empty batch", async () => {
+    const res = await api("/api/loops?all_workspaces=true&profile=default");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ entries: [], errors: [], truncated: false });
+    expect(tauri.state.reports).toContain("mapped GET /api/loops");
+  });
+
+  it("answers the loop runs with their honest zeros, under every scope label", async () => {
+    const aggregate = await api("/api/loop-runs?live=true");
+    expect(aggregate.status).toBe(200);
+    const aBody = (await aggregate.json()) as {
+      aggregates: { failed: number; historical: number; live: number; succeeded: number; terminal: number; total: number };
+      next_cursor: string;
+      runs: unknown[];
+    };
+    expect(aBody.aggregates).toEqual({
+      failed: 0,
+      historical: 0,
+      live: 0,
+      succeeded: 0,
+      terminal: 0,
+      total: 0,
+    });
+    expect(aBody.runs).toEqual([]);
+    expect(aBody.next_cursor).toBe("");
+    // One fleet under every scope label: the workspace id is echoed,
+    // the answer is the fleet's — the same zeros.
+    const scoped = await api("/api/workspaces/drover/loop-runs");
+    expect(scoped.status).toBe(200);
+    const sBody = (await scoped.json()) as { aggregates: typeof aBody.aggregates; runs: unknown[] };
+    expect(sBody.aggregates).toEqual(aBody.aggregates);
+    expect(sBody.runs).toEqual([]);
+    expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/loop-runs");
+  });
+
+  it("answers the workspace loops catalog with their empty facets and page", async () => {
+    const res = await api("/api/workspaces/drover/loops?sort=name");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      facets: { categories: Record<string, number>; kinds: Record<string, number>; statuses: Record<string, number> };
+      loops: unknown[];
+      page: { has_more: boolean; limit: number; total: number };
+    };
+    expect(body.facets).toEqual({ categories: {}, kinds: {}, statuses: {} });
+    expect(body.loops).toEqual([]);
+    expect(body.page).toEqual({ has_more: false, limit: 50, total: 0 });
+    expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/loops");
+  });
+
   // ---- the composer sends' tracked journey (the queue strip's truth) ----
   // The send's entry is the app's memory; the store's tracked row (the
   // engine polls it to its end, BACKLOG #29) is the journey's truth —

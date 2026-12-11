@@ -701,6 +701,34 @@ export function settingsAttentionSection(): Response {
 // never one averaged lie.
 
 
+/** Their LoopCatalogBatchResponse (the All projects batch): nothing to
+ * say — no entries, no per-workspace errors (nothing failed; nothing
+ * was asked), not truncated. */
+export function loopsBatchEmpty(): Record<string, unknown> {
+  return { entries: [], errors: [], truncated: false };
+}
+
+/** Their LoopsResponse (the workspace catalog): empty facets (their own
+ * tally of nothing), their daemon's default limit word (50) on the page. */
+export function loopsCatalogEmpty(): Record<string, unknown> {
+  return {
+    facets: { categories: {}, kinds: {}, statuses: {} },
+    loops: [],
+    page: { has_more: false, limit: 50, total: 0 },
+  };
+}
+
+/** Their LoopRunsResponse zeros: the honest counts (no max(1) clamps —
+ * the 153/154 rule); next_cursor is their fixture word for "nothing
+ * follows" (""). */
+export function loopRunsEmpty(): Record<string, unknown> {
+  return {
+    aggregates: { failed: 0, historical: 0, live: 0, succeeded: 0, terminal: 0, total: 0 },
+    runs: [],
+    next_cursor: "",
+  };
+}
+
 /** The observe domain: journal, attention, the dashboard, overview, gates, loop-requests. */
 export async function routeObserve(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key, query } = ctx;
@@ -728,6 +756,35 @@ export async function routeObserve(ctx: RouteCtx): Promise<Response | null> {
   if (wsLoop && method === "GET") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? json(200, loopRequestsOf(s, query)) : errorPayload(503, "drover: no snapshot")));
+  }
+
+  // The loops catalog doors (their Go → Loops page): the fleet runs
+  // workflows, not loop definitions — no loop file lives here, so every
+  // catalog answer is the honest empty in THEIR shape. Unmapped, the
+  // page answered 503 "Failed to fetch loops" on every open — a lie
+  // that something broke, where their own words say "no loops yet".
+  // One fleet under every scope label: the workspace id is echoed, the
+  // answer is the fleet's. The fleet's live asks stay in loop-requests
+  // above; the board speaks the tasks dashboard (0.6 slice 12) — runs
+  // of definition-less loops would be dangling rows their chrome
+  // cannot open (a NEW dead click, not an honest empty).
+  if (method === "GET" && path === "/api/loops") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, loopsBatchEmpty()));
+  }
+  if (method === "GET" && path === "/api/loop-runs") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, loopRunsEmpty()));
+  }
+  const wsLoops = /^\/api\/workspaces\/([^/]+)\/loops$/.exec(path);
+  if (wsLoops && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, loopsCatalogEmpty()));
+  }
+  const wsLoopRuns = /^\/api\/workspaces\/([^/]+)\/loop-runs$/.exec(path);
+  if (wsLoopRuns && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, loopRunsEmpty()));
   }
   // The activity list (0.6 slice 11): the board's journal tail through
   // the shell's journal_tail door — always answerable (an empty board is
