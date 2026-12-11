@@ -1346,13 +1346,53 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-loop/reviews");
   });
 
-  it("refuses the catalog's write verbs; the profile and tree reads stay for their pieces", async () => {
+  it("speaks the execution profile as the mirror of their configured story: the workflow runs itself", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/tasks/w-loop/execution-profile");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      profile: {
+        task_id: string;
+        coordinator: { mode: string };
+        worker: { mode: string };
+        review: Record<string, unknown>;
+        participants: Record<string, unknown>;
+        runtime: { mode: string };
+        worktree: { mode: string };
+        created_at: string;
+        updated_at: string;
+      };
+    };
+    // Every slot their "no overrides" word: the task's own agent
+    // inherits both chairs, no judge machinery, no roster, no evidence
+    // mode, and the worktree word the run rows already speak.
+    expect(body.profile).toEqual({
+      task_id: "w-loop",
+      coordinator: { mode: "inherit" },
+      worker: { mode: "inherit" },
+      review: {},
+      participants: {},
+      runtime: { mode: "default" },
+      worktree: { mode: "none" },
+      // The profile is as old as the task and never updated — the
+      // fleet keeps no profile record (stable words, no churn).
+      created_at: bridge.iso(1_699_999_100_000),
+      updated_at: bridge.iso(1_699_999_100_000),
+    });
+    const missing = await api("/api/tasks/nope/execution-profile");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "task_not_found", message: "drover: no workflow nope" },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-loop/execution-profile");
+  });
+
+  it("refuses the catalog's write verbs; the tree read stays unmapped", async () => {
     // The writes would pretend to drive the board the operator drives
-    // from the console (the PATCH rule). The execution profile is
-    // piece В — their six sub-policies each need a per-field truth
-    // decision; the tree door has no live consumer (useTaskTree is
-    // uncalled). A pin here makes the next piece flip these words
-    // consciously.
+    // from the console (the PATCH rule): a stored profile override the
+    // next GET wouldn't return is the lie chain, and the tree door has
+    // no live consumer (useTaskTree is uncalled). A pin here makes the
+    // next piece flip these words consciously.
     for (const [method, path] of [
       ["POST", "/api/tasks"],
       ["DELETE", "/api/tasks/w-gate"],
@@ -1361,7 +1401,8 @@ describe("drover-bridge domain contracts", () => {
       ["POST", "/api/tasks/w-gate/cancel"],
       ["POST", "/api/tasks/w-gate/publish"],
       ["POST", "/api/tasks/w-gate/runs"],
-      ["GET", "/api/tasks/w-gate/execution-profile"],
+      ["PUT", "/api/tasks/w-gate/execution-profile"],
+      ["DELETE", "/api/tasks/w-gate/execution-profile"],
       ["GET", "/api/tasks/w-gate/tree"],
     ] as const) {
       const res = await api(path, { method });

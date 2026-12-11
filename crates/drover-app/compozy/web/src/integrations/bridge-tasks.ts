@@ -313,6 +313,34 @@ export function taskTimelineOf(
   };
 }
 
+/** Their ExecutionProfile: the fleet's answer is the mirror of their
+ * configured story — EVERY slot speaks their "no overrides" word,
+ * because that is the fleet's truth: the workflow runs ITSELF. The
+ * coordinator and worker inherit the task's own agent (their mode
+ * word for taking the parent's way); the review and participant
+ * policies are empty (no judge machinery, no roster restrictions —
+ * dst_agent is the workflow's own word); the runtime is their default
+ * (no evidence mode); the worktree mode is "none" — the SAME word the
+ * run rows already speak (the fleet dispatches in the pane's own
+ * directory). Both stamps ride the task's own birth: the profile is
+ * as old as the task and never updated (the fleet keeps no profile
+ * record — the 678 law: stable words, no churn). PUT and DELETE stay
+ * unmapped: a stored override the next GET wouldn't return is the lie
+ * chain (the PATCH rule). */
+export function executionProfileOf(wf: Workflow, now: number): Record<string, unknown> {
+  return {
+    task_id: wf.id,
+    coordinator: { mode: "inherit" },
+    worker: { mode: "inherit" },
+    review: {},
+    participants: {},
+    runtime: { mode: "default" },
+    worktree: { mode: "none" }, // the pane's own directory — the run rows' word
+    created_at: iso(wf.created_at ?? now),
+    updated_at: iso(wf.created_at ?? now),
+  };
+}
+
 function journalTail(): Promise<JournalLine[]> {
   const t = tauri();
   if (!t) return Promise.resolve([]);
@@ -323,12 +351,11 @@ function journalTail(): Promise<JournalLine[]> {
 
 /** The tasks catalog domain: the route-driven reads. The WRITE verbs
  * (create, delete, pause/resume, publish, recover, cancel, blocks,
- * children, dependencies, triage) fall through to the honest refusal
- * tail — they would pretend to drive the fleet's board, which the
- * operator drives from the console (the PATCH rule); the execution
- * profile is the next piece (their six sub-policies each need a
- * per-field truth decision — the 1064 lesson); the tree door has no
- * live consumer (useTaskTree is uncalled under their chrome). */
+ * children, dependencies, triage, and the profile's set/clear) fall
+ * through to the honest refusal tail — they would pretend to drive
+ * the fleet's board, which the operator drives from the console (the
+ * PATCH rule); the tree door has no live consumer (useTaskTree is
+ * uncalled under their chrome). */
 export async function routeTasks(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key, query } = ctx;
   if (method === "GET" && path === "/api/tasks") {
@@ -418,6 +445,20 @@ export async function routeTasks(ctx: RouteCtx): Promise<Response | null> {
       // reviewed runs) — the empty list IS the truth.
       report(key, "mapped");
       return json(200, { reviews: [] });
+    });
+  }
+  const profile = /^\/api\/tasks\/([^/]+)\/execution-profile$/.exec(path);
+  if (profile && method === "GET") {
+    const wfId = decodeURIComponent(profile[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s?.workflows.find((w) => w.id === wfId);
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_not_found", message: `drover: no workflow ${wfId}` },
+        });
+      }
+      report(key, "mapped");
+      return json(200, { profile: executionProfileOf(wf, s.updated_at) });
     });
   }
   return null;
