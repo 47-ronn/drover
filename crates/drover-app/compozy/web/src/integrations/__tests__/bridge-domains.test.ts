@@ -342,6 +342,57 @@ describe("drover-bridge domain contracts", () => {
 
   // ---- the sessions depth -------------------------------------------------
 
+  // ---- the process rosters (1078): the operator's "Processes left
+  // ---- running" view (the desktop shell's overlay, polled every 10 s
+  // ---- while open) and the composer's per-session popover. The fleet
+  // ---- spawns agent panes, not background processes — nothing is
+  // ---- ever left running, no session carries a counted process tree.
+
+  it("answers the process rosters with the fleet's nothing-left-running word", async () => {
+    const left = await api("/api/processes?all_workspaces=true&all_profiles=true&orphaned=true");
+    expect(left.status).toBe(200);
+    // No process the fleet started outlives its session: the pane
+    // teardown is the fleet's own lifecycle. Empty groups render their
+    // own line ("Nothing was left running."), supported stays the
+    // capability word, the scan stamp is the boot (the 1053 law).
+    expect(await left.json()).toEqual({
+      groups: [],
+      scanned_at: bridge.BOOTED_AT,
+      supported: true,
+    });
+    const perSession = await api("/api/workspaces/drover/sessions/s1/processes?profile=default");
+    expect(perSession.status).toBe(200);
+    const perSessionBody = await perSession.json();
+    expect(perSessionBody).toEqual({
+      items: [],
+      scanned_at: bridge.BOOTED_AT,
+      supported: true,
+    });
+    // The unscoped session form reaches the same roster (one truth).
+    const unscoped = await api("/api/sessions/s1/processes");
+    expect(unscoped.status).toBe(200);
+    expect(await unscoped.json()).toEqual(perSessionBody);
+    expect(tauri.state.reports).toContain("mapped GET /api/processes");
+    expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/sessions/s1/processes");
+  });
+
+  it("refuses the processes' terminate verbs", async () => {
+    // A stop would pretend to signal processes the fleet never spawned
+    // (the PATCH rule); both terminate doors are unreachable from empty
+    // rosters.
+    for (const [method, path] of [
+      ["POST", "/api/processes/terminate"],
+      ["POST", "/api/workspaces/drover/sessions/s1/processes/terminate"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("speaks the facets: the tab badges and the one-scope groups", async () => {
     tauri.state.snap = fleetSnapshot();
     const res = await api("/api/sessions/facets");
