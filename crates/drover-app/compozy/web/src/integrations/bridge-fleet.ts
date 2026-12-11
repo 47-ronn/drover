@@ -42,6 +42,26 @@ export function mapComputers(snap: Snapshot): Response {
   });
 }
 
+// ---- the host-sample door (1077): the settings computers page polls
+// ---- /api/host/resources every 10 s per machine while open — the desk
+// ---- at the plain transport, every capable host under its
+// ---- /c/{id}/api label. The fleet meters NO load: no protocol verb
+// ---- reads a host's CPU or memory, and their own meter iron rule
+// ---- says an unsampled machine reads "Unsampled", never "0%". Their
+// ---- schema carries the unmeasured words itself (nullable meters,
+// ---- cpu_count their UNSAMPLED 0), and their toHostLoadView nulls a
+// ---- null-reading sample — the truth spoken in their vocabulary, one
+// ---- fleet answering every transport label (the 1062 law).
+export function hostSampleOf(): Record<string, unknown> {
+  return {
+    cpu_count: 0,
+    cpu_util: null,
+    mem_available: null,
+    mem_total: null,
+    sampled_at: BOOTED_AT,
+  };
+}
+
 // agent-instances ← the fleet's truth: an instance per capable host;
 // activity speaks the panes' own words, needs_attention is the fleet
 // saying a human is wanted (a NEEDS YOU workflow aimed at the host or
@@ -522,6 +542,11 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
   if (method === "GET" && path === "/api/computers") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapComputers(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  const hostSample = /^(?:\/c\/[^/]+)?\/api\/host\/resources$/.exec(path);
+  if (hostSample && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, hostSampleOf()));
   }
   if (method === "GET" && path === "/api/agent-instances") {
     report(key, "mapped");

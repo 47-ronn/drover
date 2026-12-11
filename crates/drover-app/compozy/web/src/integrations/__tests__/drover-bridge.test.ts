@@ -239,6 +239,47 @@ describe("drover-bridge contracts", () => {
     expect(tauri.state.stateCalls).toBeGreaterThan(0);
   });
 
+  // ---- the host-sample door (1077): the settings computers page
+  // ---- polls /api/host/resources every 10 s per machine while open.
+  // ---- The fleet meters no load — and their own meter rule says an
+  // ---- unsampled machine reads "Unsampled", never "0%" (their words
+  // ---- in computer-load-meter). The unmeasured words live in their
+  // ---- schema itself: nullable meters and cpu_count 0 null the view
+  // ---- in their toHostLoadView.
+
+  it("answers the host sample with the unmeasured words, never a 0%", async () => {
+    const res = await api("/api/host/resources");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as components["schemas"]["HostResourcesResponse"];
+    // No protocol verb reads a host's CPU or memory: the meters stay
+    // null (their nullable word for "no measurement"), cpu_count is
+    // their UNSAMPLED 0, and the stamp is the boot (the 1053 law — it
+    // moves never, and toHostLoadView never reads it while the
+    // readings are null). Their view renders "Unsampled".
+    expect(body).toEqual({
+      cpu_count: 0,
+      cpu_util: null,
+      mem_available: null,
+      mem_total: null,
+      sampled_at: bridge.BOOTED_AT,
+    });
+    // No churn: a second poll says the same words.
+    const again = await api("/api/host/resources");
+    expect(await again.json()).toEqual(body);
+    expect(tauri.state.reports).toContain("mapped GET /api/host/resources");
+  });
+
+  it("answers the host sample under a computer label with the same words", async () => {
+    // Their per-computer daemon transport (`/c/{id}/api/...`) reaches
+    // the same door — ONE fleet answers every transport label (the
+    // 1062 law); the label invents no per-host meter.
+    const desk = await api("/api/host/resources");
+    const scoped = await api("/c/kkk-id/api/host/resources");
+    expect(scoped.status).toBe(200);
+    expect(await scoped.json()).toEqual(await desk.json());
+    expect(tauri.state.reports).toContain("mapped GET /c/kkk-id/api/host/resources");
+  });
+
   it("answers computers with the wire error when the snapshot is gone", async () => {
     tauri.state.snap = null;
     tauri.state.throwOnState = true;
