@@ -945,6 +945,134 @@ describe("drover-bridge domain contracts", () => {
     expect(att.config).toEqual({ toasts: false, sound: false, system: true, muted_workspaces: [] });
   });
 
+  it("speaks the skills section with no registry and its runtime away", async () => {
+    const res = await api("/api/settings/skills");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      section: string;
+      scope: string;
+      available_scopes: string[];
+      runtime_available: boolean;
+      discovered_count: number;
+      disabled_count: number;
+      config: {
+        enabled: boolean;
+        disabled_skills: unknown[];
+        poll_interval: string;
+        allowed_marketplace_hooks: unknown[];
+        sources: unknown[];
+        custom_sources: unknown[];
+      };
+      sources?: unknown;
+      diagnostics?: unknown;
+    };
+    // The fleet discovers no skill files: zero counts, the registry off,
+    // their off word "0s" on the poll. The measured words (sources,
+    // diagnostics) are absent — their own payload design omits them when
+    // the runtime is away.
+    expect(body).toEqual({
+      section: "skills",
+      scope: "user",
+      available_scopes: ["user", "profile", "workspace", "agent"],
+      runtime_available: false,
+      discovered_count: 0,
+      disabled_count: 0,
+      config: {
+        enabled: false,
+        disabled_skills: [],
+        poll_interval: "0s",
+        allowed_marketplace_hooks: [],
+        sources: [],
+        custom_sources: [],
+      },
+    });
+    expect(body.sources).toBeUndefined();
+    expect(body.diagnostics).toBeUndefined();
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/skills");
+  });
+
+  it("speaks the hooks-extensions section with nothing defined or installed", async () => {
+    const res = await api("/api/settings/hooks-extensions");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      section: string;
+      hooks: unknown[];
+      installed: unknown[];
+      config: {
+        trust: { allow_unverified: boolean };
+        sources: { github: { enabled: boolean; base_url: string }; git: { enabled: boolean } };
+        dev: { watch_interval: string };
+        resources: {
+          allowed_kinds: unknown[];
+          operator_write_rate_limit: { queue: number; requests: number; window: string };
+          snapshot_rate_limit: { queue: number; requests: number; window: string };
+        };
+      };
+    };
+    // A policy that admits nothing: unverified untrusted, sources off,
+    // the GitHub url their unsaid word, zero rate limits over an empty
+    // kind list — and no rows on either list.
+    expect(body.section).toBe("hooks-extensions");
+    expect(body.hooks).toEqual([]);
+    expect(body.installed).toEqual([]);
+    expect(body.config.trust).toEqual({ allow_unverified: false });
+    expect(body.config.sources).toEqual({
+      github: { enabled: false, base_url: "" },
+      git: { enabled: false },
+    });
+    expect(body.config.dev).toEqual({ watch_interval: "0s" });
+    expect(body.config.resources).toEqual({
+      allowed_kinds: [],
+      operator_write_rate_limit: { queue: 0, requests: 0, window: "0s" },
+      snapshot_rate_limit: { queue: 0, requests: 0, window: "0s" },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/hooks-extensions");
+  });
+
+  it("speaks the observability section with no capture database", async () => {
+    const res = await api("/api/settings/observability");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      section: string;
+      config: {
+        enabled: boolean;
+        max_global_bytes: number;
+        retention_days: number;
+        transcripts: { enabled: boolean; max_bytes_per_session: number; segment_bytes: number };
+      };
+      log_tail: { available: boolean; stream_url?: string; transport?: string };
+      runtime: {
+        active_agents: number;
+        active_sessions: number;
+        available: boolean;
+        global_db_size_bytes: number;
+        session_db_size_bytes: number;
+        uptime_seconds: number;
+      };
+    };
+    // No capture database: everything off, every count and byte
+    // honestly zero; the tail capability is away and says so without
+    // the words that only an available tail carries.
+    expect(body.section).toBe("observability");
+    expect(body.config).toEqual({
+      enabled: false,
+      max_global_bytes: 0,
+      retention_days: 0,
+      transcripts: { enabled: false, max_bytes_per_session: 0, segment_bytes: 0 },
+    });
+    expect(body.log_tail).toEqual({ available: false });
+    expect(body.log_tail.stream_url).toBeUndefined();
+    expect(body.runtime).toEqual({
+      active_agents: 0,
+      active_sessions: 0,
+      available: false,
+      global_db_size_bytes: 0,
+      session_db_size_bytes: 0,
+      uptime_seconds: 0,
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/observability");
+  });
+
   // ---- the journal ring (the shell's journal_tail doors) -------------------
 
   it("speaks the journal as their feed: the fleet's own words, the dedupe id, agent-less relay rows", async () => {

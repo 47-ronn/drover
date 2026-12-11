@@ -729,6 +729,88 @@ export function loopRunsEmpty(): Record<string, unknown> {
   };
 }
 
+// ---- the settings sections' honest words (their Go → Settings ----
+// ---- pages, part 1: the mechanically-empty sections). Their fixture ----
+// ---- vocabulary, the fleet's truth: no skills registry, no hooks or ----
+// ---- installed extensions, no capture database. Their off word is ----
+// ---- "0s" (their own general fixture: session_timeout "0s" disables) ----
+// ---- and their optional-when-unavailable design omits measured words ----
+// ---- (sources/diagnostics on skills, stream_url on a dead tail). ----
+
+/** Their SettingsSkillsResponse: the fleet discovers no skill files —
+ * the registry is empty and its runtime is away (their own page renders
+ * "runtime unavailable"; their tests derive that variant). */
+export function settingsSkillsSection(): Response {
+  return json(200, {
+    section: "skills",
+    scope: "user",
+    available_scopes: ["user", "profile", "workspace", "agent"],
+    runtime_available: false,
+    discovered_count: 0,
+    disabled_count: 0,
+    config: {
+      enabled: false,
+      disabled_skills: [],
+      poll_interval: "0s",
+      allowed_marketplace_hooks: [],
+      sources: [],
+      custom_sources: [],
+    },
+  });
+}
+
+/** Their SettingsHooksExtensionsResponse: no hooks defined, no
+ * extensions installed, and the policy that admits nothing — zero rate
+ * limits over an empty kind list (the fleet serves no extension
+ * resources). The GitHub base_url is their unsaid word: "" (nothing
+ * configured — the 1058 law). */
+export function settingsHooksExtensionsSection(): Response {
+  return json(200, {
+    section: "hooks-extensions",
+    scope: "user",
+    available_scopes: ["user"],
+    config: {
+      trust: { allow_unverified: false },
+      sources: { github: { enabled: false, base_url: "" }, git: { enabled: false } },
+      dev: { watch_interval: "0s" },
+      resources: {
+        allowed_kinds: [],
+        operator_write_rate_limit: { queue: 0, requests: 0, window: "0s" },
+        snapshot_rate_limit: { queue: 0, requests: 0, window: "0s" },
+      },
+    },
+    hooks: [],
+    installed: [],
+  });
+}
+
+/** Their SettingsObservabilityResponse: the fleet keeps no capture
+ * database — everything off, every count and byte honestly zero, the
+ * tail capability and the runtime away (their optionals omitted: their
+ * own payload design makes stream_url/transport available-only). */
+export function settingsObservabilitySection(): Response {
+  return json(200, {
+    section: "observability",
+    scope: "user",
+    available_scopes: ["user"],
+    config: {
+      enabled: false,
+      max_global_bytes: 0,
+      retention_days: 0,
+      transcripts: { enabled: false, max_bytes_per_session: 0, segment_bytes: 0 },
+    },
+    log_tail: { available: false },
+    runtime: {
+      active_agents: 0,
+      active_sessions: 0,
+      available: false,
+      global_db_size_bytes: 0,
+      session_db_size_bytes: 0,
+      uptime_seconds: 0,
+    },
+  });
+}
+
 /** The observe domain: journal, attention, the dashboard, overview, gates, loop-requests. */
 export async function routeObserve(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key, query } = ctx;
@@ -742,6 +824,25 @@ export async function routeObserve(ctx: RouteCtx): Promise<Response | null> {
   if (method === "GET" && path === "/api/settings/attention") {
     report(key, "mapped");
     return Promise.resolve(settingsAttentionSection());
+  }
+  // The settings section doors (their Settings pages): the mechanically
+  // empty ones speak here. General/persona/roles/mcp/marketplace are
+  // NOT here yet — each needs a per-field truth decision (the daemon
+  // runtime card, the persona defaults), a later wave's work. The WRITE
+  // doors (PATCH) stay unmapped: the fleet's settings live in
+  // config.toml, and a lying 200 would pretend a save that never
+  // happened (the PATCH rule).
+  if (method === "GET" && path === "/api/settings/skills") {
+    report(key, "mapped");
+    return Promise.resolve(settingsSkillsSection());
+  }
+  if (method === "GET" && path === "/api/settings/hooks-extensions") {
+    report(key, "mapped");
+    return Promise.resolve(settingsHooksExtensionsSection());
+  }
+  if (method === "GET" && path === "/api/settings/observability") {
+    report(key, "mapped");
+    return Promise.resolve(settingsObservabilitySection());
   }
 
   // The loop-requests door (0.6 slice 15): the gates speak their request
