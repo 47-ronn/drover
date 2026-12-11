@@ -595,6 +595,45 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapAgentCatalog(s) : errorPayload(503, "drover: no snapshot")));
   }
+  // The agent detail: their Agents window's rows ARE the fleet's hosts
+  // (the catalog door serves them), and clicking a row deep-links the
+  // detail, whose loader reads THIS door. Unmapped, the read met the
+  // refusal tail and both locations rendered their AgentNotFound
+  // empty-state — "Agent not found" for a row the fleet itself had
+  // just served (the 1080 class: a mapped-door's sibling lying about
+  // the world its twin describes). The honest answer is the catalog's
+  // OWN row derivation for that name — one truth, N doors: the
+  // catalog and the detail cannot disagree (the grid compares their
+  // bodies). A name the catalog does not serve — a foreign name or a
+  // send-only peer the fleet never lists — speaks their honest
+  // not-found (their classifier keys the 404 and their empty-state
+  // says the true word: "No agent named … was found in this
+  // project."). The workspace/profile query params are their read's
+  // business and ride the URL; the fleet holds one desk and one
+  // profile. The editors this page mounts (soul / memory / heartbeat
+  // reads) and the agent-context bundle stay on the refusal tail
+  // CONSCIOUSLY (see the grid): the agent's authored files live on the
+  // hosts, no protocol verb reads them, and their editors render their
+  // own honest load-error state for ANY failure — a mapped refusal
+  // would invent a word nobody reads; the write verbs are unreachable
+  // (an editor only renders its save flow after a successful read).
+  const agentDetail = method === "GET" ? /^\/(?:c\/[^/]+\/)?api\/agents\/([^/]+)$/.exec(path) : null;
+  if (agentDetail !== null) {
+    report(key, "mapped");
+    return snapshot().then((s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      const name = decodeURIComponent(agentDetail[1] ?? "");
+      const row = agentCatalogRows(s).find(
+        (r) => (r as { agent: { name: string } }).agent.name === name,
+      );
+      if (!row) {
+        return json(404, {
+          error: `drover: no agent '${name}' in the fleet's rows — the catalog holds the room's hosts`,
+        });
+      }
+      return json(200, { agent: (row as { agent: unknown }).agent });
+    });
+  }
   // The providers catalog (0.6 slice 20): the fleet's model truth from
   // the app's memory — per-host rows in their words. The write doors
   // (PUT/DELETE/enabled) stay unmapped on purpose: keys live in each

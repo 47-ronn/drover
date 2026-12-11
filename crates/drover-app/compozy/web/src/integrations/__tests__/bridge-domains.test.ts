@@ -4115,6 +4115,67 @@ describe("drover-bridge domain contracts", () => {
     expect(body.sessions_available).toBe(true);
   });
 
+  it("answers the agent detail with the catalog's own row: clicking a served row cannot say not-found", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // Their Agents window's rows ARE the fleet's hosts, and the row
+    // deep-links the detail whose loader reads /api/agents/{name}.
+    // Unmapped, the read met the tail and both locations rendered
+    // "Agent not found" for a row the fleet itself had just served.
+    // The detail repeats the catalog's own row — one truth, N doors.
+    const detail = await api("/api/agents/kkk");
+    expect(detail.status).toBe(200);
+    const detailBody = (await detail.json()) as { agent: Record<string, unknown> };
+    expect(detailBody.agent).toMatchObject({ name: "kkk", provider: "drover" });
+    expect(tauri.state.reports).toContain("mapped GET /api/agents/kkk");
+    const catalog = await api("/api/agents/catalog");
+    const catalogBody = (await catalog.json()) as {
+      agents: Array<{ agent: Record<string, unknown> }>;
+    };
+    expect(detailBody.agent).toEqual(catalogBody.agents[0]?.agent);
+
+    // A name the catalog does not serve — a foreign name or the
+    // send-only peer the fleet never lists — is their honest not-found
+    // (their classifier keys the 404; their empty-state then says the
+    // true word). Both transports, one answer (the 1062 law).
+    for (const name of ["ghost", "drover"]) {
+      const miss = await api(`/api/agents/${name}`);
+      expect(miss.status, name).toBe(404);
+      expect(((await miss.json()) as { error: string }).error, name).toBe(
+        `drover: no agent '${name}' in the fleet's rows — the catalog holds the room's hosts`,
+      );
+    }
+    const cLabel = await api("/c/kkk-id/api/agents/kkk");
+    expect(cLabel.status).toBe(200);
+    expect(((await cLabel.json()) as { agent: Record<string, unknown> }).agent).toEqual(
+      catalogBody.agents[0]?.agent,
+    );
+    expect(tauri.state.reports).toContain("mapped GET /c/kkk-id/api/agents/kkk");
+
+    // The editors the detail page mounts and the agent-context bundle
+    // stay on the refusal tail CONSCIOUSLY: the agent's authored files
+    // (SOUL.md / MEMORY.md / HEARTBEAT.md) live on the hosts and no
+    // protocol verb reads them; their editors render their own honest
+    // load-error state for ANY failure (no body word is read), and the
+    // write verbs are unreachable — an editor only renders its save
+    // flow after a successful read, which the fleet never serves.
+    // /api/agent/context has no callers (the machine sweep found none).
+    for (const [method, path] of [
+      ["GET", "/api/agents/kkk/soul"],
+      ["GET", "/api/agents/kkk/memory"],
+      ["GET", "/api/agents/kkk/heartbeat"],
+      ["PUT", "/api/agents/kkk/heartbeat"],
+      ["POST", "/api/agents/kkk/memory/entries"],
+      ["GET", "/api/agent/context"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("speaks the model catalog from the app's memory, never a wire burn", async () => {
     tauri.state.catalog.providers = [
       {
