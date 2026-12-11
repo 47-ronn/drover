@@ -3600,6 +3600,69 @@ describe("drover-bridge domain contracts", () => {
     expect(profilesBody[0]?.created_at).toBe(bridge.BOOTED_AT);
   });
 
+  it("refuses the registry's write verbs on the desk: the room cannot remove or archive itself", async () => {
+    // The desk row's menu (settings -> projects) offers Archive/Remove,
+    // and their confirm dialog renders the failure's message slot — the
+    // tail's {code, message} shape has no `error` field, so the operator
+    // read the number-word "Failed to delete workspace: 503". The desk
+    // is the room itself: every answer the registry gives next still
+    // holds it active and present (the PATCH rule), and their keyed
+    // code workspace_busy would render "Stop active work…" — a world
+    // that never comes — so the door speaks the desk's word at 503 and
+    // borrows none of their verdict words. A foreign id is their honest
+    // not-found: the registry holds nothing else.
+    const remove = await api("/api/workspaces/drover", { method: "DELETE" });
+    expect(remove.status).toBe(503);
+    expect((await remove.json()) as { error: string }).toEqual({
+      error: "drover: the desk is the room itself — it cannot be removed; the next list would still return it",
+    });
+    expect(tauri.state.reports).toContain("mapped DELETE /api/workspaces/drover");
+
+    const archive = await api("/api/workspaces/drover/archive", { method: "POST" });
+    expect(archive.status).toBe(503);
+    expect((await archive.json()) as { error: string }).toEqual({
+      error: "drover: the desk is the room itself — it cannot be archived; the next list would still return it",
+    });
+    const unarchive = await api("/api/workspaces/drover/unarchive", { method: "POST" });
+    expect(unarchive.status).toBe(503);
+    expect((await unarchive.json()) as { error: string }).toEqual({
+      error: "drover: the desk is never archived — there is nothing to unarchive",
+    });
+
+    // A foreign id: the registry truly holds nothing else — their
+    // not-found status, the fleet's word.
+    const foreign = await api("/api/workspaces/cloud-copy", { method: "DELETE" });
+    expect(foreign.status).toBe(404);
+    expect((await foreign.json()) as { error: string }).toEqual({
+      error: "drover: no workspace 'cloud-copy' in the registry — the fleet keeps one desk",
+    });
+
+    // The remote-computer transport label reaches the same door (the
+    // 1062 law): a computer label never invents a removable desk.
+    const cLabel = await api("/c/kkk-id/api/workspaces/drover/archive", { method: "POST" });
+    expect(cLabel.status).toBe(503);
+    expect(((await cLabel.json()) as { error: string }).error).toContain("cannot be archived");
+    expect(tauri.state.reports).toContain("mapped POST /c/kkk-id/api/workspaces/drover/archive");
+
+    // The verbs no live chrome can reach stay on the refusal tail
+    // CONSCIOUSLY: create and resolve are gated behind the folder
+    // field's validation (the browse door's honest refusal — wave 1081
+    // — never lets the Add-project submit fire; the onboarding wizard
+    // is cold behind the gate-off account) and update has no callers.
+    for (const [method, path] of [
+      ["POST", "/api/workspaces"],
+      ["POST", "/api/workspaces/resolve"],
+      ["PATCH", "/api/workspaces/drover"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("keeps the doors agreed on what a profile is: every instance runs under the registry's one profile", async () => {
     // The registry serves ONE profile ("default" — their PERMANENT_PROFILE,
     // the destination their scope filters match); the instance rows used to

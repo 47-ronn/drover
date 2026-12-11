@@ -2,7 +2,7 @@
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
 import type { RouteCtx, Snapshot } from "./bridge-core";
 import { BOOTED_AT, errorPayload, instanceRows, json, nowIso, report, snapshot, sse } from "./bridge-core";
-import { sessionRows } from "./bridge-sessions";
+import { sessionRows, SESSION_WORKSPACE_ID } from "./bridge-sessions";
 
 
 export function accountStatus(): Response {
@@ -186,6 +186,45 @@ export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
         ],
       }),
     );
+  }
+  // The registry's write verbs (remove, archive, unarchive) on the ONE
+  // row the list door returns: the desk is the room itself, so no verb
+  // can act on it — every answer the registry gives next (the list, the
+  // detail) still holds the desk active and present, and a state the
+  // next GET would not return is the lie chain (the PATCH rule). Their
+  // confirm dialog renders the failure's message slot (their adapter
+  // reads the body's `error` field) and keys exactly one code,
+  // `workspace_busy`, whose own render — "Stop active work before
+  // archiving this project." — promises a world where stopping the work
+  // unlocks the verb; for the desk no such world exists, so the honest
+  // refusal borrows neither that code nor their not-found status (the
+  // desk IS found — the list says so). A foreign id speaks their
+  // not-found truth: the registry truly holds nothing else. The other
+  // write verbs stay on the refusal tail CONSCIOUSLY: create and
+  // resolve are gated behind the folder field's validation (the browse
+  // door's honest refusal — wave 1081 — never lets the Add-project
+  // submit fire) and update has no callers (the machine sweep found
+  // none). Both transports (the 1062 law).
+  const wsRemove =
+    method === "DELETE" ? /^\/(?:c\/[^/]+\/)?api\/workspaces\/([^/]+)$/.exec(path) : null;
+  const wsArchive =
+    method === "POST"
+      ? /^\/(?:c\/[^/]+\/)?api\/workspaces\/([^/]+)\/(archive|unarchive)$/.exec(path)
+      : null;
+  if (wsRemove !== null || wsArchive !== null) {
+    report(key, "mapped");
+    const id = decodeURIComponent((wsRemove !== null ? wsRemove[1] : wsArchive?.[1]) ?? "");
+    if (id !== SESSION_WORKSPACE_ID) {
+      return Promise.resolve(
+        json(404, { error: `drover: no workspace '${id}' in the registry — the fleet keeps one desk` }),
+      );
+    }
+    const deskWord = wsRemove
+      ? "drover: the desk is the room itself — it cannot be removed; the next list would still return it"
+      : wsArchive?.[2] === "unarchive"
+        ? "drover: the desk is never archived — there is nothing to unarchive"
+        : "drover: the desk is the room itself — it cannot be archived; the next list would still return it";
+    return Promise.resolve(json(503, { error: deskWord }));
   }
 
   // The focused-desk doors (slice 23): their chrome polls these on every
