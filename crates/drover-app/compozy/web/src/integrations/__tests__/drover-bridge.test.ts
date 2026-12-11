@@ -426,6 +426,41 @@ describe("drover-bridge contracts", () => {
     expect([...times].sort().reverse()).toEqual(times);
   });
 
+  it("honors the session list's agent filter: an agent with dialogs has work", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // Their agent pages read this door filtered by agent (the detail
+    // home's recent-work items, the permissions page's running-session
+    // check) — answering an empty list claimed an agent with live
+    // dialogs had never worked. The filter is the row's own word
+    // (agent_name — the host whose autoscan holds the dialog).
+    const kkk = await api("/api/sessions?agent=kkk");
+    expect(kkk.status).toBe(200);
+    const kkkBody = (await kkk.json()) as {
+      sessions: Array<{ id: string; agent_name: string }>;
+      page: { total: number };
+    };
+    expect(kkkBody.page.total).toBe(2);
+    expect(kkkBody.sessions.map((s) => s.id).sort()).toEqual(["d-live", "d-old"]);
+    expect(kkkBody.sessions.every((s) => s.agent_name === "kkk")).toBe(true);
+    const local = await api("/api/sessions?agent=local");
+    const localBody = (await local.json()) as {
+      sessions: Array<{ id: string; agent_name: string }>;
+      page: { total: number };
+    };
+    expect(localBody.page.total).toBe(1);
+    expect(localBody.sessions[0]).toMatchObject({ id: "d-dead", agent_name: "local" });
+    const ghost = await api("/api/sessions?agent=ghost");
+    expect(((await ghost.json()) as { page: { total: number } }).page.total).toBe(0);
+
+    // Their `type` classes stay refused as empty (the fleet derives
+    // none of their session types), and the archive tab is their
+    // daemon's own store — the fleet archives nothing.
+    const typed = await api("/api/sessions?type=live");
+    expect(((await typed.json()) as { page: { total: number } }).page.total).toBe(0);
+    const archived = await api("/api/sessions?agent=kkk&archive=only");
+    expect(((await archived.json()) as { page: { total: number } }).page.total).toBe(0);
+  });
+
   it("counts the fleet's lanes and live dialogs", () => {
     const snap = fleetSnapshot();
     const counts = bridge.fleetCounts(snap);

@@ -4269,6 +4269,27 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  it("answers the agent's activity digest with their own no-route word: the fleet keeps no digest", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The detail home reads the digest beside the sessions list; their
+    // adapter maps 404 to `null` BY DESIGN ("no route means no digest,
+    // never a made-up one") and the home hides the section — the
+    // refusal IS their honest state machine's input, so the door
+    // speaks 404 (their declared "no route" slot), not the tail's 503
+    // that would hang the section in "loading" forever.
+    const activity = await api("/api/agents/kkk/activity?days=30");
+    expect(activity.status).toBe(404);
+    expect((await activity.json()) as { error: string }).toEqual({
+      error:
+        "drover: the fleet keeps no activity digest for 'kkk' — its work is the sessions list their home reads beside it",
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/agents/kkk/activity");
+    const cLabel = await api("/c/kkk-id/api/agents/kkk/activity");
+    expect(cLabel.status).toBe(404);
+    expect(((await cLabel.json()) as { error: string }).error).toContain("keeps no activity digest");
+    expect(tauri.state.reports).toContain("mapped GET /c/kkk-id/api/agents/kkk/activity");
+  });
+
   it("speaks the model catalog from the app's memory, never a wire burn", async () => {
     tauri.state.catalog.providers = [
       {

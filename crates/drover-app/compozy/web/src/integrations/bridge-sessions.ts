@@ -100,7 +100,19 @@ export function mapSessions(snap: Snapshot, query: URLSearchParams): Response {
     });
   }
   if (state) rows = rows.filter((r) => r.state === state);
-  if (query.get("type") || query.get("agent")) rows = [];
+  // The agent filter is the row's own word (agent_name — the host whose
+  // autoscan index holds the dialog): their agent pages read these rows
+  // for the detail home's recent-work items and the permissions page's
+  // running-session check — answering an empty list claimed an agent
+  // with live dialogs had never worked (the 1083 door made those pages
+  // reachable). Their `type` classes stay refused as empty: the fleet
+  // derives none of their session types. The archive tab is their
+  // daemon's own store — the fleet archives nothing, so an
+  // archive-only read is honestly empty.
+  const agentFilter = query.get("agent");
+  if (agentFilter) rows = rows.filter((r) => r.agent_name === agentFilter);
+  else if (query.get("type")) rows = [];
+  if (query.get("archive") === "only") rows = [];
   const page: Record<string, unknown> = {
     has_more: false,
     limit: rows.length,

@@ -711,6 +711,24 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
       return json(200, { agent: (row as { agent: unknown }).agent });
     });
   }
+  // The activity digest: their detail home reads it beside the
+  // sessions list (the recent-work section rides the sessions door's
+  // agent filter — the fleet's own rows; the digest is a derived
+  // aggregate their daemon keeps, and the fleet keeps none). Their
+  // adapter maps 404 to `null` BY DESIGN ("no route means no digest,
+  // never a made-up one") and their home hides the section — the
+  // refusal IS their honest state machine's input. The days/profile
+  // query rides the URL; both transports (the 1062 law).
+  const agentActivity =
+    method === "GET" ? /^\/(?:c\/[^/]+\/)?api\/agents\/([^/]+)\/activity$/.exec(path) : null;
+  if (agentActivity !== null) {
+    report(key, "mapped");
+    return Promise.resolve(
+      json(404, {
+        error: `drover: the fleet keeps no activity digest for '${decodeURIComponent(agentActivity[1] ?? "")}' — its work is the sessions list their home reads beside it`,
+      }),
+    );
+  }
   // The providers catalog (0.6 slice 20): the fleet's model truth from
   // the app's memory — per-host rows in their words. The write doors
   // (PUT/DELETE/enabled) stay unmapped on purpose: keys live in each
