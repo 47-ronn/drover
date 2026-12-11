@@ -35,22 +35,30 @@ export function activityEventId(e: JournalLine): string {
 // workflow lines speak task.* (their lifecycle class — the stream hook
 // refreshes attention/outcome aggregates on task.* immediately, which a
 // workflow firing or ending IS), connection/scan lines speak fleet.*.
+// The name is ANY single-line text — validate_spine refuses only empty
+// and multi-line names, so the name's word count is no parse anchor
+// (a `\S+` name capture turned every spaced name's line into
+// fleet.event: the domain grid's spaced-name fixture caught it, wave
+// 1049). The parse reads the grammar's KEYWORDS the way endingOutcome
+// already does — the words the engine's line builders write after the
+// name (`fired · iter`, `ended <ending>`, `stalled`, `tick error`,
+// `cancelled its task`).
 export function activityKind(line: string): { type: string; outcome?: string } {
-  const wf = /^workflow (\S+) (.+)$/.exec(line);
+  const wf = /^workflow (.+)$/.exec(line);
   if (wf) {
-    const rest = wf[2] ?? "";
-    if (/^(re-)?fired ·/.test(rest)) return { type: "task.started" };
-    if (rest.startsWith("ended ")) {
-      const ending = rest.slice("ended ".length);
+    const rest = wf[1] ?? "";
+    if (/ (?:re-)?fired · iter /.test(rest)) return { type: "task.started" };
+    if (rest.includes(" ended ")) {
+      const ending = rest.slice(rest.lastIndexOf(" ended ") + " ended ".length);
       if (ending === "done") return { type: "task.completed", outcome: "success" };
       if (ending === "failed") return { type: "task.failed", outcome: "failure" };
       if (ending === "cancelled") return { type: "task.cancelled" };
       if (ending === "stalled") return { type: "task.stalled", outcome: "warning" };
       return { type: `task.ended.${ending}` };
     }
-    if (rest === "stalled") return { type: "task.stalled", outcome: "warning" };
-    if (rest.startsWith("tick error")) return { type: "task.error", outcome: "warning" };
-    if (rest.startsWith("cancelled its task")) return { type: "task.cancelled" };
+    if (/(^| )stalled$/.test(rest)) return { type: "task.stalled", outcome: "warning" };
+    if (rest.includes(" tick error ")) return { type: "task.error", outcome: "warning" };
+    if (rest.includes("cancelled its task")) return { type: "task.cancelled" };
     return { type: "fleet.event" };
   }
   const peer = /^task (\S+) → (.+)$/.exec(line);

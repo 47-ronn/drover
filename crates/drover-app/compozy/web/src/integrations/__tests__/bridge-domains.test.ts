@@ -3,17 +3,25 @@
 // summary), the observe/notifications ring (attention, acknowledge,
 // loop-requests, the tasks dashboard, the settings sections) and the
 // fleet extras (profiles, agents catalog, honest empties, the model
-// catalog from memory). Same law as the core grid: every mapped door
-// answers in THEIR schema, refusals ride THEIR envelope, and the data
-// source is drover's `state` snapshot — HERE SPEAKING THE REAL WIRE:
-// the workflow's state is the store's verbatim word
-// (`needs_human[:reason]`, `ended:<ending>`), the fields ApiWorkflow
-// always serializes are always in the fixture (a thinner snapshot is a
-// word the wire never sends — the fixture lie that hid every
-// state-word door behind a green grid).
+// catalog from memory) and the journal ring (the activity feed and their
+// Home — both reading the shell's `journal_tail` door). Same law as the
+// core grid: every mapped door answers in THEIR schema, refusals ride
+// THEIR envelope, and the data source is drover's `state` snapshot —
+// HERE SPEAKING THE REAL WIRE: the workflow's state is the store's
+// verbatim word (`needs_human[:reason]`, `ended:<ending>`), the fields
+// ApiWorkflow always serializes are always in the fixture (a thinner
+// snapshot is a word the wire never sends — the fixture lie that hid
+// every state-word door behind a green grid). The journal fixture obeys
+// the same law: JournalLine verbatim (t is Unix MILLISECONDS, agent is
+// null for the relay's own lines — serde has no skip), and the lines are
+// the fleet's OWN words (engine.rs/peer.rs: `workflow <name> ended done`,
+// `task <id8> → Done`, `connected ·`, `scanned ·`, `relay link lost`).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { components } from "../../../../packages/client/src/generated/openapi/compozy-openapi";
+
+import type { JournalLine } from "../bridge-observe";
+import { overviewOf } from "../bridge-observe";
 
 type ErrorPayload = components["schemas"]["ErrorPayload"];
 
@@ -24,18 +32,23 @@ const nativeFetch = vi.hoisted(() => vi.fn(async () => new Response("native-ok")
 // The shell seam: `state` returns the fleet snapshot, `front_report`
 // collects the registry lines, `provider_catalog` answers from the
 // app's memory (the model-catalog door's own source — a poll never
-// burns the wire).
+// burns the wire), and `journal_tail` serves the board journal — the
+// activity feed's and their Home's history door.
 const tauri = vi.hoisted(() => {
   const state: {
     snap: unknown;
     throwOnState: boolean;
     reports: string[];
     catalog: { providers: unknown[] };
+    journal: unknown[];
+    throwOnJournal: boolean;
   } = {
     snap: null,
     throwOnState: false,
     reports: [],
     catalog: { providers: [] },
+    journal: [],
+    throwOnJournal: false,
   };
   const shell = {
     core: {
@@ -50,6 +63,10 @@ const tauri = vi.hoisted(() => {
         }
         if (cmd === "provider_catalog") {
           return { providers: state.catalog.providers };
+        }
+        if (cmd === "journal_tail") {
+          if (state.throwOnJournal) throw new Error("dead journal");
+          return state.journal;
         }
         return null;
       },
@@ -174,6 +191,26 @@ function fleetSnapshot(): Snapshot {
   };
 }
 
+// The board journal tail, newest first (the peer pushes to the front —
+// the same order the console's F3 shows), in the fleet's OWN words. One
+// entry is a REPLAY (the same t+agent+line twice): the journal dedupes
+// by that triple, and the feed's id is exactly that key — their prepend
+// drops the second copy, never a duplicate row.
+function journalFixture(): JournalLine[] {
+  const base = 1_700_000_000_000;
+  return [
+    { t: base + 360_000, agent: null, line: "relay link lost — reconnecting" },
+    { t: base + 300_000, agent: "kkk", line: "scanned · 2 clis · 3 dialogs · 1 live" },
+    { t: base + 240_000, agent: "local", line: "workflow stalled one stalled" },
+    { t: base + 180_000, agent: "local", line: "workflow failed one ended failed" },
+    { t: base + 120_000, agent: "local", line: "workflow done one ended done" },
+    { t: base + 120_000, agent: "local", line: "workflow done one ended done" },
+    { t: base + 60_000, agent: "kkk", line: "task t9c1 → Done" },
+    { t: base, agent: "kkk", line: "workflow loop two re-fired · iter 2/3 → t9c1 on kkk" },
+    { t: base, agent: null, line: "connected · session a1b2c3d4" },
+  ];
+}
+
 async function api(path: string, init?: RequestInit): Promise<Response> {
   return globalThis.fetch(path, init);
 }
@@ -189,6 +226,8 @@ describe("drover-bridge domain contracts", () => {
     tauri.state.throwOnState = false;
     tauri.state.snap = null;
     tauri.state.catalog.providers = [];
+    tauri.state.journal = [];
+    tauri.state.throwOnJournal = false;
   });
 
   // ---- the sessions depth -------------------------------------------------
@@ -436,6 +475,308 @@ describe("drover-bridge domain contracts", () => {
     expect(att.section).toBe("attention");
     expect(att.workspace_id).toBe("drover");
     expect(att.config).toEqual({ toasts: false, sound: false, system: true, muted_workspaces: [] });
+  });
+
+  // ---- the journal ring (the shell's journal_tail doors) -------------------
+
+  it("speaks the journal as their feed: the fleet's own words, the dedupe id, agent-less relay rows", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.journal = journalFixture();
+    const res = await api("/api/logs");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      events: Array<{
+        id: string;
+        type: string;
+        outcome?: string;
+        timestamp: string;
+        agent_name: string;
+        summary: string;
+        profile_id: string;
+        workspace_id: string;
+        spawn_depth: number;
+      }>;
+    };
+    // The journal's own order rides — the same tail F3 shows, newest first.
+    expect(body.events).toHaveLength(9);
+    // The lifecycle classes come from the fleet's own line words: the
+    // workflow's endings speak task.* (their stream hook refreshes the
+    // aggregates on task.* — a workflow ending IS a task lifecycle step),
+    // connection/scan lines speak fleet.*.
+    const done = body.events.find((e) => e.summary === "workflow done one ended done");
+    expect(done).toMatchObject({
+      type: "task.completed",
+      outcome: "success",
+      agent_name: "local",
+    });
+    const failed = body.events.find((e) => e.summary === "workflow failed one ended failed");
+    expect(failed).toMatchObject({ type: "task.failed", outcome: "failure" });
+    const stalled = body.events.find((e) => e.summary === "workflow stalled one stalled");
+    expect(stalled).toMatchObject({ type: "task.stalled", outcome: "warning" });
+    const refire = body.events.find((e) => e.summary.startsWith("workflow loop two re-fired"));
+    expect(refire).toMatchObject({ type: "task.started", agent_name: "kkk" });
+    // The peer's early note (`task <id8> → Done` — the pane's status
+    // arriving before the workflow's own ending) is the same lifecycle
+    // class, its Debug word recognized verbatim.
+    const peerDone = body.events.find((e) => e.summary === "task t9c1 → Done");
+    expect(peerDone).toMatchObject({ type: "task.completed", outcome: "success", agent_name: "kkk" });
+    // Relay-level lines have no host — agent_name is "" (their schema
+    // wants the field; the feed renders no chip).
+    const connected = body.events.find((e) => e.summary.startsWith("connected ·"));
+    expect(connected).toMatchObject({ type: "fleet.connected", agent_name: "" });
+    expect(body.events.find((e) => e.summary.startsWith("scanned ·"))).toMatchObject({
+      type: "fleet.scanned",
+    });
+    expect(body.events.find((e) => e.summary.startsWith("relay link lost"))).toMatchObject({
+      type: "fleet.connection_lost",
+      outcome: "warning",
+    });
+    // The id IS the journal's dedupe key (t, agent, line): the replayed
+    // ending carries the SAME id — their feed dedupes by id, so a
+    // replayed event never becomes a second row.
+    const replay = body.events.filter((e) => e.summary === "workflow done one ended done");
+    expect(replay).toHaveLength(2);
+    expect(replay[0]?.id).toBe(replay[1]?.id);
+    expect(new Set(body.events.map((e) => e.id)).size).toBe(8);
+    // The row's own words: the line's t as their ISO stamp, the one
+    // profile/workspace the journal is about.
+    expect(done?.timestamp).toBe(new Date(1_700_000_120_000).toISOString());
+    expect(done).toMatchObject({
+      profile_id: "drover",
+      workspace_id: "drover",
+      spawn_depth: 0,
+    });
+  });
+
+  it("filters the feed the way their shell asks: agent, class, since, error_only, limit; unknown concepts honestly empty", async () => {
+    tauri.state.journal = journalFixture();
+    const byAgent = await api("/api/logs?agent_name=kkk");
+    const agentBody = (await byAgent.json()) as { events: Array<{ agent_name: string }> };
+    expect(agentBody.events).toHaveLength(3);
+    expect(agentBody.events.every((e) => e.agent_name === "kkk")).toBe(true);
+
+    const byType = await api("/api/logs?type=task.completed");
+    const typeBody = (await byType.json()) as { events: Array<{ summary: string }> };
+    // The workflow's ending AND the peer's early note — the same class.
+    expect(typeBody.events.map((e) => e.summary)).toEqual([
+      "workflow done one ended done",
+      "workflow done one ended done",
+      "task t9c1 → Done",
+    ]);
+
+    const since = encodeURIComponent(new Date(1_700_000_300_000).toISOString());
+    const bySince = await api(`/api/logs?since=${since}`);
+    const sinceBody = (await bySince.json()) as { events: Array<{ summary: string }> };
+    expect(sinceBody.events.map((e) => e.summary)).toEqual([
+      "relay link lost — reconnecting",
+      "scanned · 2 clis · 3 dialogs · 1 live",
+    ]);
+
+    const errOnly = await api("/api/logs?error_only=true");
+    const errBody = (await errOnly.json()) as { events: Array<{ summary: string }> };
+    // warning/failure outcomes only: the stall, the failed ending, the
+    // lost link — the healthy majority drops out.
+    expect(errBody.events.map((e) => e.summary)).toEqual([
+      "relay link lost — reconnecting",
+      "workflow stalled one stalled",
+      "workflow failed one ended failed",
+    ]);
+
+    const limited = await api("/api/logs?limit=2");
+    const limitBody = (await limited.json()) as { events: unknown[] };
+    expect(limitBody.events).toHaveLength(2);
+
+    // Selectors naming concepts the journal has no rows for honestly
+    // match nothing (their own mapSessions precedent).
+    const unknown = await api("/api/logs?session_id=d-live");
+    expect(await unknown.json()).toEqual({ events: [] });
+  });
+
+  it("refuses the feed in their envelope when the journal door is dead", async () => {
+    tauri.state.throwOnJournal = true;
+    const res = await api("/api/logs");
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: 503, message: "drover: journal unavailable" });
+  });
+
+  it("paints their Home from the fleet: the gate is the attention zone, the usage is honest zeros, the old journal says stale", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.journal = journalFixture(); // 2023 stamps — years old, stale is deterministic
+    const res = await api("/api/observe/overview?usage_window=7");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      overview: {
+        schema_version: string;
+        attention: {
+          total: number;
+          by_kind: Record<string, number>;
+          items: Array<{
+            kind: string;
+            title: string;
+            detail: string;
+            notification_id: string;
+            task_id: string;
+            actions: string[];
+          }>;
+        };
+        today: { runs_completed: number; runs_failed: number; tasks_closed: number };
+        outcomes: {
+          window_days: number;
+          days: unknown[];
+          completed: number;
+          failed: number;
+          canceled: number;
+          success_pct: number;
+        };
+        usage: {
+          window_days: number;
+          retention_days: number;
+          truncated: boolean;
+          total_tokens: number;
+          days: unknown[];
+          agent_share: unknown[];
+          profiles: unknown[];
+        };
+        system: { hook_runs_today: number; hook_failures_today: number; retention_days: number };
+        freshness: {
+          latest_activity_at: string;
+          stale_after_ms: number;
+          stale: boolean;
+          status: string;
+          has_live_work: boolean;
+        };
+      };
+    };
+    const o = body.overview;
+    expect(o.schema_version).toBe("observe-overview/v1");
+    // The attention zone is the parked gate — the bell's rows at their
+    // second door: kind approval (a gate asks approve/reject), the WHY
+    // verbatim, the verbs the fleet honors riding `actions`.
+    expect(o.attention.total).toBe(1);
+    expect(o.attention.by_kind).toEqual({ approval: 1, failure: 0, needs_input: 0 });
+    expect(o.attention.items[0]).toMatchObject({
+      kind: "approval",
+      title: "gated",
+      notification_id: "w-gate",
+      task_id: "w-gate",
+      actions: ["approve", "reject"],
+    });
+    expect(o.attention.items[0]?.detail).toContain("the join is vacuously met");
+    // History windows are the journal's memory: a 2023 tail is honestly
+    // OUT of the 14-day window — no invented history behind it.
+    expect(o.today).toEqual({ runs_completed: 0, runs_failed: 0, tasks_closed: 0 });
+    expect(o.outcomes).toMatchObject({
+      window_days: 14,
+      days: [],
+      completed: 0,
+      failed: 0,
+      canceled: 0,
+      success_pct: 0,
+    });
+    // The fleet meters no tokens — honest zeros, the asked window echoed.
+    expect(o.usage).toEqual({
+      window_days: 7,
+      retention_days: 0,
+      truncated: false,
+      total_tokens: 0,
+      days: [],
+      agent_share: [],
+      profiles: [],
+    });
+    expect(o.system).toEqual({ hook_runs_today: 0, hook_failures_today: 0, retention_days: 0 });
+    // Freshness: the newest line is years old → stale, but live work (the
+    // fired row) keeps has_live_work true — stale feed, breathing fleet.
+    expect(o.freshness.stale_after_ms).toBe(60_000);
+    expect(o.freshness.stale).toBe(true);
+    expect(o.freshness.status).toBe("stale");
+    expect(o.freshness.has_live_work).toBe(true);
+    expect(o.freshness.latest_activity_at).toBe(new Date(1_700_000_360_000).toISOString());
+  });
+
+  it("keeps Home alive when the journal side-read dies: the snapshot truth stays, the history goes honestly empty", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.throwOnJournal = true;
+    const res = await api("/api/observe/overview");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      overview: {
+        attention: { total: number };
+        outcomes: { days: unknown[]; completed: number };
+        freshness: { stale: boolean; has_live_work: boolean };
+      };
+    };
+    const o = body.overview;
+    // A failed side-read is not a failed screen: attention and freshness
+    // stay true, the history windows go honestly empty.
+    expect(o.attention.total).toBe(1);
+    expect(o.outcomes).toMatchObject({ days: [], completed: 0 });
+    expect(o.freshness.has_live_work).toBe(true);
+  });
+
+  it("refuses Home in their envelope when the snapshot is gone", async () => {
+    tauri.state.throwOnState = true;
+    const res = await api("/api/observe/overview");
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ code: 503, message: "drover: no snapshot" });
+  });
+
+  it("buckets the endings the way their Home draws them (a pinned clock)", () => {
+    // A pinned wall clock makes the bucketing deterministic: today starts
+    // at LOCAL midnight, the window is 14 days back from that midnight.
+    const now = new Date("2026-12-11T15:30:00").getTime();
+    const journal: JournalLine[] = [
+      { t: now - 2 * 60_000, agent: "kkk", line: "workflow loop two ended done" },
+      { t: now - 2 * 3_600_000, agent: "kkk", line: "workflow gate hold ended failed" },
+      { t: now - 90 * 60_000, agent: null, line: "connected · session ab12cd34" },
+      { t: now - 3 * 86_400_000, agent: "local", line: "workflow old ended cancelled" },
+      { t: now - 20 * 86_400_000, agent: "local", line: "workflow ancient ended done" },
+    ];
+    const o = overviewOf(fleetSnapshot(), journal, 30, now) as {
+      today: { runs_completed: number; runs_failed: number; tasks_closed: number };
+      outcomes: {
+        window_days: number;
+        days: Array<{ date: string; completed: number; failed: number; canceled: number }>;
+        completed: number;
+        failed: number;
+        canceled: number;
+        success_pct: number;
+      };
+      pulse: {
+        window_days: number;
+        buckets: Array<{ weekday: number; hour: number; events: number }>;
+        busiest?: { weekday: number; hour: number; events: number };
+      };
+      freshness: { stale: boolean; status: string; has_live_work: boolean };
+    };
+    // Today counts the two endings after local midnight; the 20-day-old
+    // ending is outside the window — no invented history behind the
+    // journal.
+    expect(o.today).toEqual({ runs_completed: 1, runs_failed: 1, tasks_closed: 2 });
+    // Outcomes: the window's decided rows; cancelled is cancel-class.
+    expect(o.outcomes).toMatchObject({
+      window_days: 14,
+      completed: 1,
+      failed: 1,
+      canceled: 1,
+      success_pct: 33.3, // one of three decided — rounded to a tenth, nothing clamped
+    });
+    expect(o.outcomes.days).toEqual([
+      { date: "2026-12-08", completed: 0, failed: 0, canceled: 1 },
+      { date: "2026-12-11", completed: 1, failed: 1, canceled: 0 },
+    ]);
+    // The pulse is the journal's hours (weekday Sunday-first × hour),
+    // every line — not only endings; the busiest cell is the first max.
+    expect(o.pulse.window_days).toBe(14);
+    expect(o.pulse.buckets).toEqual([
+      { weekday: 5, hour: 15, events: 1 }, // Fri 15:xx — two minutes ago
+      { weekday: 5, hour: 13, events: 1 }, // Fri 13:xx
+      { weekday: 5, hour: 14, events: 1 }, // Fri 14:xx
+      { weekday: 2, hour: 15, events: 1 }, // Tue 15:xx — three days ago
+    ]);
+    expect(o.pulse.busiest).toEqual({ weekday: 5, hour: 15, events: 1 });
+    // Freshness off the pinned clock: the newest line is 2 minutes old —
+    // past their 60 s threshold → stale, live work (the fired row) true.
+    expect(o.freshness).toMatchObject({ stale: true, status: "stale", has_live_work: true });
   });
 
   // ---- the fleet extras ----------------------------------------------------
