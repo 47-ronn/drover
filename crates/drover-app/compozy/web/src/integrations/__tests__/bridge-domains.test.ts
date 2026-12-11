@@ -915,6 +915,130 @@ describe("drover-bridge domain contracts", () => {
     expect(thirdBody.dashboard.queue.oldest_queued_at).toBe(bridge.iso(1_699_999_900_000));
   });
 
+  // ---- the daemon-machinery hunt (1068): scheduler + tool-approvals ----
+  // The tasks dashboard's queue section rendered a MISSING status as a
+  // green "Running" pill (the failure rendered as success) and the
+  // settings General page's remembered-decisions section showed an
+  // error banner — both consumers now speak the fleet's truth in their
+  // own shapes, derived from the same derivation the dashboard door
+  // speaks.
+
+  it("speaks the scheduler status from the board — the dashboard's own numbers", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/scheduler");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      scheduler: {
+        active_claim_count: number;
+        as_of: string;
+        needs_attention_run_count: number;
+        paused: boolean;
+        paused_task_count: number;
+        queued_run_count: number;
+        starved_run_count: number;
+      };
+    };
+    // Agreement by construction: running claims are the live dispatch
+    // (the dashboard's running_runs), waiting runs are the armed queue
+    // (queue.total — the fixture board holds gated/fired/done, nothing
+    // armed), attention is the parked gate (awaiting_approval).
+    expect(body.scheduler).toEqual({
+      active_claim_count: 1,
+      as_of: bridge.iso(1_700_000_000_000),
+      needs_attention_run_count: 1,
+      paused: false, // the engine dispatches — the green pill is TRUE here
+      paused_task_count: 0, // the fleet pauses nothing (honest zero)
+      queued_run_count: 0,
+      starved_run_count: 0, // no starvation concept (honest zero)
+    });
+    // The unsaid words stay unsaid: no cycle counters, no pause story.
+    expect(JSON.stringify(body.scheduler)).not.toContain("counters");
+    expect(JSON.stringify(body.scheduler)).not.toContain("paused_by");
+    expect(tauri.state.reports).toContain("mapped GET /api/scheduler");
+  });
+
+  it("queues the armed rows: the backlog and the status count the same wait", async () => {
+    const snap = fleetSnapshot();
+    snap.workflows.push({
+      id: "w-arm",
+      name: "armed one",
+      lane: "armed",
+      state: "armed",
+      dst_agent: "local",
+      note: null,
+      iterations: 0,
+      max_iterations: 1,
+      require_gate: false,
+      created_at: 1_699_999_000_000,
+      state_changed_at: 1_699_999_900_000,
+      join: "all",
+      sources: [],
+      prompt: "wait",
+    });
+    tauri.state.snap = snap;
+    const status = await api("/api/scheduler");
+    const s = (await status.json()) as { scheduler: { queued_run_count: number } };
+    expect(s.scheduler.queued_run_count).toBe(1);
+    const res = await api("/api/scheduler/backlog?scope=all&include_paused=true&limit=5");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      backlog: {
+        total: number;
+        runs: Array<{
+          run: { id: string; task_id: string; status: string };
+          task: { title: string; effective_paused: boolean; status: string };
+        }>;
+      };
+    };
+    // total is the queue's WHOLE truth; runs obey their page limit (5
+    // over one armed row).
+    expect(body.backlog.total).toBe(1);
+    expect(body.backlog.runs).toHaveLength(1);
+    // The row speaks the task doors' own pre-fire words: the house
+    // `${id}#next` run family and the workflow's name as the title.
+    expect(body.backlog.runs[0]?.run).toMatchObject({ id: "w-arm#next", task_id: "w-arm" });
+    expect(body.backlog.runs[0]?.task).toMatchObject({
+      title: "armed one",
+      status: "ready", // taskStateOf's word for armed — the dashboard's word
+      effective_paused: false, // the pill renders "Queued", which is what it is
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/scheduler/backlog");
+  });
+
+  it("answers the remembered-decisions door with the fleet's empty memory", async () => {
+    const res = await api("/api/tool-approval-grants?workspace_id=drover");
+    expect(res.status).toBe(200);
+    // The NEEDS YOU gate asks every dispatch — nothing is ever stored,
+    // so the empty list IS the truth and their section renders its own
+    // empty state instead of an error banner.
+    expect(await res.json()).toEqual({ grants: [], total: 0 });
+    expect(tauri.state.reports).toContain("mapped GET /api/tool-approval-grants");
+  });
+
+  it("refuses the daemon's write verbs: no lever, no stored decision, no capture base", async () => {
+    // The refusal family ON PURPOSE (the PATCH rule): pause/resume/
+    // drain pretend a lever over an engine whose pace belongs to the
+    // workflows' own deadlines; set/revoke grants would store a
+    // decision the next GET wouldn't return; the support-bundle family
+    // would pretend to gather a capture base the fleet does not keep.
+    for (const [method, path] of [
+      ["POST", "/api/scheduler/pause"],
+      ["POST", "/api/scheduler/resume"],
+      ["POST", "/api/scheduler/drain"],
+      ["PUT", "/api/tool-approval-grants"],
+      ["DELETE", "/api/tool-approval-grants/g1"],
+      ["POST", "/api/support/bundles"],
+      ["GET", "/api/support/bundles/op-1"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("answers the settings sections with the fleet's own truth", async () => {
     const automation = await api("/api/settings/automation");
     expect(automation.status).toBe(200);
