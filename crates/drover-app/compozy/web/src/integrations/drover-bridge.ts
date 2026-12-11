@@ -19,6 +19,7 @@ import type { Listen, RouteCtx, Snapshot, Tauri } from "./bridge-core";
 import { BOOTED_AT, errorPayload, instanceRows, iso, json, nowIso, parseBody, report, snapshot, sse, sseFrame, tauri, terminalError } from "./bridge-core";
 import { computerRows, fleetCatalogRows, fleetModelEntries, mapAgentCatalog, mapComputers, mapInstances, mapProfiles, routeFleet, workspaceDetailOf } from "./bridge-fleet";
 import { routeDock } from "./bridge-dock";
+import { routeFiles } from "./bridge-files";
 import { routeSettings } from "./bridge-settings";
 import type { JournalLine } from "./bridge-observe";
 import { activityRow, routeObserve } from "./bridge-observe";
@@ -32,6 +33,7 @@ import { installEventSourceShim } from "./bridge-ws-seam";
 export * from "./bridge-core";
 export * from "./bridge-account";
 export * from "./bridge-dock";
+export * from "./bridge-files";
 export * from "./bridge-fleet";
 export * from "./bridge-settings";
 export * from "./bridge-window-commands";
@@ -72,9 +74,6 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
     // not a parseable URL — hand it through
   }
   const path = pathname;
-  if (!path.startsWith("/api/")) {
-    return nativeFetch(input, init);
-  }
   if (!tauri()) {
     // Plain-browser dev (vite dev server): no shell, no bridge — the
     // dev proxy target rule applies (their own env var).
@@ -82,6 +81,15 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   }
 
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  // Computer-scoped calls (their per-computer daemon transport,
+  // `/c/{id}/api/...`) enter the same dispatch: the domains that speak a
+  // computer label answer under it, the rest leave those paths to the
+  // honest refusal tail — a word their chrome recognizes beats the dead
+  // native fetch a webview would hand them.
+  const cScoped = /^\/c\/[^/]+\/api\//.test(path);
+  if (!path.startsWith("/api/") && !cScoped) {
+    return nativeFetch(input, init);
+  }
   const key = `${method} ${path}`;
   const rawBody = await requestBodyText(input, init);
 
@@ -89,7 +97,7 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   // doors are exact-path disjoint across domains, so handler order is free;
   // the contract grid pins the answers either way.
   const ctx: RouteCtx = { method, path, key, query, rawBody };
-  for (const route of [routeAccount, routeSessions, routeObserve, routePalette, routeFleet, routeTerminals, routeDock, routeSettings]) {
+  for (const route of [routeAccount, routeSessions, routeObserve, routePalette, routeFleet, routeTerminals, routeDock, routeSettings, routeFiles]) {
     const answered = await route(ctx);
     if (answered) return answered;
   }

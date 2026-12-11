@@ -1351,6 +1351,68 @@ describe("drover-bridge domain contracts", () => {
     });
   });
 
+  it("refuses the files doors with their own deterministic words: no file index under any root label", async () => {
+    tauri.state.snap = null;
+    // The desk's project root, a nested path, and the session-scoped
+    // variant: entries speaks root_unavailable — their code renders a
+    // dedicated unavailable state for it (the tree's, find's and
+    // search's own panes), not an error banner.
+    for (const path of [
+      "/api/workspaces/drover/files/entries",
+      "/api/workspaces/drover/files/entries?path=docs&show_ignored=true",
+      "/api/workspaces/drover/sessions/d-live/files/entries",
+    ]) {
+      const res = await api(path);
+      expect(res.status, path).toBe(503);
+      const body = (await res.json()) as { error: string; code: string };
+      expect(body.code, path).toBe("root_unavailable");
+      expect(body.error, path).toContain("no file index");
+    }
+    expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/files/entries");
+    expect(tauri.state.reports).toContain(
+      "mapped GET /api/workspaces/drover/sessions/d-live/files/entries",
+    );
+
+    // Go to file and content search: the same root word.
+    for (const path of [
+      "/api/workspaces/drover/files/find?q=read",
+      "/api/workspaces/drover/files/search?q=ok&regex=true",
+    ]) {
+      const res = await api(path);
+      expect(res.status, path).toBe(503);
+      expect(((await res.json()) as { code: string }).code, path).toBe("root_unavailable");
+    }
+
+    // A content read: nothing is stored here — their deterministic
+    // not-found word (the viewer's own state).
+    const content = await api("/api/workspaces/drover/files/content?path=README.md");
+    expect(content.status).toBe(404);
+    expect(((await content.json()) as { code: string }).code).toBe("file_not_found");
+  });
+
+  it("answers the files doors under the computer label too: one fleet behind every /c/{id} transport", async () => {
+    tauri.state.snap = null;
+    // Their per-computer daemon transport reaches the same doors; the
+    // label names the transport, the fleet answers the words (the 1062
+    // law) — a computer label never invents a per-computer file index.
+    const res = await api("/c/kkk-id/api/workspaces/drover/files/entries");
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string; code: string };
+    expect(body.code).toBe("root_unavailable");
+    expect(tauri.state.reports).toContain(
+      "mapped GET /c/kkk-id/api/workspaces/drover/files/entries",
+    );
+
+    // The other /c/-scoped paths have no fleet words: they meet the
+    // honest refusal envelope in-transport (a word their chrome
+    // recognizes) instead of the dead native fetch a webview handed
+    // them before.
+    const other = await api("/c/kkk-id/api/computers");
+    expect(other.status).toBe(503);
+    const deadBody = (await other.json()) as { message?: string };
+    expect(deadBody.message).toContain("/c/kkk-id/api/computers is not mapped yet");
+  });
+
   // ---- the journal ring (the shell's journal_tail doors) -------------------
 
   it("speaks the journal as their feed: the fleet's own words, the dedupe id, agent-less relay rows", async () => {
