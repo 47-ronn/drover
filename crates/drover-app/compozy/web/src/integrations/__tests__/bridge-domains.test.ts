@@ -317,6 +317,7 @@ describe("drover-bridge domain contracts", () => {
     tauri.state.truthCalls = 0;
     tauri.state.nextTask = "task-strip-1";
     bridge.resetDialogTasks();
+    bridge.resetWindowManagerDesk();
     tauri.clearBus();
   });
 
@@ -1601,6 +1602,114 @@ describe("drover-bridge domain contracts", () => {
     const profiles = await api("/api/profiles");
     const profilesBody = (await profiles.json()) as Array<{ created_at: string }>;
     expect(profilesBody[0]?.created_at).toBe(bridge.BOOTED_AT);
+  });
+
+  // ---- the WM desk's change stamp (the window-commands reading hunt) ----
+  // Their runtime re-reads the desk on every poll, heartbeat and command
+  // result; the snapshot's updated_at used to say "changed right now" on
+  // every read (a per-call nowIso) — the 678 rewind class on the desk's
+  // own schema field. The honest word is the desk's LAST CHANGE: the
+  // boot until a command moves it, the bump's moment with every revision.
+
+  it("speaks the WM desk's change stamp: updated_at moves exactly when the revision moves", async () => {
+    const first = await api("/api/workspaces/drover/window-manager");
+    const firstBody = (await first.json()) as { revision: number; updated_at: string };
+    expect(firstBody.revision).toBe(0);
+    expect(firstBody.updated_at).toBe(bridge.BOOTED_AT);
+    // A second poll is the SAME word — no age churn between reads.
+    const second = await api("/api/workspaces/drover/window-manager");
+    const secondBody = (await second.json()) as { revision: number; updated_at: string };
+    expect(secondBody.updated_at).toBe(firstBody.updated_at);
+    // A command moves the desk: the revision and the stamp advance TOGETHER.
+    const open = await api("/api/workspaces/drover/window-manager/commands", {
+      method: "POST",
+      body: JSON.stringify({
+        command_id: "window.open",
+        payload: { window: { id: "wm-a", app: "tasks", route: { pathname: "/tasks" } } },
+      }),
+    });
+    const openBody = (await open.json()) as {
+      applied: boolean;
+      snapshot: { revision: number; updated_at: string };
+    };
+    expect(openBody.applied).toBe(true);
+    expect(openBody.snapshot.revision).toBe(1);
+    expect(openBody.snapshot.updated_at).not.toBe(firstBody.updated_at);
+    // ...and the stamp holds at the moved word until the desk moves again.
+    const third = await api("/api/workspaces/drover/window-manager");
+    const thirdBody = (await third.json()) as { revision: number; updated_at: string };
+    expect(thirdBody.revision).toBe(1);
+    expect(thirdBody.updated_at).toBe(openBody.snapshot.updated_at);
+  });
+
+  it("keeps the doors agreed on the stamp: the stream's snapshot frame says what the GET door says", async () => {
+    const get = await api("/api/workspaces/drover/window-manager");
+    const getBody = (await get.json()) as { revision: number; updated_at: string };
+    const frames: string[] = [];
+    const socket = new bridge.DroverWindowManagerSocket("drover");
+    socket.onmessage = (e: MessageEvent<string>) => frames.push(e.data);
+    await flush();
+    expect(frames).toHaveLength(1);
+    const frame = JSON.parse(frames[0]!) as {
+      type: string;
+      revision: number;
+      snapshot: { updated_at: string };
+    };
+    expect(frame.type).toBe("snapshot");
+    expect(frame.revision).toBe(getBody.revision);
+    // One desk, one stamp across transports: the socket's frame and the
+    // REST door answer for the SAME desk state — at revision 0, the
+    // process boot on both (a per-answer stamp would say two different
+    // "right now"s, neither of them the desk's birth).
+    expect(frame.snapshot.updated_at).toBe(bridge.BOOTED_AT);
+    expect(frame.snapshot.updated_at).toBe(getBody.updated_at);
+    socket.close();
+  });
+
+  it("keeps the no-news doors silent on the stamp: desktop.switch and the fence's 409 move nothing", async () => {
+    const open = await api("/api/workspaces/drover/window-manager/commands", {
+      method: "POST",
+      body: JSON.stringify({
+        command_id: "window.open",
+        payload: { window: { id: "wm-b", app: "files", route: { pathname: "/files" } } },
+      }),
+    });
+    const openBody = (await open.json()) as { snapshot: { revision: number; updated_at: string } };
+    // The one desk is already active: applied, nothing moved — no
+    // revision bump, no stamp move, no client view.
+    const sw = await api("/api/workspaces/drover/window-manager/commands", {
+      method: "POST",
+      body: JSON.stringify({ command_id: "desktop.switch", payload: { desktop_id: "desk" } }),
+    });
+    const swBody = (await sw.json()) as {
+      applied: boolean;
+      snapshot: { revision: number; updated_at: string };
+      client?: unknown;
+    };
+    expect(swBody.applied).toBe(true);
+    expect(swBody.snapshot.revision).toBe(openBody.snapshot.revision);
+    expect(swBody.snapshot.updated_at).toBe(openBody.snapshot.updated_at);
+    expect(swBody.client).toBeUndefined();
+    // The revision fence: a caller behind the store meets their conflict
+    // word — and the refusal itself moves nothing.
+    const stale = await api("/api/workspaces/drover/window-manager/commands", {
+      method: "POST",
+      body: JSON.stringify({
+        command_id: "desktop.switch",
+        payload: { desktop_id: "desk" },
+        expected_revision: 0,
+      }),
+    });
+    expect(stale.status).toBe(409);
+    const staleBody = (await stale.json()) as { code: string; current_revision: number };
+    expect(staleBody).toMatchObject({
+      code: "window_manager_revision_conflict",
+      current_revision: openBody.snapshot.revision,
+    });
+    const after = await api("/api/workspaces/drover/window-manager");
+    const afterBody = (await after.json()) as { revision: number; updated_at: string };
+    expect(afterBody.revision).toBe(openBody.snapshot.revision);
+    expect(afterBody.updated_at).toBe(openBody.snapshot.updated_at);
   });
 
   it("speaks the providers collection off the scan stamp: last_probe_at moves only when a real probe happened", async () => {

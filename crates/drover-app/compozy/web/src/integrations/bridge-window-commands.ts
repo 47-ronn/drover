@@ -1,6 +1,6 @@
 // The window-manager desk: its in-memory model, snapshot, and error words (commands ride the entry until slice 3).
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
-import { json, nowIso, snapshot } from "./bridge-core";
+import { BOOTED_AT, json, nowIso, snapshot } from "./bridge-core";
 import { SESSION_WORKSPACE_ID } from "./bridge-sessions";
 
 
@@ -9,6 +9,14 @@ export let wmRevision = 0;
 export function windowManagerRevision(): number {
   return wmRevision;
 }
+
+// The desk's change stamp: it moves EXACTLY when the revision moves (the
+// 678/1053 law — a stamp their schema carries must not move without
+// news). A per-answer nowIso said "changed right now" on every poll,
+// heartbeat frame and command result; the desk's honest word is WHEN IT
+// LAST CHANGED — the boot at birth, the bump's moment at every applied
+// command or save.
+export let wmUpdatedAt = BOOTED_AT;
 
 export const WM_DESKTOP_ID = "desk";
 
@@ -64,6 +72,7 @@ export let wmClientViewRevision = 0;
 /** A fresh desk: the boot state (tests reset to it between contracts). */
 export function resetWindowManagerDesk(): void {
   wmRevision = 0;
+  wmUpdatedAt = BOOTED_AT;
   wmClosedEntries = 0;
   wmActiveTabId = "";
   wmFocusedWindowId = "";
@@ -79,6 +88,15 @@ export function resetWindowManagerDesk(): void {
 export function wmNextId(prefix: string): string {
   wmSeq += 1;
   return `${prefix}-${wmSeq}`;
+}
+
+/** The desk moved: the revision and its stamp advance TOGETHER — one
+ * truth, two fields (their diff words agree; a stamp that moved without
+ * a revision, or a revision without a stamp, is a lie about WHEN). */
+function bumpWmRevision(): number {
+  wmRevision += 1;
+  wmUpdatedAt = nowIso();
+  return wmRevision;
 }
 
 /** Their strict route shape: a "/"-rooted pathname and a plain search object. */
@@ -166,7 +184,11 @@ export function wmClientViewPayload(
       shell_desktop: wmClientKind === "shell",
       workspace_trusted: true,
     },
-    connected_at: wmClientConnectedAt === "" ? nowIso() : wmClientConnectedAt,
+    // The registration's stamp, never a per-answer one: before any
+    // registration the field speaks the process boot (the one-stamp law
+    // — a stamp their client-view schema carries must not churn per
+    // call), after it the one moment the client attached.
+    connected_at: wmClientConnectedAt === "" ? BOOTED_AT : wmClientConnectedAt,
     attachment_token: `tok-${wmClientId}`,
     global_shortcuts: [],
   };
@@ -219,7 +241,7 @@ export function windowManagerSnapshotPayload(workspaceId: string): Record<string
     closed_entry_count: wmClosedEntries,
     overrides: {},
     migration: null,
-    updated_at: nowIso(),
+    updated_at: wmUpdatedAt,
   };
 }
 
@@ -252,7 +274,7 @@ export function mapWindowManagerLayoutApply(
       current_revision: wmRevision,
     });
   }
-  wmRevision += 1;
+  bumpWmRevision();
   return json(200, { snapshot: { revision: wmRevision }, applied: true, diagnostics: [] });
 }
 
@@ -272,7 +294,7 @@ function wmApplied(
   changes: Record<string, unknown>,
   withClientView = false
 ): WmAnswer {
-  wmRevision += 1;
+  bumpWmRevision();
   let client: Record<string, unknown> | undefined;
   if (withClientView && wmClientId !== "") {
     // The view moves only when focus moved; a newer presentation
