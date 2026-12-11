@@ -1387,6 +1387,221 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/tasks/w-loop/execution-profile");
   });
 
+  // ---- the run-depth doors, piece Г (1072): the run-detail route's
+  // ---- reads. A run id is the dispatch's own task id, or the pending
+  // ---- family word (`${id}#next`) before the first fire.
+
+  it("answers the run-detail route: the dispatch's own record", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/task-runs/task-live");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      run: {
+        run: Record<string, unknown>;
+        task: { id: string; workspace_id: string; current_run_id?: string };
+        summary: { last_activity_at: string };
+        session?: unknown;
+      };
+    };
+    // The run row the lists already speak, state-aware, plus the one
+    // stamp the board keeps while live (the fire itself).
+    expect(body.run.run).toEqual({
+      id: "task-live",
+      task_id: "w-loop",
+      status: "running",
+      attempt: 1,
+      queued_at: bridge.iso(1_699_999_600_000),
+      started_at: bridge.iso(1_699_999_600_000),
+      origin: { kind: "daemon", ref: "drover" },
+      recovery_count: 0,
+      resolved_worktree_mode: "none",
+    });
+    // The task's own catalog row (the desk label, the live dispatch).
+    expect(body.run.task).toMatchObject({
+      id: "w-loop",
+      workspace_id: "drover",
+      current_run_id: "task-live",
+    });
+    // The honest summary: the board's last transition ONLY — no token
+    // metering, no cost, no their-session (the run lives on the host's
+    // pane). No result words: the fleet keeps no result file store.
+    expect(body.run.summary).toEqual({ last_activity_at: bridge.iso(1_699_999_600_000) });
+    expect(body.run.session).toBeUndefined();
+    expect(tauri.state.reports).toContain("mapped GET /api/task-runs/task-live");
+  });
+
+  it("speaks the ended run's end words: completed and failed", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const done = await api("/api/task-runs/task-9");
+    const d = (await done.json()) as { run: { run: Record<string, unknown> } };
+    // The end stamp spoken; the fire time unsaid — the board keeps ONE
+    // stamp per transition, speaking a start would invent a duration.
+    expect(d.run.run).toEqual({
+      id: "task-9",
+      task_id: "w-done",
+      status: "completed",
+      attempt: 1,
+      queued_at: bridge.iso(1_699_998_500_000),
+      ended_at: bridge.iso(1_699_998_500_000),
+      origin: { kind: "daemon", ref: "drover" },
+      recovery_count: 0,
+      resolved_worktree_mode: "none",
+    });
+    // A failed end speaks the board's note as the run's error — the
+    // same WHY the console shows.
+    const snap = fleetSnapshot();
+    snap.workflows.push({
+      id: "w-crash",
+      name: "crashed one",
+      lane: "ended",
+      state: "ended:failed",
+      dst_agent: "local",
+      note: "partner refused the replay",
+      iterations: 2,
+      max_iterations: 3,
+      require_gate: false,
+      fired_task: "task-x",
+      created_at: 1_699_997_000_000,
+      state_changed_at: 1_699_997_500_000,
+      join: "all",
+      sources: [],
+      prompt: "x",
+    });
+    tauri.state.snap = snap;
+    const failed = await api("/api/task-runs/task-x");
+    const f = (await failed.json()) as {
+      run: { run: { status: string; error?: string; ended_at?: string; started_at?: string } };
+    };
+    expect(f.run.run.status).toBe("failed");
+    expect(f.run.run.error).toBe("partner refused the replay");
+    expect(f.run.run.ended_at).toBe(bridge.iso(1_699_997_500_000));
+    expect(f.run.run.started_at).toBeUndefined();
+  });
+
+  it("speaks the pending run before the first fire; unknown ids meet the run's not-found word", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The family word arrives URL-encoded (`#` is a fragment to a URL).
+    const res = await api("/api/task-runs/w-gate%23next");
+    expect(res.status).toBe(200);
+    const b = (await res.json()) as {
+      run: { run: { id: string; status: string; started_at?: string; ended_at?: string } };
+    };
+    expect(b.run.run.id).toBe("w-gate#next");
+    expect(b.run.run.status).toBe("pending");
+    expect(b.run.run.started_at).toBeUndefined();
+    expect(b.run.run.ended_at).toBeUndefined();
+    const missing = await api("/api/task-runs/nope");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "task_run_not_found", message: "drover: no task run nope" },
+    });
+  });
+
+  it("inspects the run: their extra words on the current record", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/runs/task-live/inspect");
+    expect(res.status).toBe(200);
+    const b = (await res.json()) as {
+      inspect: {
+        as_of: string;
+        target: string;
+        next_action: string;
+        scheduler: { paused: boolean; updated_at: string };
+        current_run?: Record<string, unknown>;
+        recent_runs?: unknown[];
+      };
+    };
+    expect(b.inspect.target).toBe("task-live");
+    expect(b.inspect.next_action).toBe("running");
+    expect(b.inspect.scheduler).toEqual({ paused: false, updated_at: bridge.iso(1_700_000_000_000) });
+    // retries = attempt − 1, their formula, clamped; the claim-internal
+    // words (claim token, bound session) stay unsaid — the board keeps
+    // neither.
+    expect(b.inspect.current_run).toEqual({
+      run_id: "task-live",
+      task_id: "w-loop",
+      status: "running",
+      attempt: 1,
+      retries: 0,
+      queued_at: bridge.iso(1_699_999_600_000),
+      started_at: bridge.iso(1_699_999_600_000),
+    });
+    expect(b.inspect.recent_runs).toHaveLength(1);
+    // The ended row: the end word in the history, no current run.
+    const done = await api("/api/runs/task-9/inspect");
+    const d = (await done.json()) as {
+      inspect: { current_run?: unknown; recent_runs?: Array<Record<string, unknown>> };
+    };
+    expect(d.inspect.current_run).toBeUndefined();
+    expect(d.inspect.recent_runs?.[0]).toEqual({
+      run_id: "task-9",
+      task_id: "w-done",
+      status: "completed",
+      attempt: 1,
+      retries: 0,
+      queued_at: bridge.iso(1_699_998_500_000),
+      ended_at: bridge.iso(1_699_998_500_000),
+    });
+    // The parked gate's pending run: nothing has run — no records.
+    const gate = await api("/api/runs/w-gate%23next/inspect");
+    const g = (await gate.json()) as {
+      inspect: { target: string; next_action: string; current_run?: unknown; recent_runs?: unknown };
+    };
+    expect(g.inspect.target).toBe("w-gate#next");
+    expect(g.inspect.next_action).toBe("waiting_for_human");
+    expect(g.inspect.current_run).toBeUndefined();
+    expect(g.inspect.recent_runs).toBeUndefined();
+    const missing = await api("/api/runs/nope/inspect");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "task_run_not_found", message: "drover: no task run nope" },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/runs/task-live/inspect");
+  });
+
+  it("answers the run's reviews with the same empty machinery", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/task-runs/task-live/reviews");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ reviews: [] });
+    const missing = await api("/api/task-runs/nope/reviews");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "task_run_not_found", message: "drover: no task run nope" },
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/task-runs/task-live/reviews");
+  });
+
+  it("refuses the run write family and the result pager", async () => {
+    // The run verbs would pretend to drive a dispatch the console
+    // drives (the PATCH rule); the result pager would read a result
+    // file store the fleet keeps — no result_ref is ever spoken, their
+    // drawer never fires; the review request and its verdict would
+    // store a judgement nothing would render.
+    for (const [method, path] of [
+      ["POST", "/api/task-runs/task-live/cancel"],
+      ["POST", "/api/task-runs/task-live/start"],
+      ["POST", "/api/task-runs/task-live/complete"],
+      ["POST", "/api/task-runs/task-live/fail"],
+      ["POST", "/api/task-runs/task-live/attach-session"],
+      ["POST", "/api/runs/task-live/release"],
+      ["POST", "/api/runs/task-live/fail"],
+      ["POST", "/api/runs/task-live/recover"],
+      ["POST", "/api/runs/task-live/retry"],
+      ["POST", "/api/task-runs/task-live/reviews"],
+      ["GET", "/api/task-runs/task-live/result"],
+      ["GET", "/api/task-reviews/r-1"],
+      ["POST", "/api/task-reviews/r-1/verdict"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("refuses the catalog's write verbs; the tree read stays unmapped", async () => {
     // The writes would pretend to drive the board the operator drives
     // from the console (the PATCH rule): a stored profile override the

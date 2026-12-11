@@ -13,9 +13,11 @@
 // done and cancelled rows have no lane (their work is over, nothing
 // left to triage). Triage reads TRUE — the operator watches the
 // console, reading happens there; the badge stays quiet while the
-// attention door keeps the !! N loud. The deeper detail tabs (inspect,
-// timeline, tree, reviews, execution-profile) and every WRITE verb are
-// the next piece / the refusal family.
+// attention door keeps the !! N loud. The task detail tabs spoke piece
+// Б (timeline / inspect / reviews, 1070), the execution profile piece
+// В (1071), and the run-detail route's reads speak piece Г below (the
+// run itself, the run's inspect, the run's reviews); every WRITE verb —
+// task and run alike — is the refusal family.
 import type { RouteCtx, Snapshot, Tauri } from "./bridge-core";
 import { errorPayload, iso, json, report, snapshot, tauri } from "./bridge-core";
 import { activityEventId, activityKind, runPayloadOf, TASK_STATES, taskPayloadOf, taskStateOf } from "./bridge-observe";
@@ -238,6 +240,7 @@ function inspectRunRowOf(wf: Workflow, now: number): Record<string, unknown> | n
   const ended = wf.state.startsWith("ended:");
   return {
     run_id: wf.fired_task,
+    task_id: wf.id, // their required join word — the same row everywhere
     attempt: wf.iterations ?? 0,
     status: runStatusOf(wf.state),
     queued_at: iso(wf.state_changed_at ?? now),
@@ -341,6 +344,91 @@ export function executionProfileOf(wf: Workflow, now: number): Record<string, un
   };
 }
 
+// ---- the run-depth doors (piece Г): the reads their run-detail route
+// ---- (/_app/tasks/$id/runs/$runId) drives — the route preloads the
+// ---- run on every navigation (-tasks-preload) and the page polls the
+// ---- run's inspect and reviews while the run is live. The fleet's run
+// ---- IS the workflow's dispatch: a run id is the fired task's id, or
+// ---- the pending-run family word (`${id}#next`) before the first
+// ---- fire.
+
+/** The workflow a run id belongs to: the dispatch's own id, or the
+ * pending-run family word runPayloadOf speaks for a workflow that has
+ * not fired yet. */
+function workflowForRun(snap: Snapshot, runId: string): Workflow | null {
+  return (
+    snap.workflows.find((w) => w.fired_task === runId) ??
+    snap.workflows.find((w) => `${w.id}#next` === runId) ??
+    null
+  );
+}
+
+/** Their TaskRunOperationalSummaryPayload: the one live word is the
+ * board's own last transition. The fleet meters no tokens and no cost
+ * (the provider-usage word, 690) — their measured slots stay unsaid:
+ * an absent word renders their own quiet row, a zero would claim a
+ * measurement nobody made. */
+function runSummaryOf(wf: Workflow, now: number): Record<string, unknown> {
+  return { last_activity_at: iso(wf.state_changed_at ?? now) };
+}
+
+/** Their TaskRunDetailPayload: the run row the lists already speak
+ * (state-aware status), the task's own catalog row, the honest summary,
+ * and no their-session — the run lives on the host's pane, not in a
+ * session registry. result and result_ref stay unsaid: the fleet keeps
+ * no result file store — the run's output lives on the pane's screen
+ * and in the console transcript — so their completed-run section
+ * renders its own "No result was recorded" empty, which is exactly
+ * true. The board keeps ONE stamp per transition: started_at only
+ * while the run is live (then the stamp IS the fire), ended_at on an
+ * ended row (the fire time is then unsaid — speaking it would invent a
+ * duration nobody measured). */
+export function taskRunDetailOf(wf: Workflow, now: number): Record<string, unknown> {
+  const live = wf.state === "fired" || wf.state === "verifying";
+  const ended = wf.state.startsWith("ended:");
+  return {
+    run: {
+      ...runRowOf(wf, now),
+      ...(live ? { started_at: iso(wf.state_changed_at ?? now) } : {}),
+      ...(ended ? { ended_at: iso(wf.state_changed_at ?? now) } : {}),
+      ...(wf.state === "ended:failed" && wf.note ? { error: wf.note } : {}),
+    },
+    task: catalogRowOf(wf, now),
+    summary: runSummaryOf(wf, now),
+  };
+}
+
+/** Their TaskInspectPayload for a RUN: the task door's words (1070)
+ * with the target naming the run itself. The current run record rides
+ * their extra inspect words — retries = attempt − 1, their own
+ * formula, clamped (their fixture's word); the claim-internal slots
+ * (claim token, bound session) stay unsaid: the board keeps neither. */
+export function taskRunInspectOf(
+  wf: Workflow,
+  runId: string,
+  snapAt: number
+): Record<string, unknown> {
+  const base = inspectRunRowOf(wf, snapAt);
+  const live = wf.state === "fired" || wf.state === "verifying";
+  const run =
+    base === null
+      ? null
+      : {
+          ...base,
+          ...(live ? { started_at: iso(wf.state_changed_at ?? snapAt) } : {}),
+          retries: Math.max(0, (wf.iterations ?? 0) - 1),
+        };
+  return {
+    as_of: iso(snapAt),
+    target: runId,
+    task: catalogRowOf(wf, snapAt),
+    scheduler: { paused: false, updated_at: iso(snapAt) },
+    next_action: nextActionOf(wf.state),
+    ...(run && live ? { current_run: run } : {}),
+    ...(run ? { recent_runs: [run] } : {}),
+  };
+}
+
 function journalTail(): Promise<JournalLine[]> {
   const t = tauri();
   if (!t) return Promise.resolve([]);
@@ -355,7 +443,11 @@ function journalTail(): Promise<JournalLine[]> {
  * through to the honest refusal tail — they would pretend to drive
  * the fleet's board, which the operator drives from the console (the
  * PATCH rule); the tree door has no live consumer (useTaskTree is
- * uncalled under their chrome). */
+ * uncalled under their chrome). The run write family (cancel/start/
+ * complete/fail/attach-session/release/recover/retry, the review
+ * request and its verdict) rides the same tail, and so does the run
+ * result pager — no result_ref is ever spoken, the fleet keeps no
+ * result file store (piece Г). */
 export async function routeTasks(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key, query } = ctx;
   if (method === "GET" && path === "/api/tasks") {
@@ -459,6 +551,54 @@ export async function routeTasks(ctx: RouteCtx): Promise<Response | null> {
       }
       report(key, "mapped");
       return json(200, { profile: executionProfileOf(wf, s.updated_at) });
+    });
+  }
+  // ---- the run-depth doors (piece Г). The run id rides URL-encoding
+  // (`#next` arrives as %23); an unknown id speaks their not-found word
+  // for a RUN.
+  const runDetail = /^\/api\/task-runs\/([^/]+)$/.exec(path);
+  if (runDetail && method === "GET") {
+    const runId = decodeURIComponent(runDetail[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s ? workflowForRun(s, runId) : null;
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_run_not_found", message: `drover: no task run ${runId}` },
+        });
+      }
+      report(key, "mapped");
+      return json(200, { run: taskRunDetailOf(wf, Date.now()) });
+    });
+  }
+  const runInspect = /^\/api\/runs\/([^/]+)\/inspect$/.exec(path);
+  if (runInspect && method === "GET") {
+    const runId = decodeURIComponent(runInspect[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s ? workflowForRun(s, runId) : null;
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_run_not_found", message: `drover: no task run ${runId}` },
+        });
+      }
+      report(key, "mapped");
+      return json(200, { inspect: taskRunInspectOf(wf, runId, s.updated_at) });
+    });
+  }
+  const runReviews = /^\/api\/task-runs\/([^/]+)\/reviews$/.exec(path);
+  if (runReviews && method === "GET") {
+    const runId = decodeURIComponent(runReviews[1] ?? "");
+    return snapshot().then((s) => {
+      const wf = s ? workflowForRun(s, runId) : null;
+      if (!s || !wf) {
+        return json(404, {
+          error: { code: "task_run_not_found", message: `drover: no task run ${runId}` },
+        });
+      }
+      // The fleet runs no review machinery (no judge profiles, no
+      // reviewed runs) — the empty list IS the truth (the task door's
+      // word next door).
+      report(key, "mapped");
+      return json(200, { reviews: [] });
     });
   }
   return null;
