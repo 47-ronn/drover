@@ -32,8 +32,9 @@ const nativeFetch = vi.hoisted(() => vi.fn(async () => new Response("native-ok")
 // The shell seam: `state` returns the fleet snapshot, `front_report`
 // collects the registry lines, `provider_catalog` answers from the
 // app's memory (the model-catalog door's own source — a poll never
-// burns the wire), and `journal_tail` serves the board journal — the
-// activity feed's and their Home's history door.
+// burns the wire), `journal_tail` serves the board journal — the
+// activity feed's and their Home's history door — and `pane_scrollback`
+// serves a pane's retained screen — the terminal read door's source.
 const tauri = vi.hoisted(() => {
   const state: {
     snap: unknown;
@@ -42,6 +43,9 @@ const tauri = vi.hoisted(() => {
     catalog: { providers: unknown[] };
     journal: unknown[];
     throwOnJournal: boolean;
+    scrollback: Record<string, string>;
+    throwOnScrollback: boolean;
+    scrollCalls: string[];
   } = {
     snap: null,
     throwOnState: false,
@@ -49,6 +53,9 @@ const tauri = vi.hoisted(() => {
     catalog: { providers: [] },
     journal: [],
     throwOnJournal: false,
+    scrollback: {},
+    throwOnScrollback: false,
+    scrollCalls: [],
   };
   const shell = {
     core: {
@@ -67,6 +74,13 @@ const tauri = vi.hoisted(() => {
         if (cmd === "journal_tail") {
           if (state.throwOnJournal) throw new Error("dead journal");
           return state.journal;
+        }
+        if (cmd === "pane_scrollback") {
+          state.scrollCalls.push(String(args?.target ?? ""));
+          if (state.throwOnScrollback) throw new Error("pane unreachable");
+          const target = String(args?.target ?? "");
+          if (target in state.scrollback) return state.scrollback[target];
+          throw new Error(`no pane ${target}`);
         }
         return null;
       },
@@ -228,6 +242,9 @@ describe("drover-bridge domain contracts", () => {
     tauri.state.catalog.providers = [];
     tauri.state.journal = [];
     tauri.state.throwOnJournal = false;
+    tauri.state.scrollback = {};
+    tauri.state.throwOnScrollback = false;
+    tauri.state.scrollCalls.length = 0;
   });
 
   // ---- the sessions depth -------------------------------------------------
@@ -777,6 +794,187 @@ describe("drover-bridge domain contracts", () => {
     // Freshness off the pinned clock: the newest line is 2 minutes old —
     // past their 60 s threshold → stale, live work (the fired row) true.
     expect(o.freshness).toMatchObject({ stale: true, status: "stale", has_live_work: true });
+  });
+
+  // ---- the terminals REST depth -------------------------------------------
+
+  it("lists the workspace's terminals off the pane cache: the desk is the fleet, a dead pane speaks exited with the boot stamp", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const res = await api("/api/workspaces/drover/terminals");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      terminals: Array<{
+        id: string;
+        workspace_id: string;
+        profile_id: string;
+        profile_name: string;
+        title: string;
+        shell: string;
+        mode: string;
+        state: string;
+        viewers: number;
+        bound_run: null;
+        capabilities: { interactive: boolean };
+        exit: unknown;
+      }>;
+    };
+    // The desk IS the fleet (709): every pane belongs to the ONE
+    // workspace, so the scoped read serves the same pool the aggregate
+    // does — a host-name workspace would filter every pane away.
+    expect(body.terminals.map((t) => t.id)).toEqual(["kkk:shell.0", "kkk:ask.1"]);
+    expect(body.terminals[0]).toMatchObject({
+      workspace_id: "drover",
+      profile_id: "drover",
+      profile_name: "kkk",
+      title: "shell",
+      shell: "bash",
+      mode: "pipe",
+      state: "running",
+      viewers: 0,
+      bound_run: null,
+      exit: null,
+    });
+    expect(body.terminals[0]?.capabilities).toEqual({ interactive: true });
+
+    // A dead pane (tmux's own verdict, the console's ✝) speaks their
+    // run-state word "exited" with the exit payload — and the stamp is
+    // the BOOT, not per-answer (a per-answer stamp would rewind their
+    // "stopped Nm ago" on every refetch, the 678 class).
+    const deadSnap = fleetSnapshot();
+    deadSnap.agents[0]?.panes.push({ target: "kkk:gone.2", window: "gone", command: "zsh", state: "dead" });
+    tauri.state.snap = deadSnap;
+    const deadRes = await api("/api/workspaces/drover/terminals");
+    const deadBody = (await deadRes.json()) as {
+      terminals: Array<{
+        id: string;
+        state: string;
+        created_at: string;
+        exit: { at: string; cause: string; code: unknown; signal: unknown } | null;
+      }>;
+    };
+    const gone = deadBody.terminals.find((t) => t.id === "kkk:gone.2");
+    expect(gone).toMatchObject({ state: "exited", exit: { cause: "exited", code: null, signal: null } });
+    expect(gone?.exit?.at).toBe(bridge.BOOTED_AT);
+    expect(gone?.created_at).toBe(bridge.BOOTED_AT);
+
+    // An unknown workspace label honestly matches nothing — the filter
+    // reads the one desk's word, phantom workspaces died in 709.
+    const other = await api("/api/workspaces/other/terminals");
+    const otherBody = (await other.json()) as { terminals: unknown[] };
+    expect(otherBody.terminals).toEqual([]);
+
+    // No snapshot yet: their terminal envelope with their code.
+    tauri.state.throwOnState = true;
+    const refused = await api("/api/workspaces/drover/terminals");
+    expect(refused.status).toBe(503);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("profile_unavailable");
+  });
+
+  it("serves one terminal by id and refuses unknown ids, pane creation in their words, ticket included", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const one = await api("/api/workspaces/drover/terminals/kkk:ask.1");
+    expect(one.status).toBe(200);
+    const oneBody = (await one.json()) as {
+      terminal: { id: string; state: string; profile_name: string; title: string; shell: string };
+    };
+    expect(oneBody.terminal).toMatchObject({
+      id: "kkk:ask.1",
+      state: "running",
+      profile_name: "kkk",
+      title: "ask",
+      shell: "opencode",
+    });
+
+    const missing = await api("/api/workspaces/drover/terminals/kkk:nope.9");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "terminal_not_found", message: "drover: no pane kkk:nope.9" },
+    });
+
+    // Creation is the host agent's business (ctrl+p / dispatch): the
+    // refusal rides THEIR pill word for "no interactive terminal here",
+    // not the generic invalid-response lie.
+    const created = await api("/api/workspaces/drover/terminals", {
+      method: "POST",
+      body: JSON.stringify({ shell: "bash" }),
+    });
+    expect(created.status).toBe(503);
+    const createdBody = (await created.json()) as { error: { code: string; message: string } };
+    expect(createdBody.error.code).toBe("terminal_interactive_unavailable");
+    expect(createdBody.error.message).toContain("tmux");
+
+    // The attach pass names no server — the ticket is the app's own
+    // event bus, minted per terminal, expiring within the hour.
+    const started = Date.now();
+    const ticket = await api("/api/workspaces/drover/terminals/kkk:ask.1/attach-ticket", {
+      method: "POST",
+    });
+    expect(ticket.status).toBe(200);
+    const ticketBody = (await ticket.json()) as { ticket: string; expires_at: string };
+    expect(ticketBody.ticket).toBe("tok-kkk:ask.1");
+    const expires = new Date(ticketBody.expires_at).getTime();
+    expect(expires).toBeGreaterThan(started + 59 * 60_000);
+    expect(expires).toBeLessThan(started + 61 * 60_000);
+  });
+
+  it("keeps the input queue honest and the sub-path words uneaten", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The fleet has no structured input queue — a pane waiting on you is
+    // instances.needs_attention and a loop-request gate, not this shape.
+    const iq = await api("/api/workspaces/drover/terminals/input-requests");
+    expect(iq.status).toBe(200);
+    expect(await iq.json()).toEqual({ pending: [], resolved: [] });
+
+    // Sub-path words (journal/recordings/stream) are NOT terminal ids —
+    // eaten as one they would answer a lying terminal 404; the honest
+    // fall-through is the unmapped line with its registry evidence.
+    const journal = await api("/api/workspaces/drover/terminals/journal");
+    expect(journal.status).toBe(503);
+    expect(await journal.json()).toEqual({
+      code: 503,
+      message: "drover: /api/workspaces/drover/terminals/journal is not mapped yet",
+    });
+    expect(tauri.state.reports).toContain("unmapped GET /api/workspaces/drover/terminals/journal");
+  });
+
+  it("reads a pane's retained screen: the tail view serves the strict five keys off the real scrollback, an unreachable pane an honest empty", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.scrollback["kkk:shell.0"] = "last prompt ▏ ready\nsecond line of the tail";
+    const read = await api("/api/workspaces/drover/terminals/kkk:shell.0/read?view=tail");
+    expect(read.status).toBe(200);
+    const readBody = (await read.json()) as Record<string, unknown>;
+    // Their schema is a strictObject: these five keys and no others.
+    expect(Object.keys(readBody).sort()).toEqual(["busy", "content", "seq", "truncated", "untrusted"]);
+    expect(readBody).toEqual({
+      busy: false,
+      content: "last prompt ▏ ready\nsecond line of the tail",
+      seq: "0",
+      truncated: true,
+      untrusted: false,
+    });
+
+    // An unreachable pane is an honest EMPTY tail — the wire shape
+    // holds, their window paints nothing; a 503 here would grey their
+    // body over a read that did answer.
+    const dead = await api("/api/workspaces/drover/terminals/kkk:ask.1/read?view=tail");
+    expect(dead.status).toBe(200);
+    expect(await dead.json()).toEqual({ busy: false, content: "", seq: "0", truncated: true, untrusted: false });
+
+    // An unknown pane refuses BEFORE the wire: their 404, no invoke.
+    const missing = await api("/api/workspaces/drover/terminals/kkk:nope.9/read?view=tail");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      error: { code: "terminal_not_found", message: "drover: no pane kkk:nope.9" },
+    });
+    // Only the known pane's screen was read — the 404 pre-check burned
+    // no wire time on the phantom.
+    expect(tauri.state.scrollCalls).toEqual(["kkk:shell.0", "kkk:ask.1"]);
+
+    // No snapshot yet: their terminal envelope.
+    tauri.state.throwOnState = true;
+    const refused = await api("/api/workspaces/drover/terminals/kkk:shell.0/read?view=tail");
+    expect(refused.status).toBe(503);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("profile_unavailable");
   });
 
   // ---- the fleet extras ----------------------------------------------------
