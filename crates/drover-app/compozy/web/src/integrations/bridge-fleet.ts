@@ -548,6 +548,28 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(json(200, hostSampleOf()));
   }
+  if (method === "GET" && path === "/api/computers/available") {
+    // The account registry of not-yet-added machines: the fleet keeps
+    // no cloud registry — every machine the room knows already rides
+    // the roster door above. The settings computers page reads this at
+    // load, and their 503 classifier calls a refusal "cloud
+    // unreachable" — the empty roster is the word that un-lies that
+    // banner (nothing is unreachable; there is no cloud at all).
+    report(key, "mapped");
+    return Promise.resolve(json(200, { computers: [] }));
+  }
+  if (method === "POST" && path === "/api/computers/placement") {
+    // Their deterministic Auto word (their own render: "No computer
+    // can run this project."): the fleet holds no least-busy picker —
+    // where a dispatch runs is the operator's dst word, aimed by hand.
+    report(key, "mapped");
+    return Promise.resolve(
+      json(409, {
+        error: "drover: the fleet holds no auto-picker — the operator aims the dispatch",
+        code: "no_eligible_computer",
+      }),
+    );
+  }
   if (method === "GET" && path === "/api/agent-instances") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapInstances(s) : errorPayload(503, "drover: no snapshot")));

@@ -280,6 +280,61 @@ describe("drover-bridge contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /c/kkk-id/api/host/resources");
   });
 
+  // ---- the computers family's registry doors (1080): the settings
+  // ---- computers page reads /api/computers/available at load, and
+  // ---- their 503 classifier calls a refusal "cloud unreachable" —
+  // ---- the empty roster un-lies that banner. The Auto placement
+  // ---- preview speaks their deterministic 409 word, which their
+  // ---- render distinguishes from a bare failure.
+
+  it("answers the available registry with the honest empty", async () => {
+    const res = await api("/api/computers/available");
+    expect(res.status).toBe(200);
+    // The fleet keeps no cloud registry: every machine the room knows
+    // already rides the roster door — nothing is unadded, nothing is
+    // unreachable (their "cloud unreachable" banner never fires).
+    expect(await res.json()).toEqual({ computers: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/computers/available");
+  });
+
+  it("speaks the Auto word their render distinguishes", async () => {
+    const res = await api("/api/computers/placement", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ workspace: "drover" }),
+    });
+    expect(res.status).toBe(409);
+    // The fleet holds no least-busy picker: where a dispatch runs is
+    // the operator's dst word. Their 409 + code is the word their
+    // Run-on render keys on ("No computer can run this project.").
+    expect(await res.json()).toEqual({
+      error: "drover: the fleet holds no auto-picker — the operator aims the dispatch",
+      code: "no_eligible_computer",
+    });
+    expect(tauri.state.reports).toContain("mapped POST /api/computers/placement");
+  });
+
+  it("leaves the add-machine flow doors on the honest tail", async () => {
+    // The SSH/setup/update flow only fires inside their add-computer
+    // wizard — a flow for machines NOT in a registry, and the room's
+    // machines are all in the roster already. Pinned consciously so
+    // the next sweep flips them only deliberately.
+    for (const [method, path] of [
+      ["GET", "/api/computers/ssh-hosts"],
+      ["GET", "/api/computers/setups/s1"],
+      ["GET", "/api/computers/kkk-id"],
+      ["PATCH", "/api/computers/local"],
+      ["POST", "/api/computers/kkk-id/update"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   it("answers computers with the wire error when the snapshot is gone", async () => {
     tauri.state.snap = null;
     tauri.state.throwOnState = true;
