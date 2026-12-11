@@ -16,8 +16,11 @@
 // attention door keeps the !! N loud. The task detail tabs spoke piece
 // Б (timeline / inspect / reviews, 1070), the execution profile piece
 // В (1071), and the run-detail route's reads speak piece Г below (the
-// run itself, the run's inspect, the run's reviews); every WRITE verb —
-// task and run alike — is the refusal family.
+// run itself, the run's inspect, the run's reviews); piece Д is the
+// task's LIVE stream — its item and frame builders live below
+// (taskTimelineItemOf / taskStreamFrameOf), the door rides the SSE seam
+// (bridge-ws-seam). Every WRITE verb — task and run alike — is the
+// refusal family.
 import type { RouteCtx, Snapshot, Tauri } from "./bridge-core";
 import { errorPayload, iso, json, report, snapshot, tauri } from "./bridge-core";
 import { activityEventId, activityKind, runPayloadOf, TASK_STATES, taskPayloadOf, taskStateOf } from "./bridge-observe";
@@ -280,7 +283,7 @@ const WF_LINE_KEYWORDS = [
   " cancelled its task",
 ];
 
-function journalForWorkflow(line: string, name: string): boolean {
+export function journalLineForWorkflow(line: string, name: string): boolean {
   if (!line.startsWith("workflow ")) return false;
   const rest = line.slice("workflow ".length);
   if (!rest.startsWith(name)) return false;
@@ -288,31 +291,44 @@ function journalForWorkflow(line: string, name: string): boolean {
   return WF_LINE_KEYWORDS.some((k) => after.startsWith(k));
 }
 
+/** One journal line as their TaskTimelineItemPayload — the timeline
+ * door's row AND the stream's frame payload (piece Д): one derivation,
+ * one set of words (agreement by construction, 1051). The journal is a
+ * tail: rotated lines are simply absent. sequence rides the journal's
+ * own clock: stable across polls, monotonic in fact. */
+export function taskTimelineItemOf(wf: Workflow, line: JournalLine): Record<string, unknown> {
+  const kind = activityKind(line.line);
+  return {
+    actor: { kind: "daemon", ref: "drover" }, // the engine's own act
+    event_id: activityEventId(line),
+    event_type: kind.type,
+    origin: { kind: "daemon", ref: "drover" },
+    sequence: line.t,
+    task: { id: wf.id, identifier: wf.name, latest_event_seq: 0 },
+    timestamp: iso(line.t),
+  };
+}
+
+/** Their TaskStreamEventPayload: one frame per journal event of this
+ * workflow — the timeline item above, the sequence repeating the frame's
+ * own cursor word, the type repeating the item's event word. */
+export function taskStreamFrameOf(wf: Workflow, line: JournalLine): Record<string, unknown> {
+  const timeline = taskTimelineItemOf(wf, line);
+  return { sequence: line.t, timeline, type: timeline.event_type };
+}
+
 /** Their TaskTimelineResponse: the fleet's retained history for this
  * workflow — the journal's own lines for the name, classified by the
  * SAME activityKind the feed speaks (their task.* lifecycle words).
- * The journal is a tail: rotated lines are simply absent — an empty
- * timeline is an honest empty, not a failure. sequence rides the
- * journal's own clock: stable across polls, monotonic in fact. */
+ * An empty timeline is an honest empty, not a failure. */
 export function taskTimelineOf(
   wf: Workflow,
   journal: JournalLine[],
   now: number = Date.now()
 ): Record<string, unknown> {
-  const lines = journal.filter((e) => journalForWorkflow(e.line, wf.name));
+  const lines = journal.filter((e) => journalLineForWorkflow(e.line, wf.name));
   return {
-    timeline: lines.map((e) => {
-      const kind = activityKind(e.line);
-      return {
-        actor: { kind: "daemon", ref: "drover" }, // the engine's own act
-        event_id: activityEventId(e),
-        event_type: kind.type,
-        origin: { kind: "daemon", ref: "drover" },
-        sequence: e.t,
-        task: { id: wf.id, identifier: wf.name, latest_event_seq: 0 },
-        timestamp: iso(e.t),
-      };
-    }),
+    timeline: lines.map((e) => taskTimelineItemOf(wf, e)),
   };
 }
 
@@ -429,7 +445,7 @@ export function taskRunInspectOf(
   };
 }
 
-function journalTail(): Promise<JournalLine[]> {
+export function journalTail(): Promise<JournalLine[]> {
   const t = tauri();
   if (!t) return Promise.resolve([]);
   return t.core

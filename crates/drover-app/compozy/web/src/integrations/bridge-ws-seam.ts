@@ -5,6 +5,7 @@ import { report, tauri } from "./bridge-core";
 import { computerRows } from "./bridge-fleet";
 import type { JournalLine } from "./bridge-observe";
 import { activityRow } from "./bridge-observe";
+import { journalLineForWorkflow, journalTail, taskStreamFrameOf } from "./bridge-tasks";
 import { paletteRevisionOf } from "./bridge-palette";
 import { SESSION_WORKSPACE_ID, paletteStreamScope, sessionStreamScope, sessionStreamSnapshotFrame } from "./bridge-sessions";
 
@@ -55,6 +56,7 @@ export function computerSignatures(snap: Snapshot | null): Map<string, string> {
 // would run here.
 export function eventSourceDoor(
   pathname: string,
+  url: string,
   t: Tauri,
   emit: (type: string, data: unknown) => void
 ): Promise<(() => void) | null> | null {
@@ -157,6 +159,58 @@ export function eventSourceDoor(
         }
       }))();
   }
+  // The task detail's live stream (piece Д, 1073): their page opens
+  // /api/tasks/{id}/stream seeded with the task's latest_event_seq (the
+  // board's word: 0 — the board keeps no event ledger) and rebuilds its
+  // live state from the frames — every frame pings their refresh
+  // coordinator, so the detail's queries re-read on each fleet event.
+  // A frame speaks the SAME derivation the timeline door serves
+  // (taskStreamFrameOf → taskTimelineItemOf, agreement by
+  // construction): the journal's own lines for this workflow's name,
+  // sequence riding the journal's clock. At open the retained history
+  // speaks frames above their cursor (after_sequence — their daemon
+  // replays a cursor-0 stream the same way, and the timeline door next
+  // door serves the same list anyway); after that the app's own
+  // "journal" event feeds fresh lines, and another workflow's lines are
+  // silence (their stream is task-scoped). An unknown task keeps the
+  // stream open and silent — the board has no ledger to replay (the
+  // 676 rule), and their chrome only opens this door for a row the
+  // board itself rendered.
+  const taskStream = /^\/api\/tasks\/([^/]+)\/stream$/.exec(pathname);
+  if (taskStream) {
+    return (async () => {
+      const taskId = decodeURIComponent(taskStream[1] ?? "");
+      let after = 0;
+      try {
+        const raw = Number(new URL(url, "http://drover.local").searchParams.get("after_sequence"));
+        if (Number.isFinite(raw) && raw > 0) after = raw;
+      } catch {
+        after = 0;
+      }
+      const s = (await t.core.invoke("state").catch(() => null)) as Snapshot | null;
+      const wf = s?.workflows.find((w) => w.id === taskId) ?? null;
+      if (wf !== null) {
+        // The retained history above their cursor: the journal's own
+        // tail, filtered to the workflow's name (the keyword boundary
+        // keeps "loop" from matching "loop two", the 1049 lesson).
+        const journal = await journalTail();
+        for (const line of journal) {
+          if (!journalLineForWorkflow(line.line, wf.name)) continue;
+          if (line.t <= after) continue;
+          emit("message", taskStreamFrameOf(wf, line));
+        }
+      }
+      return await listen("journal", (e) => {
+        if (wf === null) return;
+        const lines = Array.isArray(e.payload) ? (e.payload as JournalLine[]) : [];
+        for (const line of lines) {
+          if (line === null || typeof line !== "object" || typeof line.line !== "string") continue;
+          if (!journalLineForWorkflow(line.line, wf.name)) continue;
+          emit("message", taskStreamFrameOf(wf, line));
+        }
+      });
+    })();
+  }
   return null;
 }
 
@@ -197,7 +251,7 @@ export class DroverEventSource {
     const door =
       this.pathname === null || !this.t || typeof this.t !== "object"
         ? null
-        : eventSourceDoor(this.pathname, this.t, (type, data) =>
+        : eventSourceDoor(this.pathname, this.url, this.t, (type, data) =>
             this.deliver(type, JSON.stringify(data)),
           );
     if (door === null) {

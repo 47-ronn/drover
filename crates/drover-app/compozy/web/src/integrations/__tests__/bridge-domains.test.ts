@@ -3080,6 +3080,86 @@ describe("drover-bridge domain contracts", () => {
     es.close();
   });
 
+  it("streams the task's own journal: history above their cursor, fresh lines after (piece Д)", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.journal = [
+      { t: 1_700_000_120_000, agent: "kkk", line: "workflow looping ended done" },
+      { t: 1_700_000_060_000, agent: "kkk", line: "workflow looping fired · iter 1/3 → task-live on kkk" },
+      { t: 1_700_000_000_000, agent: "kkk", line: "workflow loop two re-fired · iter 2/3 → t9c1 on kkk" },
+    ];
+    const es = new DroverEventSource("/api/tasks/w-loop/stream?after_sequence=0", tauri.shell);
+    const frames: Array<{
+      sequence: number;
+      type: string;
+      timeline: { event_type: string; sequence: number; task: { id: string } };
+    }> = [];
+    es.onmessage = (e) => frames.push(JSON.parse(String((e as MessageEvent).data)));
+    await flush();
+    // The retained history above their cursor, in the tail's own order
+    // (newest first — the same words and order the timeline door
+    // serves); the spaced-name trap ("loop two") is silence — the
+    // keyword boundary holds (1049).
+    expect(frames.map((f) => [f.sequence, f.type])).toEqual([
+      [1_700_000_120_000, "task.completed"],
+      [1_700_000_060_000, "task.started"],
+    ]);
+    expect(frames[1]?.timeline).toMatchObject({
+      event_type: "task.started",
+      sequence: 1_700_000_060_000,
+      task: { id: "w-loop" },
+    });
+    // Their cursor word honored: at/below it — silence.
+    const es2 = new DroverEventSource(
+      "/api/tasks/w-loop/stream?after_sequence=1700000120000",
+      tauri.shell
+    );
+    const late: Array<{ sequence: number; type: string }> = [];
+    es2.onmessage = (e) => late.push(JSON.parse(String((e as MessageEvent).data)));
+    await flush();
+    expect(late).toEqual([]);
+    // Fresh lines ride the app's journal bus — THIS workflow's only;
+    // another workflow's line is silence, junk is not a crash.
+    tauri.push("journal", [
+      { t: 1_700_000_180_000, agent: "kkk", line: "workflow looping re-fired · iter 2/3 → task-live on kkk" },
+      { t: 1_700_000_190_000, agent: "local", line: "workflow done one ended done" },
+    ]);
+    await flush();
+    expect(late).toHaveLength(1);
+    expect(late[0]).toMatchObject({ sequence: 1_700_000_180_000, type: "task.started" });
+    // The frame's payload slot IS the timeline item (their
+    // TaskStreamEventPayload) — one derivation, whole.
+    expect(late[0]?.timeline).toMatchObject({
+      event_type: "task.started",
+      sequence: 1_700_000_180_000,
+      task: { id: "w-loop" },
+    });
+    tauri.push("journal", "not-an-array");
+    await flush();
+    expect(late).toHaveLength(1);
+    es.close();
+    es2.close();
+  });
+
+  it("keeps a stream for an unknown task open and silent: the board has no ledger to replay", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const es = new DroverEventSource("/api/tasks/nope/stream", tauri.shell);
+    const frames: unknown[] = [];
+    let errored = false;
+    es.onmessage = () => frames.push(1);
+    es.onerror = () => {
+      errored = true;
+    };
+    await flush();
+    tauri.push("journal", [{ t: 1, agent: null, line: "workflow ghost fired · iter 1/1 → t1 on kkk" }]);
+    await flush();
+    // No history (the board has no such workflow), no frames on the bus
+    // (their stream is task-scoped), and the stream IS live — no
+    // network error word (the 676 rule: silence, not refusal).
+    expect(errored).toBe(false);
+    expect(frames).toEqual([]);
+    es.close();
+  });
+
   it("refuses an unmapped stream with the honest network word — never silence", async () => {
     const es = new DroverEventSource("/api/definitely-not-a-stream", tauri.shell);
     const events: string[] = [];
