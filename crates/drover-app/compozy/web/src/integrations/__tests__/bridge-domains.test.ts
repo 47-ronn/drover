@@ -2351,6 +2351,45 @@ describe("drover-bridge domain contracts", () => {
     expect(deadBody.message).toContain("/c/kkk-id/api/computers is not mapped yet");
   });
 
+  it("answers the OS browse door with the family's word: the Add-project root field reads a listing that cannot exist", async () => {
+    tauri.state.snap = null;
+    // The workspace-setup dialog's root field lists the daemon's home
+    // for the empty-field suggestions (dirs_only) and validates every
+    // settled candidate (path, show_hidden) — the query shapes ride the
+    // URL and the answer is the fleet's one word. 503 — their field
+    // keys STATUS: 404/400/403 are folder verdicts about an inspection
+    // the fleet never did, so the honest refusal borrows none of them;
+    // the message slot takes the family's word their validation renders
+    // inline, and the home listing takes their dedicated
+    // home-unavailable state.
+    for (const path of [
+      "/api/fs/browse?dirs_only=true",
+      "/api/fs/browse?path=%2Fsrv%2Fprojects&dirs_only=true",
+      "/api/fs/browse?path=%2Fcode%2Fapp&dirs_only=true&show_hidden=true",
+    ]) {
+      const res = await api(path);
+      expect(res.status, path).toBe(503);
+      const body = (await res.json()) as { error: string; code: string };
+      expect(body.code, path).toBe("root_unavailable");
+      expect(body.error, path).toContain("no file index");
+    }
+    expect(tauri.state.reports).toContain("mapped GET /api/fs/browse");
+
+    // Agreement by construction: the browse door and the file-tree door
+    // are one truth at two doors — their bodies cannot disagree.
+    const tree = await api("/api/workspaces/drover/files/entries");
+    const browse = await api("/api/fs/browse");
+    expect(browse.status).toBe(tree.status);
+    expect(await browse.text()).toBe(await tree.text());
+
+    // The remote-computer transport label reaches the same door (the
+    // 1062 law): a computer label never invents a per-computer home.
+    const cLabel = await api("/c/kkk-id/api/fs/browse?dirs_only=true");
+    expect(cLabel.status).toBe(503);
+    expect(((await cLabel.json()) as { code: string }).code).toBe("root_unavailable");
+    expect(tauri.state.reports).toContain("mapped GET /c/kkk-id/api/fs/browse");
+  });
+
   // ---- the journal ring (the shell's journal_tail doors) -------------------
 
   it("speaks the journal as their feed: the fleet's own words, the dedupe id, agent-less relay rows", async () => {
