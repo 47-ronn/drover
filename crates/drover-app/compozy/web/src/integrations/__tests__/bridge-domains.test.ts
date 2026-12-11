@@ -21,7 +21,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { components } from "../../../../packages/client/src/generated/openapi/compozy-openapi";
 
 import type { JournalLine } from "../bridge-observe";
-import { overviewOf } from "../bridge-observe";
+import { overviewOf, taskDashboardOf } from "../bridge-observe";
 import { DroverUsageSocket } from "../bridge-fleet";
 import { paletteRevisionOf } from "../bridge-palette";
 import { DroverEventSource } from "../bridge-ws-seam";
@@ -673,6 +673,96 @@ describe("drover-bridge domain contracts", () => {
       task_identifier: "looping",
       max_attempts: 3,
     });
+  });
+
+  // ---- the workflow queue speaks the WAIT's age (the workflow-entity hunt) ----
+  // The queue's backlog word used to age from the workflow's BIRTH: a
+  // re-armed old row (R on an ended workflow — created days ago, armed a
+  // minute ago) warned "oldest waiting 3d" from created_at. The wait
+  // began when the row ENTERED armed — state_changed_at. And an empty
+  // queue said "queued right now" on every poll (oldest_queued_at =
+  // iso(now)) — a per-answer stamp claiming an enqueue that never was.
+
+  it("ages the queue from the wait, not the birth: a re-armed old row waits as long as it has been armed", async () => {
+    // armed a day after birth, waiting 2 minutes: the backlog word is 2m
+    // (their card renders "oldest waiting 2m"), not 1d 2m.
+    const base = 1_700_000_000_000;
+    const now = base + 10 * 60_000;
+    const reArmed = {
+      id: "w-rearm",
+      name: "re-armed",
+      lane: "armed" as const,
+      state: "armed",
+      dst_agent: "local",
+      note: null,
+      iterations: 0,
+      max_iterations: 1,
+      require_gate: false,
+      created_at: base - 86_400_000, // born a day before the snapshot
+      state_changed_at: base + 480_000, // armed two minutes before `now`
+      join: "all",
+      sources: [],
+      prompt: "again",
+    };
+    const d = taskDashboardOf([reArmed], base, now) as {
+      queue: { backlog_warning: boolean; oldest_queue_age_ms: number; oldest_queued_at: string; total: number };
+    };
+    expect(d.queue.total).toBe(1);
+    expect(d.queue.backlog_warning).toBe(true); // 2m > their 60s threshold
+    expect(d.queue.oldest_queue_age_ms).toBe(120_000);
+    expect(d.queue.oldest_queued_at).toBe(bridge.iso(base + 480_000));
+    // The birth stamp never leaks into the queue's age word.
+    expect(d.queue.oldest_queue_age_ms).not.toBe(now - (base - 86_400_000));
+    // A live dispatch speaks its iteration as the attempt (no clamp).
+    const fired = { ...reArmed, id: "w-fire", name: "fired one", lane: "active" as const, state: "fired", iterations: 2, max_iterations: 3, fired_task: "task-r2", state_changed_at: base - 30_000 };
+    const live = taskDashboardOf([fired], base, now) as {
+      active_runs: { items: Array<{ attempt: number; max_attempts: number }> };
+    };
+    expect(live.active_runs.items[0]?.attempt).toBe(2);
+    expect(live.active_runs.items[0]?.max_attempts).toBe(3);
+  });
+
+  it("leaves an empty queue silent: no oldest-queued stamp pretending a fresh enqueue", async () => {
+    // The fixture board holds gated/fired/done rows — nothing armed, the
+    // queue is EMPTY. Their card says "nothing waiting"; the schema's
+    // timestamp slot stays unsaid ("") and says the SAME word on the
+    // next poll — no per-answer clock churn.
+    tauri.state.snap = fleetSnapshot();
+    const first = await api("/api/observe/tasks/dashboard");
+    const firstBody = (await first.json()) as {
+      dashboard: { queue: { total: number; backlog_warning: boolean; oldest_queue_age_ms: number; oldest_queued_at: string } };
+    };
+    expect(firstBody.dashboard.queue.total).toBe(0);
+    expect(firstBody.dashboard.queue.backlog_warning).toBe(false);
+    expect(firstBody.dashboard.queue.oldest_queue_age_ms).toBe(0);
+    expect(firstBody.dashboard.queue.oldest_queued_at).toBe("");
+    const second = await api("/api/observe/tasks/dashboard");
+    const secondBody = (await second.json()) as typeof firstBody;
+    expect(secondBody.dashboard.queue.oldest_queued_at).toBe("");
+    // One armed row speaks: the slot names the armed moment (already
+    // pinned by age in the pure-layer test above — here the door agrees).
+    const armedSnap = fleetSnapshot();
+    armedSnap.workflows.push({
+      id: "w-arm",
+      name: "armed one",
+      lane: "armed",
+      state: "armed",
+      dst_agent: "local",
+      note: null,
+      iterations: 0,
+      max_iterations: 1,
+      require_gate: false,
+      created_at: 1_699_999_000_000,
+      state_changed_at: 1_699_999_900_000,
+      join: "all",
+      sources: [],
+      prompt: "wait",
+    });
+    tauri.state.snap = armedSnap;
+    const third = await api("/api/observe/tasks/dashboard");
+    const thirdBody = (await third.json()) as typeof firstBody;
+    expect(thirdBody.dashboard.queue.total).toBe(1);
+    expect(thirdBody.dashboard.queue.oldest_queued_at).toBe(bridge.iso(1_699_999_900_000));
   });
 
   it("answers the settings sections with the fleet's own truth", async () => {

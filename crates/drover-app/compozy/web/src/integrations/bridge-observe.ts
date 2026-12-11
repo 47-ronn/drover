@@ -235,14 +235,23 @@ export function taskDashboardOf(
     else if (wf.state === "ended:failed") failedRuns += 1;
     else if (wf.state.startsWith("ended:")) canceledRuns += 1;
     if (wf.state === "armed") {
-      const at = wf.created_at ?? snapshotAt;
+      // The queue's wait began when the workflow ENTERED armed — the
+      // state's own change stamp. The birth stamp said the workflow's
+      // age: a re-armed old row (R on an ended workflow) warned "oldest
+      // waiting 3d" while it had been waiting for a minute (the card's
+      // own word: formatDurationMs of this age).
+      const at = wf.state_changed_at ?? snapshotAt;
       if (oldestArmed === null || at < oldestArmed) oldestArmed = at;
     }
     if (liveDispatch && wf.fired_task) {
       const changedAt = wf.state_changed_at ?? snapshotAt;
       items.push({
         age_ms: Math.max(0, now - changedAt),
-        attempt: Math.max(1, iterations),
+        // A live dispatch is always past its first fire (the engine's
+        // step_fired counts it) — the iteration IS the attempt; the
+        // max(1,) clamp was a dead arm against a word the fleet never
+        // speaks (the honest-counters rule: no clamps).
+        attempt: iterations,
         health_status: "ok",
         last_activity_at: iso(changedAt),
         latest_event_seq: 0,
@@ -329,7 +338,13 @@ export function taskDashboardOf(
       backlog_threshold_ms: QUEUE_BACKLOG_AFTER_MS,
       backlog_warning: backlogWarning,
       oldest_queue_age_ms: oldestQueueAgeMs,
-      oldest_queued_at: iso(oldestArmed ?? now),
+      // An empty queue says NOTHING: "" is their unsaid-timestamp word
+      // (the wake-slot law — 1058). The old `?? now` claimed a fresh
+      // enqueue on every poll — a per-answer stamp on a schema field
+      // (the 678 rewind class), and a lie about WHO is queued: nobody.
+      // No runtime reader exists (their card renders "nothing waiting"
+      // from the counts); the field stays truthful for the next reader.
+      oldest_queued_at: oldestArmed === null ? "" : iso(oldestArmed),
       total: by.ready,
     },
     status_breakdown: breakdown,
