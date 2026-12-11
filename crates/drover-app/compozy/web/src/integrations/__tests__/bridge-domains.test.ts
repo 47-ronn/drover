@@ -977,6 +977,165 @@ describe("drover-bridge domain contracts", () => {
     expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("profile_unavailable");
   });
 
+  // ---- the account tail (behind the gate) ----------------------------------
+
+  it("hands the shell over with the gate-off status's full word", async () => {
+    // Their own rule (use-sign-in-page): gate "off" hands straight over —
+    // the desktop app IS the peer, there is no cloud gate behind it.
+    const res = await api("/api/account");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      signed_in: true,
+      state: "signed_in",
+      gate: "off",
+      installation_linked: true,
+      plan: "local",
+      cloud_routes_limit: 0,
+      cloud_routes_used: 0,
+      device: null,
+      grace: null,
+      payment_issue: false,
+      pre_account_install: false,
+      marketing_opt_in: false,
+    });
+  });
+
+  it("speaks the tail's honest words: logout, onboarding, the one desk, folders, worktrees", async () => {
+    // Logout answers signed_out — and the next boot's gate-off status
+    // re-enters the shell: the desktop app cannot really sign out, the
+    // word is the door's own truth, not a session kill.
+    const out = await api("/api/account/logout", { method: "POST" });
+    expect(out.status).toBe(200);
+    expect(await out.json()).toEqual({ signed_in: false });
+
+    // The desktop ships onboarded — no first-run wizard in the way.
+    const started = Date.now();
+    const ob = await api("/api/onboarding");
+    expect(ob.status).toBe(200);
+    const obBody = (await ob.json()) as { onboarding: { completed: boolean; completed_at: string } };
+    expect(obBody.onboarding.completed).toBe(true);
+    const obAt = new Date(obBody.onboarding.completed_at).getTime();
+    expect(obAt).toBeGreaterThan(started - 60_000);
+    expect(obAt).toBeLessThan(started + 60_000);
+
+    // One workspace: the room. The desk word is THE word every other
+    // domain keys on — sessions, instances and the terminal rows speak it.
+    const ws = await api("/api/workspaces");
+    expect(ws.status).toBe(200);
+    const wsBody = (await ws.json()) as {
+      workspaces: Array<{ id: string; name: string; root_dir: string; add_dirs: string[] }>;
+    };
+    expect(wsBody.workspaces).toHaveLength(1);
+    expect(wsBody.workspaces[0]).toMatchObject({ id: "drover", name: "drover", root_dir: "/", add_dirs: [] });
+    expect(wsBody.workspaces[0]?.id).toBe(bridge.SESSION_WORKSPACE_ID);
+
+    // The dialog index is flat — no folders exist to order.
+    const folders = await api("/api/workspaces/drover/session-folders");
+    expect(folders.status).toBe(200);
+    expect(await folders.json()).toEqual({ folders: [] });
+
+    // The desk is the fleet — no repository is indexed; their launcher
+    // reads the honest diagnostic, not a fake repo.
+    const wt = await api("/api/workspaces/drover/worktrees");
+    expect(wt.status).toBe(200);
+    expect(await wt.json()).toEqual({
+      discovered: [],
+      repo: {
+        git_available: false,
+        git_backed: false,
+        diagnostic: "drover: the desk is the fleet — no repository is indexed",
+      },
+      worktrees: [],
+    });
+  });
+
+  it("speaks the shell settings' defaults: compozy's shape, nothing drover overrides", async () => {
+    const res = await api("/api/settings/shell");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      config: { appearance: null, sessions: {} },
+      legacy_scope: { explicit: false, revision: 0, value: "all-workspaces" },
+      scope: "user",
+      available_scopes: ["user"],
+      section: "general",
+    });
+  });
+
+  it("speaks the daemon identity off ONE boot stamp: two calls, one word — the cache invalidator never sees a restart", async () => {
+    // The hot loop of waves 676/677 lived HERE: their
+    // use-runtime-reconnect-refresh invalidates the WHOLE cache when
+    // pid:started_at moves — a per-call stamp made every poll look like
+    // a daemon restart (~900 calls/s in a real window). The stamp is the
+    // process boot, taken once.
+    const first = await api("/api/status/identity");
+    expect(first.status).toBe(200);
+    const body = (await first.json()) as {
+      daemon: {
+        http_host: string;
+        http_port: number;
+        pid: number;
+        readiness: null;
+        started_at: string;
+        user_home_dir: string;
+        version: string;
+      };
+      schema_version: string;
+    };
+    expect(body.schema_version).toBe("v1");
+    expect(body.daemon).toEqual({
+      http_host: "drover",
+      http_port: 0,
+      pid: 0,
+      readiness: null,
+      started_at: bridge.BOOTED_AT,
+      user_home_dir: "/",
+      version: "0.3.1",
+    });
+    const second = await api("/api/status/identity");
+    const secondBody = (await second.json()) as { daemon: { started_at: string } };
+    expect(secondBody.daemon.started_at).toBe(bridge.BOOTED_AT);
+  });
+
+  it("speaks the update sheet's checked_at off the SAME boot stamp: the settings page never diffs a partial restart", async () => {
+    // Their use-settings-general-page diffs checked_at — the same law as
+    // the identity stamp: one process, one word, and the two doors agree
+    // with each other (a diff between them would read as a restart
+    // between two polls).
+    const res = await api("/api/settings/update");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      aggregate: "up-to-date",
+      app: null,
+      operation: null,
+      runtime: {
+        checked_at: bridge.BOOTED_AT,
+        current_version: "0.3.1",
+        daemon_restarted: false,
+        install_method: "direct-binary",
+      },
+    });
+    const identity = await api("/api/status/identity");
+    const idBody = (await identity.json()) as { daemon: { started_at: string } };
+    expect(idBody.daemon.started_at).toBe(bridge.BOOTED_AT);
+  });
+
+  it("keeps the sign-in streams warm: one SSE frame says signed_in on both doors", async () => {
+    for (const path of ["/api/account/stream", "/api/account/sign-in/events"]) {
+      const res = await api(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-type"), path).toContain("text/event-stream");
+      // The one frame, byte-exact; the line then stays warm (their
+      // readers treat a closed stream as a state change) — read the
+      // first chunk and cancel, never drain the beats.
+      const reader = res.body?.getReader();
+      const first = await reader?.read();
+      expect(new TextDecoder().decode(first?.value ?? new Uint8Array()), path).toBe(
+        'event: signed_in\ndata: {"state":"signed_in"}\n\n'
+      );
+      await reader?.cancel();
+    }
+  });
+
   // ---- the fleet extras ----------------------------------------------------
 
   it("speaks the one permanent profile with the catalog's population", async () => {
