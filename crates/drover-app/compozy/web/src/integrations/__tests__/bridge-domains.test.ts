@@ -65,6 +65,11 @@ const tauri = vi.hoisted(() => {
     cancelCalls: number;
     truthCalls: number;
     nextTask: string;
+    // The refresh verb's answer (the `provider_catalog_refresh` door):
+    // the catalog the scan produced — null speaks the memory's words.
+    // refreshCalls counts the scans the verbs actually rode.
+    catalogRefreshed: { updated_at: number; providers: unknown[] } | null;
+    refreshCalls: number;
   } = {
     snap: null,
     throwOnState: false,
@@ -81,6 +86,8 @@ const tauri = vi.hoisted(() => {
     cancelCalls: 0,
     truthCalls: 0,
     nextTask: "task-strip-1",
+    catalogRefreshed: null,
+    refreshCalls: 0,
   };
   // The app's own event bus: the streams' source (`t.event.listen`).
   // `push` is the test's hand on the bus; `unlistens` counts the
@@ -99,6 +106,15 @@ const tauri = vi.hoisted(() => {
         }
         if (cmd === "provider_catalog") {
           return { updated_at: state.catalog.updated_at, providers: state.catalog.providers };
+        }
+        if (cmd === "provider_catalog_refresh") {
+          state.refreshCalls += 1;
+          return (
+            state.catalogRefreshed ?? {
+              updated_at: state.catalog.updated_at,
+              providers: state.catalog.providers,
+            }
+          );
         }
         if (cmd === "journal_tail") {
           if (state.throwOnJournal) throw new Error("dead journal");
@@ -306,6 +322,8 @@ describe("drover-bridge domain contracts", () => {
     tauri.state.snap = null;
     tauri.state.catalog.providers = [];
     tauri.state.catalog.updated_at = 1_700_000_000_000;
+    tauri.state.catalogRefreshed = null;
+    tauri.state.refreshCalls = 0;
     tauri.state.journal = [];
     tauri.state.throwOnJournal = false;
     tauri.state.scrollback = {};
@@ -2347,7 +2365,14 @@ describe("drover-bridge domain contracts", () => {
     const sources = await api("/api/model-catalog/sources/status");
     expect(sources.status).toBe(200);
     const sBody = (await sources.json()) as {
-      sources: Array<{ provider_id: string; source_id: string; refresh_state: string; row_count: number }>;
+      sources: Array<{
+        provider_id: string;
+        source_id: string;
+        refresh_state: string;
+        row_count: number;
+        last_refresh: string;
+        last_success: string;
+      }>;
     };
     expect(sBody.sources).toHaveLength(2);
     expect(sBody.sources[0]).toMatchObject({
@@ -2356,6 +2381,188 @@ describe("drover-bridge domain contracts", () => {
       refresh_state: "ready",
       row_count: 2,
     });
+    // The stamps are the SCAN stamp (the 678 rule): a word that moves
+    // only when a real scan happened — their settings card renders
+    // "refreshed <relative>" from it, and a per-call now would churn on
+    // every poll.
+    expect(sBody.sources[0]?.last_refresh).toBe("2023-11-14T22:13:20.000Z");
+    expect(sBody.sources[0]?.last_success).toBe("2023-11-14T22:13:20.000Z");
+    const again = await api("/api/model-catalog/sources/status");
+    const aBody = (await again.json()) as typeof sBody;
+    expect(aBody.sources[0]?.last_refresh).toBe(sBody.sources[0]?.last_refresh);
+    expect(aBody.sources[0]?.last_success).toBe(sBody.sources[0]?.last_success);
+  });
+
+  it("speaks a provider's own source status and refuses a ghost with the detail door's word", async () => {
+    tauri.state.catalog.providers = [
+      {
+        name: "openrouter@kkk-id",
+        provider: "openrouter",
+        host: "kkk",
+        host_id: "kkk-id",
+        command_available: true,
+        authenticated: true,
+        default_model: "openrouter/big",
+        models: ["openrouter/big", "openrouter/small"],
+      },
+      {
+        name: "claude@local-id",
+        provider: "claude",
+        host: "local",
+        host_id: "local-id",
+        command_available: true,
+        authenticated: false,
+        default_model: null,
+        models: ["claude/sonnet"],
+      },
+    ];
+    // Their settings provider card reads exactly this door
+    // (useProviderModelStatus) — the fleet half's status rows for THAT
+    // provider only.
+    const res = await api("/api/model-catalog/providers/openrouter%40kkk-id/models/status");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      sources: Array<{
+        provider_id: string;
+        source_id: string;
+        refresh_state: string;
+        row_count: number;
+        last_refresh: string;
+        last_success: string;
+      }>;
+    };
+    expect(body.sources).toHaveLength(1);
+    expect(body.sources[0]).toMatchObject({
+      provider_id: "openrouter@kkk-id",
+      source_id: "kkk-id",
+      refresh_state: "ready",
+      row_count: 2,
+      last_refresh: "2023-11-14T22:13:20.000Z",
+      last_success: "2023-11-14T22:13:20.000Z",
+    });
+    // The same entity's doors agree on their refusals (the 1051 law):
+    // an unknown name is the settings detail door's own 404 word.
+    const missing = await api("/api/model-catalog/providers/ghost%40x/models/status");
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: string }).error).toBe("Provider not found: ghost@x");
+  });
+
+  it("answers the refresh verb with the FRESH scan's source rows, not the memory's", async () => {
+    tauri.state.catalog.providers = [
+      {
+        name: "openrouter@kkk-id",
+        provider: "openrouter",
+        host: "kkk",
+        host_id: "kkk-id",
+        command_available: true,
+        authenticated: true,
+        default_model: "openrouter/big",
+        models: ["openrouter/big", "openrouter/small"],
+      },
+    ];
+    // The scan landed: one model more, a new stamp. The door must speak
+    // THESE rows — the memory's old word would answer a refresh with a
+    // pre-refresh catalog (their picker's refresh and boot readiness
+    // both read mutation.data.sources).
+    tauri.state.catalogRefreshed = {
+      updated_at: 1_700_000_060_000,
+      providers: [
+        {
+          name: "openrouter@kkk-id",
+          provider: "openrouter",
+          host: "kkk",
+          host_id: "kkk-id",
+          command_available: true,
+          authenticated: true,
+          default_model: "openrouter/big",
+          models: ["openrouter/big", "openrouter/small", "openrouter/new"],
+        },
+      ],
+    };
+    const res = await api("/api/model-catalog/models/refresh", { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(tauri.state.refreshCalls).toBe(1);
+    const body = (await res.json()) as {
+      sources: Array<{ provider_id: string; row_count: number; last_refresh: string }>;
+    };
+    expect(body.sources).toHaveLength(1);
+    expect(body.sources[0]).toMatchObject({
+      provider_id: "openrouter@kkk-id",
+      row_count: 3,
+      last_refresh: "2023-11-14T22:14:20.000Z",
+    });
+  });
+
+  it("answers the per-provider refresh with that provider's fresh rows and burns no scan for a ghost", async () => {
+    tauri.state.catalog.providers = [
+      {
+        name: "openrouter@kkk-id",
+        provider: "openrouter",
+        host: "kkk",
+        host_id: "kkk-id",
+        command_available: true,
+        authenticated: true,
+        default_model: "openrouter/big",
+        models: ["openrouter/big", "openrouter/small"],
+      },
+      {
+        name: "claude@local-id",
+        provider: "claude",
+        host: "local",
+        host_id: "local-id",
+        command_available: true,
+        authenticated: false,
+        default_model: null,
+        models: ["claude/sonnet"],
+      },
+    ];
+    tauri.state.catalogRefreshed = {
+      updated_at: 1_700_000_060_000,
+      providers: [
+        {
+          name: "openrouter@kkk-id",
+          provider: "openrouter",
+          host: "kkk",
+          host_id: "kkk-id",
+          command_available: true,
+          authenticated: true,
+          default_model: "openrouter/big",
+          models: ["openrouter/big", "openrouter/small", "openrouter/new"],
+        },
+        {
+          name: "claude@local-id",
+          provider: "claude",
+          host: "local",
+          host_id: "local-id",
+          command_available: true,
+          authenticated: false,
+          default_model: null,
+          models: ["claude/sonnet"],
+        },
+      ],
+    };
+    // Their settings provider card's button rides exactly this door.
+    const res = await api("/api/model-catalog/providers/openrouter%40kkk-id/models/refresh", {
+      method: "POST",
+    });
+    expect(res.status).toBe(200);
+    expect(tauri.state.refreshCalls).toBe(1);
+    const body = (await res.json()) as {
+      sources: Array<{ provider_id: string; row_count: number }>;
+    };
+    expect(body.sources).toHaveLength(1);
+    expect(body.sources[0]).toMatchObject({
+      provider_id: "openrouter@kkk-id",
+      row_count: 3,
+    });
+    // A ghost is refused against the memory BEFORE any wire burn — no
+    // scan rides for a name the catalog doesn't serve.
+    const ghost = await api("/api/model-catalog/providers/ghost%40x/models/refresh", {
+      method: "POST",
+    });
+    expect(ghost.status).toBe(404);
+    expect(((await ghost.json()) as { error: string }).error).toBe("Provider not found: ghost@x");
+    expect(tauri.state.refreshCalls).toBe(1);
   });
 
   it("answers the model catalog with an honest empty before the first scan", async () => {

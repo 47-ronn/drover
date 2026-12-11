@@ -362,6 +362,25 @@ async fn provider_catalog(fleet: tauri::State<'_, Fleet>) -> Result<Catalog, Str
     Ok(snap)
 }
 
+/// `provider_catalog_refresh` — the catalog's refresh verb (0.9): their
+/// chrome asks "scan now" (the picker's refresh affordance, the settings
+/// provider card's button, the boot readiness completion), not "what do
+/// you remember" — a poll never burns the wire (the 676 rule), a
+/// refresh verb's meaning IS the burn. Awaits the per-host scan
+/// (parallel lanes, bounded reads) and answers the FRESH catalog: the
+/// source rows their refresh buttons render must be the scan's own
+/// words, not the memory's old ones.
+async fn provider_catalog_refresh_impl(fleet: &Fleet) -> Result<Catalog, String> {
+    refresh_catalog(fleet, &fleet.catalog).await;
+    let cell = fleet.catalog.cell.lock().map_err(|e| e.to_string())?;
+    Ok(cell.clone().unwrap_or_default())
+}
+
+#[tauri::command]
+async fn provider_catalog_refresh(fleet: tauri::State<'_, Fleet>) -> Result<Catalog, String> {
+    provider_catalog_refresh_impl(&fleet).await
+}
+
 /// `front_report` — the front's log door (0.6): the compozy app doesn't
 /// call `state()` (their transport is fetch, not the shell's snapshot
 /// invoke), so the health-check rebinds here: the bridge reports its
@@ -1565,6 +1584,7 @@ pub fn run() {
             dialog_steer,
             dialog_task_state,
             provider_catalog,
+            provider_catalog_refresh,
             open_external
         ])
         .setup(move |app| {
@@ -2172,6 +2192,40 @@ mod boot_tests {
         );
         drop(fleet);
         answer.abort();
+    }
+
+    /// The refresh verb (0.9) really scans: the stamp moves off the old
+    /// word and the door answers the scan it rode — not the memory's
+    /// stale catalog. Neutralize the refresh_catalog await (or answer
+    /// from the pre-scan cell) and the old stamp survives — the defect.
+    #[tokio::test]
+    async fn provider_catalog_refresh_scans_now_and_answers_the_fresh_word() {
+        let (fleet, _store) = fleet_with_store("cat-refresh");
+        {
+            let mut cell = fleet.catalog.cell.lock().unwrap();
+            *cell = Some(Catalog {
+                updated_at: 1,
+                providers: vec![],
+                host_ids: vec![],
+            });
+        }
+        let fresh = provider_catalog_refresh_impl(&fleet)
+            .await
+            .expect("the verb scans");
+        assert!(
+            fresh.updated_at > 1,
+            "the scan ran NOW — the stamp moved off the old word"
+        );
+        let cell = fleet.catalog.cell.lock().unwrap();
+        let stored = cell.as_ref().expect("the scan landed in memory");
+        assert_eq!(
+            stored.updated_at, fresh.updated_at,
+            "the door answers the scan it rode, not the pre-scan memory"
+        );
+        assert!(
+            stored.providers.is_empty(),
+            "an empty roster scans to zero rows — an honest empty"
+        );
     }
 
     // --- the t door's reply (0.4): task truth + the verify journal ---------

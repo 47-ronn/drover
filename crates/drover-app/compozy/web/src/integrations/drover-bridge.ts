@@ -17,7 +17,7 @@
 import { routeAccount } from "./bridge-account";
 import type { Listen, RouteCtx, Snapshot, Tauri } from "./bridge-core";
 import { BOOTED_AT, errorPayload, instanceRows, iso, json, nowIso, parseBody, report, snapshot, sse, sseFrame, tauri, terminalError } from "./bridge-core";
-import { computerRows, fleetCatalogRows, fleetModelEntries, fleetModelSources, mapAgentCatalog, mapComputers, mapInstances, mapProfiles, routeFleet, workspaceDetailOf } from "./bridge-fleet";
+import { computerRows, fleetCatalogRows, fleetModelEntries, mapAgentCatalog, mapComputers, mapInstances, mapProfiles, routeFleet, workspaceDetailOf } from "./bridge-fleet";
 import type { JournalLine } from "./bridge-observe";
 import { activityRow, routeObserve } from "./bridge-observe";
 import { paletteRevisionOf, routePalette } from "./bridge-palette";

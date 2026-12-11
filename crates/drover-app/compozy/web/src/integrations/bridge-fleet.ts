@@ -239,16 +239,53 @@ export function fleetModelEntries(rows: FleetCatalogRow[]): Array<Record<string,
   );
 }
 
-export function fleetModelSources(rows: FleetCatalogRow[]): Array<Record<string, unknown>> {
-  return rows.map((row) => ({
-    provider_id: row.name,
-    source_id: row.host_id,
-    source_kind: "opencode",
-    refresh_state: "ready",
-    priority: 1,
-    row_count: row.models.length,
-    stale: false,
-  }));
+// Their source-status row (ModelCatalogSourceStatusPayload). The stamps
+// are the SCAN stamp (iso(updated_at)) — a word that moves only when a
+// real scan happened (the 678 rule): their settings provider card
+// renders "refreshed <relative>" from last_success/last_refresh, and a
+// per-call now would churn it on every 30 s poll. refresh_state "ready"
+// is honest: a row exists only because its host's scan succeeded — a
+// failed host is dropped whole by the scan, never a half-word. A named
+// provider narrows the rows to its own (their per-provider doors).
+// The refresh verb's answer: invoke the app's scan-now command and speak
+// the FRESH catalog's source rows (their refresh buttons render
+// refreshMutation.data.sources — the memory's old rows would answer a
+// refresh with a pre-refresh word). A named provider is checked against
+// the memory first: an unknown name is refused with the settings detail
+// door's own 404 word BEFORE any wire burn — no scan rides for a ghost.
+async function refreshProviderCatalog(provider: string | undefined): Promise<Response> {
+  if (provider !== undefined) {
+    const memory = await providerCatalog();
+    if (!memory) return errorPayload(503, "drover: no catalog");
+    const known = (memory.providers ?? []).some((row) => row.name === provider);
+    if (!known) return json(404, { error: `Provider not found: ${provider}` });
+  }
+  const t = tauri();
+  if (!t) return errorPayload(503, "drover: no catalog");
+  let catalog: Catalog;
+  try {
+    catalog = (await t.core.invoke("provider_catalog_refresh")) as Catalog;
+  } catch {
+    return errorPayload(503, "drover: no catalog");
+  }
+  return json(200, { sources: fleetSourcesOf(catalog, provider) });
+}
+
+export function fleetSourcesOf(catalog: Catalog, provider?: string): Array<Record<string, unknown>> {
+  const stamp = iso(catalog.updated_at);
+  return (catalog.providers ?? [])
+    .filter((row) => provider === undefined || row.name === provider)
+    .map((row) => ({
+      provider_id: row.name,
+      source_id: row.host_id,
+      source_kind: "opencode",
+      refresh_state: "ready",
+      priority: 1,
+      row_count: row.models.length,
+      stale: false,
+      last_refresh: stamp,
+      last_success: stamp,
+    }));
 }
 export type CatalogRow = {
   name: string; // "provider@host-id" — the row's id, round-trips the detail URL
@@ -589,7 +626,42 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
   }
   if (method === "GET" && path === "/api/model-catalog/sources/status") {
     report(key, "mapped");
-    return fleetCatalogRows().then((rows) => json(200, { sources: fleetModelSources(rows) }));
+    // The full catalog (not just rows) — the stamps are the scan's word.
+    return providerCatalog().then((catalog) =>
+      catalog
+        ? json(200, { sources: fleetSourcesOf(catalog) })
+        : errorPayload(503, "drover: no catalog"),
+    );
+  }
+  // ---- the refresh half (0.9): their refresh affordances ASK for a ----
+  // ---- scan, not memory — the 676 line is poll-vs-verb: the picker's ----
+  // ---- refresh, the settings provider card's button, and the boot ----
+  // ---- readiness completion (initialModelCatalogReadiness) all ride ----
+  // ---- POST refresh; unmapped, each answered a lying 503 while the ----
+  // ---- fleet's scan verb existed behind the shell the whole time. ----
+  const providerStatus = /^\/api\/model-catalog\/providers\/([^/]+)\/models\/status$/.exec(path);
+  if (providerStatus && method === "GET") {
+    const name = decodeURIComponent(providerStatus[1] ?? "");
+    report(key, "mapped");
+    return providerCatalog().then((catalog) => {
+      if (!catalog) return errorPayload(503, "drover: no catalog");
+      // An unknown name is the settings detail door's own 404 word —
+      // the same entity's doors agree on their refusals (the 1051 law).
+      const known = (catalog.providers ?? []).some((row) => row.name === name);
+      return known
+        ? json(200, { sources: fleetSourcesOf(catalog, name) })
+        : json(404, { error: `Provider not found: ${name}` });
+    });
+  }
+  const providerRefresh = /^\/api\/model-catalog\/providers\/([^/]+)\/models\/refresh$/.exec(path);
+  if (providerRefresh && method === "POST") {
+    const name = decodeURIComponent(providerRefresh[1] ?? "");
+    report(key, "mapped");
+    return refreshProviderCatalog(name);
+  }
+  if (method === "POST" && path === "/api/model-catalog/models/refresh") {
+    report(key, "mapped");
+    return refreshProviderCatalog(undefined);
   }
   // The window-manager routes: /api/workspaces/{id}/window-manager[...].
   // The workspace id is echoed back wherever the wire names one — their
