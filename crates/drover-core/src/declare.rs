@@ -80,8 +80,9 @@ drover arm --name checks --dst web-1 --prompt 'bump the version and commit' \
     [--gate] [--verify 'cargo test --workspace'] [--src web-1:t1]... \
     [--join all|any] [--max-iter 3] [--wake-in 3600] [--from-file f.toml]
                                  # arm one from the command line — stored
-                                 #   immediately, the running console picks
-                                 #   it up; --from-file takes the TOML shape
+                                 #   immediately, the running drover (console
+                                 #   or headless daemon) picks it up;
+                                 #   --from-file takes the TOML shape
                                  #   from the schema above, flags override it
 drover list                      # states + notes
 drover log <workflow-id|name>    # recorded events: every fire, verify, ending
@@ -116,9 +117,10 @@ Split a spec across hosts, each in its own git worktree, then merge:
    (`join = "all"`), `prompt` = merge the worktrees + open a PR.
 
 Files here are plain TOML — edit freely, drop a new one in, and the next
-drover start picks it up (the running console ALSO re-scans the directory
-every ~10 s — a dropped file arms without a restart; a broken file is
-skipped with a boot/live toast).
+drover start picks it up (the running drover ALSO re-scans the directory
+every ~10 s — the console's tick, the headless daemon's engine tick — so a
+dropped file arms without a restart; a broken file is skipped with a
+boot/live toast, or in the daemon's log).
 "#;
 
 /// One TOML workflow definition (the on-disk shape; see [`AGENTS_MD`]).
@@ -284,12 +286,76 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
     Ok((armed, skipped, broken))
 }
 
+/// One pass of the workflows.d re-scan from the ENGINE's tick — the headless
+/// daemon's live reload (wave 1115). The console's tick owned the re-scan
+/// since wave 199, but it lives in the UI loop: the always-on daemon (the
+/// deployment the declarative files exist for) never picked a dropped file
+/// up — a restart was the only loader. The engine now runs the same loader
+/// every ~10 s when given the directory; `None` = the caller owns the scan
+/// (the console's tick, whose toasts read their own result — the loop never
+/// double-scans). The words ride the loader's own voice (`tracing::info` per
+/// armed file, `tracing::warn` per broken one every scan — the 706 decision:
+/// the repeated warn IS the log's proof the condition still lives), and the
+/// arm lands in the store journal like any arm. Idempotent per name: a
+/// steady directory costs one `read_dir`. Pure over (store, dir): a missing
+/// directory is a quiet no-op.
+pub fn rescan_declared(store: &Store, dir: &std::path::Path) -> usize {
+    match load_declared(store, dir) {
+        Ok((armed, _known, _broken)) => armed,
+        Err(e) => {
+            tracing::warn!("drover: workflows.d re-scan: {e}");
+            0
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The AGENTS.md example is EXECUTED: both ```toml blocks are pulled
     /// out of the doc and run through the parser — the documentation
     /// cannot drift from the DSL (a doc change that breaks the parse
     /// fails here; a parser change that breaks the doc fails here too).
+    #[test]
+    fn the_headless_rescan_arms_a_dropped_file_and_is_idempotent() {
+        // Wave 1115: the live re-scan hung on the console's tick only — the
+        // always-on headless daemon never picked a dropped file up (a restart
+        // was the only loader). The engine's tick now runs the same loader
+        // through rescan_declared; the contract: a dropped file arms, a
+        // second pass is a no-op (the idempotence the 10 s cadence leans
+        // on), a broken file is skipped while the healthy one still arms,
+        // and a missing directory is a quiet no-op.
+        let dir = std::env::temp_dir().join(format!("drover-rescan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("store.db"));
+        std::fs::write(
+            dir.join("gated.toml"),
+            "name = \"hrescan\"\ndst = \"local\"\nprompt = \"declared\"\ngate = true\n",
+        )
+        .unwrap();
+        assert_eq!(rescan_declared(&store, &dir), 1, "the dropped file arms");
+        let wf = store
+            .find_by_name("hrescan")
+            .unwrap()
+            .expect("the row is in the store");
+        assert_eq!(wf.state, "armed", "a declared row arms");
+        assert_eq!(
+            rescan_declared(&store, &dir),
+            0,
+            "the second pass is a no-op (idempotent per name)"
+        );
+        // A broken file rides along without killing the pass (the spine's
+        // own 143/146 contract: one bad file must not take the loader down).
+        std::fs::write(dir.join("broken.toml"), "name = {{{{").unwrap();
+        assert_eq!(
+            rescan_declared(&store, &dir),
+            0,
+            "broken skipped, known skipped — nothing new arms"
+        );
+        // A missing directory is a quiet no-op, not an error.
+        assert_eq!(rescan_declared(&store, &dir.join("nope")), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_agents_md_examples_parse() {
         let doc = AGENTS_MD;

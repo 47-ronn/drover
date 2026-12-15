@@ -1624,6 +1624,7 @@ pub fn run() {
                 engine_board,
                 wake_rx,
                 req_rx,
+                None, // no workflows.d story here yet — the console's tick owns the rescan (wave 199)
             ));
             // Bootstrap inside the app's tokio context: the signal driver
             // (install_stop_flag) needs a reactor, and tauri's runtime is

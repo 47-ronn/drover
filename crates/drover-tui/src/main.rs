@@ -472,12 +472,21 @@ async fn run_console(
     let engine_cfg = cfg.clone();
     let engine_store = store.clone();
     let engine_board = shared_board.clone();
+    // The headless daemon owns the workflows.d live re-scan (wave 1115): no
+    // UI loop to hang it on, so the engine's tick carries it. The console
+    // keeps its own scan (wave 199) — its toasts read its own result.
+    let engine_declared_dir = if headless {
+        Some(cdir.join("workflows.d"))
+    } else {
+        None
+    };
     let engine = tokio::spawn(drover_core::engine::run(
         engine_cfg,
         engine_store,
         engine_board,
         wake_rx,
         req_rx,
+        engine_declared_dir,
     ));
 
     let outcome = if headless {

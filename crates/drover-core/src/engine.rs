@@ -2074,8 +2074,14 @@ pub async fn run(
     board: crate::board::SharedBoard,
     mut wake: mpsc::Receiver<()>,
     req_rx: mpsc::Receiver<UiRequest>,
+    declared_dir: Option<std::path::PathBuf>,
 ) {
     const TICK: Duration = Duration::from_secs(5);
+    // The headless live re-scan cadence: the README promises ~10 s, the
+    // engine tick is 5 s — every second tick. `None` = the caller owns the
+    // scan (the console's tick, wave 199 — its toasts read their own
+    // result; the loop never double-scans).
+    const DECLARED_RESCAN_TICKS: u64 = 2;
     let mut backoff = Duration::from_secs(1);
     const BACKOFF_MAX: Duration = Duration::from_secs(30);
     // How often a host's dialog index is refreshed (the first scan happens
@@ -2152,12 +2158,24 @@ pub async fn run(
         let mut scanned: std::collections::HashMap<String, std::time::Instant> =
             std::collections::HashMap::new();
         auto_scan(&board, &peer, &store, &mut scanned, RESCAN_EVERY).await;
+        let mut pass: u64 = 0;
         loop {
             tokio::select! {
                 () = tokio::time::sleep(TICK) => {},
                 Some(()) = wake.recv() => {},
                 // A dead link fails its requests and reconnects.
                 else => break,
+            }
+            pass += 1;
+            // The headless live re-scan (wave 1115): a dropped declared file
+            // arms without a restart on the always-on daemon too, not just
+            // under the console's tick. Runs BEFORE the liveness check — the
+            // store is the truth offline (the 908 board): the workflow arms
+            // and waits for the link like any row.
+            if pass % DECLARED_RESCAN_TICKS == 0 {
+                if let Some(dir) = &declared_dir {
+                    crate::declare::rescan_declared(&store, dir);
+                }
             }
             if !peer.alive() {
                 tracing::warn!("drover: relay link lost — reconnecting");
