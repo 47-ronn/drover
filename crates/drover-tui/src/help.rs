@@ -144,7 +144,9 @@ drover — the console
 
 [3] hosts     the fleet as a tree — auto-scanned at startup:
               ▸ host → its CLIs → the panes running each CLI
+              a pane running no known CLI lands in its own `other`
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
+              ◉ on a pane row = the pane your screen is watching
               j/k move · PgUp/PgDn page (the page is the tree's height)
               ←/→ or h/l (or space) fold/unfold · click opens a branch ·
               right-click aims a row + its palette (no unfold)
@@ -569,6 +571,30 @@ mod info_tests {
         assert!(
             HELP.contains("F3 again closes it too"),
             "the journal's opener toggle is in HELP"
+        );
+    }
+
+    #[test]
+    fn help_names_the_tree_aim_marker() {
+        // Wave 1108 (live find): the tree pane rows carried a trailing ●
+        // that meant "your screen watches this pane" — the same glyph HELP
+        // (and the strip, and the title) teach as the WORKING state. A row
+        // read `✓ w08c:bash ●` — idle and working at once. The marker is ◉
+        // now and the [3] section says so where the state glyphs are taught
+        // (the 853 rule: a mark the operator sees must live where he reads).
+        assert!(
+            HELP.contains("◉ on a pane row = the pane your screen is watching"),
+            "the aim marker is taught where the state glyphs are: {}",
+            HELP.lines().find(|l| l.contains('◉')).unwrap_or("MISSING")
+        );
+        // The same sweep: the `other` bucket is a new word on the tree —
+        // taught, or the map's own row reads as noise (the 853 rule).
+        assert!(
+            HELP.contains("a pane running no known CLI lands in its own `other`"),
+            "the other bucket is taught: {}",
+            HELP.lines()
+                .find(|l| l.contains("`other`"))
+                .unwrap_or("MISSING")
         );
     }
 

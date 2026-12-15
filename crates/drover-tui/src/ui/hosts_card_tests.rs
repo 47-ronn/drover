@@ -117,6 +117,87 @@ fn the_card_names_the_pane_row_the_cursor_sits_on() {
     );
 }
 
+/// Wave 1108 (live find): the tree's aim marker was the state ●'s twin —
+/// born with the tree (a8f7d80), before P1.2 put state glyphs on pane rows
+/// and before the 703 one-glyph-one-meaning law — so `✓ w08c:bash ●` read
+/// as two contradicting state words (idle AND working?) and no surface
+/// taught the mark (HELP/README define ● as working only). The marker is
+/// now ◉ in the strip's aim color; this pin holds BOTH halves: the aimed
+/// row carries ◉ (and its own state glyph), a working pane that is NOT
+/// aimed carries ● and never ◉ — the words cannot collide again.
+#[test]
+fn the_tree_aim_marker_is_not_a_state_glyph() {
+    let b = Board {
+        agents: vec![agent("a1", "kkk", true)],
+        ..Default::default()
+    };
+    let mut ui = super::key_close_tests::bare_ui();
+    *ui.board.blocking_write() = b.clone();
+    ui.view = View::Hosts;
+    ui.panes = vec![
+        drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:bash.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "bash".into(),
+            command: "bash".into(),
+            dead: false,
+        },
+        drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:w08a.0".into(),
+            pane_id: "%2".into(),
+            session: "ra".into(),
+            window: "w08a".into(),
+            command: "bash".into(),
+            dead: false,
+        },
+    ];
+    // Both panes WORK (a spinner in the tail): the state ● belongs to both.
+    ui.note_pane_text("a1", "ra:bash.0", "bash", "⠋ building", false);
+    ui.note_pane_text("a1", "ra:w08a.0", "bash", "⠊ testing", false);
+    ui.expanded.insert("host:a1".into());
+    ui.expanded.insert("cli:a1:shell".into());
+    // The screen watches the FIRST pane.
+    ui.pane_idx = 0;
+    let rows = crate::ui::hosts_tree(&b, &ui);
+    let _ = rows;
+    let (w, h) = (110u16, 20u16);
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| {
+        crate::hosts::render_hosts(f, &b, &mut ui, ratatui::layout::Rect::new(0, 0, w, h))
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    let frame: Vec<String> = (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect();
+    let row_of = |needle: &str| {
+        frame
+            .iter()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("the row {needle} renders: {frame:?}"))
+            .clone()
+    };
+    // The AIMED pane: state ● and the aim ◉ — two words, two glyphs.
+    let aimed = row_of("bash:bash");
+    assert!(aimed.contains('●'), "the working state is spoken: {aimed}");
+    assert!(
+        aimed.contains('◉'),
+        "the aim marker rides its own glyph: {aimed}"
+    );
+    // A working pane that is NOT aimed: ● only — the aim word is not there.
+    let other = row_of("w08a:bash");
+    assert!(other.contains('●'), "the state is spoken: {other}");
+    assert!(
+        !other.contains('◉'),
+        "the aim marker marks ONE pane: {other}"
+    );
+    // And the frame carries exactly one aim word.
+    let marks = frame.iter().filter(|l| l.contains('◉')).count();
+    assert_eq!(marks, 1, "one screen, one aim mark: {frame:?}");
+}
+
 // --- the reading family, card edition (wave 867) ---------------------
 
 use crossterm::event::{KeyCode, KeyModifiers};

@@ -215,6 +215,46 @@ fn open_opencode_cli() -> HashSet<String> {
 }
 
 #[test]
+fn a_pane_running_no_known_cli_lands_in_the_other_bucket() {
+    // Wave 1108 (live find): a pane whose CURRENT command is neither a
+    // detected CLI nor a shell (`yes` streaming in a bash pane) matched no
+    // node and was dropped from the tree SILENTLY — the strip kept it, the
+    // map lost it. The tree is the map of what the host's agent hosts: the
+    // rest get their own honest bucket, and the count never lies.
+    let b = board_fixture();
+    let mut open = open_opencode_cli();
+    open.insert("cli:a1:shell".to_string());
+    open.insert("cli:a1:other".to_string());
+    let panes = vec![
+        pane("bash", "bash"),    // the shell bucket
+        pane("w08k", "yes"),     // a streaming program — was DROPPED
+        pane("w08m", "vim"),     // another no-CLI command
+        pane("op0", "opencode"), // the detected CLI's own pane
+    ];
+    let rows = build_tree(&b, 0, &panes, &open);
+    let shell = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Cli && r.label == "shell")
+        .expect("the shell bucket renders");
+    assert_eq!(
+        shell.detail, "1 panes",
+        "the bucket counts its own: {rows:#?}"
+    );
+    let other = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Cli && r.label == "other")
+        .expect("the no-CLI panes land in an honest bucket");
+    assert_eq!(
+        other.detail, "2 panes",
+        "yes and vim are on the map: {rows:#?}"
+    );
+    // Both buckets' panes are real pane rows (jumpable), and the tree now
+    // accounts for every pane the host hosts — none dropped.
+    let pane_rows = rows.iter().filter(|r| r.kind == TreeKind::Pane).count();
+    assert_eq!(pane_rows, 4, "every pane is on the map: {rows:#?}");
+}
+
+#[test]
 fn over_cap_panes_collapse_behind_a_show_all_row() {
     // P2 #8: a CLI with more than TREE_PANE_CAP panes shows the cap, then a
     // synthetic "… N more · ⏎ show all" row — the tree stays usable at 30 panes.

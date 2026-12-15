@@ -85,7 +85,15 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         if r.kind == TreeKind::Pane {
             if let Some(pi) = r.pane_idx {
                 if pi == ui.pane_idx && r.agent_idx == ui.agent_idx {
-                    spans.push(Span::styled(" ●", Style::new().fg(PAL.green)));
+                    // Wave 1108 (live find): the mark was the state ●'s twin
+                    // — born with the tree (a8f7d80), before P1.2 put state
+                    // glyphs on pane rows and before the 703 one-glyph law —
+                    // so `✓ w08c ●` read as two contradicting state words
+                    // (idle AND working?) and no surface taught the mark.
+                    // The aim word is now ◉ in PAL.accent: a glyph the state
+                    // vocabulary (● ◐ ✓ ✝) never uses, in the color the
+                    // strip already aims with.
+                    spans.push(Span::styled(" ◉", Style::new().fg(PAL.accent)));
                 }
             }
         }

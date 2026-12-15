@@ -3160,6 +3160,29 @@ pub(crate) fn build_tree(
                 panes: shell_panes,
             });
         }
+        // Wave 1108 (live find): a pane whose CURRENT command is neither a
+        // detected CLI nor a shell (`yes` streaming, `top`, `vim`) matched
+        // NO node and was dropped from the tree SILENTLY — the strip kept
+        // it, the map lost it, and `shell N panes` counted only its own
+        // bucket. The fleet tree is the map of what the host's agent hosts:
+        // the rest land in their own honest `other` bucket (same fold, cap,
+        // and ⏎-jump grammar as every node).
+        let other_panes: Vec<usize> = mine
+            .iter()
+            .filter(|(_, p)| {
+                let c = p.command.as_str();
+                !kinds.iter().any(|k| k.as_str() == c)
+                    && !(c.contains("bash") || c.contains("sh") || c.is_empty())
+            })
+            .map(|(i, _)| *i)
+            .collect();
+        if !other_panes.is_empty() {
+            nodes.push(CliNode {
+                label: "other".into(),
+                kind: None,
+                panes: other_panes,
+            });
+        }
         let has_children = !nodes.is_empty();
         let host_key = format!("host:{}", a.id);
         let host_open = expanded.contains(&host_key);
