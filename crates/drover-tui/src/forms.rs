@@ -1191,10 +1191,18 @@ pub(crate) fn arm_form_rows(
             },
         ),
         Span::styled(
+            // The field paints WHAT YOU TYPED — verbatim, no unit suffix.
+            // The old `format!("{}s", …)` glued a seconds-`s` onto ANY
+            // content, so `q` read as `qs` and the caret rode after the
+            // phantom letter: the display lied about the editor's own
+            // value (the 153/154 honesty class; the sibling max-iter row
+            // never decorated). The unit lives in the words that speak
+            // the semantics — the refusal's "wake in: seconds" toast and
+            // the CLI flag — not in the painted value.
             if wake_in.to_string().trim().is_empty() {
                 "no timer".to_string()
             } else {
-                format!("{}s", wake_in.to_string().trim())
+                wake_in.to_string()
             },
             Style::new().fg(PAL.text),
         ),
@@ -2025,6 +2033,50 @@ mod rows_tests {
             wf.wake_at.is_none(),
             "empty wake = no timer, got {:?}",
             wf.wake_at
+        );
+    }
+
+    /// The wake-in row paints the EDITOR'S VALUE — verbatim, no unit
+    /// suffix. The old `format!("{}s", …)` glued a seconds-`s` onto any
+    /// content, so a typed `q` read as `qs` and the caret rode after the
+    /// phantom letter: the frame lied about the field's own value (the
+    /// 153/154 honesty class, caught live in wave 1120 on the real
+    /// form). Numeric, garbage and placeholder shapes all speak the
+    /// truth; the unit stays in the words that teach semantics (the
+    /// refusal's `wake in: seconds` toast, the CLI flag).
+    #[test]
+    fn the_wake_in_row_paints_the_typed_value_verbatim_never_a_unit_suffix() {
+        let roster: Vec<drover_core::AgentInfo> = Vec::new();
+        // Numeric content: `120` paints `120` — no `120s`.
+        let mut f = spine("w1120-num");
+        f.field = 6;
+        f.wake_in = TextEditor::from("120");
+        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let painted: String = rows[6].spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            painted.contains("wake in   120"),
+            "the number paints verbatim: {painted}"
+        );
+        assert!(!painted.contains("120s"), "no unit suffix: {painted}");
+        // Garbage: `q` paints `q` — the display never invents letters.
+        let mut f = spine("w1120-garbage");
+        f.field = 6;
+        f.wake_in = TextEditor::from("q");
+        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let painted: String = rows[6].spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            painted.contains("wake in   q▏"),
+            "garbage paints verbatim with the caret after the real value: {painted}"
+        );
+        assert!(!painted.contains("qs"), "no phantom letter: {painted}");
+        // Empty keeps the placeholder (the wave-73 focused-row contract).
+        let mut f = spine("w1120-empty");
+        f.field = 6;
+        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let painted: String = rows[6].spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            painted.contains("no timer▏"),
+            "the placeholder keeps the caret: {painted}"
         );
     }
 
