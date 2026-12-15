@@ -4,7 +4,7 @@ import type { Listen, RouteCtx, Snapshot, Tauri } from "./bridge-core";
 import { BOOTED_AT, iso, json, report, snapshot, sseFrame, tauri, terminalError } from "./bridge-core";
 import { DroverUsageSocket, isUsageStreamUrl } from "./bridge-fleet";
 import { DroverSessionCatalogSocket, SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID, isSessionCatalogStreamUrl } from "./bridge-sessions";
-import { DroverWindowManagerSocket } from "./bridge-window-commands";
+import { DroverWindowManagerSocket, isWindowManagerStreamUrl } from "./bridge-window-commands";
 
 
 export type TerminalExit = {

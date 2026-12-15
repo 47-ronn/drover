@@ -485,6 +485,31 @@ describe("drover-bridge domain contracts", () => {
     );
   });
 
+  it("resolves the whole WS shim chain: every door's socket, no free variable in the seam", () => {
+    // The boot rejections (every log since 1088, 3 per boot): the shim's
+    // WM-stream branch called isWindowManagerStreamUrl — a PRIVATE of
+    // bridge-window-commands, never imported in bridge-terminals — and
+    // the ReferenceError killed the constructor chain BEFORE the
+    // session-catalog branch: their session-catalog and worktree
+    // streams were born dead under the bridge (their polls covered the
+    // rows, the live pushes never came). The seam's helpers are all
+    // imported now; each door of the chain resolves to its socket.
+    const wm = new WebSocket("/api/workspaces/drover/window-manager/stream");
+    expect(wm).toBeInstanceOf(bridge.DroverWindowManagerSocket);
+    const catalog = new WebSocket("/api/sessions/catalog-stream");
+    expect(catalog).toBeInstanceOf(bridge.DroverSessionCatalogSocket);
+    const terminal = new WebSocket("/api/terminals/kkk%3Aask.1/stream?profile=default");
+    expect(terminal).toBeInstanceOf(DroverTerminalSocket);
+    // Their worktree catalog stream rides past the whole chain now and
+    // lands on the honest quiet: the fleet adapts no worktrees (the
+    // roster door next door says so), a stream over nothing carries no
+    // events, and the registry line says so ONCE (the inventory).
+    const worktrees = new WebSocket("/api/worktrees/catalog-stream");
+    expect(worktrees).toBeDefined();
+    expect(tauri.state.reports).toContain("unmapped WS /api/worktrees/catalog-stream");
+    expect(tauri.state.reports).toContain("mapped WS /api/workspaces/drover/window-manager/stream");
+  });
+
   it("speaks the facets: the tab badges and the one-scope groups", async () => {
     tauri.state.snap = fleetSnapshot();
     const res = await api("/api/sessions/facets");

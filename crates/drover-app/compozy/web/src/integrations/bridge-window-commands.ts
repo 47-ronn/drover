@@ -878,7 +878,7 @@ export function windowManagerStreamScope(pathname: string): string | null {
   return m ? decodeURIComponent(m[1] ?? "") : null;
 }
 
-function isWindowManagerStreamUrl(url: string): { workspaceId: string } | null {
+export function isWindowManagerStreamUrl(url: string): { workspaceId: string } | null {
   try {
     const workspaceId = windowManagerStreamScope(new URL(url).pathname);
     return workspaceId ? { workspaceId } : null;
