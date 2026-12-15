@@ -685,6 +685,26 @@ pub(crate) fn pane_form_key(
             ui.modal = None;
         }
         KeyCode::Enter => {
+            // The family's empty-submit refusal — the LAST form to learn
+            // it (model/key/send/arm/resume and both searches refuse
+            // first): an empty `on agent` is provable HERE, no wire truth
+            // needed. The press refuses in the form — words, the caret
+            // lands on the row that refused — and no PaneStart rides the
+            // relay to come back as a 5-s toast over a CLOSED form with
+            // the operator's rows already gone (the live 1108 ctrl+p
+            // hunt started exactly here).
+            if a.trim().is_empty() {
+                toast(ui, "on agent is empty — who hosts the pane?".into(), true);
+                ui.modal = Some(Modal::PaneForm {
+                    field: 0,
+                    agent: a,
+                    name: n,
+                    cli_idx: ci,
+                    clis,
+                    job,
+                });
+                return Ok(());
+            }
             ui.modal = None;
             action = Some((a.trim().to_string(), n.trim().to_string(), ci));
         }

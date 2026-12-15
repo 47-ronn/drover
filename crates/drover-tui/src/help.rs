@@ -280,7 +280,10 @@ forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              ctrl+y yank, ctrl+a/ctrl+e home/end (handy after R re-arm).
              a prefilled field (ctrl+p, s, R re-arm) is typed OVER — the
              first keystroke replaces it; backspace commits to editing
-             what is there.
+             what is there. an empty contract row refuses the submit IN
+             the form — words, the form stays, the caret lands on the
+             row that refused (arm, send, ctrl+p's on agent, resume,
+             both searches, model, key — nothing rides the wire empty).
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 /// One key on an open Info modal: the scroll arms move (clamped to the

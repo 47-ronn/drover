@@ -1031,6 +1031,189 @@ fn the_pane_form_keys_cycle_the_carried_list_without_wire() {
     }
 }
 
+// === wave 1109: the family's empty-submit refusal — the last hole ======
+
+/// PaneForm was the LAST form whose empty contract rode the wire: a
+/// cleared `on agent` row + ⏎ sent PaneStart to the relay and the
+/// refusal came back as a 5-s toast over a CLOSED form (the operator's
+/// rows already gone) — the live 1108 ctrl+p hunt started exactly
+/// there. The family contract (model/key/send/arm/resume and both
+/// searches refuse in the form) now holds for the pane form too, and
+/// the pin drives the REAL round-trip (handle_key → ui.modal) — the
+/// 1106 lesson: the handler edits a CLONE, the form lives only through
+/// the tail's re-store, so a pin that builds its own state never saw
+/// the live world.
+#[test]
+fn an_empty_agent_refuses_the_pane_start_in_the_form_no_wire_rides() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = ui.board.blocking_read().clone();
+    ui.modal = Some(Modal::PaneForm {
+        field: 1,
+        agent: TextEditor::new("", true),
+        name: TextEditor::from("w1109"),
+        cli_idx: 0,
+        clis: vec![0],
+        job: None,
+    });
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    match &ui.modal {
+        Some(Modal::PaneForm {
+            field, agent, name, ..
+        }) => {
+            assert_eq!(*field, 0, "the caret lands on the row that refused");
+            assert_eq!(
+                agent.as_str(),
+                "",
+                "the operator's edit survived the refusal (the re-store)"
+            );
+            assert_eq!(name.as_str(), "w1109", "the typed name survives too");
+        }
+        other => panic!("the form stays on an empty contract, got {other:?}"),
+    }
+    assert!(
+        ui.toasts
+            .iter()
+            .any(|t| t.text.contains("on agent is empty")),
+        "the refusal speaks the family's words: {:?}",
+        ui.toasts
+    );
+    // Nothing rode the wire: the drain has no pane words to speak.
+    ui.drain_jobs();
+    assert!(
+        !ui.toasts.iter().any(|t| t.text.contains("pane '")),
+        "an empty contract never reaches the relay"
+    );
+    // The valid twin: a filled agent closes the form and the pane verb
+    // rides — the refusal is about the EMPTY row, not about Enter.
+    ui.modal = Some(Modal::PaneForm {
+        field: 0,
+        agent: TextEditor::from("local"),
+        name: TextEditor::new("", true),
+        cli_idx: 0,
+        clis: vec![0],
+        job: None,
+    });
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert!(ui.modal.is_none(), "a valid submit closes the form");
+    ui.drain_until_toast("pane 'shell' (shell) on");
+}
+
+/// The family law, enumerated: every form that submits a contract
+/// refuses an EMPTY one IN the form — the words speak and the form
+/// stays; nothing rides the wire to be refused one round trip later.
+/// PaneForm joined in wave 1109 (the last hole). A NEW form variant
+/// joins this list or the family is not closed — its empty submit is
+/// the contract, not an option.
+#[test]
+fn every_form_refuses_an_empty_contract_in_form() {
+    let forms: Vec<(&str, Modal)> = vec![
+        (
+            "pane (on agent)",
+            Modal::PaneForm {
+                field: 1,
+                agent: TextEditor::new("", true),
+                name: TextEditor::new("", true),
+                cli_idx: 0,
+                clis: vec![0],
+                job: None,
+            },
+        ),
+        (
+            "arm (name)",
+            Modal::ArmForm(ArmFormData {
+                join_any: false,
+                field: 0,
+                name: TextEditor::new("", true),
+                dst: TextEditor::new("", true),
+                prompt: TextEditor::new("", true),
+                verify: TextEditor::new("", true),
+                verify_on: TextEditor::new("", true),
+                max_iter: TextEditor::new("", true),
+                wake_in: TextEditor::new("", true),
+                gate: false,
+                src: TextEditor::new("", true),
+            }),
+        ),
+        (
+            "send (to)",
+            Modal::SendForm {
+                field: 0,
+                to: TextEditor::new("", true),
+                topic: TextEditor::new("", true),
+                payload: TextEditor::new("", true),
+                inbox_return: None,
+            },
+        ),
+        (
+            "send (payload)",
+            Modal::SendForm {
+                field: 2,
+                to: TextEditor::from("local"),
+                topic: TextEditor::new("", true),
+                payload: TextEditor::new("", true),
+                inbox_return: None,
+            },
+        ),
+        (
+            "resume (prompt)",
+            Modal::ResumeForm {
+                agent: "local".into(),
+                provider: "opencode".into(),
+                id: "s9".into(),
+                title: "fix the build".into(),
+                prompt: TextEditor::new("", true),
+            },
+        ),
+        (
+            "host search (query)",
+            Modal::SearchForm {
+                agent: "local".into(),
+                query: TextEditor::new("", true),
+            },
+        ),
+        (
+            "fleet search (query)",
+            Modal::FleetSearchForm {
+                query: TextEditor::new("", true),
+            },
+        ),
+        (
+            "model (value)",
+            Modal::ModelForm {
+                agent: "local".into(),
+                kind: drover_core::AgentKind::Opencode,
+                value: TextEditor::new("", true),
+                path: String::new(),
+            },
+        ),
+        (
+            "key (value)",
+            Modal::KeyForm {
+                agent: "local".into(),
+                kind: drover_core::AgentKind::Opencode,
+                provider: "openrouter".into(),
+                value: TextEditor::new("", true),
+                path: String::new(),
+            },
+        ),
+    ];
+    for (name, modal) in forms {
+        let (mut ui, _cap) = ui_with_engine();
+        let board = ui.board.blocking_read().clone();
+        ui.modal = Some(modal);
+        handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+        assert!(
+            ui.modal.is_some(),
+            "{name}: an empty contract refuses IN the form — it must not close"
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text.contains("empty")),
+            "{name}: the refusal speaks the family's words, got {:?}",
+            ui.toasts
+        );
+    }
+}
+
 /// The model set is a wire read+write — the ⏎ used to park the console
 /// up to two reply bounds before its toast. Now: the form closes at
 /// once, NO words at press (the sync code toasted within the key when
