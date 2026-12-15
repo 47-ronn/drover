@@ -34,7 +34,13 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 // reading surface of its own on low terminals. The render
                 // clamps the window every frame.
                 if ui.hit.has(ui.hit.card, col, row) {
-                    ui.card_scroll = ui.card_scroll.saturating_sub(3);
+                    // The wheel scrolls the SHOWN host's own slot (the
+                    // 1111 leg): the card under the pointer keeps its
+                    // host's place, not a shared one.
+                    if let Some(id) = ui.card_agent.clone() {
+                        let v = ui.card_scroll_of(&id).saturating_sub(3);
+                        ui.set_card_scroll(&id, v);
+                    }
                 } else {
                     // One tree row per step, the focus (and the card) follow it.
                     crate::hosts::step_tree_cursor(ui, board, false);
@@ -59,7 +65,10 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 // Over the card: the card's own window (wave 867); over
                 // the tree: the cursor, as the j/k keys step it.
                 if ui.hit.has(ui.hit.card, col, row) {
-                    ui.card_scroll = ui.card_scroll.saturating_add(3);
+                    if let Some(id) = ui.card_agent.clone() {
+                        let v = ui.card_scroll_of(&id).saturating_add(3);
+                        ui.set_card_scroll(&id, v);
+                    }
                 } else {
                     crate::hosts::step_tree_cursor(ui, board, true);
                 }

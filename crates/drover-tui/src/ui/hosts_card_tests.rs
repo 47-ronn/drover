@@ -392,7 +392,11 @@ fn moving_to_another_host_starts_its_card_at_the_head() {
         !s.contains("↑↓ scroll"),
         "loc's card fits — no place words from kkk's tail: {s}"
     );
-    assert_eq!(ui.card_scroll, 0, "the fresh card starts at the head");
+    assert_eq!(
+        ui.card_scroll_of("a2"),
+        0,
+        "the fresh card starts at the head (no slot yet)"
+    );
 }
 
 /// The wheel splits by what is under the pointer: over the card it
@@ -416,14 +420,64 @@ fn the_wheel_scrolls_the_card_over_the_card_and_steps_the_tree_elsewhere() {
         modifiers: crossterm::event::KeyModifiers::NONE,
     };
     // Over the card (col 40 ≥ card.x 34): the card scrolls, the tree
-    // stands still.
+    // stands still. The wheel writes the SHOWN host's own slot.
     crate::mouse::handle_mouse(&mut ui, &b, ev(40, 8, true));
-    assert_eq!(ui.card_scroll, 3, "wheel down scrolls the card");
+    assert_eq!(
+        ui.card_scroll_of(&b.agents[0].id),
+        3,
+        "wheel down scrolls the shown host's card"
+    );
     crate::mouse::handle_mouse(&mut ui, &b, ev(40, 8, false));
-    assert_eq!(ui.card_scroll, 0, "wheel up scrolls it back");
+    assert_eq!(
+        ui.card_scroll_of(&b.agents[0].id),
+        0,
+        "wheel up scrolls it back"
+    );
     assert_eq!(ui.tree_idx, 0, "the tree cursor did not move");
     // Over the tree (col 5): the cursor steps, the card stands still.
     crate::mouse::handle_mouse(&mut ui, &b, ev(5, 8, true));
     assert_eq!(ui.tree_idx, 1, "the tree cursor stepped");
-    assert_eq!(ui.card_scroll, 0, "the card did not scroll");
+    assert_eq!(
+        ui.card_scroll_of(&b.agents[1].id),
+        0,
+        "the card did not scroll"
+    );
+}
+
+/// The 1111 live leg's fix, on the pure layer: the card's reading place
+/// belongs to ITS host. A round trip (a1 → a2 → a1) comes back to the
+/// same place — the old single slot zeroed it on every host change
+/// while the 867 comment promised the keeping; the fresh host visited
+/// in between starts at the head and its visit never bleeds into a1's.
+/// Reversal is inherent: restoring the single-slot reset reds this pin
+/// on the last assertion (the place comes back as 0).
+#[test]
+fn a_host_card_keeps_its_place_across_a_host_round_trip() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let mut b = busy_board();
+    b.agents.push(agent("a2", "loc", true));
+    ui.view = View::Hosts;
+    handle_key(&mut ui, &b, press(KeyCode::Char('G'))).unwrap(); // a1's slot = MAX
+    draw(&mut ui, &b, 110, 16); // the render clamps a1's slot to its tail
+    let a1_place = ui.card_scroll_of(&b.agents[0].id);
+    assert!(a1_place > 0, "G landed on a1's own slot: {a1_place}");
+    handle_key(&mut ui, &b, press(KeyCode::Char('j'))).unwrap(); // the cursor → a2
+    draw(&mut ui, &b, 110, 16);
+    assert_eq!(
+        ui.card_scroll_of(&b.agents[1].id),
+        0,
+        "the fresh host starts at the head — a1's tail did not bleed"
+    );
+    handle_key(&mut ui, &b, press(KeyCode::Char('k'))).unwrap(); // ← back to a1
+    draw(&mut ui, &b, 110, 16);
+    assert_eq!(
+        ui.card_scroll_of(&b.agents[0].id),
+        a1_place,
+        "the reading place survived the round trip"
+    );
+    // g is a1's own head — and leaves a2's slot alone.
+    handle_key(&mut ui, &b, press(KeyCode::Char('g'))).unwrap();
+    draw(&mut ui, &b, 110, 16);
+    assert_eq!(ui.card_scroll_of(&b.agents[0].id), 0, "g heads a1's card");
+    assert_eq!(ui.card_scroll_of(&b.agents[1].id), 0);
 }

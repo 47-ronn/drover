@@ -1594,13 +1594,16 @@ pub(crate) struct Ui {
     pub(crate) detail_scroll: usize,
     pub(crate) detail_hx: usize,
     pub(crate) detail_h: u16,
-    /// The hosts view' card reading window (the reading family, card
-    /// edition): vertical scroll, the renderer's inner height (the
-    /// screen_h/tree_h pattern) and the host id the window belongs to —
-    /// a cursor move to another host starts the fresh card at the head
-    /// (the 862 fresh-open contract). `usize::MAX` = "as far as it goes"
-    /// (G); the render clamps it every frame.
-    pub(crate) card_scroll: usize,
+    /// The hosts view' card reading windows (the reading family, card
+    /// edition): vertical scroll PER HOST, keyed by the host id (the
+    /// screen_h/tree_h pattern). A fresh host starts at the head (no
+    /// slot yet = 0, the 862 fresh-open contract) and a host visited
+    /// before keeps its OWN reading place across a cursor round trip —
+    /// the 1111 live leg caught the single slot forgetting on every
+    /// host change while its own doc comment promised the keeping.
+    /// `usize::MAX` = "as far as it goes" (G); the render clamps the
+    /// SHOWN host's slot every frame.
+    pub(crate) card_scroll: std::collections::HashMap<String, usize>,
     pub(crate) card_h: u16,
     pub(crate) card_agent: Option<String>,
     /// The OPEN MODAL's inner height (the screen_h/tree_h/card_h pattern):
@@ -1783,6 +1786,18 @@ pub(crate) fn pending_verdict(
 }
 
 impl Ui {
+    /// The SHOWN host card's reading place (the per-host slot, the 1111
+    /// leg): a host with no slot yet reads 0 — the fresh-open head.
+    pub(crate) fn card_scroll_of(&self, host: &str) -> usize {
+        self.card_scroll.get(host).copied().unwrap_or(0)
+    }
+
+    /// Write the card's reading place into ITS host's slot (g/G, the
+    /// wheel, the render's per-frame clamp).
+    pub(crate) fn set_card_scroll(&mut self, host: &str, v: usize) {
+        self.card_scroll.insert(host.to_string(), v);
+    }
+
     /// Wave 197: apply a freshly loaded `[ui]` config live — notify mode,
     /// scrollback, poll cadence. The file edits apply without a restart.
     pub(crate) fn apply_ui_config(&mut self, cfg: &drover_core::config::UiConfig) {
@@ -1917,7 +1932,7 @@ fn app(
         detail_scroll: 0,
         detail_hx: 0,
         detail_h: 0,
-        card_scroll: 0,
+        card_scroll: std::collections::HashMap::new(),
         card_h: 0,
         card_agent: None,
         modal_h: 0,

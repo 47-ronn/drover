@@ -114,13 +114,12 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
     // Right: the card of the host under the cursor (or of a pane's host).
     let host_ai = rows.get(ui.tree_idx).map_or(ui.agent_idx, |r| r.agent_idx);
     // The card's window belongs to the HOST (wave 867, the 862 fresh-open
-    // contract): a cursor move to another host starts its card at the
-    // head; landing back on the same host keeps the reading place.
+    // contract): a fresh host starts its card at the head (no slot yet
+    // = 0) and a host visited before keeps its OWN reading place — the
+    // slots are per host (the 1111 live leg: the single slot forgot on
+    // every host change while this comment promised the keeping).
     let card_id = board.agents.get(host_ai).map(|a| a.id.clone());
-    if ui.card_agent.as_ref() != card_id.as_ref() {
-        ui.card_scroll = 0;
-        ui.card_agent = card_id;
-    }
+    ui.card_agent = card_id.clone();
     let mut card = board
         .agents
         .get(host_ai)
@@ -179,7 +178,16 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
     let inner_w = detail.width.saturating_sub(2) as usize;
     ui.card_h = detail.height.saturating_sub(2);
     // G's `usize::MAX` lands here: "as far as it goes" = the honest tail.
-    ui.card_scroll = crate::transcript::clamp_scroll(ui.card_scroll, total, inner_h);
+    // The clamp reads and writes the SHOWN host's own slot — one host's
+    // tail never bleeds into another's.
+    let card_scroll = card_id
+        .as_deref()
+        .map(|id| {
+            let clamped = crate::transcript::clamp_scroll(ui.card_scroll_of(id), total, inner_h);
+            ui.set_card_scroll(id, clamped);
+            clamped
+        })
+        .unwrap_or(0);
     let widest = card
         .iter()
         .map(|l| {
@@ -196,13 +204,13 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         send_only,
         overflow_v,
         overflow_h,
-        ui.card_scroll,
+        card_scroll,
         total,
         inner_w,
     );
     let shown: Vec<Line<'static>> = card
         .iter()
-        .skip(ui.card_scroll)
+        .skip(card_scroll)
         .take(inner_h)
         .map(|l| crate::detail::hslice_line(l, 0, inner_w))
         .collect();
@@ -433,8 +441,18 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         // fold with no way to reach it. G means "as far as it goes": the
         // render clamps `usize::MAX` to the honest tail (the card's own
         // height is the renderer's knowledge — the screen_h pattern).
-        KeyCode::Char('g') => ui.card_scroll = 0,
-        KeyCode::Char('G') => ui.card_scroll = usize::MAX,
+        // Both write the row's OWN host slot (the 1111 leg): one host's
+        // place must not bleed into another's, and a round trip keeps it.
+        KeyCode::Char('g') => {
+            if let Some(id) = board.agents.get(row.agent_idx).map(|a| a.id.clone()) {
+                ui.set_card_scroll(&id, 0);
+            }
+        }
+        KeyCode::Char('G') => {
+            if let Some(id) = board.agents.get(row.agent_idx).map(|a| a.id.clone()) {
+                ui.set_card_scroll(&id, usize::MAX);
+            }
+        }
         KeyCode::Right | KeyCode::Char('l' | ' ') => {
             // Open (or, if already open, step into the first child).
             if row.caret.trim() == "▸" {

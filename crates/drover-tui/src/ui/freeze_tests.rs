@@ -283,7 +283,7 @@ pub(crate) fn ui_on_engine(
         detail_scroll: 0,
         detail_hx: 0,
         detail_h: 0,
-        card_scroll: 0,
+        card_scroll: std::collections::HashMap::new(),
         card_h: 0,
         card_agent: None,
         modal_h: 0,
