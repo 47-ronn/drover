@@ -2008,31 +2008,44 @@ describe("drover-bridge domain contracts", () => {
     const res = await api("/api/vault/secrets/metadata?ref=providers%2Fopenrouter%2Fkey");
     expect(res.status).toBe(404);
     // No secret exists to describe — the empty roster's per-ref form,
-    // their own not-found word (the adapter reads the status).
+    // their own not-found word in their mock's flat shape ({error:
+    // string} — the form their apiErrorMessage reads; the adapter's
+    // 404 branch takes its own words, the body is the record).
     expect(await res.json()).toEqual({
-      error: {
-        code: "vault_secret_not_found",
-        message: "drover: no vault secret providers/openrouter/key",
-      },
+      error: "drover: no vault secret providers/openrouter/key",
     });
     expect(tauri.state.reports).toContain("mapped GET /api/vault/secrets/metadata");
   });
 
-  it("refuses the vault's write verbs", async () => {
+  it("refuses the vault's write verbs with the fleet's words in their own slots", async () => {
     // A stored secret the next GET wouldn't return is the lie chain
-    // (the PATCH rule): the operator's keys live on the hosts, not in a
-    // vault file the fleet keeps.
-    for (const [method, path] of [
-      ["PUT", "/api/vault/secrets"],
-      ["DELETE", "/api/vault/secrets"],
-    ] as const) {
-      const res = await api(path, { method });
-      expect(res.status, `${method} ${path}`).toBe(503);
-      expect(await res.json(), `${method} ${path}`).toEqual({
-        code: 503,
-        message: `drover: ${path} is not mapped yet`,
-      });
-    }
+    // (the PATCH rule): the operator's keys live on the hosts, not in
+    // a vault file the fleet keeps. The words land where their UI
+    // reads them: the sheet's Replace section renders the PUT failure
+    // verbatim (vaultErrorMessage -> error.message — the 1082 slot
+    // class; the tail's machine word would have been the lie on
+    // screen), and the delete's 404 sends their adapter to its own
+    // not-found words (no secret exists to delete — the refusal is
+    // the input their honest state machine takes, the 1083/1085/1087
+    // class), the body's word the record.
+    const store = await api("/api/vault/secrets", {
+      method: "PUT",
+      body: JSON.stringify({ ref: "vault:providers/openrouter/default", value: "sk-test" }),
+    });
+    expect(store.status).toBe(503);
+    expect(await store.json()).toEqual({
+      error:
+        "drover: the fleet keeps no vault — a stored secret would not survive the next list of secrets",
+    });
+    const remove = await api("/api/vault/secrets?ref=providers%2Fopenrouter%2Fdefault", {
+      method: "DELETE",
+    });
+    expect(remove.status).toBe(404);
+    expect(await remove.json()).toEqual({
+      error: "drover: no vault secret providers/openrouter/default",
+    });
+    expect(tauri.state.reports).toContain("mapped PUT /api/vault/secrets");
+    expect(tauri.state.reports).toContain("mapped DELETE /api/vault/secrets");
   });
 
   // ---- the resource rosters (1075, the sweep hunt): the palette's
