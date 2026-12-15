@@ -350,14 +350,6 @@ pub(crate) fn send_form_key(
 pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> Result<()> {
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    // ctrl+j in the prompt: a line break INSIDE the prompt (the send
-    // form's payload shape). Intercepted before the editor (whose
-    // single-line insert would fold it) — anywhere else ctrl+j stays
-    // what it was.
-    if f.field == 2 && ctrl && code == KeyCode::Char('j') {
-        f.prompt.insert_verbatim("\n");
-        return Ok(());
-    }
     let mut fld = f.field;
     let (mut nm, mut ds, mut pr, mut vf, mut vo, mut mi, mut wk, mut sr) = (
         std::mem::take(&mut f.name),
@@ -439,6 +431,17 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                 &dst,
             );
             return Ok(());
+        }
+        // ctrl+j in the prompt: a line break INSIDE the prompt (the send
+        // form's payload shape). An ARM INSIDE the match — never an early
+        // return: the old early return mutated the modal's CLONE (the one
+        // `modal_key` passed in) and returned before the re-store below,
+        // so the break landed on a corpse and the advertised
+        // "ctrl+j newline" was dead live while the pure pin — which holds
+        // its own `f` — stayed green (the wave-1106 live find; the send
+        // form's twin always re-stored and worked).
+        KeyCode::Char('j') if ctrl && fld == 2 => {
+            pr.insert_verbatim("\n");
         }
         KeyCode::Esc => {
             ui.modal = None;
@@ -2071,6 +2074,9 @@ mod rows_tests {
     /// ctrl+j in the prompt inserts a line break INSIDE the prompt (the
     /// send form's payload contract); the submit arms the multi-line
     /// prompt VERBATIM — the store row carries the rows the form showed.
+    /// Drives the REAL modal round-trip (the wave-1106 fix): the
+    /// handler's world is `ui.modal` — the caller's `f` is consumed by
+    /// the re-store, and the old early-return copy would lose the break.
     #[test]
     fn ctrl_j_breaks_the_prompt_and_the_submit_arms_the_rows() {
         let mut ui = crate::ui::key_close_tests::bare_ui();
@@ -2079,24 +2085,64 @@ mod rows_tests {
         // editor's own contract, pinned there): insertions append.
         f.prompt = crate::text_editor::TextEditor::new_verbatim("p", false);
         f.field = 2;
-        arm_form_key(
+        ui.modal = Some(Modal::ArmForm(f));
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        crate::ui::handle_key(
             &mut ui,
-            &mut f,
-            &KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            &board,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
         )
         .expect("ctrl+j");
-        f.prompt.insert_verbatim("tail");
+        let Modal::ArmForm(broken) = ui.modal.clone().expect("the form is still open") else {
+            panic!("the arm form is still the modal");
+        };
         assert_eq!(
-            f.prompt.to_string(),
-            "p\ntail",
+            broken.prompt.to_string(),
+            "p\n",
             "the break lives in the editor"
         );
-        arm_form_key(
+        // The tail types INTO the broken prompt (the next press lands in
+        // the same editor the modal carries).
+        crate::ui::handle_key(
             &mut ui,
-            &mut f,
-            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+            &board,
+            KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        )
+        .expect("type t");
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        )
+        .expect("type a");
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+        )
+        .expect("type i");
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        )
+        .expect("type l");
+        let Modal::ArmForm(typed) = ui.modal.clone().expect("the form is still open") else {
+            panic!("the arm form is still the modal");
+        };
+        assert_eq!(
+            typed.prompt.to_string(),
+            "p\ntail",
+            "the rows the form shows"
+        );
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         )
         .expect("submit");
+        assert!(ui.modal.is_none(), "the submit closed the form");
         let wf = ui
             .store
             .list()
@@ -2107,6 +2153,74 @@ mod rows_tests {
         assert_eq!(
             wf.prompt, "p\ntail",
             "the store row carries the rows the form showed"
+        );
+    }
+
+    /// The break must survive the REAL modal round-trip: `handle_key`
+    /// clones the modal out, the handler mutates its own copy, and only
+    /// the tail's re-store carries it back into `ui.modal`. The old
+    /// ctrl+j EARLY RETURN mutated the clone and returned — the pin above
+    /// (which holds its own `f`) stayed green while the LIVE form lost
+    /// every break: the row-per-line render had nothing to split, the two
+    /// halves painted concatenated (the wave-1106 live find; the send
+    /// form's twin always re-stored and worked). The guard drives
+    /// `ui.modal` through the real entry and reads the modal back.
+    #[test]
+    fn the_modal_round_trip_carries_the_ctrl_j_break() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut f = spine("w1106ml");
+        f.field = 2;
+        f.prompt = crate::text_editor::TextEditor::new_verbatim("one", false);
+        ui.modal = Some(Modal::ArmForm(f));
+        let board = drover_core::board::shared();
+        let board = board.blocking_read().clone();
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        )
+        .expect("ctrl+j");
+        let Modal::ArmForm(broken) = ui.modal.clone().expect("the form is still open") else {
+            panic!("the arm form is still the modal");
+        };
+        assert_eq!(
+            broken.prompt.to_string(),
+            "one\n",
+            "the break rode the re-store into the modal"
+        );
+        // The NEXT key lands in the same editor still carrying the break.
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        )
+        .expect("type");
+        let Modal::ArmForm(typed) = ui.modal.clone().expect("the form is still open") else {
+            panic!("the arm form is still the modal");
+        };
+        assert_eq!(
+            typed.prompt.to_string(),
+            "one\nx",
+            "the editor keeps the break"
+        );
+        // And the submit arms the rows the form showed.
+        crate::ui::handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        )
+        .expect("submit");
+        assert!(ui.modal.is_none(), "the submit closed the form");
+        let wf = ui
+            .store
+            .list()
+            .expect("rows")
+            .into_iter()
+            .find(|w| w.name == "w1106ml")
+            .expect("the armed row");
+        assert_eq!(
+            wf.prompt, "one\nx",
+            "the store carries the rows the form showed"
         );
     }
 

@@ -110,7 +110,20 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                     6 => &mut f.wake_in,
                     _ => &mut f.src,
                 };
-                ed.insert(&line);
+                if fld == 2 {
+                    // The prompt is the contract's multi-line field (the
+                    // send form's payload shape): the paste rides VERBATIM
+                    // — its newlines are the rows the form arms and the
+                    // row-per-line render shows. The fold here was the
+                    // wave-730 class live again (the wave-1106 find: a
+                    // pasted chunk painted as one concatenated line
+                    // against the advertised "a pasted chunk keeps its
+                    // newlines"); to/topic/verify/max-iter stay one-line
+                    // folds (their contracts are one line).
+                    ed.insert_verbatim(raw);
+                } else {
+                    ed.insert(&line);
+                }
             } else {
                 paste_nowhere(ui);
             }

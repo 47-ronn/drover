@@ -142,20 +142,43 @@ fn the_typed_burst_lands_before_the_key_that_flushes_it() {
 }
 
 #[test]
-fn paste_in_the_arm_form_lands_in_the_focused_editor_only() {
+fn paste_in_the_arm_form_prompt_keeps_its_rows_and_never_leaves_the_field() {
     let (mut ui, _cap) = ui_with_engine();
     ui.modal = Some(arm_form(2));
     paste_text(&mut ui, "deploy\nnow").unwrap();
     let Modal::ArmForm(f) = ui.modal.as_ref().unwrap() else {
         panic!("the form survives the paste");
     };
-    assert_eq!(f.prompt.as_str(), "deploy now");
+    // The prompt is the contract's multi-line field (the send form's
+    // payload shape): the paste rides VERBATIM — its newlines are the
+    // rows the form arms and the row-per-line render shows. The old fold
+    // painted a pasted chunk as one concatenated line (the wave-1106
+    // live find; the wave-730 lesson, live again one form over).
+    assert_eq!(f.prompt.as_str(), "deploy\nnow");
     assert_eq!(
         f.name.as_str(),
         "w",
         "only the focused field took the paste"
     );
     assert_eq!(f.dst.as_str(), "local");
+}
+
+#[test]
+fn paste_in_the_arm_form_one_line_fields_still_fold() {
+    // verify is a command — one line by contract. Its paste folds, the
+    // prompt's does not: the field's own contract decides.
+    let (mut ui, _cap) = ui_with_engine();
+    ui.modal = Some(arm_form(3));
+    paste_text(&mut ui, "test -f a\nb").unwrap();
+    let Modal::ArmForm(f) = ui.modal.as_ref().unwrap() else {
+        panic!("the form survives the paste");
+    };
+    assert_eq!(f.verify.as_str(), "test -f a b", "one line, folded");
+    assert_eq!(
+        f.prompt.as_str(),
+        "",
+        "the fold never leaks into the prompt"
+    );
 }
 
 #[test]
