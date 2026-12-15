@@ -152,6 +152,14 @@ pub fn run(
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
+            // THE TAB BAR FORGETS US: a console that quit (or died) must not
+            // keep shouting `!! N needs you` in a title bar nobody drives
+            // any more — the restore word is plain `drover` (the same dual
+            // raw+passthrough write as the live title).
+            emit_title(&crate::title::osc0_bytes(
+                crate::title::RESTORE,
+                crate::notify::detect_caps_env().tmux,
+            ));
             match result {
                 Err(ref e) if is_quit(e) => Ok(()),
                 Err(ref e) => {
@@ -365,7 +373,7 @@ pub(crate) fn peek_covers(v: View) -> bool {
 }
 
 impl View {
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
             View::Screen => "screen",
             View::Workflows => "workflows",
@@ -1900,6 +1908,10 @@ fn app(
     // Wave 199: the broken declared files already toasted (the live
     // re-scan's dedup — a known broken file must not re-toast every scan).
     let mut reported_broken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The tab bar's change guard: the title writes only when the words
+    // moved (the module doc of `title`); the caps ride at construction so
+    // EVERY write carries the tmux twin.
+    let mut win_title = crate::title::WinTitle::new(crate::notify::detect_caps_env().tmux);
     let scrollback = cfg.scrollback;
     let poll_ticks = (cfg.poll_ms.max(250) / 250).max(1) as u32;
     let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
@@ -2128,6 +2140,32 @@ fn app(
                     tracing::trace!(target: "paint", bytes, head = %head, "flush");
                 }
             }
+        }
+
+        // THE TAB BAR SPEAKS (herdr `ui.window_title`): the outer terminal's
+        // title carries the place you drive and the `!! N needs you` shout —
+        // reachable from ANOTHER tab, where no toast or badge goes. Once per
+        // tick; the guard writes only when the words moved.
+        let needs = snapshot
+            .workflows
+            .iter()
+            .filter(|w| w.is_needs_human())
+            .count();
+        let focus_pane = ui.pane();
+        let on_screen = ui.view == View::Screen;
+        let focus = crate::title::focus_word(
+            ui.view.title(),
+            on_screen,
+            snapshot
+                .agents
+                .get(ui.agent_idx)
+                .map(|a| a.name.as_str())
+                .unwrap_or(""),
+            focus_pane.as_ref().map(|p| p.window.as_str()),
+            ui.panes.len(),
+        );
+        if let Some(bytes) = win_title.sync(&crate::title::compose(&focus, needs)) {
+            emit_title(&bytes);
         }
 
         let deadline = std::time::Duration::from_millis(250);
@@ -2545,6 +2583,27 @@ pub(crate) fn emit_osc52(text: &str, in_tmux: bool) {
 pub(crate) fn osc52_sink() -> &'static std::sync::Mutex<Vec<u8>> {
     static SINK: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
     &SINK
+}
+
+/// Write the title bytes to the terminal (best-effort). Under test the
+/// bytes land in the shared console-sequences sink (see [`emit_osc52`] and
+/// [`osc52_sink`]) — an OSC 0 in the harness's captured log would repaint
+/// every log viewer's title bar (the osc52 lesson, one family further).
+pub(crate) fn emit_title(bytes: &[u8]) {
+    #[cfg(test)]
+    {
+        osc52_sink()
+            .lock()
+            .expect("osc52 sink")
+            .extend_from_slice(bytes);
+    }
+    #[cfg(not(test))]
+    {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(bytes);
+        let _ = out.flush();
+    }
 }
 
 // === screen view (the agent wrapper) =====================================

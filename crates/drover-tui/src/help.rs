@@ -249,6 +249,10 @@ notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
              pane); delivered/replied stay in-band toasts —
              the pulse means the hand is required.
              [ui] notify = osc9|bell|off in <config-dir>/config.toml
+title:       the terminal tab title carries your place (drover · agent
+             or view) and the `!! N needs you` shout LEADS while parked
+             (OSC 0, tmux-passthrough twin; writes only on change;
+             quit restores a plain `drover`).
 F4 ui settings (from any view): the resolved [ui] values — config file,
              the log file (engine diagnostics live there), notify /
              scrollback / poll rate, and the flags that override.

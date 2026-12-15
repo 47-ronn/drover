@@ -26,6 +26,7 @@ mod paste;
 mod settings;
 mod src_picker;
 mod text_editor;
+mod title;
 mod transcript;
 mod tree_tests;
 mod ui;
