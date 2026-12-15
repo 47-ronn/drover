@@ -3244,6 +3244,10 @@ describe("drover-bridge domain contracts", () => {
   it("hands the shell over with the gate-off status's full word", async () => {
     // Their own rule (use-sign-in-page): gate "off" hands straight over —
     // the desktop app IS the peer, there is no cloud gate behind it.
+    // The Account page's Plan meters read the SAME body (#53, the 1091
+    // pixel find): their meter's own vocabulary renders `limit === 0`
+    // as the locked word ("Part of Pro") — the desk pairs no remote
+    // computers and hosts no cloud routes, both rows say exactly that.
     const res = await api("/api/account");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
@@ -3252,6 +3256,8 @@ describe("drover-bridge domain contracts", () => {
       gate: "off",
       installation_linked: true,
       plan: "local",
+      remote_computers_used: 0,
+      remote_computers_limit: 0,
       cloud_routes_limit: 0,
       cloud_routes_used: 0,
       device: null,
@@ -3259,6 +3265,11 @@ describe("drover-bridge domain contracts", () => {
       payment_issue: false,
       pre_account_install: false,
       marketing_opt_in: false,
+      recent_sign_ins: [],
+      signed_out_reason: null,
+      source: null,
+      subscription: null,
+      token_name: null,
     });
   });
 

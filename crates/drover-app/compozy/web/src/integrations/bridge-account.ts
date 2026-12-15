@@ -8,12 +8,24 @@ import { sessionRows, SESSION_WORKSPACE_ID } from "./bridge-sessions";
 export function accountStatus(): Response {
   // Their own rule (use-sign-in-page.ts): `gate === "off"` hands over
   // immediately. The desktop app is the peer — there is no cloud gate.
+  // The plan meters read the same body (the Account page's Plan rows):
+  // their meter's own vocabulary renders `limit === 0` as the locked
+  // word ("Part of Pro") — the desk pairs no remote computers and
+  // hosts no cloud routes, and both rows say exactly that (one truth,
+  // the 1051 law). Wave 1091 caught the absent `remote_computers_*`
+  // slots rendering their meter "undefined of undefined" — the body
+  // now carries every slot their page reads. `provider` stays absent:
+  // their label's fallback for a null provider is a their-side defect
+  // (it says "Signed in with Google" for any non-github word), and no
+  // body value can make that binary honest.
   return json(200, {
     signed_in: true,
     state: "signed_in",
     gate: "off",
     installation_linked: true,
     plan: "local",
+    remote_computers_used: 0,
+    remote_computers_limit: 0,
     cloud_routes_limit: 0,
     cloud_routes_used: 0,
     device: null,
@@ -21,6 +33,11 @@ export function accountStatus(): Response {
     payment_issue: false,
     pre_account_install: false,
     marketing_opt_in: false,
+    recent_sign_ins: [],
+    signed_out_reason: null,
+    source: null,
+    subscription: null,
+    token_name: null,
   });
 }
 
