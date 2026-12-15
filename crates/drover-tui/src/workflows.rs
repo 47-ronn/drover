@@ -683,6 +683,73 @@ pub(crate) fn aim_screen_at(ui: &mut Ui, board: &Board, name: &str) -> Result<()
 mod tests {
     use super::*;
 
+    /// The screen door's contract, pinned once for its FIVE callers (the
+    /// board's `o`, the detail's `o`, the inbox row and detail `o`, the
+    /// ui.rs hits' `o`): a unique name — or the exact id — lands through
+    /// the authoritative switch ([Ui::select_agent]: panes, screen, copy
+    /// and direct mode reset, the 748 class), while a ghost and an
+    /// ambiguous twin (two hosts, one name) refuse IN WORDS and the aim
+    /// stays where it was (the 841 rule — an advertised verb never
+    /// swallows silently). The wave-1107 lifecycle sweep drove the
+    /// landing live; the pure layer had no pin.
+    #[test]
+    fn the_screen_door_lands_a_unique_name_and_refuses_ghost_and_twin_in_words() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        // select_agent records from the UI's OWN shared board — the same
+        // roster the door's snapshot carries (publish keeps them equal).
+        ui.board.blocking_write().agents = vec![
+            test_agent("a1", "kkk"),
+            test_agent("a2", "local"),
+            test_agent("a3", "local"),
+        ];
+        let board = Board {
+            agents: ui.agents(),
+            ..Default::default()
+        };
+        ui.view = View::Workflows;
+        // A unique name lands: the screen view, the aimed agent.
+        aim_screen_at(&mut ui, &board, "kkk").expect("a unique name lands");
+        assert_eq!(ui.view, View::Screen);
+        assert_eq!(ui.sel_id, "a1");
+        assert_eq!(ui.sel_name, "kkk");
+        // The exact id lands too (the resolver's id arm).
+        aim_screen_at(&mut ui, &board, "a2").expect("the id lands");
+        assert_eq!(ui.sel_id, "a2");
+        assert_eq!(ui.sel_name, "local");
+        // A ghost refuses in words; the door stays where it was.
+        let err = aim_screen_at(&mut ui, &board, "ghost").unwrap_err();
+        assert!(
+            err.contains("ghost is not in the roster"),
+            "the ghost's own words: {err}"
+        );
+        assert_eq!(ui.view, View::Screen, "the door stays on the screen");
+        assert_eq!(ui.sel_id, "a2", "the aim is unchanged");
+        // An ambiguous twin (two hosts, one name) refuses in words.
+        let err = aim_screen_at(&mut ui, &board, "local").unwrap_err();
+        assert!(err.contains("ambiguous"), "the twin's words: {err}");
+        assert_eq!(ui.sel_id, "a2", "the aim is unchanged");
+    }
+
+    fn test_agent(id: &str, name: &str) -> drover_core::AgentInfo {
+        drover_core::AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: drover_core::remote_agents_shared::AgentMode::Bypass,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: Vec::new(),
+            platform: Default::default(),
+            version: "0.3.1".into(),
+            autonomous: true,
+            accepts_commands: true,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
     #[test]
     fn an_empty_source_set_holds_no_step_the_host_does() {
         // Wave 743 live find: an ungated workflow with NO sources, stuck
