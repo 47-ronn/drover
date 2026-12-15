@@ -295,6 +295,13 @@ export const DOCK_APPS: Array<[string, string, string]> = [
   ["loops", "Open Loops", "repeat"],
   ["automations", "Open Automations", "zap"],
   ["marketplace", "Open Marketplace", "store"],
+  // Their app-catalog puts Vault on dock group 4 (a dock item the 1094
+  // sweep drove live: the rail click opened the vault window and the
+  // roster answered mapped) — the Go menu mirrors the dock strip exactly
+  // (their own law in go-menu.tsx: "the two ways to reach a surface
+  // teach the same map"), so the catalog carries the row the dock
+  // already proves the dispatcher handles.
+  ["vault", "Open Vault", "key-round"],
   ["usage", "Open Usage", "gauge"],
 ];
 

@@ -904,6 +904,34 @@ export async function routeObserve(ctx: RouteCtx): Promise<Response | null> {
     );
   }
 
+  // Their Activity depth (the dashboard window's /activity route, found
+  // by the 1094 live sweep): the page reads two audit doors — the rollup
+  // totals (their heatmap / sentence / per-agent chips) and the newest
+  // entries (their log rows). The fleet keeps NO permission-decision
+  // store: an approval lives on the host whose pane asked for it, the
+  // desk writes no audit rows anywhere. Their honest word for both
+  // rosters is the empty list (the 1086 reports precedent); the rollup
+  // window bounds derive from the query's own `days` word (their schema:
+  // UTC calendar days 1 through 90, default 30, the page always asks 14)
+  // — a derivation of the window they asked about, not a stored fact.
+  // The 503 tail here would leak the machine word into their Activity
+  // error slot ("Couldn't load activity") the first time the route is
+  // visited — the same verbatim slot class the 1082 law closed.
+  if (method === "GET" && path === "/api/permissions") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { entries: [] }));
+  }
+  if (method === "GET" && path === "/api/permissions/rollup") {
+    report(key, "mapped");
+    const asked = Number(query.get("days") ?? "");
+    const days = Number.isFinite(asked) && asked >= 1 && asked <= 90 ? Math.floor(asked) : 30;
+    const until = new Date();
+    const since = new Date(until.getTime() - days * 24 * 60 * 60 * 1000);
+    return Promise.resolve(
+      json(200, { rollups: [], since: since.toISOString(), until: until.toISOString() }),
+    );
+  }
+
   // The tasks dashboard (0.6 slice 12): the fleet's board as their
   // dashboard aggregates — the shell's own 1 Hz poll.
   if (method === "GET" && path === "/api/observe/tasks/dashboard") {

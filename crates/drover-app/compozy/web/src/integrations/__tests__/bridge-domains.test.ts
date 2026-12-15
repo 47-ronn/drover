@@ -24,7 +24,7 @@ import type { JournalLine } from "../bridge-observe";
 import { overviewOf, taskDashboardOf } from "../bridge-observe";
 import { DroverUsageSocket } from "../bridge-fleet";
 import { DroverTerminalSocket, TERMINAL_SERVER_OP } from "../bridge-terminals";
-import { paletteRevisionOf } from "../bridge-palette";
+import { chromeCommands, DOCK_APPS, paletteRevisionOf } from "../bridge-palette";
 import { DroverEventSource } from "../bridge-ws-seam";
 
 // One macrotask: the sources wire their doors in a queued microtask over
@@ -795,6 +795,63 @@ describe("drover-bridge domain contracts", () => {
 
   // ---- the dock pages (their Go menu surfaces with no fleet subject) ----
   // ---- Marketplace and Automations: the honest empty, their words. ----
+
+  it("answers the Activity depth's audit pair with the fleet's honest empties", async () => {
+    // The 1094 sweep's machine-verified pair: the dashboard window's
+    // /activity route (their "See everything" gesture) reads the
+    // permission rollup — their heatmap, the sentence, the per-agent
+    // chips — and the newest entries — their log rows — on every mount
+    // (use-activity-page). The fleet keeps NO decision store: an
+    // approval lives on the host whose pane asked for it (the pane's
+    // screen is the record, the 695 law), the desk writes no audit
+    // rows. Their honest word is the empty roster (the 1086 reports
+    // precedent); the rollup bounds derive from the query's own days
+    // word — the page always asks 14, their schema default is 30 — so
+    // `until` parses for their day series and the window is the one
+    // they asked about, not a stored fact. The 503 tail here would
+    // leak the machine word into their Activity error slot the first
+    // time the route is visited ("Couldn't load activity" renders
+    // error.message verbatim — the 1082 slot class).
+    const entries = await api("/api/permissions?days=14&unattended=true");
+    expect(entries.status).toBe(200);
+    expect(await entries.json()).toEqual({ entries: [] });
+    const rollup = await api("/api/permissions/rollup?days=14&unattended=true");
+    expect(rollup.status).toBe(200);
+    const body = (await rollup.json()) as { rollups: unknown[]; since: string; until: string };
+    expect(body.rollups).toEqual([]);
+    expect(Date.parse(body.until) - Date.parse(body.since)).toBe(14 * 24 * 60 * 60 * 1000);
+    // Their schema's own default (30) answers the bare query; the
+    // clamp follows their documented range (1 through 90).
+    const bare = await api("/api/permissions/rollup");
+    const bareBody = (await bare.json()) as { since: string; until: string };
+    expect(Date.parse(bareBody.until) - Date.parse(bareBody.since)).toBe(30 * 24 * 60 * 60 * 1000);
+    const clamped = await api("/api/permissions/rollup?days=400");
+    const clampedBody = (await clamped.json()) as { since: string; until: string };
+    expect(Date.parse(clampedBody.until) - Date.parse(clampedBody.since)).toBe(
+      30 * 24 * 60 * 60 * 1000,
+    );
+    expect(tauri.state.reports).toContain("mapped GET /api/permissions");
+    expect(tauri.state.reports).toContain("mapped GET /api/permissions/rollup");
+  });
+
+  it("carries the dock's vault row in the catalog: the Go menu mirrors the strip", async () => {
+    // Their app-catalog puts Vault on dock group 4, and the 1094 sweep
+    // drove the rail item live: the click opened the vault window and
+    // the roster answered mapped. Their go-menu law is "groups and
+    // order mirror the dock strip exactly, so the two ways to reach a
+    // surface teach the same map" — the catalog row is the declaration
+    // of a command their dispatcher already handles (the dock click
+    // burned window.open -> 200 over the real relay).
+    const vault = DOCK_APPS.find(([id]) => id === "vault");
+    expect(vault).toEqual(["vault", "Open Vault", "key-round"]);
+    const catalog = chromeCommands().find(row => row.id === "app.open.vault");
+    expect(catalog).toMatchObject({
+      title: "Open Vault",
+      section: "Apps",
+      action: { kind: "navigate", app: "vault" },
+    });
+  });
+
 
   it("answers the marketplace catalog with their no-sources empty", async () => {
     const res = await api("/api/marketplace?q=ssh&category=network");
