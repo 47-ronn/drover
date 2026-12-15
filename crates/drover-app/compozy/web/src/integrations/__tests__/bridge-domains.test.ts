@@ -790,6 +790,54 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/automation/suggestions");
   });
 
+  it("serves the computer-scoped automation reads and the settings-apply poll", async () => {
+    // The 1089 live sweep (the real app, both host scopes burning): the
+    // Automations window reads jobs per DISCOVERED HOST — every fleet
+    // row becomes a computer scope through apiClientFor — and the
+    // settings shell polls apply records for its restart-readiness
+    // banner while any settings page is open. The fleet runs no
+    // scheduler on any machine and keeps no config generations: the
+    // computer-scoped read repeats the desk door's own empty byte for
+    // byte (one truth, N doors — the 1051 law; the 1062 scoped
+    // transport), and the apply poll reads their schema's own empty
+    // roster (the 1086 reports precedent — empty = no pending applies,
+    // exactly what the fleet's settings mean). The per-job writes ride
+    // job rows no empty list renders — the honest tail answers them
+    // (the tail names the bare path: the query rides past the match,
+    // the 1085 law).
+    const desk = await api("/api/automation/jobs");
+    const scoped = await api("/c/test-host-a/api/automation/jobs?scope=all");
+    expect(scoped.status).toBe(200);
+    expect(await scoped.json()).toEqual(await desk.json());
+    const other = await api("/c/test-host-b/api/automation/jobs");
+    expect(other.status).toBe(200);
+    expect(await other.json()).toEqual({ jobs: [], page: { has_more: false, limit: 50, total: 0 } });
+    const scopedTriggers = await api("/c/test-host-a/api/automation/triggers");
+    expect(scopedTriggers.status).toBe(200);
+    expect(await scopedTriggers.json()).toEqual({
+      page: { has_more: false, limit: 50, total: 0 },
+      triggers: [],
+    });
+    expect(tauri.state.reports).toContain("mapped GET /c/test-host-a/api/automation/jobs");
+    expect(tauri.state.reports).toContain("mapped GET /c/test-host-b/api/automation/jobs");
+    const apply = await api("/api/settings/apply?limit=1");
+    expect(apply.status).toBe(200);
+    expect(await apply.json()).toEqual({ entries: [] });
+    const unfiltered = await api("/api/settings/apply");
+    expect(unfiltered.status).toBe(200);
+    expect(await unfiltered.json()).toEqual({ entries: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/apply");
+    const create = await api("/c/test-host-a/api/automation/jobs", {
+      method: "POST",
+      body: JSON.stringify({ name: "nightly" }),
+    });
+    expect(create.status).toBe(503);
+    expect(await create.json()).toEqual({
+      code: 503,
+      message: "drover: /c/test-host-a/api/automation/jobs is not mapped yet",
+    });
+  });
+
   // ---- the composer sends' tracked journey (the queue strip's truth) ----
   // The send's entry is the app's memory; the store's tracked row (the
   // engine polls it to its end, BACKLOG #29) is the journey's truth —

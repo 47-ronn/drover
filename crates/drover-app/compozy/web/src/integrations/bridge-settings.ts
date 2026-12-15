@@ -343,6 +343,18 @@ export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return marketplaceSettingsSection();
   }
+  // The settings shell's restart-readiness poll: the window burns this
+  // door while any settings page is open (the 1089 live sweep caught
+  // it at ~1-2/s). Their schema's own empty roster is the truth: the
+  // fleet keeps no config generations and applies nothing, so
+  // {entries: []} is "no pending applies" — exactly what the fleet's
+  // settings mean (the 1086 reports-empty precedent; the restart
+  // banner reads entries and stays silent — no lie about restarts
+  // that never happen).
+  if (method === "GET" && path === "/api/settings/apply") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { entries: [] }));
+  }
   // The marketplace page's save bar: the Save mutation PATCHes the
   // catalog config and renders the failure's message verbatim
   // (saveError → SettingsSaveBar). A written config would not survive

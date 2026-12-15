@@ -63,9 +63,17 @@ export function automationSuggestionsEmpty(): Record<string, unknown> {
   return { suggestions: [] };
 }
 
-/** The dock domain: the marketplace and automations pages' honest empties. */
+/** The dock domain: the marketplace and automations pages' honest empties.
+ * The automations READ doors carry the optional /c/{computer}/ prefix (the
+ * 1089 live sweep caught their chrome polling jobs per DISCOVERED HOST —
+ * every fleet row becomes a computer scope through apiClientFor, the 1062
+ * law): the fleet runs no scheduler on any machine, so the computer-scoped
+ * read repeats the desk's own empty (one truth, N doors — the 1051 law;
+ * the scoped and unscoped reads cannot disagree). The marketplace doors
+ * keep their exact shapes — no scoped caller exists for them. */
 export async function routeDock(ctx: RouteCtx): Promise<Response | null> {
   const { method, path, key } = ctx;
+  const dockPath = path.replace(/^\/c\/[^/]+\/api\//, "/api/");
   if (method === "GET" && path === "/api/marketplace") {
     report(key, "mapped");
     return Promise.resolve(json(200, marketplaceEmpty()));
@@ -120,19 +128,30 @@ export async function routeDock(ctx: RouteCtx): Promise<Response | null> {
       }),
     );
   }
-  if (method === "GET" && path === "/api/automation/triggers") {
+  if (method === "GET" && dockPath === "/api/automation/triggers") {
     report(key, "mapped");
     return Promise.resolve(json(200, automationTriggersEmpty()));
   }
-  if (method === "GET" && path === "/api/automation/jobs") {
+  if (method === "GET" && /^\/(?:c\/[^/]+\/)?api\/automation\/jobs$/.test(path)) {
     report(key, "mapped");
+    // The 1089 live sweep caught this door under BOTH scopes: the
+    // Automations window reads jobs per computer — every discovered
+    // host in the roster gets its own scoped client (apiClientFor) and
+    // the two hosts' scopes burned the tail ~1/s while the window was
+    // open. The fleet runs no scheduler on ANY machine: the desk
+    // door's own empty applies to every computer scope (one truth,
+    // N doors — the 1051 law), and the scoped transport rides the
+    // same answer (the 1062 law). The query (scope/workspace/...)
+    // rides past the match; the per-job sub-shapes (create / patch /
+    // delete / trigger / runs) stay on the tail — no job rows exist
+    // on any scope to act from.
     return Promise.resolve(json(200, automationJobsEmpty()));
   }
-  if (method === "GET" && path === "/api/automation/runs") {
+  if (method === "GET" && dockPath === "/api/automation/runs") {
     report(key, "mapped");
     return Promise.resolve(json(200, automationRunsEmpty()));
   }
-  if (method === "GET" && path === "/api/automation/suggestions") {
+  if (method === "GET" && dockPath === "/api/automation/suggestions") {
     report(key, "mapped");
     return Promise.resolve(json(200, automationSuggestionsEmpty()));
   }
