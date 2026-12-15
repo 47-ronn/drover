@@ -4290,6 +4290,172 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /c/kkk-id/api/agents/kkk/activity");
   });
 
+  it("speaks the instance family: the findings poll reads an honest empty, ensure-main opens the host's own dialog, and the place verbs refuse by the discovered-host law", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The findings poll: their useFindings fires GET {id}/reports every
+    // 30 s per place on the detail home (the 1085 handoff's "kind
+    // absent → cold" read was wrong — `places.length > 0` wakes it
+    // through the team-fallback scope). The fleet keeps NO report store
+    // (a host's story is its pane — the 695 law), and their consumer
+    // maps any failure to [] already: their schema's own empty roster
+    // is the truth.
+    const reports = await api("/api/agent-instances/kkk-id/reports?limit=10&profile=default");
+    expect(reports.status).toBe(200);
+    expect(await reports.json()).toEqual({ reports: [], next_cursor: "" });
+    expect(tauri.state.reports).toContain("mapped GET /api/agent-instances/kkk-id/reports");
+    const cReports = await api("/c/kkk-id/api/agent-instances/kkk-id/reports?limit=10");
+    expect(cReports.status).toBe(200);
+    expect(await cReports.json()).toEqual({ reports: [], next_cursor: "" });
+    expect(tauri.state.reports).toContain(
+      "mapped GET /c/kkk-id/api/agent-instances/kkk-id/reports",
+    );
+    const ghostReports = await api("/api/agent-instances/ghost-id/reports");
+    expect(ghostReports.status).toBe(404);
+    expect(((await ghostReports.json()) as { error: string }).error).toBe(
+      "drover: no agent instance 'ghost-id' in the fleet's rows — the instances are the discovered hosts",
+    );
+
+    // The home's MAIN button ("Open session" / "See what it needs")
+    // runs ensure-main and opens the named session. A host's main
+    // session already is its freshest live dialog: kkk answers d-live;
+    // every other field repeats the list door's own row (the 1051 law
+    // — one derivation, N doors), and the list still says
+    // main_session_id "" (nothing was pinned — a derivation, not a
+    // mutation).
+    const list = await api("/api/agent-instances?all_workspaces=true&limit=100");
+    const listBody = (await list.json()) as { instances: Array<{ id: string }> };
+    const kkkRow = listBody.instances.find((r) => r.id === "kkk-id");
+    expect(kkkRow).toBeTruthy();
+    const ensure = await api("/api/agent-instances/kkk-id/ensure-main", { method: "POST" });
+    expect(ensure.status).toBe(200);
+    const ensureBody = (await ensure.json()) as {
+      instance: Record<string, unknown> & { main_session_id: string };
+    };
+    expect(ensureBody.instance.main_session_id).toBe("d-live");
+    expect(ensureBody.instance).toEqual({ ...(kkkRow ?? {}), main_session_id: "d-live" });
+    expect(tauri.state.reports).toContain("mapped POST /api/agent-instances/kkk-id/ensure-main");
+    // local holds no live mark: the freshest dialog stands (d-dead).
+    const ensureDead = await api("/api/agent-instances/local-id/ensure-main", { method: "POST" });
+    expect(ensureDead.status).toBe(200);
+    expect(
+      ((await ensureDead.json()) as { instance: { main_session_id: string } }).instance
+        .main_session_id,
+    ).toBe("d-dead");
+    // A host with no dialogs has no world to open — the refusal names it.
+    const bare = fleetSnapshot();
+    bare.agents = [{ ...bare.agents[1]!, dialogs: [] }];
+    tauri.state.snap = bare;
+    const ensureNone = await api("/api/agent-instances/local-id/ensure-main", { method: "POST" });
+    expect(ensureNone.status).toBe(503);
+    expect(((await ensureNone.json()) as { error: string }).error).toBe(
+      "drover: 'local' keeps no dialogs to open — its panes hold no conversation yet",
+    );
+    tauri.state.snap = fleetSnapshot();
+    const ensureGhost = await api("/api/agent-instances/ghost-id/ensure-main", { method: "POST" });
+    expect(ensureGhost.status).toBe(404);
+    expect(((await ensureGhost.json()) as { error: string }).error).toBe(
+      "drover: no agent instance 'ghost-id' in the fleet's rows — the instances are the discovered hosts",
+    );
+
+    // The place card's verbs (pause / resume, "Remove from {label}…"):
+    // a 200 would lie — the next list would still say active and still
+    // return the row (the PATCH rule) — and their mutations key no
+    // status, the toast renders the body's word, so the refusal speaks
+    // the discovered-host law at 503 with one word per verb.
+    const pause = await api("/api/agent-instances/kkk-id/pause", { method: "POST" });
+    expect(pause.status).toBe(503);
+    expect((await pause.json()) as { error: string }).toEqual({
+      error:
+        "drover: 'kkk' is a discovered host — the fleet cannot pause it; the next list would still say active",
+    });
+    expect(tauri.state.reports).toContain("mapped POST /api/agent-instances/kkk-id/pause");
+    const resume = await api("/api/agent-instances/kkk-id/resume", { method: "POST" });
+    expect(resume.status).toBe(503);
+    expect((await resume.json()) as { error: string }).toEqual({
+      error: "drover: 'kkk' was never paused — there is nothing for the fleet to resume",
+    });
+    const archive = await api("/api/agent-instances/kkk-id", { method: "DELETE" });
+    expect(archive.status).toBe(503);
+    expect((await archive.json()) as { error: string }).toEqual({
+      error: "drover: 'kkk' cannot be archived — the next list would still return it",
+    });
+    expect(tauri.state.reports).toContain("mapped DELETE /api/agent-instances/kkk-id");
+    const ghostPause = await api("/api/agent-instances/ghost-id/pause", { method: "POST" });
+    expect(ghostPause.status).toBe(404);
+    expect(((await ghostPause.json()) as { error: string }).error).toBe(
+      "drover: no agent instance 'ghost-id' in the fleet's rows — the instances are the discovered hosts",
+    );
+
+    // The place card's skill switch rides the same PATCH path — one
+    // field per PATCH (their comment): skill_auto_approve is live and
+    // refuses with its own word; checks_enabled is unreachable (the
+    // check-ins editor loads only after a heartbeat read the fleet
+    // never serves — the 1084 gate) and falls through UNMAPPED (no
+    // "mapped" line for a refused call).
+    const skill = await api("/api/agent-instances/kkk-id?profile=default", {
+      method: "PATCH",
+      body: JSON.stringify({ skill_auto_approve: true }),
+    });
+    expect(skill.status).toBe(503);
+    expect((await skill.json()) as { error: string }).toEqual({
+      error: "drover: the fleet keeps no skill approvals to toggle — skills live on the hosts",
+    });
+    expect(tauri.state.reports).toContain("mapped PATCH /api/agent-instances/kkk-id");
+    // The heartbeat body must add NO registry line of its own.
+    const patched = tauri.state.reports.length;
+    const heartbeat = await api("/api/agent-instances/kkk-id?profile=default", {
+      method: "PATCH",
+      body: JSON.stringify({ checks_enabled: true }),
+    });
+    expect(heartbeat.status).toBe(503);
+    expect(await heartbeat.json()).toEqual({
+      code: 503,
+      message: "drover: /api/agent-instances/kkk-id is not mapped yet",
+    });
+    // The heartbeat body fell through unmapped: the one new registry
+    // line is the tail's own "unmapped" word, never a "mapped" one.
+    expect(tauri.state.reports.slice(patched)).toEqual([
+      "unmapped PATCH /api/agent-instances/kkk-id",
+    ]);
+
+    // The create verb (the no-places branch's Add-a-place submit): the
+    // fleet registers no instances — an added row would not survive the
+    // next list (the PATCH rule).
+    const create = await api("/api/agent-instances?profile=default", {
+      method: "POST",
+      body: JSON.stringify({ agent: "kkk" }),
+    });
+    expect(create.status).toBe(503);
+    expect((await create.json()) as { error: string }).toEqual({
+      error:
+        "drover: the fleet registers no instances — its rows are the hosts the room discovered; an added instance would not survive the next list",
+    });
+    expect(tauri.state.reports).toContain("mapped POST /api/agent-instances");
+
+    // The rest of the family stays on the tail CONSCIOUSLY, each behind
+    // a gate the fleet never opens: the away pair rides a session
+    // view's instance (fleet dialogs carry no instance_id), the check
+    // family lives in the check-ins editor behind the heartbeat gate,
+    // and no report exists to pick.
+    for (const [method, path] of [
+      ["GET", "/api/agent-instances/kkk-id"],
+      ["GET", "/api/agent-instances/kkk-id/away"],
+      ["POST", "/api/agent-instances/kkk-id/away"],
+      ["POST", "/api/agent-instances/kkk-id/check"],
+      ["GET", "/api/agent-instances/kkk-id/occurrences/o-1"],
+      ["GET", "/api/agent-instances/kkk-id/check-ins"],
+      ["POST", "/api/agent-instances/kkk-id/reports/r-1/pick"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+    expect(tauri.state.reports).not.toContain("mapped GET /api/agent-instances/kkk-id/away");
+  });
+
   it("speaks the model catalog from the app's memory, never a wire burn", async () => {
     tauri.state.catalog.providers = [
       {

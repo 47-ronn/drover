@@ -1,7 +1,7 @@
 // The fleet's read mappers: computers, instances, the agent catalog, profiles, the honest empties.
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
 import type { RouteCtx, Snapshot } from "./bridge-core";
-import { BOOTED_AT, errorPayload, instanceRows, iso, json, report, snapshot, sseFrame, tauri } from "./bridge-core";
+import { BOOTED_AT, errorPayload, instanceRows, iso, json, parseBody, report, snapshot, sseFrame, tauri } from "./bridge-core";
 import { SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID, sessionDetailOf, sessionRows } from "./bridge-sessions";
 import { emptyAgents, emptyWorkspaceFolders } from "./bridge-terminals";
 
@@ -538,7 +538,7 @@ export class DroverUsageSocket {
 
 /** The fleet's read doors: computers, instances, profiles, catalog, providers, usage, honest empties. */
 export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
-  const { method, path, key, query } = ctx;
+  const { method, path, key, query, rawBody } = ctx;
   if (method === "GET" && path === "/api/computers") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapComputers(s) : errorPayload(503, "drover: no snapshot")));
@@ -573,6 +573,152 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
   if (method === "GET" && path === "/api/agent-instances") {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapInstances(s) : errorPayload(503, "drover: no snapshot")));
+  }
+  // ---- the instance family (1086): the fleet's instance rows ARE the ----
+  // ---- room's discovered hosts (the list door above), and the agent ----
+  // ---- detail home reads their sub-doors against exactly that truth. ----
+  // The create verb: the detail home's no-places branch renders their
+  // Add-a-place flow (AgentAddPlace), whose submit POSTs the collection.
+  // The fleet registers no instances — its rows are the hosts the room
+  // discovered, and an added instance would not survive the next list
+  // (the PATCH rule). Their mutation toasts the body's word verbatim
+  // (the 1082 class), so the refusal speaks the registry's own word.
+  if (method === "POST" && path === "/api/agent-instances") {
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the fleet registers no instances — its rows are the hosts the room discovered; an added instance would not survive the next list",
+      }),
+    );
+  }
+  // The machine sweep (the 1076 rule) found the hot set on the detail
+  // home: the findings poll (GET {id}/reports — their useFindings fires
+  // it every 30 s per place; the 1085 handoff's "kind absent → cold"
+  // read was wrong — their `places.length > 0` wakes it through the
+  // team-fallback scope), the home's MAIN button (POST {id}/ensure-main
+  // — "Open session" / "See what it needs" run it because the fleet's
+  // rows carry no pinned main session), and the place card's verbs
+  // (pause / resume on the card, "Remove from {label}…" in its menu,
+  // the skill auto-approve switch — agent-place-card). Unmapped, the
+  // poll met the refusal tail every 30 s and every click toasted the
+  // machine word ("…is not mapped yet").
+  const instanceDoor =
+    /^\/(?:c\/[^/]+\/)?api\/agent-instances\/([^/]+)(?:\/(reports|ensure-main|pause|resume))?$/.exec(
+      path,
+    );
+  if (instanceDoor !== null) {
+    const id = decodeURIComponent(instanceDoor[1] ?? "");
+    const verb = instanceDoor[2];
+    // The findings poll: the fleet keeps NO report store — a host's
+    // story is its pane (the 695 law) — and their consumer maps any
+    // failure to [] already (useFindings reads `data ?? []`). Their
+    // schema's own empty roster is the truth here; a foreign id keeps
+    // their honest not-found.
+    if (method === "GET" && verb === "reports") {
+      report(key, "mapped");
+      return snapshot().then((s) => {
+        if (!s) return errorPayload(503, "drover: no snapshot");
+        const known = instanceRows(s).some((row) => row.id === id);
+        return known
+          ? json(200, { reports: [], next_cursor: "" })
+          : json(404, {
+              error: `drover: no agent instance '${id}' in the fleet's rows — the instances are the discovered hosts`,
+            });
+      });
+    }
+    // The home's main button: "Open session" / "See what it needs"
+    // (agent-profile-home) call ensure-main, then open the named
+    // session. A host's main session ALREADY IS — its freshest live
+    // dialog (else its freshest dialog); the answer derives it from the
+    // roster's own rows (the list door cannot disagree — the 1051 law),
+    // creates nothing, and the next list still says main_session_id ""
+    // (nothing was pinned: a derivation, not a mutation). A host with
+    // no dialogs has no world to open — the honest refusal names it.
+    if (method === "POST" && verb === "ensure-main") {
+      report(key, "mapped");
+      return snapshot().then((s) => {
+        if (!s) return errorPayload(503, "drover: no snapshot");
+        const row = instanceRows(s).find((r) => r.id === id);
+        if (!row) {
+          return json(404, {
+            error: `drover: no agent instance '${id}' in the fleet's rows — the instances are the discovered hosts`,
+          });
+        }
+        const host = s.agents.find((a) => a.id === id);
+        const sorted = (host?.dialogs ?? [])
+          .slice()
+          .sort((x, y) => (y.updated || 0) - (x.updated || 0));
+        const main = sorted.find((d) => d.live) ?? sorted[0];
+        if (!main) {
+          return json(503, {
+            error: `drover: '${row.agent_name}' keeps no dialogs to open — its panes hold no conversation yet`,
+          });
+        }
+        return json(200, { instance: { ...row, main_session_id: main.id } });
+      });
+    }
+    // The place card's verbs: pause / resume / archive. A 200 would lie
+    // — the host is a DISCOVERED row and the next list would say the
+    // same (state "active", the row still returned; the PATCH rule).
+    // Their mutations key no status — the toast renders the body's
+    // word — so the refusal speaks the discovered-host law at 503,
+    // borrowing no route-missing status (404/405/501 mean "no route" in
+    // their checks machinery, a claim about the wire, not the world).
+    if (
+      (method === "POST" && (verb === "pause" || verb === "resume")) ||
+      (method === "DELETE" && verb === undefined)
+    ) {
+      report(key, "mapped");
+      return snapshot().then((s) => {
+        if (!s) return errorPayload(503, "drover: no snapshot");
+        const row = instanceRows(s).find((r) => r.id === id);
+        if (!row) {
+          return json(404, {
+            error: `drover: no agent instance '${id}' in the fleet's rows — the instances are the discovered hosts`,
+          });
+        }
+        const word =
+          verb === "pause"
+            ? `drover: '${row.agent_name}' is a discovered host — the fleet cannot pause it; the next list would still say active`
+            : verb === "resume"
+              ? `drover: '${row.agent_name}' was never paused — there is nothing for the fleet to resume`
+              : `drover: '${row.agent_name}' cannot be archived — the next list would still return it`;
+        return Promise.resolve(json(503, { error: word }));
+      });
+    }
+    // One field per PATCH (their comment): skill_auto_approve is LIVE
+    // (the place card's switch) — the fleet keeps no skill store, so
+    // the toggle refuses with its own word. checks_enabled is NOT
+    // reachable — it lives in the check-ins editor, which loads only
+    // after a successful heartbeat read the fleet never serves (the
+    // 1084 gate) — so the heartbeat body falls through UNMAPPED (no
+    // "mapped" line for a refused call), pinned to the tail in the grid.
+    if (method === "PATCH" && verb === undefined) {
+      const body = parseBody(rawBody) ?? {};
+      if (typeof body.skill_auto_approve === "boolean") {
+        report(key, "mapped");
+        return snapshot().then((s) => {
+          if (!s) return errorPayload(503, "drover: no snapshot");
+          const known = instanceRows(s).some((row) => row.id === id);
+          return known
+            ? json(503, {
+                error:
+                  "drover: the fleet keeps no skill approvals to toggle — skills live on the hosts",
+              })
+            : json(404, {
+                error: `drover: no agent instance '${id}' in the fleet's rows — the instances are the discovered hosts`,
+              });
+        });
+      }
+    }
+    // Every other shape (bare GET {id}, the away pair, POST check, the
+    // occurrences / check-ins reads, the report pick) falls through to
+    // the refusal tail CONSCIOUSLY — each lives behind a gate the fleet
+    // never opens: the away pair rides a session view's instance (fleet
+    // dialogs carry no instance_id), the check family lives in the
+    // check-ins editor behind the heartbeat gate, and no report exists
+    // to pick. The grid pins each with its reason.
   }
   if (method === "GET" && path === "/api/profiles") {
     // The fleet's one permanent profile — their launcher's gate.
