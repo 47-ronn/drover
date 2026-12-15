@@ -650,3 +650,57 @@ mod log_path_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod agents_md_parity {
+    use super::Cli;
+    use clap::CommandFactory;
+    use drover_core::declare::AGENTS_MD;
+
+    /// The doc-const is the DSL's self-description (declare.rs writes it into
+    /// ~/.config/drover/AGENTS.md "so any agent — or the operator — can write
+    /// definitions"), so it must never lag the CLI it describes. The wave-1136
+    /// find: `--verify-on` shipped in the arm subcommand without a single
+    /// mention, and the `tasks`/`dump` verbs landed in README only — an agent
+    /// reading the file could not know either exists. The parity guard fires
+    /// on the next flag or verb that grows undocumented.
+    #[test]
+    fn every_arm_flag_is_documented_in_agents_md() {
+        let cmd = Cli::command();
+        let arm = cmd
+            .find_subcommand("arm")
+            .expect("the arm subcommand exists");
+        let mut missing = Vec::new();
+        for arg in arm.get_arguments() {
+            if let Some(long) = arg.get_long() {
+                let flag = format!("--{long}");
+                if !AGENTS_MD.contains(flag.as_str()) {
+                    missing.push(flag);
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "arm flags not documented in AGENTS.md: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn every_cli_verb_is_named_in_agents_md() {
+        let mut missing = Vec::new();
+        for sub in Cli::command().get_subcommands() {
+            if sub.is_hide_set() || sub.get_name() == "help" {
+                continue;
+            }
+            let name = sub.get_name().to_string();
+            let verb = format!("drover {name}");
+            if !AGENTS_MD.contains(verb.as_str()) {
+                missing.push(name);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "CLI verbs not named in AGENTS.md: {missing:?}"
+        );
+    }
+}

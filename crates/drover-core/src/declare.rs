@@ -77,7 +77,8 @@ today.)
 
 ```bash
 drover arm --name checks --dst web-1 --prompt 'bump the version and commit' \
-    [--gate] [--verify 'cargo test --workspace'] [--src web-1:t1]... \
+    [--gate] [--verify 'cargo test --workspace'] [--verify-on web-1] \
+    [--src web-1:t1]... \
     [--join all|any] [--max-iter 3] [--wake-in 3600] [--from-file f.toml]
                                  # arm one from the command line — stored
                                  #   immediately, the running drover (console
@@ -94,6 +95,11 @@ drover log <handle>              # the 8-char handle the journal lines and
                                  #   board cards speak (4+ chars; a unique
                                  #   prefix resolves, an ambiguous one
                                  #   refuses naming the rows — never guesses)
+drover tasks                     # resumed tasks the engine tracks — live and
+                                 #   ended, newest first (the fleet's running
+                                 #   surface)
+drover dump                      # everything as JSON (for scripts) — each
+                                 #   row carries the holder arrow
 drover send --to web-2 --topic review --payload '…'   # message a WORKING agent
 drover inbox                     # the message conversation + replies
 drover approve <id|name>         # release a gated workflow (or y in the console)
