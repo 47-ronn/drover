@@ -361,7 +361,10 @@ pub(crate) fn withdraw_envelope(ui: &mut Ui, e: &Envelope) -> WithdrawArm {
     let verdict = real.as_ref().map(|r| r.state.as_str());
     match verdict {
         Some("queued") => {
-            match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
+            match ui
+                .store
+                .set_envelope_failed(&e.id, drover_core::envelope::WITHDRAWN_BY_OPERATOR)
+            {
                 Ok(()) => {
                     toast(ui, "withdrawn — the delivery stops".into(), false);
                     let _ = ui.wake.try_send(());
@@ -395,7 +398,10 @@ pub(crate) fn withdraw_envelope(ui: &mut Ui, e: &Envelope) -> WithdrawArm {
                 );
                 return WithdrawArm::Refused;
             };
-            match ui.store.set_envelope_failed(&e.id, "withdrawn by operator") {
+            match ui
+                .store
+                .set_envelope_failed(&e.id, drover_core::envelope::WITHDRAWN_BY_OPERATOR)
+            {
                 Ok(()) => {
                     // The quiet set joins AT THE PRESS (the queued
                     // branch's rule): the board's delivered → failed
@@ -610,12 +616,20 @@ pub fn inbox_detail(e: &Envelope) -> Vec<String> {
         format!(
             "state  {} {}",
             state_mark(&e.state),
-            match e.state.as_str() {
-                "queued" => "waiting for delivery".into(),
-                "delivered" => "in the agent's context".into(),
-                "replied" => "answered".into(),
-                "failed" => "delivery or collection failed".into(),
-                other => format!("unknown: {other}"),
+            if e.is_withdrawn() {
+                // The operator stopped this letter: the ✗ is the verdict,
+                // the words are the cause (the live find, wave 1105 — the
+                // old words called a deliberate stop "delivery or
+                // collection failed", a delivery failure that never was).
+                "withdrawn by operator".into()
+            } else {
+                match e.state.as_str() {
+                    "queued" => "waiting for delivery".into(),
+                    "delivered" => "in the agent's context".into(),
+                    "replied" => "answered".into(),
+                    "failed" => "delivery or collection failed".into(),
+                    other => format!("unknown: {other}"),
+                }
             }
         ),
     ];
@@ -635,10 +649,15 @@ pub fn inbox_detail(e: &Envelope) -> Vec<String> {
     if !out.last().is_some_and(std::string::String::is_empty) {
         out.push(String::new());
     }
-    out.push("── reply ──".into());
-    match e.reply.as_deref() {
-        Some(r) if !r.trim().is_empty() => out.extend(crate::transcript::clean_lines(r.trim())),
-        _ => out.push("(no reply yet)".into()),
+    if !e.is_withdrawn() {
+        // A withdrawal is not an answer: the state line above carries the
+        // verdict and its cause — a `── reply ──` section here would dress
+        // the operator's own stop as a reply that arrived.
+        out.push("── reply ──".into());
+        match e.reply.as_deref() {
+            Some(r) if !r.trim().is_empty() => out.extend(crate::transcript::clean_lines(r.trim())),
+            _ => out.push("(no reply yet)".into()),
+        }
     }
     out
 }
@@ -1714,6 +1733,46 @@ mod tests {
             clean.iter().all(|l| !l.starts_with("note ")),
             "no why — no note line"
         );
+    }
+
+    #[test]
+    fn a_withdrawn_letter_speaks_the_withdrawal_not_a_delivery_failure() {
+        // Live find (wave 1105): after `x` the detail's state line read
+        // "✗ delivery or collection failed" — a deliberate stop rendered
+        // as a delivery failure that never was. The row's preview told
+        // the truth ("withdrawn by operator"); the state line lied.
+        let mut w = env("failed", None, 100);
+        w.reply = Some(drover_core::envelope::WITHDRAWN_BY_OPERATOR.into());
+        let lines = inbox_detail(&w);
+        let state = lines
+            .iter()
+            .find(|l| l.starts_with("state "))
+            .expect("the state line is in the detail");
+        assert!(
+            state.contains("withdrawn by operator"),
+            "the cause, verbatim: {state}"
+        );
+        assert!(
+            !state.contains("delivery or collection failed"),
+            "no false failure: {state}"
+        );
+        // A withdrawal is not an answer: no `── reply ──` section dressing
+        // the operator's own stop as a reply that arrived.
+        assert!(
+            lines.iter().all(|l| l != "── reply ──"),
+            "no fake reply section: {lines:?}"
+        );
+        // A REAL delivery failure keeps the delivery words and its reply.
+        let f = env("failed", Some("the host died mid-run"), 100);
+        let lines = inbox_detail(&f);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("state ") && l.contains("delivery or collection failed")),
+            "the failure's own words: {lines:?}"
+        );
+        assert!(lines.contains(&"── reply ──".to_string()));
+        assert!(lines.contains(&"the host died mid-run".to_string()));
     }
 
     #[test]

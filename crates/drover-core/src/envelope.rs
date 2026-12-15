@@ -74,7 +74,25 @@ impl Envelope {
     pub fn is_delivered(&self) -> bool {
         self.state == "delivered"
     }
+    /// Is this spent letter a deliberate WITHDRAWAL — the operator stopped
+    /// it — rather than a delivery failure? The withdraw press writes
+    /// [`WITHDRAWN_BY_OPERATOR`] into the reply column and keeps the ✗
+    /// verdict (the 963/964 lattice: the store state is the verdict class,
+    /// the words above it carry the cause). Readers derive the state line's
+    /// words from here — a withdrawal must never render as a delivery
+    /// failure again.
+    #[must_use]
+    pub fn is_withdrawn(&self) -> bool {
+        self.state == "failed"
+            && self.reply.as_deref().map(str::trim) == Some(WITHDRAWN_BY_OPERATOR)
+    }
 }
+
+/// The WHY a spent letter carries when the OPERATOR stopped it: the
+/// withdraw press writes it verbatim into the reply column (the store's
+/// `set_envelope_failed` keeps the ✗ verdict). One name for the writers
+/// and the readers — [`Envelope::is_withdrawn`] matches exactly this.
+pub const WITHDRAWN_BY_OPERATOR: &str = "withdrawn by operator";
 
 /// Is this journal line a DELIVERY word — the honest why a queued letter
 /// still waits? `deliver_envelopes` records exactly these two shapes (the
@@ -195,6 +213,37 @@ mod tests {
         assert!(!e.is_queued());
         e.state = "replied".into();
         assert!(!e.is_delivered() && !e.is_queued());
+    }
+
+    #[test]
+    fn is_withdrawn_names_the_operators_stop_not_a_delivery_failure() {
+        // The withdraw press: state failed + the why verbatim in the reply
+        // column — the ✗ verdict stays, the words carry the cause.
+        let mut w = env();
+        w.state = "failed".into();
+        w.reply = Some(WITHDRAWN_BY_OPERATOR.into());
+        assert!(w.is_withdrawn());
+        // Whitespace rides along (the store trims on the way out nowhere —
+        // readers trim).
+        w.reply = Some(format!("  {WITHDRAWN_BY_OPERATOR}  "));
+        assert!(w.is_withdrawn());
+        // A REAL delivery failure carries its own why — not a withdrawal.
+        let mut f = env();
+        f.state = "failed".into();
+        f.reply = Some("the host died mid-run".into());
+        assert!(!f.is_withdrawn());
+        // A failure with NO reply text at all.
+        f.reply = None;
+        assert!(!f.is_withdrawn());
+        // Any live or answered state is never a withdrawal, whatever the
+        // reply says (the verdict class decides with the words together).
+        let mut r = env();
+        r.state = "replied".into();
+        r.reply = Some(WITHDRAWN_BY_OPERATOR.into());
+        assert!(!r.is_withdrawn());
+        let mut q = env();
+        q.reply = Some(WITHDRAWN_BY_OPERATOR.into());
+        assert!(!q.is_withdrawn());
     }
 }
 
