@@ -264,7 +264,14 @@ fn inbox_tail(e: &drover_core::envelope::Envelope) -> String {
     e.reply
         .clone()
         .or_else(|| e.delivery_note.clone())
-        .unwrap_or_else(|| e.state.clone())
+        .unwrap_or_else(|| {
+            // A FRESH letter has no why yet — the quick-scan tail previews
+            // the payload's head (the UI row's contract). The bare state
+            // word used to ride here; the verdict owns its own cell now,
+            // so the fallback only said the state twice while hiding what
+            // the letter even says.
+            e.payload.lines().next().unwrap_or_default().to_string()
+        })
 }
 
 /// One `drover inbox` list row — a GRID: every cell holds its columns on
@@ -273,7 +280,10 @@ fn inbox_tail(e: &drover_core::envelope::Envelope) -> String {
 /// aged 100 days pushed every later column off its layout). The id cell
 /// speaks the id8 HANDLE (the 811/814/815 currency: journal, cards,
 /// verbs — a 36-char uuid here was the envelope family's survivor, found
-/// live), the topic and the destination ride `shorten` (9+`…` = 10, 13+`…`
+/// live), the VERDICT cell speaks the state class (the UI row leads with
+/// its mark ◐/→/✓/✗ — the scripting surface had no verdict at all: a
+/// replied letter read like a failure why unless you divined the tail),
+/// the topic and the destination ride `shorten` (9+`…` = 10, 13+`…`
 /// = 14 — multibyte-safe, the 738 lesson), the age word saturates
 /// (`99d+`, `fmt_age`), and the tail's one-line truth. The tail is a
 /// quick-scan surface: the reply's ANSI styling is garbage here (the
@@ -289,13 +299,52 @@ fn inbox_row(e: &drover_core::envelope::Envelope, now: u64) -> String {
         60,
     );
     format!(
-        "{:<9} {:<10} → {:<14} {:>7}  {}",
+        "{:<9} {:<10} {:<10} → {:<14} {:>7}  {}",
         drover_core::engine::short_id(&e.id),
+        crate::ui::shorten(&e.state, 9),
         crate::ui::shorten(&e.topic, 9),
         crate::ui::shorten(&e.to_agent, 13),
         age,
         tail
     )
+}
+
+/// The `--full` dump's lines — the UI detail's contract on the scripting
+/// surface: the state line speaks the CAUSE in words beside the machine
+/// class (the bare `failed` rendered a withdrawal as a plain failure —
+/// the 1105 form, its last surface), the engine's newest why rides its
+/// own line (the 742 word — a stuck letter's "delivery retry: …" — was
+/// invisible here), and a withdrawal gets NO reply section (a stop is
+/// not an answer). The payload and the reply stay VERBATIM: this is the
+/// machine's mouth, what a pipe consumes — stripping here would lie to
+/// the consumer about the bytes.
+fn inbox_full_lines(e: &drover_core::envelope::Envelope) -> Vec<String> {
+    let mut out = vec![
+        format!("message {}  topic {}  → {}", e.id, e.topic, e.to_agent),
+        format!(
+            "from {}  state {} — {}  queued {}",
+            e.from,
+            e.state,
+            crate::inbox::state_words(e),
+            drover_core::engine::fmt_age(drover_core::now_ms().saturating_sub(e.created_at))
+        ),
+    ];
+    if let Some(note) = e.delivery_note.as_deref() {
+        if !note.is_empty() {
+            out.push(format!("note {note}"));
+        }
+    }
+    out.push("--- payload ---".into());
+    out.push(e.payload.clone());
+    out.push("--- end ---".into());
+    if !e.is_withdrawn() {
+        if let Some(r) = &e.reply {
+            out.push("--- reply ---".into());
+            out.push(r.clone());
+            out.push("--- end ---".into());
+        }
+    }
+    out
 }
 
 /// The human slot of `drover log`'s header for a message — the word the
@@ -571,22 +620,7 @@ pub(crate) async fn manage(
                     println!("no envelope '{id}' (drover inbox to see what exists)");
                     return Ok(CliOutcome::Refused);
                 };
-                println!(
-                    "message {}  topic {}  → {}",
-                    env.id, env.topic, env.to_agent
-                );
-                println!(
-                    "from {}  state {}  queued {}",
-                    env.from,
-                    env.state,
-                    drover_core::engine::fmt_age(
-                        drover_core::now_ms().saturating_sub(env.created_at)
-                    )
-                );
-                println!("--- payload ---\n{}\n--- end ---", env.payload);
-                if let Some(r) = &env.reply {
-                    println!("--- reply ---\n{r}\n--- end ---");
-                }
+                println!("{}", inbox_full_lines(env).join("\n"));
                 return Ok(CliOutcome::Done);
             }
             let all = store.envelopes()?;
@@ -795,6 +829,7 @@ mod cli_tests {
     use super::age_stamp;
     use super::ambiguity_note;
     use super::handle_refusal_lines;
+    use super::inbox_full_lines;
     use super::inbox_row;
     use super::inbox_tail;
     use super::list_row;
@@ -2135,12 +2170,16 @@ mod cli_tests {
             &mk(long_topic, long_to, created),
             created + 100 * 86_400_000,
         );
-        // The `→` separator sits at its column: 9 (id) + 1 (sep) + 10 (topic)
-        // + 1 (sep) = index 21.
+        // The `→` separator sits at its column: 9 (id) + 1 (sep) + 10 (verdict)
+        // + 1 (sep) + 10 (topic) + 1 (sep) = index 32.
         assert_eq!(
-            row.chars().nth(21),
+            row.chars().nth(32),
             Some('→'),
-            "the topic cell holds 10 columns: {row}"
+            "the verdict and topic cells hold their columns: {row}"
+        );
+        assert!(
+            row.contains("queued"),
+            "the verdict cell speaks the class: {row}"
         );
         assert!(
             !row.contains(long_topic),
@@ -2167,7 +2206,7 @@ mod cli_tests {
             created + 90_000,
         );
         assert_eq!(
-            row.chars().nth(21),
+            row.chars().nth(32),
             Some('→'),
             "cyrillic keeps the grid: {row}"
         );
@@ -2248,9 +2287,17 @@ mod cli_tests {
         );
         assert_eq!(inbox_tail(&answered), "the answer", "the reply wins");
         let fresh = mk("queued", None, None);
-        assert_eq!(inbox_tail(&fresh), "queued", "no why — the bare word");
+        assert_eq!(
+            inbox_tail(&fresh),
+            "p",
+            "no why — the payload's head previews (the verdict owns its cell)"
+        );
         let failed = mk("failed", None, None);
-        assert_eq!(inbox_tail(&failed), "failed");
+        assert_eq!(
+            inbox_tail(&failed),
+            "p",
+            "a spent letter without words previews its payload too"
+        );
         // The delivered carrier's why (the wave-968/970 surface): a dead
         // host holding the answer speaks on the row's tail the same way a
         // stuck queued letter does — "delivered" alone read as fresh.
@@ -2265,7 +2312,144 @@ mod cli_tests {
             "the silence replaces the bare `delivered`"
         );
         let landed = mk("delivered", None, None);
-        assert_eq!(inbox_tail(&landed), "delivered", "no why — the bare word");
+        assert_eq!(
+            inbox_tail(&landed),
+            "p",
+            "a clean landed letter previews its payload — the class rides the verdict cell"
+        );
+    }
+
+    /// The row's VERDICT cell: the UI row leads with its mark
+    /// (◐/→/✓/✗) — the scripting surface used to carry no verdict at
+    /// all, so a replied letter read like a failure why unless you
+    /// divined the tail. The class word rides its own grid cell now,
+    /// and the tail's fallback previews the payload's head instead of
+    /// saying the class twice.
+    #[test]
+    fn inbox_row_speaks_the_verdict_and_the_tail_previews() {
+        use drover_core::envelope::Envelope;
+        let mk = |state: &str, reply: Option<&str>, note: Option<&str>| Envelope {
+            id: "e".into(),
+            to_agent: "kkk".into(),
+            topic: "t".into(),
+            payload: "p".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(std::convert::Into::into),
+            created_at: 1,
+            delivered_at: None,
+            delivery_note: note.map(std::convert::Into::into),
+        };
+        let now = 1_000_000_000u64;
+        for state in ["queued", "delivered", "replied", "failed"] {
+            let row = inbox_row(&mk(state, None, None), now);
+            assert!(
+                row.contains(state),
+                "the verdict cell speaks the class: {row}"
+            );
+        }
+        // A replied letter's tail is the ANSWER — distinguishable now by
+        // the verdict cell beside it (the old row had neither).
+        let row = inbox_row(&mk("replied", Some("the answer"), None), now);
+        assert!(
+            row.contains("the answer"),
+            "the reply rides the tail: {row}"
+        );
+        // A stuck letter names its why, not a bare class.
+        let row = inbox_row(
+            &mk("queued", None, Some("delivery retry: host refuses")),
+            now,
+        );
+        assert!(
+            row.contains("delivery retry"),
+            "the why rides the tail: {row}"
+        );
+        // A fresh letter previews its payload's HEAD — one row, one line.
+        let mut fresh = mk("queued", None, None);
+        fresh.payload = "deploy the fleet\nsecond line".into();
+        let row = inbox_row(&fresh, now);
+        assert!(row.contains("deploy the fleet"), "the payload head: {row}");
+        assert!(
+            !row.contains("second line"),
+            "the tail stays one line: {row}"
+        );
+    }
+
+    /// The `--full` dump speaks the state WORDS beside the machine class
+    /// (the bare `failed` was the 1105 form — a withdrawal rendered as a
+    /// plain failure), carries the engine's newest why on its own line,
+    /// and a withdrawal gets NO reply section (a stop is not an answer).
+    /// The payload stays verbatim — the pipe consumes the real bytes.
+    #[test]
+    fn the_full_dump_speaks_the_cause_and_skips_the_withdrawn_reply() {
+        use drover_core::envelope::{Envelope, WITHDRAWN_BY_OPERATOR};
+        let mk = |state: &str, reply: Option<&str>, note: Option<&str>| Envelope {
+            id: "e".into(),
+            to_agent: "kkk".into(),
+            topic: "t".into(),
+            payload: "the body".into(),
+            from: "drover-kkk".into(),
+            state: state.into(),
+            task_id: None,
+            reply: reply.map(std::convert::Into::into),
+            created_at: 1,
+            delivered_at: None,
+            delivery_note: note.map(std::convert::Into::into),
+        };
+        // WITHDRAWN: the cause rides the state line, the reply section is
+        // absent, the payload stays verbatim.
+        let withdrawn = mk("failed", Some(WITHDRAWN_BY_OPERATOR), None);
+        let lines = inbox_full_lines(&withdrawn);
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("state failed — withdrawn by operator"),
+            "the class AND the cause: {joined}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains("--- reply ---")),
+            "a stop is not an answer: {joined}"
+        );
+        assert!(
+            joined.contains("the body"),
+            "the payload stays verbatim: {joined}"
+        );
+        // STUCK QUEUED: the words beside the class, the newest why on its
+        // own line (the 742 word was invisible in this dump).
+        let stuck = mk("queued", None, Some("delivery retry: host refuses"));
+        let lines = inbox_full_lines(&stuck);
+        let joined = lines.join("\n");
+        assert!(
+            joined.contains("state queued — waiting for delivery"),
+            "the words beside the class: {joined}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "note delivery retry: host refuses"),
+            "the engine's why rides its own line: {joined}"
+        );
+        // REPLIED: the words say answered, the answer keeps its section.
+        let replied = mk("replied", Some("the answer"), None);
+        let joined = inbox_full_lines(&replied).join("\n");
+        assert!(joined.contains("state replied — answered"), "{joined}");
+        assert!(
+            joined.contains("--- reply ---") && joined.contains("the answer"),
+            "the answer keeps its section: {joined}"
+        );
+        // CLEAN LANDED: the words, and no note line when the store holds
+        // no why.
+        let lines = inbox_full_lines(&mk("delivered", None, None));
+        assert!(
+            lines
+                .join("\n")
+                .contains("state delivered — in the agent's context"),
+            "the words: {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.starts_with("note ")),
+            "no why — no note line: {lines:?}"
+        );
     }
 }
 

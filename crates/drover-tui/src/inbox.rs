@@ -618,31 +618,36 @@ pub(crate) fn detail_key(
     Ok(())
 }
 
+/// The state line's WORDS (the 1105 contract, one string for every
+/// surface that speaks a letter's state — the UI detail and the CLI's
+/// full dump can never drift): the mark carries the verdict class, these
+/// words carry the cause — a withdrawal must never read as a delivery
+/// failure again, a waiting letter says what it is doing.
+pub fn state_words(e: &Envelope) -> String {
+    if e.is_withdrawn() {
+        // The operator stopped this letter: the ✗ is the verdict,
+        // the words are the cause (the live find, wave 1105 — the
+        // old words called a deliberate stop "delivery or
+        // collection failed", a delivery failure that never was).
+        "withdrawn by operator".into()
+    } else {
+        match e.state.as_str() {
+            "queued" => "waiting for delivery".into(),
+            "delivered" => "in the agent's context".into(),
+            "replied" => "answered".into(),
+            "failed" => "delivery or collection failed".into(),
+            other => format!("unknown: {other}"),
+        }
+    }
+}
+
 /// The full detail of one envelope: every field the operator could need —
 /// to/from, state with age, topic, the payload, and the reply.
 pub fn inbox_detail(e: &Envelope) -> Vec<String> {
     let mut out = vec![
         format!("to     {}", e.to_agent),
         format!("from   {}", e.from),
-        format!(
-            "state  {} {}",
-            state_mark(&e.state),
-            if e.is_withdrawn() {
-                // The operator stopped this letter: the ✗ is the verdict,
-                // the words are the cause (the live find, wave 1105 — the
-                // old words called a deliberate stop "delivery or
-                // collection failed", a delivery failure that never was).
-                "withdrawn by operator".into()
-            } else {
-                match e.state.as_str() {
-                    "queued" => "waiting for delivery".into(),
-                    "delivered" => "in the agent's context".into(),
-                    "replied" => "answered".into(),
-                    "failed" => "delivery or collection failed".into(),
-                    other => format!("unknown: {other}"),
-                }
-            }
-        ),
+        format!("state  {} {}", state_mark(&e.state), state_words(e)),
     ];
     // WHY a queued letter still waits (wave 742 live find): the engine's
     // newest delivery word, verbatim, carried by the read model. The
