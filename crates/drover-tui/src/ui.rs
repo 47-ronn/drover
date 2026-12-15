@@ -37,10 +37,12 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use drover_core::workflow::WfState;
 use drover_core::{models, AgentKind, Board, SharedBoard, Store, UiRequest, Workflow};
 use ratatui::{
+    backend::CrosstermBackend,
     layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    Terminal,
 };
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -61,6 +63,7 @@ use crate::text_editor::TextEditor;
 mod board_notes;
 mod fleet;
 mod jobs;
+mod paint_watch;
 mod panes;
 mod reaim;
 mod render;
@@ -69,6 +72,42 @@ mod screen_view;
 
 pub(crate) use render::board_rows;
 use render::render;
+
+/// The console's concrete terminal: ratatui over the byte-watching
+/// stdout — the flush eye lives in the backend's writer (wave 1103).
+type ConsoleTerminal = Terminal<CrosstermBackend<paint_watch::WatchWriter<std::io::Stdout>>>;
+
+/// `ratatui::init()`'s exact steps, repeated so the backend writes
+/// through [`paint_watch::WatchWriter`]: raw mode, alternate screen, and
+/// a panic hook that restores the terminal before calling the previous
+/// one (0.29 keeps its `set_panic_hook` private). An init failure after
+/// raw mode restores what it can before returning.
+fn init_console_terminal(frame_watch: Arc<paint_watch::FrameWatch>) -> Result<ConsoleTerminal> {
+    let original_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+        original_hook(info);
+    }));
+    let guard = || -> Result<ConsoleTerminal> {
+        crossterm::terminal::enable_raw_mode()?;
+        crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+        let backend = CrosstermBackend::new(paint_watch::WatchWriter::new(
+            std::io::stdout(),
+            frame_watch,
+        ));
+        Ok(Terminal::new(backend)?)
+    };
+    match guard() {
+        Ok(t) => Ok(t),
+        Err(e) => {
+            let _ = crossterm::terminal::disable_raw_mode();
+            let _ =
+                crossterm::execute!(std::io::stdout(), crossterm::terminal::LeaveAlternateScreen);
+            Err(e)
+        }
+    }
+}
 
 /// Entry (async main): spawn the console thread.
 pub fn run(
@@ -82,7 +121,14 @@ pub fn run(
     std::thread::Builder::new()
         .name("drover-console".into())
         .spawn(move || {
-            let mut terminal = ratatui::init();
+            let frame_watch = paint_watch::FrameWatch::new();
+            let mut terminal = match init_console_terminal(frame_watch.clone()) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::error!("drover console: the terminal init failed: {e:#}");
+                    return Err(e);
+                }
+            };
             // Mouse: click a host / a workflow row, wheel to scroll. Capture
             // is best-effort — a dumb terminal must not break the console.
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture);
@@ -93,7 +139,16 @@ pub fn run(
             // through, a Tab switched views). Best-effort like mouse
             // capture: a dumb terminal must not break the console.
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::EnableBracketedPaste);
-            let result = app(&mut terminal, board, store, wake, req, cfg, boot);
+            let result = app(
+                &mut terminal,
+                board,
+                store,
+                wake,
+                req,
+                cfg,
+                boot,
+                &frame_watch,
+            );
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableBracketedPaste);
             let _ = crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture);
             ratatui::restore();
@@ -1733,16 +1788,22 @@ fn config_file_changed(dir: &std::path::Path, last: &mut Option<std::time::Syste
     changed
 }
 
+#[allow(clippy::too_many_arguments)] // the loop's full plumbing + the flush eye
 fn app(
-    terminal: &mut ratatui::DefaultTerminal,
+    terminal: &mut ConsoleTerminal,
     board: SharedBoard,
     store: Arc<Store>,
     wake: mpsc::Sender<()>,
     req: mpsc::Sender<UiRequest>,
     cfg: drover_core::config::UiConfig,
     boot: ConsoleBoot,
+    frame_watch: &paint_watch::FrameWatch,
 ) -> Result<()> {
     let notify_mode = crate::notify::NotifyMode::parse(&cfg.notify).unwrap_or_default();
+    // The clear-on-transition guard's state (wave 1103): whether the last
+    // frame had a modal — the change re-arms the diff baseline with one
+    // clear(), the anti-diff-blind fix for the 1101 ghost's root.
+    let mut modal_was = false;
     // Wave 197: the last seen mtime of config.toml — a change reloads the
     // [ui] values live (the file stays the source; the flags still win).
     let mut last_cfg_mtime: Option<std::time::SystemTime> = None;
@@ -1928,7 +1989,54 @@ fn app(
         // The mail lifecycle toasts too — a FAILED delivery is loud
         // (audit: the operator's message could vanish unheard).
         ui.note_envelopes(&snapshot);
+        // ANTI-DIFF-BLIND GUARD (wave 1103, the 1101 ghost's named root):
+        // a modal transition re-arms the diff baseline with one clear().
+        // If the ONE flush that carried a popup's first paint is lost
+        // below us, ratatui's diff never re-emits what its baseline
+        // already holds — the modal stays invisible FOREVER (keys eaten,
+        // capture clean, SIGWINCH-blind: the 1101 sighting). One clear()
+        // per transition costs a full repaint a few times a minute and
+        // caps the invisibility at one tick, both for opening (an
+        // invisible eater) and closing (a visible zombie).
+        if paint_watch::repaint_on_modal_transition(modal_was, ui.modal.is_some()) {
+            terminal.clear()?;
+        }
+        modal_was = ui.modal.is_some();
         terminal.draw(|f| render(f, &snapshot, &mut ui))?;
+        // THE FLUSH EYE (wave 1103, the third instrument after the 1102
+        // state/paint eyes): what the backend ACTUALLY wrote this frame —
+        // the diff's own output; in 0.29 the diff baseline is unreachable,
+        // so the bytes are the honest probe. Beside the paint traces the
+        // streams name every ghost branch live: paint claims content and
+        // the bytes CARRY the confirm's question → the paint went out (a
+        // clean capture then lies below us — transport, the owner's desk);
+        // bytes flow but DON'T carry it → the diff skipped the popup, its
+        // baseline already held it — diff-blindness caught red-handed;
+        // zero bytes under a paint claim → nothing was emitted at all.
+        let (bytes, text) = frame_watch.drain();
+        if ui.modal.is_some() {
+            // The needle matches the STRIPPED+SQUASHED stream (the
+            // wave-1103 live lessons: escapes split runs AND the diff
+            // drops space cells equal to the baseline, so the words
+            // arrive spaceless, separated by cursor moves) — carries()
+            // handles both; a carried=false here names the diff, not
+            // the needle.
+            let needle = match &ui.modal {
+                Some(Modal::Confirm { question, .. }) => Some(question.as_str()),
+                _ => None,
+            };
+            match needle {
+                Some(q) => {
+                    let carried = paint_watch::carries(&text, q);
+                    tracing::trace!(target: "paint", bytes, carried, "flush");
+                }
+                None => {
+                    let plain = paint_watch::strip_ansi(&text);
+                    let head = plain.chars().take(60).collect::<String>();
+                    tracing::trace!(target: "paint", bytes, head = %head, "flush");
+                }
+            }
+        }
 
         let deadline = std::time::Duration::from_millis(250);
         if crossterm::event::poll(deadline)? {

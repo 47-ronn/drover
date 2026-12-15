@@ -4261,4 +4261,85 @@ fn x_on_an_active_row_opens_a_confirm_whose_box_paints_in_the_frame() {
         frame.contains("y yes · any other key no"),
         "the confirm's keys hint paints"
     );
+    // Wave 1103 ties the flush eye to this path: the question is the
+    // NEEDLE the loop extracts from the modal and looks for in the
+    // backend's written bytes — here the needle and the frame agree, so
+    // a live divergence (bytes without the question under a paint claim)
+    // is the diff's lie, not the state's.
+    let Some(Modal::Confirm { question, .. }) = &ui.modal else {
+        panic!("the confirm is still up after the draw");
+    };
+    assert!(
+        frame.contains(question.as_str()),
+        "the flush eye's needle reads back from the frame"
+    );
+    // And this exact open is a transition — the anti-diff-blind guard
+    // must have re-armed the baseline before the frame that painted it.
+    assert!(
+        paint_watch::repaint_on_modal_transition(false, ui.modal.is_some()),
+        "x opening the confirm is an opening transition"
+    );
+}
+
+/// The flush eye pinned against the REAL byte layout (wave 1103): the
+/// live open frame said `carried=false` on 4883 bytes while the capture
+/// showed the question — the diff skips cells equal to the baseline
+/// (a default-styled space equals a blank), so the question's spaces
+/// never reach the bytes and the words arrive separated by cursor moves.
+/// This renders the REAL confirm through the real backend+watch and
+/// pins the whole chain: raw bytes do NOT carry the question, the
+/// squashed match DOES — the instrument's `carried` is true exactly
+/// when the words went out the door.
+#[test]
+fn the_flush_eye_reads_the_confirm_through_the_real_backend_bytes() {
+    let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+    let now = drover_core::now_ms();
+    let wf = drover_core::workflow::Workflow {
+        id: "w1103".into(),
+        name: "w1104".into(),
+        sources: Vec::new(),
+        join: drover_core::workflow::Join::All,
+        dst_agent: "local".into(),
+        prompt: "p".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: true,
+        state: "needs_human".into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at: now,
+        state_changed_at: now,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    {
+        let mut b = ui.board.blocking_write();
+        b.workflows = vec![wf];
+    }
+    ui.view = View::Workflows;
+    let board = ui.board.blocking_read().clone();
+    ui.record_wf_sel(&board, 0);
+    handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+    let watch = paint_watch::FrameWatch::new();
+    let backend = ratatui::backend::CrosstermBackend::new(paint_watch::WatchWriter::new(
+        std::io::sink(),
+        watch.clone(),
+    ));
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| render(f, &board, &mut ui)).unwrap();
+    let (bytes, text) = watch.drain();
+    let Some(Modal::Confirm { question, .. }) = &ui.modal else {
+        panic!("the confirm is up after the draw");
+    };
+    let plain = paint_watch::strip_ansi(&text);
+    assert!(bytes > 1000, "a full-frame paint wrote {bytes} bytes");
+    assert!(
+        !plain.contains(question.as_str()),
+        "precondition: the RAW stripped stream lost the question's spaces"
+    );
+    assert!(
+        paint_watch::carries(&plain, question),
+        "the squashed match carries the question the terminal really received"
+    );
 }
