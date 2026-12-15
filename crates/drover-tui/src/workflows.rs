@@ -138,8 +138,10 @@ pub(crate) fn dst_word(dst: &str, roster: &[drover_core::AgentInfo]) -> String {
 
 /// Who holds the next step — the question the board exists to answer.
 /// The host's word speaks dst_word (wave 915): on twins an id-dst names
-/// its twin, an ambiguous name-dst refuses to pretend one.
-fn holder(w: &Workflow, roster: &[drover_core::AgentInfo]) -> String {
+/// its twin, an ambiguous name-dst refuses to pretend one. The scripting
+/// surface shares this ONE derivation (`drover list`'s step cell — the
+/// board and the CLI cannot drift apart).
+pub(crate) fn holder(w: &Workflow, roster: &[drover_core::AgentInfo]) -> String {
     let now = drover_core::now_ms();
     match w.state_of() {
         Some(WfState::NeedsHuman { .. }) => "you".into(),

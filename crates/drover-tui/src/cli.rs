@@ -40,11 +40,19 @@ fn list_row(w: &Workflow) -> String {
         .as_deref()
         .map(drover_core::engine::short_id)
         .unwrap_or_else(|| "-".into());
+    // The step cell (the 1127 parity): the board's core question — who
+    // holds the next step — rode every read surface but this one; a
+    // scripting scan saw `armed` and could not tell a parked gate from a
+    // pending timer from a waiting join. The SAME `holder` derivation the
+    // board paints, with an empty roster (store-only surface: the dst
+    // name rides as typed, the relay names the miss live).
+    let step = crate::ui::shorten(&crate::workflows::holder(w, &[]), 11);
     format!(
-        "{:<10} {:<14} {:<24} iters {}/{} dst {} fired {} note {}",
+        "{:<10} {:<14} {:<24} → {:<12} iters {}/{} dst {} fired {} note {}",
         drover_core::engine::short_id(&w.id),
         crate::ui::shorten(&w.name, 14),
         crate::ui::shorten(&w.state, 24),
+        step,
         w.iterations,
         w.max_iterations,
         w.dst_agent,
@@ -1004,6 +1012,65 @@ mod cli_tests {
         idle.fired_task = None;
         let row = list_row(&idle);
         assert!(row.contains("fired - "), "no task, no invention: {row}");
+    }
+
+    /// The step cell (the 1127 parity): the board's core question — who
+    /// holds the next step — rides `drover list` too, through the SAME
+    /// `holder` derivation the board paints (one fn, no drift). Every
+    /// lane answers in the board's own words; the store-only surface
+    /// carries no roster, so the dst name rides as typed.
+    #[test]
+    fn the_list_row_answers_whom_the_step_holds() {
+        let mk = |state: &str| Workflow {
+            id: "6c85dafb-f2f1-4a34-ae20-4e900039e399".into(),
+            name: "w1127".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "reply ok".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: 0,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        // The parked gate: the human holds the step.
+        let row = list_row(&mk(
+            "needs_human:no sources — the join is vacuously met: approve to dispatch",
+        ));
+        assert!(row.contains("→ you"), "a parked gate answers you: {row}");
+        // The waiting join: the sources hold it.
+        let mut waiting = mk("armed");
+        waiting.sources = vec![drover_core::workflow::SourceRef {
+            agent: "local".into(),
+            task: "t-1".into(),
+        }];
+        let row = list_row(&waiting);
+        assert!(
+            row.contains("→ sources"),
+            "a pending join answers sources: {row}"
+        );
+        // The pure timer: an ungated arm with a future deadline.
+        let mut timed = mk("armed");
+        timed.wake_at = Some(drover_core::now_ms() + 3_600_000);
+        let row = list_row(&timed);
+        assert!(
+            row.contains("→ wake"),
+            "a pending deadline answers wake: {row}"
+        );
+        // The lanes after the fire: dst, verify, the ending.
+        let row = list_row(&mk("fired"));
+        assert!(row.contains("→ local"), "fired answers its dst: {row}");
+        let row = list_row(&mk("verifying"));
+        assert!(row.contains("→ verify"), "verifying answers verify: {row}");
+        let row = list_row(&mk("ended:done"));
+        assert!(row.contains("→ done"), "an ending answers itself: {row}");
     }
 
     /// The CLI send's payload honesty (the wave-68 contract on the CLI
