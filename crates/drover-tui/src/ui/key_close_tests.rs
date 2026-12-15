@@ -4194,3 +4194,71 @@ fn enter_on_a_show_more_row_reveals_every_pane() {
         ui.expanded
     );
 }
+
+/// Wave 1101's live ghost, pinned on the pure layer (the handoff's
+/// prescription): `x` on an active row OPENS the Confirm — and the
+/// full-frame render DRAWS its box. The state that holds the keyboard and
+/// the paint are one fact on this layer; the live ghost was invisible for
+/// 14+ minutes while functional, so the hunt moved BETWEEN the key and the
+/// draw. If this ever reddens, the root is here (state or paint), not in
+/// the loop.
+#[test]
+fn x_on_an_active_row_opens_a_confirm_whose_box_paints_in_the_frame() {
+    let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
+    let now = drover_core::now_ms();
+    let wf = drover_core::workflow::Workflow {
+        id: "w1102".into(),
+        name: "w1102g".into(),
+        sources: Vec::new(),
+        join: drover_core::workflow::Join::All,
+        dst_agent: "local".into(),
+        prompt: "p".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: true,
+        state: "needs_human".into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at: now,
+        state_changed_at: now,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    {
+        let mut b = ui.board.blocking_write();
+        b.workflows = vec![wf];
+    }
+    ui.view = View::Workflows;
+    let board = ui.board.blocking_read().clone();
+    ui.record_wf_sel(&board, 0);
+    handle_key(&mut ui, &board, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Confirm { .. })),
+        "x on an active row opens the confirm"
+    );
+    // The FULL frame (views → detail → modal → toasts), not the modal
+    // alone: the ghost lived in the layering, so the pin watches the same
+    // composite the screen shows.
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+    term.draw(|f| render(f, &board, &mut ui)).unwrap();
+    let buf = term.backend().buffer();
+    let frame: String = (0..44)
+        .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        frame.contains("cancel workflow 'w1102g'?"),
+        "the confirm's question paints IN the frame buffer"
+    );
+    assert!(
+        frame.contains("┌ confirm"),
+        "the confirm's box border paints IN the frame buffer"
+    );
+    // The answer hand the modal's own hint promises must be in frame too —
+    // the box the operator cannot see must still say how to answer it.
+    assert!(
+        frame.contains("y yes · any other key no"),
+        "the confirm's keys hint paints"
+    );
+}

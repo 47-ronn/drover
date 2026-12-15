@@ -246,6 +246,10 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
+    // The ghost's geometry eye (wave 1101's hunt): the variant AND the
+    // rect it paints into, per frame — a degenerate/absent rect in the
+    // trace means the paint, not the state, is where the ghost lives.
+    tracing::trace!(target: "paint", variant = ?modal, popup = ?popup, "render_modal");
     // The screen_h pattern for modals (wave 868): the keys page by what
     // is actually VISIBLE — a popup shrunk by a short terminal must not
     // leave the paging math living at a constant.

@@ -320,6 +320,12 @@ pub(super) fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
         );
     }
     if ui.modal.is_some() {
+        // The ghost's OTHER eye (wave 1101's hunt): the keys trace names
+        // what holds the keyboard at key time; this names what the FRAME
+        // sees at draw time. A divergence between the two streams — keys
+        // say Confirm, frames say none — means the state was cleared
+        // between the key and the draw.
+        tracing::trace!(target: "paint", view = ?ui.view, modal = ui.modal.is_some(), "frame");
         // render needs &mut to write back a clamped scroll offset.
         let mut modal = ui.modal.take().expect("checked");
         // P2 #9 dobór: the journal modal rereads the live board every frame —
