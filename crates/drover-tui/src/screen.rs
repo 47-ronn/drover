@@ -402,9 +402,17 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                 } else {
                     copy_mode::all_matches(&all, q.as_str()).len()
                 };
+                // The prompt says its aim: `/` walks down, `?` walks up —
+                // a prompt painted `/` while Enter would jump up lies
+                // about the hand (one meaning per glyph).
+                let prefix = if ui.copy_search_back {
+                    "copy ▏ ?"
+                } else {
+                    "copy ▏ /"
+                };
                 f.render_widget(
                     Line::from(crate::filter_line::filter_line_spans(
-                        "copy ▏ /",
+                        prefix,
                         q,
                         // The hint yields whole segments for the columns the
                         // prefix, the caret and the query's floor leave free:
@@ -416,12 +424,13 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                             "  {}",
                             crate::copy_mode::search_hint(
                                 (input_area.width as usize)
-                                    .saturating_sub("copy ▏ /".chars().count())
+                                    .saturating_sub(prefix.chars().count())
                                     .saturating_sub(1) // the caret column
                                     .saturating_sub(2) // the pad above
                                     .saturating_sub(3), // the query's floor
                                 n,
-                                !q.as_str().is_empty()
+                                !q.as_str().is_empty(),
+                                ui.copy_search_back
                             )
                         ),
                         input_area.width,
@@ -1002,6 +1011,43 @@ mod render_tests {
         assert!(
             s.contains("⌕ 0 · ⏎ jump · esc cancel"),
             "the counter is honest and the hint keeps its place: {s}"
+        );
+    }
+
+    /// The backward prompt (`?`) paints its aim: the prefix says `copy ▏ ?`
+    /// and the hint sells `⌕? n · ⏎ jump up` — a prompt painted `/` while
+    /// Enter would walk up lies about the hand (one meaning per glyph).
+    #[test]
+    fn the_backward_prompt_paints_its_upward_aim() {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.screen = (0..30)
+            .map(|i| format!("row {i} padding"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui.screen_h = 5;
+        ui.copy = Some(CopyState::default());
+        ui.copy_search_back = true;
+        let mut q = crate::text_editor::TextEditor::default();
+        q.insert("row 2");
+        ui.copy_search = Some(q);
+        let board = ui.board.blocking_read().clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+        term.draw(|f| render_screen(f, &board, &mut ui, area))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let s: String = (0..44)
+            .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(s.contains("copy ▏ ?"), "the prefix names the aim: {s}");
+        assert!(
+            !s.contains("copy ▏ /"),
+            "the forward glyph must not lie: {s}"
+        );
+        assert!(
+            s.contains("⌕? 11 · ⏎ jump up"),
+            "the count carries the glyph and the verb says up: {s}"
         );
     }
 

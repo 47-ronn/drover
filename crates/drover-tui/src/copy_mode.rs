@@ -54,9 +54,9 @@ pub struct CopyState {
 /// full keys live in HELP (F1) whatever the tier; every tier ENDS with the
 /// way out.
 pub fn footer_keys(budget: usize) -> &'static str {
-    const FULL: &str = " hjkl/arrows move · PgUp/PgDn · g/G · / search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · o open link · esc exit";
+    const FULL: &str = " hjkl/arrows move · PgUp/PgDn · g/G · / ? search · n/N next/prev · v select · V lines · shift+arrows extend · y yank · o open link · esc exit";
     const COMPACT: &str =
-        " hjkl/arrows · PgUp/PgDn · g/G · / · n/N · v select · shift+arrows · y yank · o open · esc exit";
+        " hjkl/arrows · PgUp/PgDn · g/G · / ? · n/N · v select · shift+arrows · y yank · o open · esc exit";
     const MIN: &str = " hjkl · v select · y yank · esc exit";
     if budget >= FULL.chars().count() {
         FULL
@@ -93,13 +93,19 @@ pub fn footer_line(budget: usize) -> String {
 /// yields, the live `⌕ n` count yields only after the middle verb (state
 /// first, the way out above both). Wave 950 (live find): the static hint
 /// clipped its tail to `esc ca` on the 34-column line — the footer's own
-/// class one line below.
-pub fn search_hint(width: usize, n: usize, has_query: bool) -> String {
+/// class one line below. The backward prompt (`?`) names itself — `⌕?`
+/// on the count, `⏎ jump up` on the verb: a hint selling a downward jump
+/// while Enter walks up lies about the hand (one meaning per glyph).
+pub fn search_hint(width: usize, n: usize, has_query: bool, back: bool) -> String {
     if !has_query {
         return crate::ui::verbs_line(width, &["type to search", "esc cancel"], 1);
     }
-    let count = format!("⌕ {n}");
-    crate::ui::verbs_line(width, &[count.as_str(), "⏎ jump", "esc cancel"], 1)
+    let (count, verb) = if back {
+        (format!("⌕? {n}"), "⏎ jump up")
+    } else {
+        (format!("⌕ {n}"), "⏎ jump")
+    };
+    crate::ui::verbs_line(width, &[count.as_str(), verb, "esc cancel"], 1)
 }
 
 /// One cursor motion.
@@ -141,6 +147,12 @@ pub enum CopyKey {
     Linewise,
     /// `/` — open the search prompt (buffer lives in the Ui, not here).
     SearchStart,
+    /// `?` — open the search prompt aimed UP: the commit jumps BACKWARD
+    /// (toward older output — the cursor lives at the bottom of a live
+    /// pane, the first mention of an error sits above it), and the jump's
+    /// direction is remembered: `n` repeats the search's own way, `N`
+    /// inverts (herdr #1230's contract).
+    SearchStartBack,
     /// `n` — jump to the next match of the last query (wraps).
     SearchNext,
     /// `N` — jump to the previous match of the last query (wraps).
@@ -168,6 +180,7 @@ pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
         KeyCode::Char('v') => CopyKey::ToggleAnchor,
         KeyCode::Char('V') => CopyKey::Linewise,
         KeyCode::Char('/') => CopyKey::SearchStart,
+        KeyCode::Char('?') => CopyKey::SearchStartBack,
         KeyCode::Char('n') => CopyKey::SearchNext,
         KeyCode::Char('N') => CopyKey::SearchPrev,
         KeyCode::Char('y') => CopyKey::Yank,
@@ -378,15 +391,29 @@ pub fn word_span(lines: &[String], row: usize, col: usize) -> Option<(usize, usi
 
 /// All match START positions of `needle`, row-major. Literal match (no
 /// regex), char-safe: needle and line are both walked as CHARS, so a match
-/// position is always a valid `Pos`.
+/// position is always a valid `Pos`. Smart-case (herdr #1230): an
+/// all-lowercase needle matches ANY case — agent output is mixed-case and
+/// chasing an `ERROR` with `/error` must not need a re-typed query; one
+/// uppercase char makes the needle literal. Folding is 1:1 on terminal
+/// text (ASCII/Latin/CJK); the exotic widening folds are accepted, as
+/// herdr's are.
 pub fn all_matches(lines: &[String], needle: &str) -> Vec<Pos> {
     let mut out = Vec::new();
     if needle.is_empty() {
         return out;
     }
-    let nch: Vec<char> = needle.chars().collect();
+    let fold = smart_case(needle);
+    let nch: Vec<char> = if fold {
+        needle.to_lowercase().chars().collect()
+    } else {
+        needle.chars().collect()
+    };
     for (row, line) in lines.iter().enumerate() {
-        let chars: Vec<char> = line.chars().collect();
+        let chars: Vec<char> = if fold {
+            line.to_lowercase().chars().collect()
+        } else {
+            line.chars().collect()
+        };
         if chars.len() < nch.len() {
             continue;
         }
@@ -397,6 +424,12 @@ pub fn all_matches(lines: &[String], needle: &str) -> Vec<Pos> {
         }
     }
     out
+}
+
+/// The smart-case verdict: `true` = `needle` carries NO uppercase and
+/// matches any case; `false` = one uppercase char makes it literal.
+pub fn smart_case(needle: &str) -> bool {
+    !needle.chars().any(char::is_uppercase)
 }
 
 /// First match strictly AFTER `from` (row-major order), wrapping once back to
@@ -791,13 +824,23 @@ pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
     // no-ops: fix one letter meant retype the query.
     if ui.copy_search.is_some() {
         match key.code {
-            KeyCode::Esc => ui.copy_search = None,
+            KeyCode::Esc => {
+                ui.copy_search = None;
+                ui.copy_search_back = false;
+            }
             KeyCode::Enter => {
                 let q = ui.copy_search.take().unwrap_or_default();
                 if !q.as_str().is_empty() {
                     ui.copy_last = Some(q.as_str().to_string());
-                    copy_search_jump(ui, &cp, true);
+                    // The prompt's aim commits the jump THAT way, then the
+                    // memory carries it: `n` repeats the search's own way,
+                    // `N` inverts (vim). The prompt direction is consumed.
+                    let back = ui.copy_search_back;
+                    ui.copy_last_back = back;
+                    ui.copy_search_back = false;
+                    copy_search_jump(ui, &cp, !back);
                 }
+                ui.copy_search_back = false;
             }
             _ => {
                 if let Some(q) = ui.copy_search.as_mut() {
@@ -825,9 +868,19 @@ pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
         }
         CopyKey::Yank => yank_copy(ui, &cp, &lines),
         CopyKey::Open => open_link(ui, &cp, &lines),
-        CopyKey::SearchStart => ui.copy_search = Some(crate::text_editor::TextEditor::default()),
-        CopyKey::SearchNext => copy_search_jump(ui, &cp, true),
-        CopyKey::SearchPrev => copy_search_jump(ui, &cp, false),
+        CopyKey::SearchStart => {
+            ui.copy_search = Some(crate::text_editor::TextEditor::default());
+            ui.copy_search_back = false;
+        }
+        CopyKey::SearchStartBack => {
+            ui.copy_search = Some(crate::text_editor::TextEditor::default());
+            ui.copy_search_back = true;
+        }
+        // The repeat rides the last COMMITTED search's direction: `n` the
+        // search's own way, `N` inverted. No search yet = the legacy
+        // contract (`n` down, `N` up) — the memory's default is forward.
+        CopyKey::SearchNext => copy_search_jump(ui, &cp, !ui.copy_last_back),
+        CopyKey::SearchPrev => copy_search_jump(ui, &cp, ui.copy_last_back),
     }
     Ok(())
 }
@@ -838,7 +891,9 @@ pub(crate) fn copy_key(ui: &mut Ui, key: &KeyEvent) -> Result<()> {
 fn exit_copy(ui: &mut Ui) {
     ui.copy = None;
     ui.copy_search = None;
+    ui.copy_search_back = false;
     ui.copy_last = None;
+    ui.copy_last_back = false;
     ui.copy_hit = None;
 }
 
@@ -1051,14 +1106,36 @@ mod tests {
     #[test]
     fn the_search_hint_keeps_the_cancel_and_yields_verb_then_count() {
         // Wide (the standard 125-column line's budget): byte-identical.
-        assert_eq!(search_hint(111, 6, true), "⌕ 6 · ⏎ jump · esc cancel");
+        assert_eq!(
+            search_hint(111, 6, true, false),
+            "⌕ 6 · ⏎ jump · esc cancel"
+        );
         // The live 60×16 budget (34 - prefix 8 - caret 1 - pad 2 - floor 3):
-        assert_eq!(search_hint(20, 6, true), "⌕ 6 · esc cancel");
+        assert_eq!(search_hint(20, 6, true, false), "⌕ 6 · esc cancel");
         // Starving: the count yields with the verb at 16, then only the
         // exit is the last truth on the line.
-        assert_eq!(search_hint(16, 6, true), "⌕ 6 · esc cancel");
-        assert_eq!(search_hint(15, 6, true), "esc cancel");
-        assert_eq!(search_hint(1, 6, true), "esc cancel");
+        assert_eq!(search_hint(16, 6, true, false), "⌕ 6 · esc cancel");
+        assert_eq!(search_hint(15, 6, true, false), "esc cancel");
+        assert_eq!(search_hint(1, 6, true, false), "esc cancel");
+    }
+
+    /// The backward prompt (`?`) names itself: `⌕?` on the count, the verb
+    /// says UP — a hint selling a downward jump while Enter walks up would
+    /// lie about the hand. The empty back prompt has no direction to sell
+    /// yet (nothing committed): it reads exactly like the forward one.
+    #[test]
+    fn the_backward_prompt_sells_its_own_direction() {
+        assert_eq!(
+            search_hint(111, 6, true, true),
+            "⌕? 6 · ⏎ jump up · esc cancel"
+        );
+        // Starving keeps the way out (the family contract).
+        assert_eq!(search_hint(15, 6, true, true), "esc cancel");
+        assert_eq!(
+            search_hint(111, 0, false, true),
+            search_hint(111, 0, false, false),
+            "the empty prompt has no aim to name"
+        );
     }
 
     /// The 884/773 rule at the prompt's first paint (wave 1019 live find):
@@ -1068,7 +1145,7 @@ mod tests {
     /// out, nothing else; the typed prompt keeps its verbs.
     #[test]
     fn the_empty_prompt_sells_only_the_expected_hand_and_the_way_out() {
-        let bare = search_hint(111, 0, false);
+        let bare = search_hint(111, 0, false, false);
         assert!(
             bare.contains("type to search"),
             "the bare prompt names the expected hand: {bare}"
@@ -1084,7 +1161,10 @@ mod tests {
         );
         // And the typed prompt differs: the verbs come back the moment a
         // character exists (the same width).
-        assert_eq!(search_hint(111, 0, true), "⌕ 0 · ⏎ jump · esc cancel");
+        assert_eq!(
+            search_hint(111, 0, true, false),
+            "⌕ 0 · ⏎ jump · esc cancel"
+        );
     }
 
     /// A wide terminal earns the full glosses; a narrow one keeps the exit
@@ -1092,7 +1172,15 @@ mod tests {
     /// width, and even a starving budget returns MIN, never a panic).
     #[test]
     fn tiers_by_budget_min_always_fits_and_exit_rides_last() {
-        assert_eq!(footer_keys(200), footer_keys(139), "FULL at wide");
+        // The boundary rides the const itself, not a stale number (the
+        // backward `?` grew FULL by three columns).
+        let full = footer_keys(200);
+        assert_eq!(footer_keys(full.chars().count()), full, "FULL at wide");
+        assert!(
+            full.contains("/ ? search"),
+            "the wide tier carries the backward search: {full}"
+        );
+        assert!(footer_keys(101).contains("/ ?"), "COMPACT names it too");
         let compact = footer_keys(101);
         assert!(
             compact.contains("y yank") && compact.contains("o open"),
@@ -1794,12 +1882,70 @@ mod tests {
             CopyKey::SearchStart
         );
         assert_eq!(
+            classify_copy_key(KeyCode::Char('?'), n),
+            CopyKey::SearchStartBack,
+            "the backward prompt has its own key — not an Ignore anymore"
+        );
+        assert_eq!(
             classify_copy_key(KeyCode::Char('n'), n),
             CopyKey::SearchNext
         );
         assert_eq!(
             classify_copy_key(KeyCode::Char('N'), n),
             CopyKey::SearchPrev
+        );
+    }
+
+    // --- smart-case + the backward search (herdr #1230's contract) ---
+
+    #[test]
+    fn smart_case_matches_any_case_until_an_uppercase_makes_it_literal() {
+        let l = lines(&["ERROR boom", "error quiet", "Error mid"]);
+        // The verdict itself: lowercase (and caseless) needles ride
+        // smart-case; any uppercase char makes the needle literal.
+        assert!(smart_case("err"));
+        assert!(smart_case("err 42!"));
+        assert!(!smart_case("Err"));
+        assert!(!smart_case("ERROR"));
+        // A lowercase needle matches all three rows.
+        assert_eq!(all_matches(&l, "err").len(), 3);
+        // A longer lowercase needle keeps riding smart-case: "erro" is a
+        // prefix of the word on every row.
+        assert_eq!(all_matches(&l, "erro").len(), 3);
+        // The literal needle lands only where the case is exact.
+        assert_eq!(all_matches(&l, "Err"), vec![Pos { row: 2, col: 0 }]);
+        assert_eq!(all_matches(&l, "ERROR"), vec![Pos { row: 0, col: 0 }]);
+        // Caseless needles stay smart: a digit matches upper and lower.
+        assert_eq!(all_matches(&lines(&["a1 A1"]), "1").len(), 2);
+        // The empty needle matches nothing (unchanged), and positions stay
+        // char-true on non-ASCII rows.
+        assert!(all_matches(&l, "").is_empty());
+        assert_eq!(
+            all_matches(&lines(&["héllo→世界 err"]), "err"),
+            vec![Pos { row: 0, col: 9 }]
+        );
+    }
+
+    #[test]
+    fn n_and_n_walk_mixed_case_with_a_lowercase_needle() {
+        let l = lines(&["ERROR boom", "error quiet", "Error mid"]);
+        let first = Pos { row: 0, col: 0 };
+        // Smart `n`: from the upper-case row, strictly-after lands on the
+        // lowercase row; wrap covers the whole mixed-case set.
+        assert_eq!(find_next(&l, first, "err"), Some(Pos { row: 1, col: 0 }));
+        assert_eq!(
+            find_next(&l, Pos { row: 1, col: 0 }, "err"),
+            Some(Pos { row: 2, col: 0 })
+        );
+        assert_eq!(find_next(&l, Pos { row: 2, col: 0 }, "err"), Some(first));
+        // Smart `N` walks up through the same set.
+        assert_eq!(find_prev(&l, Pos { row: 1, col: 0 }, "err"), Some(first));
+        // The literal needle never leaves its exact-case row.
+        assert_eq!(find_next(&l, first, "Err"), Some(Pos { row: 2, col: 0 }));
+        // A single-match set wraps to itself (the family's own contract).
+        assert_eq!(
+            find_prev(&l, Pos { row: 2, col: 0 }, "Err"),
+            Some(Pos { row: 2, col: 0 })
         );
     }
 

@@ -73,6 +73,8 @@ fn bare_ui() -> Ui {
         fleet: Default::default(),
         copy: None,
         copy_search: None,
+        copy_search_back: false,
+        copy_last_back: false,
         copy_last: None,
         copy_hit: None,
         mouse_sel: None,

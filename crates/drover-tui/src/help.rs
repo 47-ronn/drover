@@ -69,10 +69,13 @@ drover — the console
                 quits)
               ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
                 ends · v select · V whole lines · shift+arrows extend ·
-                PgUp/PgDn · g/G · / search — a real editor (←/→ caret,
+                PgUp/PgDn · g/G · / ? search — a real editor (←/→ caret,
                 ctrl+u/k/w/d mid-line; matches underline live, ⌕ n
                 counts
-                live; ⏎ jump, n/N repeat, ⌕ i/n in the footer) ·
+                live; a lowercase query matches any case — smart-case,
+                one uppercase char is literal; ⏎ jumps (⌕? = up, toward
+                older output), n/N repeat the search's way, ⌕ i/n in
+                the footer) ·
                 y yank (OSC52) · o open the link under the cursor (the
                 row it sits on; xdg-open) · esc exit
 

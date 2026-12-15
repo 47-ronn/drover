@@ -130,6 +130,108 @@ fn o_on_a_linkless_line_says_so_and_copy_mode_stays() {
     );
 }
 
+/// The backward search (`?`) through the REAL router (herdr #1230's
+/// contract, ported): the prompt aims UP — the commit lands on a match
+/// ABOVE the cursor — and the direction is remembered: `n` repeats the
+/// search's own way, `N` inverts. Before any search the legacy contract
+/// holds (`n` down, `N` up = "no search yet" is the only honest answer),
+/// a cancelled prompt leaves no stale aim, and a fresh `/` search resets
+/// the memory to forward.
+#[test]
+fn the_backward_search_commits_up_and_the_repeat_rides_its_direction() {
+    let mut ui = crate::ui::key_close_tests::bare_ui();
+    ui.view = View::Screen;
+    ui.screen = "alpha ERROR top\nbeta quiet\nalpha error bottom".into();
+    ui.screen_h = 10;
+    ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+        target: "ra:1.0".into(),
+        pane_id: "%1".into(),
+        session: "ra".into(),
+        window: "1".into(),
+        command: "bash".into(),
+        dead: false,
+    }];
+    let board = drover_core::board::shared();
+    let board = board.blocking_read().clone();
+    handle_key(&mut ui, &board, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+    assert!(ui.copy.is_some(), "F2 must enter copy mode");
+    // Copy mode enters at the BOTTOM row (the live edge) — the natural
+    // place to search up from.
+    let cp = ui.copy.expect("entered");
+    assert_eq!(cp.cursor.row, 2, "the entry cursor sits on the last line");
+
+    // Legacy: before any search `N` has nothing to repeat — it says so.
+    handle_key(&mut ui, &board, key(KeyCode::Char('N'), KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.toasts.iter().any(|t| t.text.contains("no search yet")),
+        "no memory yet: {:?}",
+        ui.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+
+    // The `?` prompt is born aimed up; Esc cancels it AND the aim (a
+    // stale aim must not leak into a later prompt).
+    handle_key(&mut ui, &board, key(KeyCode::Char('?'), KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.copy_search.is_some() && ui.copy_search_back,
+        "? opens the up-aimed prompt"
+    );
+    handle_key(&mut ui, &board, key(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.copy_search.is_none() && !ui.copy_search_back,
+        "cancel clears the aim"
+    );
+
+    // Reopen, type a LOWERCASE needle, commit: the jump goes UP from the
+    // bottom row onto the uppercase hit — smart-case matched it.
+    handle_key(&mut ui, &board, key(KeyCode::Char('?'), KeyModifiers::NONE)).unwrap();
+    for ch in "error".chars() {
+        handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+    }
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    let cp = ui.copy.expect("a commit keeps copy mode");
+    assert!(ui.copy_last_back, "the memory carries the ? aim");
+    assert_eq!(
+        cp.cursor.row, 0,
+        "the commit jumped UP onto the uppercase hit"
+    );
+    assert_eq!(ui.copy_hit, Some((0, 2)), "smart-case counted both rows");
+
+    // `n` repeats the search's OWN way (up): strictly before row 0 wraps
+    // to the last match — the bottom row.
+    handle_key(&mut ui, &board, key(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+    let cp = ui.copy.expect("copy mode held");
+    assert_eq!(
+        cp.cursor.row, 2,
+        "`n` rides the backward memory (wraps down here)"
+    );
+
+    // `N` inverts (down): from the bottom row it wraps to the top hit.
+    handle_key(&mut ui, &board, key(KeyCode::Char('N'), KeyModifiers::NONE)).unwrap();
+    let cp = ui.copy.expect("copy mode held");
+    assert_eq!(cp.cursor.row, 0, "`N` inverts the memory");
+
+    // A fresh `/` search resets the memory to forward: from row 0 the
+    // commit jumps DOWN, and `n` keeps walking forward (wrap).
+    handle_key(&mut ui, &board, key(KeyCode::Char('/'), KeyModifiers::NONE)).unwrap();
+    assert!(!ui.copy_search_back, "the / prompt is born forward");
+    for ch in "error".chars() {
+        handle_key(&mut ui, &board, key(KeyCode::Char(ch), KeyModifiers::NONE)).unwrap();
+    }
+    handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+    let cp = ui.copy.expect("copy mode held");
+    assert!(!ui.copy_last_back, "the forward commit reset the memory");
+    assert_eq!(
+        cp.cursor.row, 2,
+        "the forward commit jumped DOWN past the cursor"
+    );
+    handle_key(&mut ui, &board, key(KeyCode::Char('n'), KeyModifiers::NONE)).unwrap();
+    let cp = ui.copy.expect("copy mode held");
+    assert_eq!(
+        cp.cursor.row, 0,
+        "`n` rides the forward memory (wraps up here)"
+    );
+}
+
 /// The NEEDS YOU notification edge rides the REAL tick path: a
 /// workflow that parks while the console watches speaks OSC 9 — into
 /// the test sink, never the harness's stdout. This door had NO
@@ -670,6 +772,8 @@ pub(crate) fn bare_ui() -> Ui {
         fleet: Default::default(),
         copy: None,
         copy_search: None,
+        copy_search_back: false,
+        copy_last_back: false,
         copy_last: None,
         copy_hit: None,
         mouse_sel: None,
@@ -3424,6 +3528,8 @@ fn t_opens_task_transcript_and_esc_closes_it() {
         fleet: Default::default(),
         copy: None,
         copy_search: None,
+        copy_search_back: false,
+        copy_last_back: false,
         copy_last: None,
         copy_hit: None,
         mouse_sel: None,
@@ -3573,6 +3679,8 @@ fn transcript_lives_a_finishing_task_lands_in_the_open_modal() {
         fleet: Default::default(),
         copy: None,
         copy_search: None,
+        copy_search_back: false,
+        copy_last_back: false,
         copy_last: None,
         copy_hit: None,
         mouse_sel: None,
@@ -3954,6 +4062,8 @@ fn transcript_arrows_scroll_horizontally_and_esc_still_closes() {
         fleet: Default::default(),
         copy: None,
         copy_search: None,
+        copy_search_back: false,
+        copy_last_back: false,
         copy_last: None,
         copy_hit: None,
         mouse_sel: None,

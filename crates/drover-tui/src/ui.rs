@@ -1572,6 +1572,15 @@ pub(crate) struct Ui {
     /// 792/793/794/795 class): caret, mid-line kills; Esc cancels the
     /// prompt, Enter commits the jump.
     pub(crate) copy_search: Option<crate::text_editor::TextEditor>,
+    /// The open prompt's aim: `/` = down (forward), `?` = up (backward,
+    /// toward older output). Enter commits the jump that way; cancel,
+    /// commit and exit all clear it — a stale aim must not leak into a
+    /// later prompt (the resurrected-state class).
+    pub(crate) copy_search_back: bool,
+    /// The last COMMITTED search's aim — `n` repeats it, `N` inverts
+    /// (vim semantics, herdr #1230). Default `false` IS the legacy
+    /// contract: `n` next (down), `N` prev (up) even before any search.
+    pub(crate) copy_last_back: bool,
     /// Last committed search query — what `n`/`N` repeat.
     pub(crate) copy_last: Option<String>,
     /// Where the last search jump landed: (0-based index, total matches) for
@@ -1923,6 +1932,8 @@ fn app(
         fleet: Default::default(),
         copy: None,
         copy_search: None,
+        copy_search_back: false,
+        copy_last_back: false,
         copy_last: None,
         copy_hit: None,
         mouse_sel: None,
