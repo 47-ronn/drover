@@ -104,6 +104,13 @@ drover send --to web-2 --topic review --payload '…'   # message a WORKING agen
 drover inbox                     # the message conversation + replies
 drover approve <id|name>         # release a gated workflow (or y in the console)
 drover cancel <id|name>          # end one (or x in the console)
+drover wait <id|name> --until needs_human [--timeout 600]   # BLOCK until the
+                                 #   workflow reaches a state — the coordination
+                                 #   verb for scripts: arm gated, wait for the
+                                 #   park, then ask the human; states: armed |
+                                 #   needs_human | fired | done | failed |
+                                 #   cancelled | ended (any ending); timeout
+                                 #   exits 3 with the state named; 0 = no deadline
 drover send --to web-2 --topic patch --payload -   # `-` reads stdin (pipes welcome)
 ```
 

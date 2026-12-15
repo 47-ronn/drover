@@ -199,6 +199,23 @@ enum Cmd {
         /// Workflow id or name (the newest match)
         id: String,
     },
+    /// Block until a workflow reaches a state — the coordination verb for
+    /// scripts (herdr's `agent wait`): `drover wait w --until needs_human
+    /// && drover approve w` instead of a grep-poll loop. The store is the
+    /// truth (read-only): the engine writes states as it ticks, so a wait
+    /// with no console running simply times out honestly.
+    Wait {
+        /// Workflow id or name (the newest match) — same resolution as
+        /// approve/cancel
+        id: String,
+        /// State to wait for — the row's own words: armed | needs_human |
+        /// fired | done | failed | cancelled | ended (any ended:*)
+        #[arg(long)]
+        until: String,
+        /// Give up after SECONDS (honest words + exit 3); 0 = no deadline
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
     /// Dump the store as JSON (for scripts)
     Dump,
 }

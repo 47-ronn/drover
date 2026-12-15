@@ -258,6 +258,32 @@ fn resolve_send_payload(payload: &Option<String>) -> Result<String> {
 /// blind spot: the count lets the verbs SAY so. The third element carries
 /// an ambiguous handle's candidates — the verb refuses naming them (never
 /// silently picking).
+/// The `wait --until` state matcher (pure — the pins hold the truth
+/// table): the vocabulary is the row's own words. The state rides
+/// annotated — `needs_human:<reason>` — so the EXACT-state words match the
+/// head; `done`/`failed`/`cancelled` match the full `ended:<that>`
+/// (endings carry nothing beyond); `ended` matches ANY `ended:*` (a script
+/// coordinating on the outcome usually does not care WHICH ending — the
+/// row and the exit code say it).
+pub(crate) fn wait_matches(state: &str, until: &str) -> bool {
+    let head = state.split(':').next().unwrap_or(state);
+    match until {
+        "ended" => head == "ended",
+        "done" | "failed" | "cancelled" => state == format!("ended:{until}"),
+        _ => head == until,
+    }
+}
+
+/// Is `until` a word the verb speaks? A typo'd `--until needs-human`
+/// refuses EARLY with the vocabulary in the words — a machine mouth never
+/// silently never-matches (the 1116 class).
+pub(crate) fn wait_vocabulary_ok(until: &str) -> bool {
+    matches!(
+        until,
+        "armed" | "needs_human" | "fired" | "done" | "failed" | "cancelled" | "ended"
+    )
+}
+
 pub(crate) fn resolve_wf(
     store: &Store,
     id_or_name: &str,
@@ -286,8 +312,7 @@ pub(crate) fn resolve_wf(
     }
 }
 
-/// The verb-domain filter over raw handle hits: exactly ONE hit of the
-/// verb's kind resolves (its full id is the key); several refuse with the
+/// The verb-domain filter over raw handle hits: exactly ONE hit of the/// verb's kind resolves (its full id is the key); several refuse with the
 /// whole candidate list (never a silent pick); foreign kinds never leak
 /// through — a workflow's or a task's handle must not approve (815), and
 /// neither may open or read a letter (817). Pure, so the pin crafts hits.
@@ -934,6 +959,68 @@ pub(crate) async fn manage(
             }
             Ok(CliOutcome::Done)
         }
+        Cmd::Wait { id, until, timeout } => {
+            // The state vocabulary is the row's own words; an unknown word
+            // refuses EARLY (the verb speaks the vocabulary — the 1116
+            // class: a machine mouth never guesses).
+            if !wait_vocabulary_ok(until) {
+                println!(
+                    "unknown --until '{until}' — the words are: armed, needs_human, fired, done, failed, cancelled, ended"
+                );
+                return Ok(CliOutcome::Refused);
+            }
+            let (wf, named, ambiguous) = resolve_wf(store, id)?;
+            let Some(wf) = wf else {
+                match ambiguous {
+                    Some(hits) => print_handle_refusal(id, &hits),
+                    None => println!("no workflow '{id}' (drover list to see what exists)"),
+                }
+                return Ok(CliOutcome::Refused);
+            };
+            if let Some(note) = ambiguity_note(id, named) {
+                println!("{note}");
+            }
+            // Immediate match on the first read: a script racing an
+            // already-there state must not hang on it (mkdir -p style —
+            // the asking state already holds, the same family decision as
+            // the already-ended cancel's 0).
+            if wait_matches(&wf.state, until) {
+                println!("{} ({}) is {} — no wait needed", wf.id, wf.name, wf.state);
+                return Ok(CliOutcome::Done);
+            }
+            let started = std::time::Instant::now();
+            let deadline = if *timeout == 0 {
+                None
+            } else {
+                Some(started + std::time::Duration::from_secs(*timeout))
+            };
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                let fresh = store.get(&wf.id)?.unwrap_or(wf.clone());
+                if let Some(d) = deadline {
+                    if std::time::Instant::now() >= d {
+                        println!(
+                            "timed out after {}s — {} ({}) still {}",
+                            started.elapsed().as_secs(),
+                            fresh.id,
+                            fresh.name,
+                            fresh.state
+                        );
+                        return Ok(CliOutcome::Refused);
+                    }
+                }
+                if wait_matches(&fresh.state, until) {
+                    println!(
+                        "waited {}s — {} ({}) is {}",
+                        started.elapsed().as_secs(),
+                        fresh.id,
+                        fresh.name,
+                        fresh.state
+                    );
+                    return Ok(CliOutcome::Done);
+                }
+            }
+        }
         Cmd::Dump => {
             let all = store.list()?;
             let rows: Result<Vec<serde_json::Value>> = all.iter().map(dump_row).collect();
@@ -963,6 +1050,8 @@ mod cli_tests {
     use super::resolve_wf;
     use super::task_reference_name;
     use super::tasks_row;
+    use super::wait_matches;
+    use super::wait_vocabulary_ok;
     use super::wake_receipt_line;
     use super::CliOutcome;
     use crate::{Cmd, Config};
@@ -1670,6 +1759,143 @@ mod cli_tests {
             "the verdict stands"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wait verb's truth table (herdr's `agent wait`, the coordination
+    /// verb): the matcher reads the row's own words — annotated states
+    /// (`needs_human:<reason>`) match their HEAD, the ending words match
+    /// the full `ended:<ending>`, `ended` matches any ending — and the
+    /// verb's plumbing refuses early: an unknown `--until` word, a missing
+    /// workflow, an ambiguous name. A state that already holds returns
+    /// `Done` AT ONCE (a script racing an already-parked run must not hang
+    /// on it — the mkdir -p decision); a transition is observed across the
+    /// poll (the store is the truth); a stuck state times out with the
+    /// state named and the family's refusal exit.
+    #[test]
+    fn the_wait_verb_matches_states_refuses_early_and_watches_transitions() {
+        let dir = std::env::temp_dir().join(format!("drover-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = std::sync::Arc::new(Store::load(dir.join("wait.db")));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("wait.db"),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |cmd: &Cmd| rt.block_on(manage(&cfg, &store, cmd, None)).unwrap();
+        // --- the pure matcher: annotated heads, endings, any-ended ---
+        assert!(wait_matches("armed", "armed"));
+        assert!(wait_matches(
+            "needs_human:wake passed with 1/1",
+            "needs_human"
+        ));
+        assert!(wait_matches("fired", "fired"));
+        assert!(wait_matches("ended:done", "done"));
+        assert!(wait_matches("ended:failed", "failed"));
+        assert!(wait_matches("ended:cancelled", "cancelled"));
+        assert!(wait_matches("ended:done", "ended"));
+        assert!(wait_matches("ended:failed", "ended"));
+        assert!(
+            !wait_matches("ended:cancelled", "done"),
+            "cancelled is not done"
+        );
+        assert!(!wait_matches("armed", "needs_human"));
+        assert!(!wait_matches("needs_human:x", "fired"));
+        assert!(!wait_vocabulary_ok("needs-human"), "a dash is not the word");
+        assert!(!wait_vocabulary_ok("ok"));
+
+        let mut wf = drover_core::workflow::Workflow {
+            id: "w-wait".into(),
+            name: "waita".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "drover".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        assert!(store.insert(&wf).unwrap());
+        // --- early refusals ---
+        assert_eq!(
+            run(&Cmd::Wait {
+                id: "waita".into(),
+                until: "needs-human".into(),
+                timeout: 1
+            }),
+            CliOutcome::Refused,
+            "a typo'd word refuses before any polling"
+        );
+        assert_eq!(
+            run(&Cmd::Wait {
+                id: "nope".into(),
+                until: "ended".into(),
+                timeout: 1
+            }),
+            CliOutcome::Refused
+        );
+        // --- the state already holds: Done at once ---
+        assert_eq!(
+            run(&Cmd::Wait {
+                id: "waita".into(),
+                until: "armed".into(),
+                timeout: 1
+            }),
+            CliOutcome::Done,
+            "armed already — no wait, no hang"
+        );
+        // --- the transition is observed across the poll ---
+        let bg = store.clone();
+        let id = wf.id.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            assert!(
+                bg.transition(&id, "armed", "needs_human:wake passed with 1/1")
+                    .unwrap(),
+                "the park lands while the verb waits"
+            );
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(
+            run(&Cmd::Wait {
+                id: "waita".into(),
+                until: "needs_human".into(),
+                timeout: 5
+            }),
+            CliOutcome::Done,
+            "the park is seen across the poll"
+        );
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(400),
+            "the verb genuinely waited for the state, not the first read"
+        );
+        // --- the timeout speaks the stuck state and refuses ---
+        wf.state = "needs_human:wake passed with 1/1".into();
+        assert_eq!(
+            run(&Cmd::Wait {
+                id: "waita".into(),
+                until: "fired".into(),
+                timeout: 1
+            }),
+            CliOutcome::Refused,
+            "a state that never comes is the family's refusal, not a hang"
+        );
     }
 
     /// The machine half of the verbs' honesty (the words always spoke to

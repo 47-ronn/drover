@@ -244,6 +244,16 @@ drover log <id|name> # the recorded run: every fire, verify, ending — the evid
                      # answers `resumed "…" on host — live` instead of a false refusal)
 drover approve <id|name>  # release a parked (gated) workflow — its id8 works as well
 drover cancel <id|name>   # end a workflow
+drover wait <id|name> --until needs_human [--timeout 600]
+                     # BLOCK until the workflow reaches a state — the
+                     # coordination verb for scripts (`drover arm --gate … &&
+                     # drover wait w --until needs_human && drover approve w`
+                     # instead of a grep-poll loop). States: armed |
+                     # needs_human | fired | done | failed | cancelled | ended
+                     # (any ending); an already-there state returns at once;
+                     # the timeout prints the state it stuck at AND exits 3
+                     # (0 = no deadline); the store is the truth — with no
+                     # engine ticking, a wait times out honestly
 drover dump          # everything as JSON (for scripts) — each row carries
                      # `holder`, who holds the next step (the board's own
                      # question, the same derivation every surface speaks)
