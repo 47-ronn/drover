@@ -644,6 +644,19 @@ pub(crate) enum Modal {
         /// Index into the FILTERED list (clamped on filter change).
         cursor: usize,
     },
+    /// The fleet navigator (ctrl+g): type-to-filter jump over every agent
+    /// and pane the console sees — the herdr Navigator/Go-To contract on
+    /// drover's fleet cache (the wave-876 peek). NO snapshot: rows
+    /// recompute from the caches every key and frame (the journal's live
+    /// rule) — a pane that dies or a host that joins while the popup is
+    /// open tells the truth on the next press.
+    Navigator {
+        /// The filter the user types ("N of M" shown) — a REAL editor,
+        /// the palette's grammar (795).
+        query: crate::text_editor::TextEditor,
+        /// Index into the FILTERED rows (clamped on filter change).
+        cursor: usize,
+    },
     /// P2 #9 orchestrator event journal (F3): the tail of what the engine and
     /// peer observed — connection lifecycle, hosts joining/leaving, task
     /// transitions, auto-scans. Read-only; type to filter, esc closes.
@@ -703,6 +716,7 @@ pub(crate) fn modal_name(modal: &Modal) -> &'static str {
         Modal::Inbox { .. } => "inbox",
         Modal::EnvelopeDetail { .. } => "envelope_detail",
         Modal::Palette { .. } => "palette",
+        Modal::Navigator { .. } => "navigator",
         Modal::Journal { .. } => "journal",
         Modal::ArmForm(_) => "arm_form",
         Modal::SrcPicker(_) => "src_picker",
@@ -1376,6 +1390,22 @@ pub(crate) struct FleetWatch {
     /// arrives, the cursor drops on the announced pane. Any newer
     /// select_agent cancels it — a manual move outranks the jump.
     pending_jump: Option<(String, String)>,
+}
+
+impl FleetWatch {
+    /// The navigator's door (crate::navigator is not a `ui` child module,
+    /// so the fields keep their privacy): set a cross-agent pane jump and
+    /// read the cache's pane lists.
+    pub(crate) fn set_pending_jump(&mut self, agent: String, target: String) {
+        self.pending_jump = Some((agent, target));
+    }
+
+    /// The cached pane lists by agent id (the navigator's foreign rows).
+    pub(crate) fn cached_panes(
+        &self,
+    ) -> &std::collections::HashMap<String, Vec<drover_core::remote_agents_shared::PaneInfo>> {
+        &self.panes
+    }
 }
 
 pub(crate) struct Ui {
@@ -2353,6 +2383,18 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             if ui.view == View::Screen {
                 ui.landing_refresh();
             }
+            return Ok(());
+        }
+        // The fleet navigator (ctrl+g): one type-to-filter door over every
+        // agent and pane the console sees — the keyboard's way between
+        // screens (the herdr Navigator/Go-To lesson). From any view; the
+        // popup closes with esc or the chord again. Behind the direct
+        // handover: there the agent owns every key, ctrl+g included.
+        KeyCode::Char('g') if ctrl => {
+            ui.modal = Some(Modal::Navigator {
+                query: crate::text_editor::TextEditor::new("", true),
+                cursor: 0,
+            });
             return Ok(());
         }
         // The announce's last mile (waves 787–791): a ◐ toast says WHERE a
@@ -3482,6 +3524,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             query,
             cursor,
         } => crate::palette::palette_key(ui, board, items, query, cursor, key),
+        Modal::Navigator { query, cursor } => crate::navigator::nav_key(ui, query, cursor, key),
 
         Modal::Journal {
             entries,
@@ -4276,6 +4319,8 @@ pub(crate) mod key_close_tests;
 mod mail_screen_tests;
 #[cfg(test)]
 mod modal_window_fact_tests;
+#[cfg(test)]
+mod navigator_tests;
 #[cfg(test)]
 mod pane_reaim_tests;
 #[cfg(test)]

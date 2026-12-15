@@ -179,6 +179,19 @@ ctrl+k        command palette (workflows & hosts — the management
               own terminal ([1] screen) keeps its keys — ctrl+k is still
               kill-pane there.
 
+ctrl+g        fleet navigator (from any view): every agent and pane the
+              console sees as rows — an agent row (`name · N panes`, or
+              `send-only`, or `no panes seen yet` while its list is in
+              flight), its live panes under it with their state icons
+              (● working · ◐ waiting · ✓ idle). Type to filter — the
+              tokens match independently and order-free (`kkk opencode`
+              finds the opencode pane on kkk), a state word is an
+              ordinary token (`waiting` narrows the fleet to the panes
+              holding questions) · ↑↓ pick · ⏎ jump: a pane row lands
+              the cursor on it (across hosts the screen moves first,
+              the cursor drops when the pane's strip arrives), an agent
+              row moves the aim · esc (or ctrl+g again) closes.
+
 F3 event journal (from any view): what the engine/peer observed — the
               connection, hosts joining/leaving, task transitions,
               auto-scans,

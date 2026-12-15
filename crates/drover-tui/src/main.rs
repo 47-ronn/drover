@@ -19,6 +19,7 @@ mod keys;
 mod log_gap;
 mod modal_tests;
 mod model_picker;
+mod navigator;
 mod notify;
 mod palette;
 mod paste;

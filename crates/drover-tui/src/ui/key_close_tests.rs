@@ -2179,6 +2179,13 @@ fn modals() -> Vec<(&'static str, Modal)> {
             },
         ),
         (
+            "Navigator",
+            Modal::Navigator {
+                query: crate::text_editor::TextEditor::default(),
+                cursor: 0,
+            },
+        ),
+        (
             "Journal",
             Modal::Journal {
                 can_stop: false,

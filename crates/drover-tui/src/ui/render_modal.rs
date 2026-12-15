@@ -27,6 +27,18 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
                 area.height,
             ),
         ),
+        // The navigator: the palette's content-sized geometry (the 644/645
+        // rule) over the fleet's LIVE rows — the height is what its
+        // filtered rows need, recomputed every frame.
+        Modal::Navigator { query, .. } => centered_abs(
+            area,
+            crate::navigator::popup_width(area.width),
+            crate::navigator::popup_height(
+                crate::navigator::nav_filter(&crate::navigator::fleet_rows(ui), query.as_str())
+                    .len(),
+                area.height,
+            ),
+        ),
         Modal::Journal { .. } => centered(area, 92, 70),
         // FIXED-CONTENT modals take ABSOLUTE geometry: their rows don't
         // scale, and percents silently overflow (wave-86 live find: the
@@ -298,6 +310,11 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
     } = modal
     {
         crate::palette::render_palette(f, popup, items, query, cursor);
+        return;
+    }
+    // The fleet navigator: its own renderer (query line + state-icon rows).
+    if let Modal::Navigator { query, cursor } = modal {
+        crate::navigator::render_navigator(f, popup, ui, query, cursor);
         return;
     }
     // P2 #9 journal: its own renderer (query line + windowed rows).
@@ -582,6 +599,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         Modal::Inbox { .. } => unreachable!(),
         // handled above (own renderer, early return)
         Modal::Palette { .. } => unreachable!(),
+        // handled above (own renderer, early return)
+        Modal::Navigator { .. } => unreachable!(),
         // handled above (own renderer, early return)
         Modal::Journal { .. } => unreachable!(),
     };

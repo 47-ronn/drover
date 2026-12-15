@@ -127,6 +127,7 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "1",
             key: k(KeyCode::Char('1')),
         },
+        crate::palette::navigator_cmd(),
         // The engine nudge rides BOTH catalogs (the verb is global on the
         // management views) — an asymmetric catalog is the 985 hole class.
         crate::palette::force_tick_cmd(),
@@ -186,6 +187,7 @@ pub fn host_cmds() -> Vec<Cmd> {
             hint: "1",
             key: k(KeyCode::Char('1')),
         },
+        crate::palette::navigator_cmd(),
         // The engine nudge rides BOTH catalogs (the verb is global on the
         // management views) — an asymmetric catalog is the 985 hole class.
         crate::palette::force_tick_cmd(),
@@ -211,6 +213,17 @@ pub(crate) fn force_tick_cmd() -> Cmd {
     }
 }
 
+/// The fleet navigator's door, both list views (the jump family: ctrl+g
+/// opens the type-to-filter jump over every agent and pane; the re-route
+/// rides handle_key's global chord).
+pub(crate) fn navigator_cmd() -> Cmd {
+    Cmd {
+        label: "fleet navigator (jump to pane)",
+        hint: "ctrl+g",
+        key: KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+    }
+}
+
 /// Commands for a view (`View` lives in ui.rs; we match by a bool here to
 /// keep this layer free of UI wiring and easy to test).
 pub fn cmds_for(is_workflows: bool) -> Vec<Cmd> {
@@ -233,7 +246,7 @@ pub fn cmds_for(is_workflows: bool) -> Vec<Cmd> {
 /// catalog — and the cap follows the honest content (997), the popup
 /// (19 rows at the standard size) has the room, and the 644 sliding
 /// window covers whatever does not fit.
-pub const PAL_PAGE: usize = 15;
+pub const PAL_PAGE: usize = 16;
 
 /// Filter commands by a case-insensitive substring of label or hint.
 /// An empty query shows everything. The result is clamped to `PAL_PAGE`.
@@ -676,8 +689,8 @@ mod render_smoke_tests {
                 &mut cursor,
             );
         });
-        assert!(s.contains("cmd 14"), "the 15th item paints: {s}");
-        assert!(!s.contains("cmd 15"), "the page cap holds: {s}");
+        assert!(s.contains("cmd 15"), "the 16th item paints: {s}");
+        assert!(!s.contains("cmd 16"), "the page cap holds: {s}");
         let lines: Vec<&str> = s.lines().collect();
         let hint = lines
             .iter()
@@ -698,10 +711,10 @@ mod render_smoke_tests {
         let cmds = workflow_cmds();
         assert_eq!(
             cmds.len(),
-            15,
-            "the board palette: the jump family rides both views (985), r joins (997), the bench door o (1030)"
+            16,
+            "the board palette: the jump family rides both views (985), r joins (997), the bench door o (1030), the navigator joins (w1140)"
         );
-        let mut cursor = 14usize;
+        let mut cursor = 15usize;
         let s = frame_string(50, 14, |f, a| {
             render_palette(
                 f,
@@ -719,7 +732,7 @@ mod render_smoke_tests {
             !s.contains("arm workflow"),
             "the window slid past the yielded head:\n{s}"
         );
-        assert!(s.contains("15 of 15"), "the counter survives the fold: {s}");
+        assert!(s.contains("16 of 16"), "the counter survives the fold: {s}");
         assert!(
             s.contains("type to filter"),
             "the hint survives the fold: {s}"
@@ -743,18 +756,19 @@ mod render_smoke_tests {
         assert!(!s.contains("help"), "the tail is folded at the top:\n{s}");
     }
 
-    /// Standard stability: the popup paints every filtered row (19 tall —
-    /// `popup_height(15, 42)` at the 150×44 body), so the window is INERT
+    /// Standard stability: the popup paints every filtered row (20 tall —
+    /// `popup_height(16, 42)` at the 150×44 body), so the window is INERT
     /// with the cursor anywhere — the narrow fix must not move the
     /// standard frame a row.
     #[test]
     fn the_standard_palette_still_paints_every_row() {
         let cmds = workflow_cmds();
-        // The frame holds the whole 15-row catalog (1030): the standard
-        // palette is the whole list, and the walk keeps it painted.
-        for &cursor in &[0usize, 5, 14] {
+        // The frame holds the whole 16-row catalog (1030, w1140 navigator):
+        // the standard palette is the whole list, and the walk keeps it
+        // painted.
+        for &cursor in &[0usize, 5, 15] {
             let mut cursor = cursor;
-            let s = frame_string(50, 19, |f, a| {
+            let s = frame_string(50, 20, |f, a| {
                 render_palette(
                     f,
                     a,
@@ -990,12 +1004,12 @@ mod tests {
             query: crate::text_editor::TextEditor::default(),
             cursor: 0,
         });
-        for _ in 0..14 {
+        for _ in 0..15 {
             feed_key(&mut ui, &board, &k(KeyCode::Down));
         }
         match &ui.modal {
             Some(Modal::Palette { cursor, .. }) => {
-                assert_eq!(*cursor, 14, "↓ walks onto the folded row");
+                assert_eq!(*cursor, 15, "↓ walks onto the folded row");
             }
             other => panic!("the palette stays open for the walk, got {other:?}"),
         }
