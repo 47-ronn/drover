@@ -115,21 +115,27 @@ pub(crate) fn resolve_short_handle(store: &Store, tok: &str) -> Result<HandleRes
 
 /// The honest refusal LINES when a short handle names more than one row:
 /// the header names the count and the remedy; each candidate row carries
-/// its kind, full id and label; the list caps at eight and the cap is
-/// honest (`… +N more` says what was withheld). Pure — the pins hold the
-/// exact words; `print_handle_refusal` only speaks them.
+/// its kind, full id, label and — where the row has one — its STATE (the
+/// operator picks the parked workflow / the failed letter without a
+/// second command; the verbs answer the next question, wave 1123). The
+/// list caps at eight and the cap is honest (`… +N more` says what was
+/// withheld). Pure — the pins hold the exact words; `print_handle_refusal`
+/// only speaks them.
 fn handle_refusal_lines(tok: &str, hits: &[HandleHit]) -> Vec<String> {
     let mut lines = vec![format!(
         "  '{tok}' names {} records — type a longer prefix or pass the full id:",
         hits.len()
     )];
     for h in hits.iter().take(8) {
-        lines.push(format!(
-            "    {:<9} {} ({})",
-            h.kind,
-            h.id,
-            crate::ui::shorten(&h.label, 40)
-        ));
+        let cell = match h.state.as_deref() {
+            Some(state) => format!(
+                "{} · {}",
+                crate::ui::shorten(&h.label, 40),
+                crate::ui::shorten(state, 40)
+            ),
+            None => crate::ui::shorten(&h.label, 40),
+        };
+        lines.push(format!("    {:<9} {} ({cell})", h.kind, h.id));
     }
     let rest = hits.len().saturating_sub(8);
     if rest > 0 {
@@ -314,6 +320,74 @@ fn ambiguity_note(id_or_name: &str, named: usize) -> Option<String> {
     (named > 1).then(|| {
         format!("  ({named} workflows named '{id_or_name}' — the newest chosen; pass the id to disambiguate)")
     })
+}
+
+/// The shared shape of the verbs' hand-leading sibling lines: the name
+/// the operator typed matched several runs, the newest cannot serve (or
+/// has served and left kin behind), and the SAME-NAME siblings that
+/// matter get one line each (cap 3, the withheld count honest). The
+/// store knows; the words say so — who holds the next step is the
+/// board's own question, answered on the scripting surface too (the
+/// 1116 family's words half, wave 1123). Pure — the pins hold the
+/// exact words; the verbs only speak them.
+fn sibling_lines(
+    all: &[Workflow],
+    chosen: &Workflow,
+    pick: impl Fn(&Workflow) -> bool,
+    line: impl Fn(&Workflow) -> String,
+    more_word: &str,
+) -> Vec<String> {
+    let picked: Vec<&Workflow> = all
+        .iter()
+        .filter(|w| w.id != chosen.id && w.name == chosen.name && pick(w))
+        .collect();
+    let mut lines: Vec<String> = picked.iter().take(3).map(|w| line(w)).collect();
+    let rest = picked.len().saturating_sub(3);
+    if rest > 0 {
+        lines.push(format!("  … +{rest} more {more_word}"));
+    }
+    lines
+}
+
+/// approve's hand-leading lines: the sibling that still holds a gate —
+/// its id8, its park words, the release remedy on the same line. Spoken
+/// after the refusal ("is not parked at a gate") AND after the success
+/// receipt (the name's OTHER gate still waits — an approve loop must
+/// see it).
+fn parked_sibling_lines(all: &[Workflow], chosen: &Workflow) -> Vec<String> {
+    sibling_lines(
+        all,
+        chosen,
+        Workflow::is_needs_human,
+        |w| {
+            let handle = drover_core::engine::short_id(&w.id);
+            format!(
+                "  its sibling {handle} holds one: {} — release it: drover approve {handle}",
+                crate::ui::shorten(&w.state, 48)
+            )
+        },
+        "parked siblings",
+    )
+}
+
+/// cancel's hand-leading lines: the sibling the name still holds OPEN —
+/// the idempotent no-op ("was already ended", rc 0 like `mkdir -p`)
+/// would let a cleanup script believe the whole name is dead while a
+/// same-name run keeps going; the fresh end speaks it too.
+fn open_sibling_lines(all: &[Workflow], chosen: &Workflow) -> Vec<String> {
+    sibling_lines(
+        all,
+        chosen,
+        |w| !w.state.starts_with("ended:"),
+        |w| {
+            let handle = drover_core::engine::short_id(&w.id);
+            format!(
+                "  its sibling {handle} is still open: {} — end it: drover cancel {handle}",
+                crate::ui::shorten(&w.state, 48)
+            )
+        },
+        "open siblings",
+    )
 }
 
 /// The machine half of a CLI verb's honesty: the words speak to the
@@ -643,7 +717,8 @@ pub(crate) async fn manage(
             if let Some(note) = ambiguity_note(id, named) {
                 println!("{note}");
             }
-            if store.approve(&wf.id)? {
+            let released = store.approve(&wf.id)?;
+            if released {
                 println!(
                     "approved {} ({}): the engine dispatches on its next tick",
                     wf.id, wf.name
@@ -653,9 +728,24 @@ pub(crate) async fn manage(
                 // The gate was NOT released — nothing happened. A script
                 // waiting for the dispatch must see the refusal, not
                 // mistake it for success.
-                return Ok(CliOutcome::Refused);
             }
-            Ok(CliOutcome::Done)
+            // The name family's remaining gates: the operator asked for a
+            // NAME and the name may hold more than one run — whether this
+            // release worked or refused, the sibling that still holds a
+            // gate gets its line (who holds the next step, on the
+            // scripting surface; the ambiguity note already announced the
+            // family).
+            if named > 1 {
+                let all = store.by_name_all(&wf.name)?;
+                for line in parked_sibling_lines(&all, &wf) {
+                    println!("{line}");
+                }
+            }
+            if released {
+                Ok(CliOutcome::Done)
+            } else {
+                Ok(CliOutcome::Refused)
+            }
         }
         Cmd::Cancel { id } => {
             let (wf, named, ambiguous) = resolve_wf(store, id)?;
@@ -669,7 +759,8 @@ pub(crate) async fn manage(
             if let Some(note) = ambiguity_note(id, named) {
                 println!("{note}");
             }
-            if store.cancel(&wf.id)? {
+            let ended_now = store.cancel(&wf.id)?;
+            if ended_now {
                 println!("cancelled {} ({})", wf.id, wf.name);
             } else {
                 // Already ended: the asked state already holds (the words
@@ -677,6 +768,17 @@ pub(crate) async fn manage(
                 // cleanup script racing a second canceler must not die on
                 // `set -e`; an ending is never rewritten (wave 884).
                 println!("{} ({}) was already ended", wf.id, wf.name);
+            }
+            // The name family's still-open runs: a cancel by NAME ends one
+            // row — the receipt (fresh end OR idempotent no-op) names what
+            // the name still holds open, so neither the operator nor the
+            // cleanup script believes the whole name is dead while a
+            // same-name run keeps going.
+            if named > 1 {
+                let all = store.by_name_all(&wf.name)?;
+                for line in open_sibling_lines(&all, &wf) {
+                    println!("{line}");
+                }
             }
             Ok(CliOutcome::Done)
         }
@@ -698,6 +800,8 @@ mod cli_tests {
     use super::list_row;
     use super::manage;
     use super::message_owner_name;
+    use super::open_sibling_lines;
+    use super::parked_sibling_lines;
     use super::resolve_envelope;
     use super::resolve_kind;
     use super::resolve_wf;
@@ -1496,6 +1600,7 @@ mod cli_tests {
             kind,
             id: id.into(),
             label: label.into(),
+            state: None,
         };
         let lines = handle_refusal_lines(
             "aedd",
@@ -1543,6 +1648,192 @@ mod cli_tests {
             !capped.iter().any(|l| l.contains("aaaaaaaa-0008")),
             "past the cap nothing prints"
         );
+    }
+
+    /// The refusal's candidate rows carry the row's STATE (wave 1123):
+    /// the operator picks the parked workflow — or the dead letter —
+    /// from the refusal alone, no second command. A stateless kind
+    /// (tasks speak through the journal) keeps the old shape exactly.
+    #[test]
+    fn handle_refusal_lines_carry_each_candidates_state() {
+        let lines = handle_refusal_lines(
+            "aedd",
+            &[
+                HandleHit {
+                    kind: "workflow",
+                    id: "aedd2bf8-0001".into(),
+                    label: "w-a".into(),
+                    state: Some("needs_human:no sources — the join is vacuously met".into()),
+                },
+                HandleHit {
+                    kind: "task",
+                    id: "aedd9f00-0002".into(),
+                    label: "Fleet-chat".into(),
+                    state: None,
+                },
+                HandleHit {
+                    kind: "message",
+                    id: "aedd9f00-0003".into(),
+                    label: "review".into(),
+                    state: Some("failed".into()),
+                },
+            ],
+        );
+        assert!(
+            lines[1].contains("(w-a · needs_human:no sources"),
+            "the workflow's park words ride the row: {}",
+            lines[1]
+        );
+        assert_eq!(
+            lines[2], "    task      aedd9f00-0002 (Fleet-chat)",
+            "a stateless kind keeps the old shape exactly: {}",
+            lines[2]
+        );
+        assert!(
+            lines[3].contains("(review · failed)"),
+            "the letter's state rides too: {}",
+            lines[3]
+        );
+    }
+
+    /// The verbs answer the operator's next question (wave 1123, the
+    /// 1116 family's words half): a name holding several runs serves ONE
+    /// of them — the sibling that still matters gets its line, on the
+    /// refusal AND on the receipt. approve names the sibling that holds
+    /// a gate (with the release remedy); cancel names the sibling the
+    /// name still holds open (with the end remedy). A unique name prints
+    /// nothing; the cap stays honest. The machine half rides the real
+    /// `manage` on a real store: the twins' verdicts are unchanged (the
+    /// refusal stays Refused, the idempotent cancel stays Done).
+    #[test]
+    fn the_verbs_sibling_words_say_who_still_holds_the_step() {
+        let mk = |id: &str, created: u64, state: &str| Workflow {
+            id: id.into(),
+            name: "twin1123".into(),
+            sources: vec![],
+            join: drover_core::workflow::Join::All,
+            dst_agent: "drover".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: created,
+            state_changed_at: created,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let newest_ended = mk("11111111-0000-0000-0000-000000000001", 2, "ended:done");
+        let sibling_parked = mk(
+            "22222222-0000-0000-0000-000000000002",
+            1,
+            "needs_human:no sources — the join is vacuously met: approve to dispatch",
+        );
+        let all = vec![newest_ended.clone(), sibling_parked.clone()];
+
+        // approve's words: the gate the name still holds names itself.
+        let lines = parked_sibling_lines(&all, &newest_ended);
+        assert_eq!(lines.len(), 1, "one parked sibling: {lines:?}");
+        assert!(
+            lines[0].contains("its sibling 22222222 holds one:")
+                && lines[0].contains("needs_human:no sources"),
+            "the sibling's handle and its park words ride: {}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("release it: drover approve 22222222"),
+            "the remedy rides the line: {}",
+            lines[0]
+        );
+        // The parked row chosen itself: no self-line, the sibling field
+        // is about the OTHERS.
+        assert!(parked_sibling_lines(&all, &sibling_parked).is_empty());
+        // cancel's words: the open sibling the name still holds.
+        let open = open_sibling_lines(&all, &newest_ended);
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            open[0].contains("its sibling 22222222 is still open: needs_human")
+                && open[0].contains("end it: drover cancel 22222222"),
+            "the open sibling speaks with its remedy: {}",
+            open[0]
+        );
+        // An ended sibling is not "open": after both end, silence.
+        let both_ended = vec![
+            newest_ended.clone(),
+            mk("22222222-0000-0000-0000-000000000002", 1, "ended:cancelled"),
+        ];
+        assert!(open_sibling_lines(&both_ended, &newest_ended).is_empty());
+        // Four parked siblings: three lines + the honest withheld count.
+        let four: Vec<Workflow> = (0..4u64)
+            .map(|i| {
+                mk(
+                    &format!("3333333{i}-0000-0000-0000-00000000000{i}"),
+                    10 + i,
+                    "needs_human:x",
+                )
+            })
+            .collect();
+        let capped = parked_sibling_lines(&four, &newest_ended);
+        assert_eq!(capped.len(), 4, "three lines + one … +N more: {capped:?}");
+        assert!(
+            capped[3].contains("… +1 more parked siblings"),
+            "{}",
+            capped[3]
+        );
+
+        // The machine half on a REAL store through the REAL manage: the
+        // words are printed beside these verdicts, the verdicts do not
+        // move.
+        let dir = std::env::temp_dir().join(format!("drover-sib1123-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("sib1123.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("sib1123.db"),
+        };
+        assert!(store.insert(&newest_ended).unwrap());
+        assert!(store.insert(&sibling_parked).unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |cmd: &Cmd| rt.block_on(manage(&cfg, &store, cmd, None)).unwrap();
+        // The newest is ended: approve by NAME refuses (the sibling's
+        // gate is NOT released), cancel by NAME stays idempotently Done.
+        assert_eq!(
+            run(&Cmd::Approve {
+                id: "twin1123".into()
+            }),
+            CliOutcome::Refused,
+            "the ended newest cannot serve — the verdict speaks to scripts"
+        );
+        assert_eq!(
+            store.get(&sibling_parked.id).unwrap().unwrap().state,
+            "needs_human:no sources — the join is vacuously met: approve to dispatch",
+            "the sibling's gate held through the refused approve"
+        );
+        assert_eq!(
+            run(&Cmd::Cancel {
+                id: "twin1123".into()
+            }),
+            CliOutcome::Done,
+            "the idempotent no-op stays Done — the sibling words ride it"
+        );
+        assert_eq!(
+            store.get(&sibling_parked.id).unwrap().unwrap().state,
+            "needs_human:no sources — the join is vacuously met: approve to dispatch",
+            "cancel by name ends the NEWEST only — the sibling stands"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The log's timestamp stamp (the last unpinned print helper in the
@@ -1670,6 +1961,7 @@ mod cli_tests {
             kind,
             id: id.into(),
             label: label.into(),
+            state: None,
         };
         // One message among foreign kinds: it resolves, no fake ambiguity.
         let hits = vec![

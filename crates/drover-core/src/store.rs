@@ -31,8 +31,12 @@ pub struct Event {
 }
 
 /// One candidate a short id-handle could name: what kind opens with it,
-/// the full id (the key the verbs take), and the row's human words
-/// (name / dialog / topic).
+/// the full id (the key the verbs take), the row's human words
+/// (name / dialog / topic) — and the row's STATE when the row carries
+/// one (workflows and letters do). The refusal lists candidates so the
+/// operator can pick without a second command: which twin holds the
+/// gate IS the deciding fact (the verbs answer the next question —
+/// wave 1123, the 1116 family's words half).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandleHit {
     /// "workflow" | "task" | "message"
@@ -41,6 +45,10 @@ pub struct HandleHit {
     pub id: String,
     /// The row's human words (workflow name / dialog / topic).
     pub label: String,
+    /// The row's state (workflow state / envelope state) — None where the
+    /// row has no readable state column (tasks speak their status through
+    /// the journal, not here).
+    pub state: Option<String>,
 }
 
 /// Column list shared by every SELECT — positional order for `row_to_wf`.
@@ -287,6 +295,18 @@ impl Store {
         }
     }
 
+    /// Every workflow carrying this exact name, newest first — the whole
+    /// name family, not just the newest match. The verbs' hand-leading
+    /// reads it: approve's refusal/receipt names the sibling that still
+    /// holds a gate, cancel's note names what the name still holds open
+    /// (the 1116 family's words half — the store knows, the words say).
+    pub fn by_name_all(&self, name: &str) -> Result<Vec<Workflow>> {
+        self.query_many(
+            &format!("SELECT {WF_COLS} FROM workflows WHERE name = ?1 ORDER BY created_at DESC"),
+            [name],
+        )
+    }
+
     /// Everything whose id starts with `prefix` — workflows, tracked
     /// resume tasks, envelopes: the three references the journal keys its
     /// events by. The human surfaces speak the 8-char handle
@@ -304,7 +324,7 @@ impl Store {
         let mut out = Vec::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT id, name FROM workflows \
+                "SELECT id, name, state FROM workflows \
                  WHERE substr(id, 1, ?2) = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
@@ -312,6 +332,7 @@ impl Store {
                     kind: "workflow",
                     id: r.get(0)?,
                     label: r.get(1)?,
+                    state: Some(r.get(2)?),
                 })
             })?;
             for r in rows {
@@ -328,6 +349,7 @@ impl Store {
                     kind: "task",
                     id: r.get(0)?,
                     label: r.get(1)?,
+                    state: None,
                 })
             })?;
             for r in rows {
@@ -355,6 +377,7 @@ impl Store {
                     kind: "task",
                     id: r.get(0)?,
                     label: r.get(1)?,
+                    state: None,
                 })
             })?;
             for r in rows {
@@ -363,7 +386,7 @@ impl Store {
         }
         {
             let mut stmt = conn.prepare(
-                "SELECT id, topic FROM envelopes \
+                "SELECT id, topic, state FROM envelopes \
                  WHERE substr(id, 1, ?2) = ?1 ORDER BY created_at DESC",
             )?;
             let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
@@ -371,6 +394,7 @@ impl Store {
                     kind: "message",
                     id: r.get(0)?,
                     label: r.get(1)?,
+                    state: Some(r.get(2)?),
                 })
             })?;
             for r in rows {
@@ -394,6 +418,7 @@ impl Store {
                     kind: "task",
                     id: r.get(0)?,
                     label: r.get(1)?,
+                    state: None,
                 })
             })?;
             for r in rows {
@@ -2991,7 +3016,8 @@ mod tests {
             vec![super::HandleHit {
                 kind: "workflow",
                 id: w.id.clone(),
-                label: "w815".into()
+                label: "w815".into(),
+                state: Some(w.state.clone())
             }],
             "the card's handle names the workflow"
         );
@@ -3005,7 +3031,8 @@ mod tests {
             vec![super::HandleHit {
                 kind: "task",
                 id: "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7".into(),
-                label: "Fleet-chat".into()
+                label: "Fleet-chat".into(),
+                state: None
             }],
             "the journal's task handle names the tracked task"
         );
@@ -3146,7 +3173,8 @@ mod tests {
             vec![super::HandleHit {
                 kind: "task",
                 id: task.into(),
-                label: "review".into()
+                label: "review".into(),
+                state: None
             }],
             "the delivery line's handle is a working key"
         );
@@ -3267,7 +3295,8 @@ mod tests {
             vec![super::HandleHit {
                 kind: "task",
                 id: first.into(),
-                label: "w826-loop".into()
+                label: "w826-loop".into(),
+                state: None
             }],
             "iteration 1's handle survives the redispatch"
         );
@@ -3283,7 +3312,8 @@ mod tests {
             vec![super::HandleHit {
                 kind: "task",
                 id: second.into(),
-                label: "w826-loop".into()
+                label: "w826-loop".into(),
+                state: None
             }],
             "the re-fired handle resolves once"
         );

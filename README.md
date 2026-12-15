@@ -247,6 +247,11 @@ drover dump          # everything as JSON (for scripts)
 # a hard error, 2 = bad usage); the happy paths and honest empties exit 0,
 # and `drover cancel` on an already-ended row stays 0 (idempotent: the asked
 # state already holds, so a cleanup script must not die on the race).
+# A NAME that holds several runs serves one of them — the verbs say what the
+# name still holds: approve names the sibling that keeps a gate parked
+# (with its id8 and the release command), cancel names the sibling still
+# open (with its id8 and the end command); an ambiguous short handle lists
+# each candidate with its state, so the parked one is visible at a glance.
 
 # Or arm from the console: `a` on the [2] workflows board → the arm form.
 # The `src` row's `p` opens live tasks (`task_list`) — it starts on the dst
