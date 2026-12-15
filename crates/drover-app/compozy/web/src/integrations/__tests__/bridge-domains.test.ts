@@ -393,6 +393,98 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
+  it("speaks the remote-access door with their own off state and refuses the toggle by the PATCH rule", async () => {
+    // The live sweep's second hot door (wave 1090): their Computers →
+    // This computer section reads GET /api/remote, and its dependent
+    // family (devices, approvals, the account stream) is gated on
+    // `enabled` — their own off state keeps it silent. Their schema's
+    // string slots say "" where their daemon would say an address; the
+    // toggle's written enable would not survive the next read (the
+    // PATCH rule), and the link/devices verbs behind the off gate act
+    // on rows and a daemon the fleet never serves (the roster-gate
+    // class).
+    const get = await api("/api/remote");
+    expect(get.status).toBe(200);
+    expect(await get.json()).toEqual({
+      enabled: false,
+      computer_id: "",
+      control_link: "off",
+      listener: "",
+      require_device_approval: false,
+      direct: { enabled: false },
+      cloud_route: { enabled: false, hostname: null, state: "off" },
+      entitlement: null,
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/remote");
+    const patch = await api("/api/remote", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(patch.status).toBe(503);
+    expect(await patch.json()).toEqual({
+      error:
+        "drover: the fleet runs no remote-access daemon — the next read still says remote access is off",
+    });
+    expect(tauri.state.reports).toContain("mapped PATCH /api/remote");
+    for (const [method, path] of [
+      ["POST", "/api/remote/link"],
+      ["DELETE", "/api/remote/link"],
+      ["GET", "/api/remote/devices"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+    expect(tauri.state.reports).not.toContain("mapped GET /api/remote/devices");
+  });
+
+  it("answers the Layouts page's profile roster with the desk's honest empty and refuses the save by the PATCH rule", async () => {
+    // The live sweep's first hot door (wave 1090): their Layouts page
+    // reads the saved-layout roster on every load, their strict
+    // {records} envelope — extra fields fail the parse. The desk is one
+    // desk and registers no saved profiles; the save would not survive
+    // the next list (the PATCH rule), and their keyed statuses are
+    // borrowed nowhere (a 409 conflict claims a stored profile). The
+    // delete and the editor's review pair act on rows and drafts the
+    // empty roster never produces (the roster-gate class).
+    const get = await api("/api/workspaces/drover/window-manager/layout-profiles");
+    expect(get.status).toBe(200);
+    expect(await get.json()).toEqual({ records: [] });
+    expect(tauri.state.reports).toContain(
+      "mapped GET /api/workspaces/drover/window-manager/layout-profiles",
+    );
+    const put = await api("/api/workspaces/drover/window-manager/layout-profiles/p1", {
+      method: "PUT",
+      body: JSON.stringify({ version: 1 }),
+    });
+    expect(put.status).toBe(503);
+    expect(await put.json()).toEqual({
+      error:
+        "drover: the desk keeps no saved layouts — a written profile would not survive the next list of profiles",
+    });
+    expect(tauri.state.reports).toContain(
+      "mapped PUT /api/workspaces/drover/window-manager/layout-profiles/p1",
+    );
+    for (const [method, path] of [
+      ["DELETE", "/api/workspaces/drover/window-manager/layout-profiles/p1"],
+      ["POST", "/api/workspaces/drover/window-manager/layout/validate"],
+      ["POST", "/api/workspaces/drover/window-manager/layout/preview"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+    expect(tauri.state.reports).not.toContain(
+      "mapped DELETE /api/workspaces/drover/window-manager/layout-profiles/p1",
+    );
+  });
+
   it("speaks the facets: the tab badges and the one-scope groups", async () => {
     tauri.state.snap = fleetSnapshot();
     const res = await api("/api/sessions/facets");

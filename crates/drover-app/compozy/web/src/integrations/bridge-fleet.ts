@@ -574,6 +574,42 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapInstances(s) : errorPayload(503, "drover: no snapshot")));
   }
+  if (method === "GET" && path === "/api/remote") {
+    // This computer's remote-access daemon (their Computers → This
+    // computer section). The fleet runs no such daemon: their own off
+    // state is the truth — the switch renders unchecked and their
+    // description says remote access is off — and `enabled: false` is
+    // the gate that keeps the dependent family (devices, approvals,
+    // account stream) silent. Their schema's string slots say "" where
+    // their daemon would say an address (the 1058 law); entitlement is
+    // their nullable no-plan word.
+    report(key, "mapped");
+    return Promise.resolve(
+      json(200, {
+        enabled: false,
+        computer_id: "",
+        control_link: "off",
+        listener: "",
+        require_device_approval: false,
+        direct: { enabled: false },
+        cloud_route: { enabled: false, hostname: null, state: "off" },
+        entitlement: null,
+      }),
+    );
+  }
+  if (method === "PATCH" && path === "/api/remote") {
+    // Their "Remote access" switch. The PATCH rule: a written enable
+    // would not survive the next read (the door above still says off),
+    // so the toggle refuses with the family's word in their message
+    // slot (their adapter reads body.error).
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the fleet runs no remote-access daemon — the next read still says remote access is off",
+      }),
+    );
+  }
   // ---- the instance family (1086): the fleet's instance rows ARE the ----
   // ---- room's discovered hosts (the list door above), and the agent ----
   // ---- detail home reads their sub-doors against exactly that truth. ----

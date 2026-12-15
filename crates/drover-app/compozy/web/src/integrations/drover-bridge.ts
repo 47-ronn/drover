@@ -164,6 +164,32 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
       report(key, "mapped");
       return Promise.resolve(mapWindowManagerMigration());
     }
+    if (suffix === "/layout-profiles" && method === "GET") {
+      // The Layouts page's roster of SAVED desk layouts (their strict
+      // {records} envelope — extra fields fail their parse). The fleet's
+      // desk is one desk and registers no saved profiles: the empty
+      // roster is their own honest empty (their grid renders its
+      // "Save the current layout" action alone).
+      report(key, "mapped");
+      return Promise.resolve(json(200, { records: [] }));
+    }
+  }
+  const layoutProfileWrite =
+    /^\/api\/workspaces\/([^/]+)\/window-manager\/layout-profiles\/([^/]+)$/.exec(path);
+  if (layoutProfileWrite && method === "PUT") {
+    // Their editor's save ("Save the current layout"). The PATCH rule:
+    // a written profile would not survive the next list ({records: []}
+    // next door), so the save refuses with the family's word in their
+    // message slot (their adapter reads body.error). Their keyed codes
+    // are borrowed nowhere: a 409 conflict would claim a stored profile
+    // to conflict with; 404 profile_not_found, a stored one.
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the desk keeps no saved layouts — a written profile would not survive the next list of profiles",
+      }),
+    );
   }
   // Everything else: the registry line + the wire's own error shape.
   // Their views render their own honest "unavailable" states — which is
