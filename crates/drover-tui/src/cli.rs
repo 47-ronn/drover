@@ -64,6 +64,49 @@ fn list_row(w: &Workflow) -> String {
     )
 }
 
+/// One `drover tasks` row — the third family's machine face (the scripting
+/// scan of the fleet could see workflows and letters, but a resumed
+/// dialog's task — the thing the 1022 hang diagnosis chased — had NO
+/// listing: the F3 journal speaks it ephemerally and the store held the
+/// row). The store's own status word leads (`live/done/failed/vanished/
+/// stalled` — no clamps, no invented words), the host and the dialog name
+/// the work, the stamp says when: `since` the birth while live (the
+/// host's OWN word rides beside — `queued/running` — the 1022 hang was a
+/// `live` task whose host word never moved; the diagnosis wanted exactly
+/// that cell), `ended` when the poll saw the end — the word goes quiet
+/// then, a stale `running` beside a `done` would contradict the verdict.
+/// The id8 leads, the
+/// machine's handle currency every surface speaks.
+fn tasks_row(t: &ResumeTask) -> String {
+    let when = match t.ended_at {
+        Some(at) => format!("ended {}", age_stamp(at)),
+        None => format!("since {}", age_stamp(t.created_at)),
+    };
+    let word = match (t.ended_at.is_none(), t.status_word.as_deref()) {
+        (true, Some(w)) => format!(" · {w}"),
+        _ => String::new(),
+    };
+    format!(
+        "{:<10} {:<8} {:<10} {}  {}{}",
+        drover_core::engine::short_id(&t.task_id),
+        t.status,
+        crate::ui::shorten(&t.agent, 10),
+        crate::ui::shorten(&t.dialog, 36),
+        when,
+        word
+    )
+}
+
+/// A resumed task's header words in `drover log`: the human context (the
+/// dialog, the host) AND the state. The 1128 law kept this reference's
+/// header bare because the state "spoke on its own face" — but the face
+/// it named was the transcript, the LLM's face, unreachable to a script;
+/// a live task's trail is empty BY DESIGN (the only task event is
+/// `resume-ended`), so the status rides where the machine reads.
+fn task_reference_name(rt: &ResumeTask) -> String {
+    format!("resumed \"{}\" on {} — {}", rt.dialog, rt.agent, rt.status)
+}
+
 /// The arm receipt's wake line — the deadline's REAL hand per shape
 /// (wave 1026, the 884-family: the single word "fires anyway" ran on
 /// gated arms too, promising the fire where the invariant holds the
@@ -111,7 +154,7 @@ fn wake_receipt_line(gate: bool, no_sources: bool, wake_at: u64) -> String {
 }
 
 use drover_core::config::Config;
-use drover_core::store::{HandleHit, Store};
+use drover_core::store::{HandleHit, ResumeTask, Store};
 use drover_core::workflow::Workflow;
 
 /// What a short handle (the id8 the journal's `task <id8>` lines and the
@@ -719,16 +762,13 @@ pub(crate) async fn manage(
             }
             let events = store.events_for(&reference)?;
             let wf_row = store.get(&reference)?;
+            // The task row ONCE — the header's human words and the
+            // live-task leg below both speak from it.
+            let task = store.resume_task_by_task_id(&reference).ok().flatten();
             let wf_name = wf_row
                 .clone()
                 .map(|w| w.name)
-                .or_else(|| {
-                    store
-                        .resume_task_by_task_id(&reference)
-                        .ok()
-                        .flatten()
-                        .map(|rt| format!("resumed \"{}\" on {}", rt.dialog, rt.agent))
-                })
+                .or_else(|| task.as_ref().map(task_reference_name))
                 .or_else(|| {
                     store
                         .envelopes()
@@ -766,8 +806,19 @@ pub(crate) async fn manage(
                 .unwrap_or_default();
             if events.is_empty() {
                 // A real run always carries at least its `armed` event — no
-                // events means the reference matched nothing. The words say
-                // it; the verdict makes a script see it too.
+                // events means the reference matched nothing. ONE row is
+                // the exception: a LIVE resume task records nothing until
+                // its end (the only task event is `resume-ended`), and the
+                // old refusal told a script the reference matched nothing
+                // while the task was alive — the 1022 hang was diagnosed
+                // against exactly this lie. The header (state-bearing)
+                // answers where the run stands; the refusal stays for a
+                // reference that truly matched nothing.
+                if task.is_some() {
+                    println!("{}", log_header(&reference, None, &wf_name));
+                    return Ok(CliOutcome::Done);
+                }
+                // The words say it; the verdict makes a script see it too.
                 println!("no events recorded for {id}");
                 return Ok(CliOutcome::Refused);
             }
@@ -790,6 +841,19 @@ pub(crate) async fn manage(
             }
             for w in all {
                 println!("{}", list_row(&w));
+            }
+            Ok(CliOutcome::Done)
+        }
+        Cmd::Tasks => {
+            let all = store.all_resume_tasks()?;
+            if all.is_empty() {
+                println!(
+                    "no resumed tasks (a dialog resume lands here; the F3 journal speaks them)"
+                );
+                return Ok(CliOutcome::Done);
+            }
+            for t in all {
+                println!("{}", tasks_row(&t));
             }
             Ok(CliOutcome::Done)
         }
@@ -897,10 +961,12 @@ mod cli_tests {
     use super::resolve_envelope;
     use super::resolve_kind;
     use super::resolve_wf;
+    use super::task_reference_name;
+    use super::tasks_row;
     use super::wake_receipt_line;
     use super::CliOutcome;
     use crate::{Cmd, Config};
-    use drover_core::store::{HandleHit, Store};
+    use drover_core::store::{HandleHit, ResumeTask, Store};
     use drover_core::workflow::Workflow;
 
     #[test]
@@ -1803,8 +1869,11 @@ mod cli_tests {
 
     /// The refusal's candidate rows carry the row's STATE (wave 1123):
     /// the operator picks the parked workflow — or the dead letter —
-    /// from the refusal alone, no second command. A stateless kind
-    /// (tasks speak through the journal) keeps the old shape exactly.
+    /// from the refusal alone, no second command. Every kind carries
+    /// what it has: a task's status rides too now (the third family
+    /// joined — the live one is visible at a glance, and a live task's
+    /// own trail is empty by design, so the refusal is where its state
+    /// was reachable at all).
     #[test]
     fn handle_refusal_lines_carry_each_candidates_state() {
         let lines = handle_refusal_lines(
@@ -1820,7 +1889,7 @@ mod cli_tests {
                     kind: "task",
                     id: "aedd9f00-0002".into(),
                     label: "Fleet-chat".into(),
-                    state: None,
+                    state: Some("live".into()),
                 },
                 HandleHit {
                     kind: "message",
@@ -1836,8 +1905,8 @@ mod cli_tests {
             lines[1]
         );
         assert_eq!(
-            lines[2], "    task      aedd9f00-0002 (Fleet-chat)",
-            "a stateless kind keeps the old shape exactly: {}",
+            lines[2], "    task      aedd9f00-0002 (Fleet-chat · live)",
+            "the task's status rides — the live one visible at a glance: {}",
             lines[2]
         );
         assert!(
@@ -1845,6 +1914,76 @@ mod cli_tests {
             "the letter's state rides too: {}",
             lines[3]
         );
+    }
+
+    /// The third family answers (the 1116/1127 law reached it): the
+    /// tasks verb is the machine's face of what the fleet is running —
+    /// `Done` on the honest empty and with rows. And the log verb stops
+    /// lying about a LIVE resume task: its trail is empty BY DESIGN (the
+    /// only task event is `resume-ended`), and the old "no events
+    /// recorded" refusal told the script the reference matched nothing
+    /// while the task was alive — the 1022 hang was diagnosed against
+    /// exactly this lie. The state-bearing header answers; a reference
+    /// that truly matches nothing still refuses (restoring the
+    /// unconditional refusal turns this pin red).
+    #[test]
+    fn the_third_family_answers_tasks_and_a_live_task_s_log_does_not_lie() {
+        let dir = std::env::temp_dir().join(format!("drover-tasks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("tasks.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("tasks.db"),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |cmd: &Cmd| rt.block_on(manage(&cfg, &store, cmd, None)).unwrap();
+
+        // The honest empty: Done (the 1116 rule — an empty roster is not
+        // a refusal).
+        assert_eq!(run(&Cmd::Tasks), CliOutcome::Done);
+
+        // A live task, born the real way (the resume door's own write):
+        // zero events, the tasks row exists, and the LOG — by the id8 the
+        // F3 journal line prints — ANSWERS where the old code refused.
+        let full = "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7";
+        store
+            .track_resume_task("local", "Echo w1132", full)
+            .unwrap();
+        assert_eq!(run(&Cmd::Tasks), CliOutcome::Done);
+        let id8 = drover_core::engine::short_id(full);
+        assert_eq!(
+            run(&Cmd::Log { id: id8.clone() }),
+            CliOutcome::Done,
+            "a live task's log answers — the old refusal was the lie"
+        );
+        // The full task id is the same door.
+        assert_eq!(run(&Cmd::Log { id: full.into() }), CliOutcome::Done);
+
+        // The end: the recorded trail keeps the arc (and Done).
+        let rows = store.all_resume_tasks().unwrap();
+        store
+            .record(
+                "resume-ended",
+                full,
+                "resumed \"Echo w1132\" on local — done\nok",
+            )
+            .unwrap();
+        store.end_resume_task(rows[0].id, "done").unwrap();
+        assert_eq!(run(&Cmd::Log { id: id8 }), CliOutcome::Done);
+
+        // A reference that matches NOTHING still refuses — the honest
+        // leg the fix must not weaken.
+        assert_eq!(run(&Cmd::Log { id: "nope".into() }), CliOutcome::Refused);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The verbs answer the operator's next question (wave 1123, the
@@ -2444,6 +2583,107 @@ mod cli_tests {
         assert_eq!(
             log_header("env-1", None, "message 'w817probe'"),
             "== env-1 (message 'w817probe') =="
+        );
+    }
+
+    /// The tasks row's words (the third family's machine face): the
+    /// store's OWN status leads, the host's own word rides beside while
+    /// live (the 1022 hang was a `live` task whose word never moved —
+    /// the diagnosis wanted exactly that cell), the stamps say when —
+    /// `since` the birth while live, `ended` when the poll saw the end.
+    /// No clamps: an empty dialog prints empty (the door always names
+    /// the work).
+    #[test]
+    fn the_tasks_row_speaks_status_host_and_the_stamps() {
+        let rt =
+            |status: &str, dialog: &str, word: Option<&str>, created: u64, ended: Option<u64>| {
+                ResumeTask {
+                    id: 1,
+                    agent: "local".into(),
+                    dialog: dialog.into(),
+                    task_id: "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7".into(),
+                    announced: true,
+                    status: status.into(),
+                    created_at: created,
+                    ended_at: ended,
+                    status_word: word.map(|w| w.into()),
+                    status_word_at: created,
+                }
+            };
+        // Live with the host's word: the 1022-diagnosis shape.
+        assert_eq!(
+            tasks_row(&rt(
+                "live",
+                "Echo w1132",
+                Some("running"),
+                1_796_904_125_000,
+                None
+            )),
+            "6ed42fbf   live     local      Echo w1132  since [d20797 12:02:05] · running"
+        );
+        // Live, never probed: no invented word, just the birth stamp.
+        assert_eq!(
+            tasks_row(&rt("live", "Echo w1132", None, 0, None)),
+            "6ed42fbf   live     local      Echo w1132  since [d00000 00:00:00]"
+        );
+        // Ended: the poll's end stamp, no host word.
+        assert_eq!(
+            tasks_row(&rt(
+                "done",
+                "Echo w1132",
+                Some("running"),
+                0,
+                Some(86_400_000)
+            )),
+            "6ed42fbf   done     local      Echo w1132  ended [d00001 00:00:00]"
+        );
+        // Stalled (the 1022 ceiling's own word) and a long dialog clipped
+        // to the family's cell (shorten's ellipsis is one budgeted column).
+        let mut long = rt(
+            "stalled",
+            "a very long dialog label that keeps going well past the cell budget",
+            None,
+            0,
+            None,
+        );
+        long.task_id = "aaaaaaaa-1111-0000-0000-000000000001".into();
+        let row = tasks_row(&long);
+        assert!(
+            row.starts_with("aaaaaaaa   stalled  local      "),
+            "the id8 and the status lead the row: {row}"
+        );
+        assert!(
+            row.contains("…"),
+            "the dialog rides shortened, not raw: {row}"
+        );
+    }
+
+    /// The resumed task's header words carry the state: the 1128 law kept
+    /// this reference bare because the state "spoke on its own face" — but
+    /// that face was the transcript (the LLM's), unreachable to a script,
+    /// and a live task's trail is empty by design. The status rides where
+    /// the machine reads.
+    #[test]
+    fn a_task_reference_name_carries_the_status() {
+        let rt = |status: &str| ResumeTask {
+            id: 1,
+            agent: "local".into(),
+            dialog: "Echo w1132".into(),
+            task_id: "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7".into(),
+            announced: true,
+            status: status.into(),
+            created_at: 0,
+            ended_at: None,
+            status_word: None,
+            status_word_at: 0,
+        };
+        assert_eq!(
+            task_reference_name(&rt("live")),
+            "resumed \"Echo w1132\" on local — live"
+        );
+        assert_eq!(
+            task_reference_name(&rt("failed")),
+            "resumed \"Echo w1132\" on local — failed"
         );
     }
 

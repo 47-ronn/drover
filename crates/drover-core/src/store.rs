@@ -45,9 +45,12 @@ pub struct HandleHit {
     pub id: String,
     /// The row's human words (workflow name / dialog / topic).
     pub label: String,
-    /// The row's state (workflow state / envelope state) — None where the
-    /// row has no readable state column (tasks speak their status through
-    /// the journal, not here).
+    /// The row's state (workflow state / envelope state / task status) —
+    /// None where the row has no readable state column. A task's status
+    /// rides here too (`live/done/failed/vanished/stalled`): the refusal
+    /// naming several candidates shows the live one at a glance (the
+    /// 1123 honesty, the third family included — the old "tasks speak
+    /// their status through the journal" left the picking blind).
     pub state: Option<String>,
 }
 
@@ -341,7 +344,7 @@ impl Store {
         }
         {
             let mut stmt = conn.prepare(
-                "SELECT task_id, dialog FROM resume_tasks \
+                "SELECT task_id, dialog, status FROM resume_tasks \
                  WHERE substr(task_id, 1, ?2) = ?1 ORDER BY id DESC",
             )?;
             let rows = stmt.query_map(rusqlite::params![prefix, n], |r| {
@@ -349,7 +352,7 @@ impl Store {
                     kind: "task",
                     id: r.get(0)?,
                     label: r.get(1)?,
-                    state: None,
+                    state: Some(r.get(2)?),
                 })
             })?;
             for r in rows {
@@ -3032,9 +3035,11 @@ mod tests {
                 kind: "task",
                 id: "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7".into(),
                 label: "Fleet-chat".into(),
-                state: None
+                state: Some("live".into())
             }],
-            "the journal's task handle names the tracked task"
+            "the journal's task handle names the tracked task — status riding \
+             (the 1123 honesty reached the third family: the refusal naming \
+             several candidates shows the live one at a glance)"
         );
         let hits = s
             .by_handle_prefix(&crate::engine::short_id(&env.id))
@@ -3079,6 +3084,47 @@ mod tests {
         assert!(s.by_handle_prefix("ae%").unwrap().is_empty());
         assert!(s.by_handle_prefix("aed_2b").unwrap().is_empty());
         assert_eq!(s.by_handle_prefix("aedd2bf8").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_task_hit_carries_its_status_so_the_refusal_names_the_live_one() {
+        // The third family joins the 1123 honesty: two tasks sharing a
+        // prefix come back with THEIR OWN statuses — the refusal's row
+        // answers "which one is still running" without a second command
+        // (the old shape carried None and pointed at the journal, which
+        // scrolls away; the picking happens at the refusal). Newest
+        // first, each state its own.
+        let s = tmp_store("handle-task-status");
+        s.track_resume_task(
+            "local",
+            "Echo alive",
+            "aaaaaaaa-1111-0000-0000-000000000001",
+        )
+        .unwrap();
+        s.track_resume_task(
+            "local",
+            "Echo stalled",
+            "aaaaaaaa-2222-0000-0000-000000000002",
+        )
+        .unwrap();
+        let rows = s.all_resume_tasks().unwrap();
+        let stalled = rows
+            .iter()
+            .find(|r| r.dialog == "Echo stalled")
+            .expect("the second row");
+        s.end_resume_task(stalled.id, "stalled").unwrap();
+        let hits = s.by_handle_prefix("aaaaaaaa").unwrap();
+        assert_eq!(hits.len(), 2, "both come — the verb refuses naming them");
+        assert_eq!(
+            hits[0].state.as_deref(),
+            Some("stalled"),
+            "the newest (ended) first, its own status"
+        );
+        assert_eq!(
+            hits[1].state.as_deref(),
+            Some("live"),
+            "the older one still live — visible at a glance"
+        );
     }
 
     #[test]

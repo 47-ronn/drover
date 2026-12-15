@@ -178,6 +178,10 @@ enum Cmd {
     },
     /// List workflows (all states)
     List,
+    /// Resume tasks the engine tracks — live and ended, newest first
+    /// (the F3 journal speaks them ephemerally; this is the machine's
+    /// face of what the fleet is running)
+    Tasks,
     /// The recorded events of a run: every arm, park, approve, fire, wake,
     /// verify, ending, delivery, reply — the run's evidence.
     Log {
@@ -299,7 +303,7 @@ async fn main() -> Result<()> {
     // RUST_LOG still controls the level. Subcommands & headless print as usual.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let subcommands = [
-        "arm", "send", "list", "approve", "cancel", "log", "inbox", "dump",
+        "arm", "send", "list", "tasks", "approve", "cancel", "log", "inbox", "dump",
     ];
     let has_sub = args.iter().any(|a| subcommands.contains(&a.as_str()));
     let is_headless = args.iter().any(|a| a == "--headless");
