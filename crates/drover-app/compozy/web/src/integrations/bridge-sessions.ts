@@ -444,6 +444,26 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
       s ? mapSessions(s, query) : errorPayload(503, "drover: no snapshot"),
     );
   }
+  const sessionCreate = /^\/(?:c\/[^/]+\/)?api\/sessions$/.exec(path);
+  if (sessionCreate && method === "POST") {
+    // Their launcher's submit (New session → Start session; the /c
+    // label rides the "Run on" computer). The fleet spawns no
+    // sessions: a dialog is born on its host's pane, and a launched
+    // row would not survive the next list of sessions — the list next
+    // door is the truth (the 1051 law). Their dialog renders the
+    // refusal's word VERBATIM (throwSessionRequestError → body.error),
+    // so the tail's machine word would have been the first thing an
+    // operator read on a real submit (the 1082 slot law; the 1095
+    // vault precedent). 409 is theirs alone — their adapter reads it
+    // as "Max sessions reached", a world that never happened.
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the desk spawns no sessions — a launched session would not survive the next list of sessions; dialogs are born on their hosts' panes",
+      }),
+    );
+  }
   const sessionProcesses =
     /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/processes$/.exec(path);
   if (sessionProcesses && method === "GET") {

@@ -4046,6 +4046,37 @@ describe("drover-bridge domain contracts", () => {
     expect((await cSelection.json()) as unknown[]).toEqual([]);
   });
 
+  it("speaks the fleet's word on the launcher's submit before any operator reaches it", async () => {
+    // The New session dialog's submit door (the agent-create family
+    // next door is already worded and pinned — the launcher's session
+    // door was the last editor verb still on the tail). Unmapped, the
+    // tail's machine word ("…is not mapped yet") or the number-word
+    // fallback would have been the first thing an operator read on a
+    // real submit — their dialog renders the refusal word verbatim
+    // (throwSessionRequestError reads body.error — the 1082 slot law;
+    // the 1095 vault precedent). The fleet spawns no sessions:
+    // sessions are born on their hosts' panes, and a launched row
+    // would not survive the next list of sessions (the list next door
+    // is the truth — the 1051 law). 409 is theirs alone ("Max sessions
+    // reached" — a world that never happened), and the /c label rides
+    // the launcher's "Run on" computer.
+    const createSession = await api("/api/sessions", { method: "POST", body: "{}" });
+    expect(createSession.status).toBe(503);
+    expect((await createSession.json()).error).toBe(
+      "drover: the desk spawns no sessions — a launched session would not survive the next list of sessions; dialogs are born on their hosts' panes",
+    );
+    expect(tauri.state.reports).toContain("mapped POST /api/sessions");
+    const scoped = await api("/c/057b6cd4-0ca6-4dd2-81f8-04ad348b64f7/api/sessions", {
+      method: "POST",
+      body: "{}",
+    });
+    expect(scoped.status).toBe(503);
+    expect((await scoped.json()).error).toContain("the desk spawns no sessions");
+    expect(tauri.state.reports).toContain(
+      "mapped POST /c/057b6cd4-0ca6-4dd2-81f8-04ad348b64f7/api/sessions",
+    );
+  });
+
   it("refuses the registry's write verbs on the desk: the room cannot remove or archive itself", async () => {
     // The desk row's menu (settings -> projects) offers Archive/Remove,
     // and their confirm dialog renders the failure's message slot — the
