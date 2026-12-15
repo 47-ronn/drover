@@ -473,6 +473,19 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                     break;
                 }
             }
+            // CLI/DSL parity (`--verify-on without --verify` — the CLI
+            // bails, the loader calls the file broken): a verify HOST
+            // without a verify COMMAND is an orphan. The old submit
+            // dropped it silently and armed without verify while both
+            // siblings refused in words — the row answered to nothing.
+            if refused.is_none() && vf.trim().is_empty() && !vo.trim().is_empty() {
+                toast(
+                    ui,
+                    "verify on without verify — drop it or add verify".into(),
+                    true,
+                );
+                refused = Some(4);
+            }
             // CLI parity (`--max-iter`): the verify-loop budget;
             // empty = 1 (single pass). Garbage stays in the form.
             let mut max_iter: Option<u32> = Some(1);
@@ -2034,6 +2047,66 @@ mod rows_tests {
             "empty wake = no timer, got {:?}",
             wf.wake_at
         );
+    }
+
+    /// The orphan verify-on refuses in words (the 1122 parity find):
+    /// the submit used to DROP a verify host without a verify command
+    /// and arm without verify, while both siblings refuse in words —
+    /// the CLI bails (`--verify-on without --verify`), the loader calls
+    /// the file broken. The form stays with the caret on the row that
+    /// refused (808); the pair path still arms with the host landing in
+    /// the step.
+    #[test]
+    fn the_arm_submit_refuses_an_orphan_verify_on_and_arms_the_pair() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut f = spine("w1122-orphan");
+        f.verify_on = TextEditor::from("web-2");
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit attempt");
+        // The form STAYS, the caret leads to verify-on: nothing armed.
+        match &ui.modal {
+            Some(crate::ui::Modal::ArmForm(f)) => {
+                assert_eq!(f.field, 4, "the caret lands on the verify-on row")
+            }
+            other => panic!("the form stays: {other:?}"),
+        }
+        assert!(
+            ui.store.get("w1122-orphan").expect("read").is_none(),
+            "the orphan never arms (bare_ui's db is shared — the row's own name judges)"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("verify on without verify")),
+            "the refusal names the orphan: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        // The pair arms: verify + verify-on → the step carries the host
+        // (the CLI's --verify-on parity).
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        let mut f = spine("w1122-pair");
+        f.verify = TextEditor::from("cargo test");
+        f.verify_on = TextEditor::from("web-2");
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        let wf = ui
+            .store
+            .list()
+            .expect("rows")
+            .into_iter()
+            .find(|w| w.name == "w1122-pair")
+            .expect("the armed pair");
+        let v = wf.verify.expect("the verify step");
+        assert_eq!(v.agent, "web-2", "the verify-on host lands: {v:?}");
+        assert_eq!(v.command, "cargo test");
     }
 
     /// The wake-in row paints the EDITOR'S VALUE — verbatim, no unit

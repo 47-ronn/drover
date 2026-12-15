@@ -43,7 +43,7 @@ verify   = "cargo test --workspace"     # optional: shell command on dst (or
 verify_on = "web-1"                    #   verify_on); exit 0 ends the workflow
                                        #   done, a failure re-dispatches up to
                                        #   max_iter, then ends exhausted
-max_iter = 3                           # dispatch budget (default 1)
+max_iter = 3                           # dispatch budget ≥ 1 (default 1)
 wake_in  = 3600                        # optional: seconds after arming — fire
                                        #   even if the join is not met yet (a
                                        #   pure timer when no sources are set).
@@ -181,6 +181,19 @@ impl Declared {
             (None, None) => None,
         };
         let now = crate::now_ms();
+        // The budget is ≥ 1 everywhere (the form refuses 0 with words,
+        // the CLI refuses it): a silent `.max(1)` armed a workflow
+        // different from the one the file described — a broken file with
+        // the reason is the loader's honest shape (143/146).
+        let max_iter = match self.max_iter {
+            None => 1u32,
+            Some(0) => {
+                return Err(anyhow::anyhow!(
+                    "max_iter expects a number ≥ 1 — omit it for a single pass"
+                ))
+            }
+            Some(n) => n,
+        };
         Ok(Workflow {
             id: uuid::Uuid::new_v4().to_string(),
             name: self.name.clone(),
@@ -196,7 +209,7 @@ impl Declared {
             dst_agent: self.dst,
             prompt: self.prompt,
             verify,
-            max_iterations: self.max_iter.unwrap_or(1).max(1),
+            max_iterations: max_iter,
             require_gate: self.gate,
             state: "armed".into(),
             iterations: 0,
@@ -427,6 +440,10 @@ mod tests {
             doc.contains("refuses naming the rows"),
             "the ambiguity contract is the honest one (never guesses)"
         );
+        assert!(
+            doc.contains("dispatch budget ≥ 1"),
+            "the budget's floor is spoken to the agents reading the DSL"
+        );
         // And the OLD legs stay spoken (no regression to a shorter promise).
         assert!(doc.contains("drover log <workflow-id|name>"));
     }
@@ -585,6 +602,51 @@ mod loader_tests {
         assert!(
             store.get("loader-broken").unwrap().is_none(),
             "the zombie never reached the store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The zero budget refuses in words (the 1122 parity find): the
+    /// loader used to clamp `max_iter = 0` silently to 1 — the file
+    /// armed a workflow different from the one it described. A broken
+    /// file with the reason is the honest shape (143/146): the boot
+    /// survives, the good neighbor arms.
+    #[test]
+    fn load_declared_skips_a_zero_budget_and_arms_the_rest() {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-declare-m{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.toml");
+        std::fs::write(
+            &good,
+            "name = \"loader-mgood\"\ndst = \"local\"\nprompt = \"p\"\n",
+        )
+        .unwrap();
+        let bad = dir.join("zero.toml");
+        std::fs::write(
+            &bad,
+            "name = \"loader-mzero\"\ndst = \"local\"\nprompt = \"p\"\nmax_iter = 0\n",
+        )
+        .unwrap();
+        let db = dir.join("w.db");
+        let store = crate::store::Store::load(db);
+        let (armed, _skipped, broken) = load_declared(&store, &dir).expect("the boot survives");
+        assert_eq!(armed, 1, "the good file armed");
+        assert_eq!(
+            broken,
+            vec![
+                "zero.toml: max_iter expects a number ≥ 1 — omit it for a single pass".to_string()
+            ],
+            "the operator-facing reason is returned"
+        );
+        assert!(
+            store.get("loader-mzero").unwrap().is_none(),
+            "the zero-budget zombie never reached the store"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

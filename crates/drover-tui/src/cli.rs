@@ -415,7 +415,14 @@ pub(crate) async fn manage(
                 anyhow::bail!("--verify-on without --verify — drop it or add --verify");
             }
             if let Some(m) = max_iter {
-                wf.max_iterations = (*m).max(1);
+                // The budget is ≥ 1 everywhere (the form refuses 0 with
+                // words, and now so does the CLI): the old silent
+                // `.max(1)` armed a different workflow than the one the
+                // operator asked for — the 1116 class, a lie to scripts.
+                if *m == 0 {
+                    anyhow::bail!("--max-iter expects a number ≥ 1 (omit it for a single pass)");
+                }
+                wf.max_iterations = *m;
             }
             if let Some(g) = gate {
                 wf.require_gate = *g;
@@ -1124,6 +1131,85 @@ mod cli_tests {
         assert!(
             store.list().unwrap().is_empty(),
             "neither refusal reached the store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The arm grammar's zero-value leg refuses in words (the 1122
+    /// parity find): `--max-iter 0` used to clamp silently to 1 — the
+    /// operator asked for one workflow, got another, no words (the 1116
+    /// class). The form refuses 0 and so does the file loader now; the
+    /// CLI speaks the same contract. The orphan verify-on leg (its
+    /// sibling) is pinned beside it — same family, same voice.
+    #[test]
+    fn the_arm_grammar_refuses_a_zero_budget_and_an_orphan_verify_on() {
+        let dir = std::env::temp_dir().join(format!("drover-arm0-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("arm0.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("arm0.db"),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mk =
+            |max_iter: Option<u32>, verify_on: Option<String>, verify: Option<String>| Cmd::Arm {
+                name: Some("w1122-zero".into()),
+                sources: Vec::new(),
+                join: None,
+                dst: Some("local".into()),
+                prompt: Some("p".into()),
+                verify_on,
+                verify,
+                max_iter,
+                gate: None,
+                wake_in: None,
+                from_file: None,
+            };
+        let err = rt
+            .block_on(manage(&cfg, &store, &mk(Some(0), None, None), None))
+            .expect_err("a zero budget refuses");
+        assert!(
+            format!("{err:#}").contains("max-iter expects a number ≥ 1"),
+            "the zero-budget refusal speaks: {err:#}"
+        );
+        let err = rt
+            .block_on(manage(
+                &cfg,
+                &store,
+                &mk(None, Some("web-2".into()), None),
+                None,
+            ))
+            .expect_err("an orphan verify-on refuses");
+        assert!(
+            format!("{err:#}").contains("verify-on without --verify"),
+            "the orphan refusal speaks: {err:#}"
+        );
+        assert!(
+            store.list().unwrap().is_empty(),
+            "neither refusal armed anything"
+        );
+        // The honest 3 arms with its budget (the refusal never scared
+        // the real values away).
+        let ok = rt
+            .block_on(manage(&cfg, &store, &mk(Some(3), None, None), None))
+            .expect("a real budget arms");
+        assert!(matches!(ok, CliOutcome::Done), "arms to Done");
+        assert_eq!(
+            store
+                .find_by_name("w1122-zero")
+                .unwrap()
+                .expect("the row")
+                .max_iterations,
+            3
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
