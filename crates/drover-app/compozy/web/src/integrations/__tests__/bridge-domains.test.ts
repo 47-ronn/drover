@@ -4565,6 +4565,25 @@ describe("drover-bridge domain contracts", () => {
     expect(await folders.json()).toEqual({ folders: [], placements: [] });
   });
 
+  it("answers the launcher's per-computer definitions read with the desk's roster", async () => {
+    // The session-create dialog's agent picker asks the PICKED computer
+    // for its agent definitions (apiClientFor — found live, wave 1100:
+    // picking "Run on: kkk" burned GET /c/{id}/api/agents with retries).
+    // The /c prefix is the transport label, not a different world: the
+    // roster is the desk door's own bytes (the fleet registers no agent
+    // files), and the picker's catalog read stops burning the tail.
+    const desk = await api("/api/agents");
+    const scoped = await api("/c/kkk-id/api/agents");
+    expect(scoped.status).toBe(200);
+    expect(await scoped.text()).toEqual(await desk.text());
+    expect(tauri.state.reports).toContain("mapped GET /c/kkk-id/api/agents");
+    // The definitions detail doors keep their per-label mapping (the
+    // catalog row under the computer label too).
+    tauri.state.snap = fleetSnapshot();
+    const scopedDetail = await api("/c/kkk-id/api/agents/kkk");
+    expect(scopedDetail.status).toBe(200);
+  });
+
   it("speaks the agents catalog: capable hosts only, busy split off the panes", async () => {
     tauri.state.snap = fleetSnapshot();
     const res = await api("/api/agents/catalog");

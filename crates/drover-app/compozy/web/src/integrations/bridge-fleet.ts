@@ -665,7 +665,17 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(settingsProviderUsageSection());
   }
-  if (method === "GET" && path === "/api/agents") {
+  // The list door takes the optional /c scope (the 1062 transport law):
+  // the session-create dialog's agent picker asks the PICKED computer for
+  // its agent definitions through apiClientFor (found live, wave 1100:
+  // picking "Run on" burned the computer-scoped read ~1/s). The roster is
+  // the desk's own honest bytes under every label — the fleet registers
+  // no agent files, they live on the hosts — and their own canSubmit gate
+  // (hasAgents) then keeps Start honestly dimmed instead of the picker
+  // choking on the tail's machine word.
+  const agentsList =
+    method === "GET" ? /^\/(?:c\/[^/]+\/)?api\/agents$/.exec(path) : null;
+  if (agentsList !== null) {
     report(key, "mapped");
     return Promise.resolve(emptyAgents());
   }
