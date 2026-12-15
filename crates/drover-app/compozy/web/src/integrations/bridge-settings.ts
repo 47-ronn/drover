@@ -343,6 +343,21 @@ export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return marketplaceSettingsSection();
   }
+  // The marketplace page's save bar: the Save mutation PATCHes the
+  // catalog config and renders the failure's message verbatim
+  // (saveError → SettingsSaveBar). A written config would not survive
+  // the next read — the GET above answers base_url "" with the off
+  // words 0s/0s (the PATCH rule) — so the save refuses with the
+  // section's own word at 503, borrowing none of their keyed statuses.
+  if (method === "PATCH" && path === "/api/settings/marketplace") {
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the fleet keeps no marketplace catalog to configure — the next read would still say none",
+      }),
+    );
+  }
   if (method === "GET" && path === "/api/settings/mcp-servers") {
     report(key, "mapped");
     return mcpServersCollection(query);
@@ -358,6 +373,27 @@ export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
   if (method === "GET" && path === "/api/extensions") {
     report(key, "mapped");
     return extensionsRoster();
+  }
+  // The Add ▾ install dialog (Browse/Installed): the form's preview and
+  // the install fire these doors, and the dialog renders error.message
+  // inline (previewError / the store's error slot). The roster next
+  // door answers {extensions: []} and the next read would not return
+  // the install (the PATCH rule) — the install family refuses with its
+  // own word; the per-extension sub-doors behind the empty roster stay
+  // on the tail (pinned in the grid with the reason).
+  if (
+    method === "POST" &&
+    (path === "/api/extensions" || path === "/api/extensions/preview-install")
+  ) {
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          path === "/api/extensions"
+            ? "drover: the fleet installs no extensions — the roster stays empty and would not return this install"
+            : "drover: the fleet keeps no extension catalog to preview an install from",
+      }),
+    );
   }
   if (method === "GET" && path === "/api/skills") {
     report(key, "mapped");

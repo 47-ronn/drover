@@ -82,6 +82,44 @@ export async function routeDock(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(json(200, marketplaceRefreshEmpty()));
   }
+  // The Add plugin marketplace… dialog (Settings › Marketplace and the
+  // window's Add ▾) fires this door twice per add: the dry_run preview,
+  // then the register. Its failure banner renders the body's word
+  // verbatim (describeMarketplaceFailure's default branch — the tail's
+  // machine word was the banner's title). The fleet feeds no
+  // marketplace: the sources roster next door answers {sources: []}
+  // and the next list would still say none (the PATCH rule), and none
+  // of their keyed codes may be borrowed — source_exists 409 claims a
+  // registry to collide with (none exists), invalid_ref 400 claims an
+  // inspection of the reference the fleet never did. 503 leaves the
+  // word to the fleet. The dry_run flag rides the query past the match.
+  if (method === "POST" && path === "/api/marketplace/sources") {
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the fleet feeds no marketplace — a registered source would not survive the next list of sources",
+      }),
+    );
+  }
+  // The detail deep-link (/marketplace/$entryId). Their classifier keys
+  // the status: 404 renders MarketplaceDetailNotFound — the truth for a
+  // catalog that holds no entries at all — while the tail's 503
+  // rendered "Unable to load this item" with the machine word in the
+  // cause line (the 1082 slot). No such entry exists; their not-found
+  // state IS the honest machine here (the 1085 law: the refusal is the
+  // input their honest state machine takes, the 1083 class). The
+  // adapter rides the plain desk client (no computer scope — the /c
+  // prefix would be a door nobody knocks on), so the match is exact.
+  if (method === "GET" && /^\/api\/marketplace\/entries\/[^/]+$/.test(path)) {
+    report(key, "mapped");
+    const id = decodeURIComponent(path.slice("/api/marketplace/entries/".length));
+    return Promise.resolve(
+      json(404, {
+        error: `drover: no marketplace entry '${id}' — the fleet keeps no catalog at all`,
+      }),
+    );
+  }
   if (method === "GET" && path === "/api/automation/triggers") {
     report(key, "mapped");
     return Promise.resolve(json(200, automationTriggersEmpty()));

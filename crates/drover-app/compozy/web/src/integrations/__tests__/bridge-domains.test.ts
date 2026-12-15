@@ -644,6 +644,42 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped POST /api/marketplace/refresh");
   });
 
+  it("speaks the add-source and entry-detail doors' fleet words", async () => {
+    const addBody = JSON.stringify({ ref: "github.com/example/plugins", name: "example" });
+    // The Add plugin marketplace… dialog runs the dry_run preview, then
+    // the register; its failure banner renders the body's word verbatim
+    // (the 1082 slot) — the fleet's word instead of the machine's.
+    const preview = await api("/api/marketplace/sources?dry_run=true", {
+      method: "POST",
+      body: addBody,
+    });
+    expect(preview.status).toBe(503);
+    expect(await preview.json()).toEqual({
+      error:
+        "drover: the fleet feeds no marketplace — a registered source would not survive the next list of sources",
+    });
+    const register = await api("/api/marketplace/sources", { method: "POST", body: addBody });
+    expect(register.status).toBe(503);
+    expect(await register.json()).toEqual({
+      error:
+        "drover: the fleet feeds no marketplace — a registered source would not survive the next list of sources",
+    });
+    expect(tauri.state.reports).toContain("mapped POST /api/marketplace/sources");
+    // The detail deep-link: their classifier keys the status — 404
+    // renders their own not-found state, which says the truth (the
+    // catalog holds no entries at all); the tail's 503 rendered
+    // "Unable to load this item" with the machine word in the cause
+    // line. The desk client only: no computer-scoped caller exists for
+    // the marketplace (their adapters ride the plain apiClient) — a /c
+    // URL would be a door nobody knocks on; the tail answers it.
+    const detail = await api("/api/marketplace/entries/neon?source=community");
+    expect(detail.status).toBe(404);
+    expect(await detail.json()).toEqual({
+      error: "drover: no marketplace entry 'neon' — the fleet keeps no catalog at all",
+    });
+    expect(tauri.state.reports).toContain("mapped GET /api/marketplace/entries/neon");
+  });
+
   it("answers the automations lists with their empty scheduled words", async () => {
     const triggers = await api("/api/automation/triggers?enabled=true");
     expect(triggers.status).toBe(200);
@@ -1730,17 +1766,68 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/skills");
   });
 
+  it("refuses the marketplace save and the extension install with their own words", async () => {
+    // The marketplace page's save bar renders the failure's message
+    // verbatim (saveError); a written config would not survive the next
+    // read (the GET next door answers base_url "" — the PATCH rule).
+    const save = await api("/api/settings/marketplace", {
+      method: "PATCH",
+      body: JSON.stringify({ config: { base_url: "https://example.com", timeout: "5s", ttl: "1h" } }),
+    });
+    expect(save.status).toBe(503);
+    expect(await save.json()).toEqual({
+      error:
+        "drover: the fleet keeps no marketplace catalog to configure — the next read would still say none",
+    });
+    expect(tauri.state.reports).toContain("mapped PATCH /api/settings/marketplace");
+    // The Add ▾ install dialog renders error.message inline (the
+    // preview field and the store's error slot); the roster next door
+    // says {extensions: []} and the next read would not return the
+    // install (the PATCH rule).
+    const installBody = JSON.stringify({ ref: "github.com/example/tool", source: "github" });
+    const preview = await api("/api/extensions/preview-install", {
+      method: "POST",
+      body: installBody,
+    });
+    expect(preview.status).toBe(503);
+    expect(await preview.json()).toEqual({
+      error: "drover: the fleet keeps no extension catalog to preview an install from",
+    });
+    const install = await api("/api/extensions", { method: "POST", body: installBody });
+    expect(install.status).toBe(503);
+    expect(await install.json()).toEqual({
+      error:
+        "drover: the fleet installs no extensions — the roster stays empty and would not return this install",
+    });
+    expect(tauri.state.reports).toContain("mapped POST /api/extensions/preview-install");
+    expect(tauri.state.reports).toContain("mapped POST /api/extensions");
+  });
+
   it("refuses the rosters' write verbs and sub-doors", async () => {
-    // Install/enable/expose would pretend to mutate registries the
-    // fleet keeps none of (the PATCH rule); the {name} sub-doors are
-    // unreachable from an empty roster — the honest tail answers them.
+    // The 1087 machine sweep sorted the families by reachability. The
+    // per-source verbs (PATCH/DELETE {name}, POST {name}/refresh) act on
+    // source ROWS and the roster next door answers {sources: []} — no
+    // row exists on screen to act from. The skills {name}/* family has
+    // ZERO mounted consumers anywhere (the hooks are exported but never
+    // mounted; the expose panel lives only in stories and tests). The
+    // agent-skill-reviews family mounts only inside a `session.report`
+    // transcript part — the fleet serves no transcript (the 695 law)
+    // and no report entries (the honest roster, 1086) — gated twice
+    // cold. The batch update rides extension rows the same empty roster
+    // never renders. The honest tail answers them all.
     for (const [method, path] of [
-      ["POST", "/api/extensions"],
       ["POST", "/api/extensions/update"],
+      ["PATCH", "/api/marketplace/sources/alpha"],
+      ["DELETE", "/api/marketplace/sources/alpha"],
+      ["POST", "/api/marketplace/sources/alpha/refresh"],
       ["GET", "/api/extensions/alpha/logs"],
       ["GET", "/api/skills/alpha"],
+      ["GET", "/api/skills/alpha/content"],
+      ["GET", "/api/skills/alpha/shadows"],
       ["POST", "/api/skills/alpha/enable"],
       ["POST", "/api/skills/alpha/expose"],
+      ["GET", "/api/agent-skill-reviews/r1"],
+      ["POST", "/api/agent-skill-reviews/r1/approve"],
     ] as const) {
       const res = await api(path, { method });
       expect(res.status, `${method} ${path}`).toBe(503);
