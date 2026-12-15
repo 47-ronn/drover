@@ -2049,9 +2049,12 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         tracing::trace!(target: "keys", "swallow: copy mode");
         return crate::copy_mode::copy_key(ui, &key);
     }
-    // A modal swallows the rest.
+    // A modal swallows the rest. The variant rides the trace (wave-894's
+    // "the ghost's eyes" completed, wave 1101: an invisible modal held the
+    // keyboard for minutes and the log could not name it — the operator
+    // guessed instead of reading).
     if let Some(modal) = ui.modal.clone() {
-        tracing::trace!(target: "keys", "swallow: modal");
+        tracing::trace!(target: "keys", variant = ?modal, "swallow: modal");
         return modal_key(ui, board, modal, &key);
     }
     // A detail screen: Esc/⏎ back (its verbs live in detail.rs).
