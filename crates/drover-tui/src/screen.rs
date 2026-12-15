@@ -28,22 +28,10 @@ pub(crate) fn strip_dot(autonomous: bool) -> &'static str {
     }
 }
 
-/// The row's word for a host (wave 914): the name — plus the id8 ONLY when
-/// the name is ambiguous in the roster. Two same-named hosts (twins) must
-/// be tellable apart ON the rows without opening the card (the wave-913
-/// live find: the operator navigated twins by the card's id); a unique
-/// name stays clean — there the id is noise, the name IS the address.
-/// Chars-slice for the id8: ids are foreign words, never byte-sliced (the
-/// 738 panic class).
-pub(crate) fn row_name(name: &str, id: &str, roster: &[drover_core::AgentInfo]) -> String {
-    let twins = roster.iter().filter(|a| a.name == name).count() > 1;
-    if twins {
-        let id8: String = id.chars().take(8).collect();
-        format!("{name} ({id8})")
-    } else {
-        name.to_string()
-    }
-}
+/// The row's word for a host (wave 914) — the derivation moved to core in
+/// wave 1130 so the holder can ride beside its legs in ONE place; the TUI
+/// speaks the same words through this re-export.
+pub(crate) use drover_core::workflow::row_name;
 
 pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect) {
     let [side, main] = Layout::horizontal([Constraint::Length(26), Constraint::Min(8)]).areas(area);

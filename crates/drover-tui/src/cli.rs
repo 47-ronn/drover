@@ -72,6 +72,23 @@ fn list_row(w: &Workflow) -> String {
 /// the deadline escapes the join, never the human). Ungated arms keep
 /// "fires anyway": a pure timer or a woken fire is exactly what
 /// happens there. Pure (unit-tested).
+/// The machine's JSON mouth for one workflow (wave 1130): the store's raw
+/// row VERBATIM — every field the scripts already parse rides untouched —
+/// plus `holder`, the board's own answer (who holds the next step) through
+/// the SAME derivation every face speaks. The derivation used to live in
+/// the TUI crate, so the dump carried the fields but not the answer: a
+/// script had to re-implement the wake/gate/vacuous subtleties and drift.
+fn dump_row(w: &Workflow) -> Result<serde_json::Value> {
+    let mut v = serde_json::to_value(w)?;
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert(
+            "holder".into(),
+            serde_json::json!(crate::workflows::holder(w, &[])),
+        );
+    }
+    Ok(v)
+}
+
 #[must_use]
 fn wake_receipt_line(gate: bool, no_sources: bool, wake_at: u64) -> String {
     if gate {
@@ -855,7 +872,8 @@ pub(crate) async fn manage(
         }
         Cmd::Dump => {
             let all = store.list()?;
-            println!("{}", serde_json::to_string_pretty(&all)?);
+            let rows: Result<Vec<serde_json::Value>> = all.iter().map(dump_row).collect();
+            println!("{}", serde_json::to_string_pretty(&rows?)?);
             Ok(CliOutcome::Done)
         }
     }
@@ -865,6 +883,7 @@ pub(crate) async fn manage(
 mod cli_tests {
     use super::age_stamp;
     use super::ambiguity_note;
+    use super::dump_row;
     use super::handle_refusal_lines;
     use super::inbox_full_lines;
     use super::inbox_row;
@@ -2426,6 +2445,83 @@ mod cli_tests {
             log_header("env-1", None, "message 'w817probe'"),
             "== env-1 (message 'w817probe') =="
         );
+    }
+
+    /// The machine's JSON mouth answers the board's question (the 1130
+    /// parity): each dump row carries `holder` beside EVERY legacy field —
+    /// the scripts' old reads (`.[].state`, `.[].note`, …) stay byte-stable,
+    /// the new key rides the SAME derivation the board and `drover list`
+    /// speak. The holder table exact per state, the key set complete.
+    #[test]
+    fn the_dump_row_speaks_the_holder_beside_every_legacy_field() {
+        let now = drover_core::now_ms();
+        let wf = |state: &str, gate: bool, wake: Option<u64>| Workflow {
+            id: "6c85dafb-f2f1-4a34-ae20-4e900039e397".into(),
+            name: "w1130".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: gate,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: wake,
+            fired_task_status: None,
+        };
+        let row = dump_row(&wf("needs_human:x", true, None)).unwrap();
+        assert_eq!(row["holder"], "you", "a parked gate answers you: {row}");
+        // The ALWAYS-present legacy keys all ride — a script's existing
+        // reads are safe. (The Option fields — fired_task/note/wake_at/
+        // fired_task_status — skip when None: the pre-existing dump
+        // contract, asserted below on a row that carries them.)
+        for key in [
+            "id",
+            "name",
+            "state",
+            "sources",
+            "join",
+            "dst_agent",
+            "prompt",
+            "verify",
+            "max_iterations",
+            "require_gate",
+            "iterations",
+            "created_at",
+            "state_changed_at",
+        ] {
+            assert!(
+                row.get(key).is_some(),
+                "the legacy key `{key}` still rides: {row}"
+            );
+        }
+        // An Option-carrying row: the skip-if-none fields ride when Some,
+        // beside the holder.
+        let mut with_opts = wf("armed", false, Some(now + 60_000));
+        with_opts.fired_task = Some("aaaaaaaa-1111-0000-0000-000000000009".into());
+        with_opts.note = Some("progress".into());
+        with_opts.fired_task_status = Some("running".into());
+        let row = dump_row(&with_opts).unwrap();
+        for key in ["fired_task", "note", "wake_at", "fired_task_status"] {
+            assert!(
+                row.get(key).is_some(),
+                "the present `{key}` rides beside the holder: {row}"
+            );
+        }
+        let row = dump_row(&wf("armed", false, Some(now + 60_000))).unwrap();
+        assert_eq!(row["holder"], "wake", "a pending timer answers wake: {row}");
+        let row = dump_row(&wf("armed", false, None)).unwrap();
+        assert_eq!(
+            row["holder"], "local",
+            "an ungated armed run answers its dst as typed: {row}"
+        );
+        let row = dump_row(&wf("ended:done", false, None)).unwrap();
+        assert_eq!(row["holder"], "done", "an ending speaks itself: {row}");
     }
 
     /// The inbox row's tail (wave 742): a queued letter speaks its newest

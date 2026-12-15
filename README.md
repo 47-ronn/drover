@@ -239,7 +239,9 @@ drover log <id|name> # the recorded run: every fire, verify, ending — the evid
                      # (the 8-char id8 handle the journal/cards speak resolves too)
 drover approve <id|name>  # release a parked (gated) workflow — its id8 works as well
 drover cancel <id|name>   # end a workflow
-drover dump          # everything as JSON (for scripts)
+drover dump          # everything as JSON (for scripts) — each row carries
+                     # `holder`, who holds the next step (the board's own
+                     # question, the same derivation every surface speaks)
 
 # The verbs' exit codes tell scripts the truth: a refusal — no such workflow,
 # an ambiguous name, nothing parked to approve, a reference with no recorded

@@ -449,9 +449,150 @@ pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The row's word for a host (wave 914, moved to core in wave 1130 so the
+/// holder derivation can live beside it): the name — plus the id8 ONLY when
+/// the name is ambiguous in the roster. Two same-named hosts (twins) must
+/// be tellable apart ON the rows without opening the card (the wave-913
+/// live find: the operator navigated twins by the card's id); a unique
+/// name stays clean — there the id is noise, the name IS the address.
+/// Chars-slice for the id8: ids are foreign words, never byte-sliced (the
+/// 738 panic class).
+#[must_use]
+pub fn row_name(name: &str, id: &str, roster: &[crate::AgentInfo]) -> String {
+    let twins = roster.iter().filter(|a| a.name == name).count() > 1;
+    if twins {
+        let id8: String = id.chars().take(8).collect();
+        format!("{name} ({id8})")
+    } else {
+        name.to_string()
+    }
+}
+
+/// The board's word for a workflow's dst host (wave 915, moved to core in
+/// wave 1130 beside the holder): an exact id speaks the host's name —
+/// marked when that name is ambiguous (the [`row_name`] rule); a UNIQUE
+/// name stays clean (the resolver takes it to exactly this host); an
+/// AMBIGUOUS name says so — nobody holds the step (the dispatch refuses
+/// it, the journal speaks the resolver's words); an unknown word rides as
+/// typed (the relay names the miss).
+#[must_use]
+pub fn dst_word(dst: &str, roster: &[crate::AgentInfo]) -> String {
+    if let Some(a) = roster.iter().find(|a| a.id == dst) {
+        return row_name(&a.name, &a.id, roster);
+    }
+    let twins = roster.iter().filter(|a| a.name == dst).count();
+    if twins > 1 {
+        return format!("{dst} (ambiguous)");
+    }
+    dst.to_string()
+}
+
+/// Who holds the next step — the question the board exists to answer
+/// (moved to core in wave 1130: the derivation used to live in the TUI
+/// crate, and `drover dump` — the machine's JSON mouth — carried the raw
+/// fields but NOT the answer, so a script wanting it had to re-implement
+/// the subtleties and drift). The host's word speaks [`dst_word`] (wave
+/// 915): on twins an id-dst names its twin, an ambiguous name-dst refuses
+/// to pretend one. Every face shares this ONE derivation (the board's
+/// step cell, `drover list`, the log header, and `dump`'s holder field —
+/// they cannot drift apart).
+#[must_use]
+pub fn holder(w: &Workflow, roster: &[crate::AgentInfo]) -> String {
+    let now = crate::now_ms();
+    match w.state_of() {
+        Some(WfState::NeedsHuman { .. }) => "you".into(),
+        Some(WfState::Armed) => {
+            if w.sources.is_empty() {
+                if w.require_gate {
+                    // The gated vacuous join parks on the human at the
+                    // FIRST tick — the park is store-only, no wire is
+                    // touched (step_armed → join_met → gate). The arm
+                    // receipt's own word (1026): "parks now (no sources)
+                    // — the deadline won't fire it". Neither a pending
+                    // timer nor the dst host ever holds this row: the
+                    // certain next step is the approval (wave 1045 — the
+                    // holder kept promising the timer/host through the
+                    // pre-park window, the receipt-vs-board lie 1044
+                    // fixed on the detail's wake line).
+                    "you".into()
+                } else if w.wake_at.is_some_and(|t| t > now) {
+                    // The pure timer: an UNGATED arm with a FUTURE wake
+                    // deadline has dispatched nothing yet — the deadline
+                    // holds the next step, the host holds nothing. The
+                    // vacuous truth below (firing and retrying at dst) is
+                    // for arms WITHOUT a pending timer (the 153/154 family;
+                    // wave 830: a timer mid-wait read `→ dst`).
+                    "wake".into()
+                } else {
+                    dst_word(&w.dst_agent, roster)
+                }
+            } else {
+                "sources".into()
+            }
+        }
+        Some(WfState::Approved) => {
+            // Nothing to wait for: the gate is RELEASED and the very next
+            // tick dispatches the first iteration at dst (step_approved).
+            // The HOST holds the next step — not phantom sources (the
+            // vacuous-honesty family, 153/154; wave 743 live find: an
+            // ungated empty-source workflow stuck on a refusing host read
+            // `→ sources`). With sources the word is dst too (wave 1045,
+            // the same phantom on the approved lane): the sources are
+            // TERMINAL here — that is why the row parked and was approved;
+            // they hold nothing. Only a world that moved under the
+            // approval re-parks, and the park line speaks when it does.
+            dst_word(&w.dst_agent, roster)
+        }
+        Some(WfState::Fired) => dst_word(&w.dst_agent, roster),
+        Some(WfState::Verifying) => "verify".into(),
+        Some(WfState::Ended { ending }) => ending.as_str().into(),
+        None => "?".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The holder derivation now lives in core (wave 1130) — core pins its
+    /// own truth table: every lane's word, and the roster legs (`dst_word`)
+    /// stay store-only-honest with an empty roster.
+    #[test]
+    fn the_holder_answers_who_holds_the_next_step() {
+        let now = crate::now_ms();
+        let wf = |state: &str, gate: bool, wake: Option<u64>| Workflow {
+            id: "6c85dafb-f2f1-4a34-ae20-4e900039e396".into(),
+            name: "w".into(),
+            sources: vec![],
+            join: Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: gate,
+            state: state.into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: wake,
+            fired_task_status: None,
+        };
+        assert_eq!(holder(&wf("needs_human:x", true, None), &[]), "you");
+        assert_eq!(
+            holder(&wf("armed", true, None), &[]),
+            "you",
+            "gated vacuous parks at the first tick"
+        );
+        assert_eq!(holder(&wf("armed", false, Some(now + 60_000)), &[]), "wake");
+        assert_eq!(holder(&wf("armed", false, None), &[]), "local");
+        assert_eq!(holder(&wf("approved", false, None), &[]), "local");
+        assert_eq!(holder(&wf("fired", false, None), &[]), "local");
+        assert_eq!(holder(&wf("verifying", false, None), &[]), "verify");
+        assert_eq!(holder(&wf("ended:done", false, None), &[]), "done");
+        assert_eq!(holder(&wf("ended:failed", false, None), &[]), "failed");
+    }
 
     #[test]
     fn the_empty_verify_command_refuses_at_the_border() {

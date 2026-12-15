@@ -12,7 +12,7 @@ use crate::ui::{
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use drover_core::workflow::{WfState, Workflow};
+use drover_core::workflow::Workflow;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -119,80 +119,12 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
     }
 }
 
-/// The board's word for a workflow's dst host (wave 915): an exact id
-/// speaks the host's name — marked when that name is ambiguous (the
-/// row_name rule); a UNIQUE name stays clean (the resolver takes it to
-/// exactly this host); an AMBIGUOUS name says so — nobody holds the step
-/// (the dispatch refuses it, the journal speaks the resolver's words); an
-/// unknown word rides as typed (the relay names the miss).
-pub(crate) fn dst_word(dst: &str, roster: &[drover_core::AgentInfo]) -> String {
-    if let Some(a) = roster.iter().find(|a| a.id == dst) {
-        return crate::screen::row_name(&a.name, &a.id, roster);
-    }
-    let twins = roster.iter().filter(|a| a.name == dst).count();
-    if twins > 1 {
-        return format!("{dst} (ambiguous)");
-    }
-    dst.to_string()
-}
-
-/// Who holds the next step — the question the board exists to answer.
-/// The host's word speaks dst_word (wave 915): on twins an id-dst names
-/// its twin, an ambiguous name-dst refuses to pretend one. The scripting
-/// surface shares this ONE derivation (`drover list`'s step cell — the
-/// board and the CLI cannot drift apart).
-pub(crate) fn holder(w: &Workflow, roster: &[drover_core::AgentInfo]) -> String {
-    let now = drover_core::now_ms();
-    match w.state_of() {
-        Some(WfState::NeedsHuman { .. }) => "you".into(),
-        Some(WfState::Armed) => {
-            if w.sources.is_empty() {
-                if w.require_gate {
-                    // The gated vacuous join parks on the human at the
-                    // FIRST tick — the park is store-only, no wire is
-                    // touched (step_armed → join_met → gate). The arm
-                    // receipt's own word (1026): "parks now (no sources)
-                    // — the deadline won't fire it". Neither a pending
-                    // timer nor the dst host ever holds this row: the
-                    // certain next step is the approval (wave 1045 — the
-                    // holder kept promising the timer/host through the
-                    // pre-park window, the receipt-vs-board lie 1044
-                    // fixed on the detail's wake line).
-                    "you".into()
-                } else if w.wake_at.is_some_and(|t| t > now) {
-                    // The pure timer: an UNGATED arm with a FUTURE wake
-                    // deadline has dispatched nothing yet — the deadline
-                    // holds the next step, the host holds nothing. The
-                    // vacuous truth below (firing and retrying at dst) is
-                    // for arms WITHOUT a pending timer (the 153/154 family;
-                    // wave 830: a timer mid-wait read `→ dst`).
-                    "wake".into()
-                } else {
-                    dst_word(&w.dst_agent, roster)
-                }
-            } else {
-                "sources".into()
-            }
-        }
-        Some(WfState::Approved) => {
-            // Nothing to wait for: the gate is RELEASED and the very next
-            // tick dispatches the first iteration at dst (step_approved).
-            // The HOST holds the next step — not phantom sources (the
-            // vacuous-honesty family, 153/154; wave 743 live find: an
-            // ungated empty-source workflow stuck on a refusing host read
-            // `→ sources`). With sources the word is dst too (wave 1045,
-            // the same phantom on the approved lane): the sources are
-            // TERMINAL here — that is why the row parked and was approved;
-            // they hold nothing. Only a world that moved under the
-            // approval re-parks, and the park line speaks when it does.
-            dst_word(&w.dst_agent, roster)
-        }
-        Some(WfState::Fired) => dst_word(&w.dst_agent, roster),
-        Some(WfState::Verifying) => "verify".into(),
-        Some(WfState::Ended { ending }) => ending.as_str().into(),
-        None => "?".into(),
-    }
-}
+/// The board's word for a workflow's dst host (wave 915) and who holds the
+/// next step — BOTH moved to core in wave 1130 (`drover dump`'s holder
+/// field needed the derivation, and a copy would drift); the TUI speaks
+/// the same words through these re-exports.
+pub(crate) use drover_core::workflow::dst_word;
+pub(crate) use drover_core::workflow::holder;
 
 /// The board's list items + a map from workflow index to item index (group
 /// headers are items as well, so the two index spaces differ). `width` is
