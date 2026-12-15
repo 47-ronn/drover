@@ -471,6 +471,8 @@ impl Ui {
                     title: " history search ".into(),
                     body: format!("no hits for {query:?} on {agent}"),
                     scroll: 0,
+                    filter: None,
+                    applied: String::new(),
                 });
             }
             Ok(hits) => {
@@ -541,6 +543,8 @@ impl Ui {
                 title: " fleet history search ".into(),
                 body,
                 scroll: 0,
+                filter: None,
+                applied: String::new(),
             });
         } else {
             self.modal = Some(Modal::FleetHits {

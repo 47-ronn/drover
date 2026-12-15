@@ -304,16 +304,63 @@ forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              the form — words, the form stays, the caret lands on the
              row that refused (arm, send, ctrl+p's on agent, resume,
              both searches, model, key — nothing rides the wire empty).
+/ finds:      while the help (or any info popup) is open, / opens the
+             filter line — the body narrows LIVE as you type (case
+             insensitive); on an empty line j/k/PgUp/PgDn/g/G
+             still move; ⏎ keeps the narrowing and closes the
+             line, / reopens it, esc clears the text, then the
+             line, then closes.
 ctrl+q quits from anywhere; esc backs out of anything.";
 
-/// One key on an open Info modal: the scroll arms move (clamped to the
-/// body), esc and any other key close for real — the close arms RETURN
-/// (the invisible-modal class: a closed modal is never re-created).
+use crate::text_editor::TextEditor;
+
+/// The narrowing (herdr #1825, the journal's `matches` shape): case-
+/// insensitive substring per logical line; an empty query is the honest
+/// passthrough (the whole body).
+pub fn info_matches<'a>(body: &'a str, query: &str) -> Vec<&'a str> {
+    let q = query.to_ascii_lowercase();
+    body.lines()
+        .filter(|l| q.is_empty() || l.to_ascii_lowercase().contains(&q))
+        .collect()
+}
+
+/// The reading position while narrowed: ` ▕ {shown} of {total}` — the one
+/// honest shape for a narrowed body (the window range inside the matches
+/// is secondary; the counts are the news). Unnarrowed speaks nothing here
+/// (`info_pos` owns the scroll range).
+pub fn info_counter(shown: usize, total: usize, narrowed: bool) -> String {
+    if !narrowed || total == 0 {
+        return String::new();
+    }
+    format!(" ▕ {shown} of {total}")
+}
+
+/// The applied narrowing out of the modal's two states: the open line's
+/// LIVE text wins (the narrowing follows the typing — the copy-mode law),
+/// the applied query holds only while the line is closed.
+fn live_query(filter: Option<&TextEditor>, applied: &str) -> String {
+    match filter {
+        Some(f) if !f.as_str().is_empty() => f.as_str().to_string(),
+        _ => applied.to_string(),
+    }
+}
+
+/// One key on an open Info modal: esc closes for real at every level
+/// (text → line → modal — the invariant holds at each: a closed modal is
+/// never re-created). `/` opens the filter line; while it is open the
+/// printable keys TYPE into it (the 884 rule — a query with text owns the
+/// letters; an EMPTY line still answers the browse grammar, the journal
+/// 362 rule); `⏎` applies the narrowing and closes the line; the scroll
+/// arms clamp to the NARROWED body (a query that moved the list must not
+/// leave the window past its tail).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn info_key(
     modal_slot: &mut Option<Modal>,
     title: String,
     body: String,
     mut scroll: usize,
+    filter: Option<TextEditor>,
+    mut applied: String,
     key: &KeyEvent,
     visible: usize,
 ) -> Result<()> {
@@ -322,12 +369,90 @@ pub(crate) fn info_key(
     // computed from the constant left the help's tail painted off-view —
     // unreachable forever at exactly the geometry with the least space.
     let vis = INFO_VISIBLE.min(visible.max(1));
-    let max = body.lines().count().saturating_sub(vis);
+    // The narrowing follows the line's live text while it is open —
+    // computed per key: the scroll clamp must never run against a stale
+    // list (the class of the selection/row index drift).
+    let mut filter = filter;
+    let narrowed = info_matches(&body, &live_query(filter.as_ref(), &applied));
+    let max = narrowed.len().saturating_sub(vis);
     match key.code {
         KeyCode::Esc => {
-            *modal_slot = None;
-            return Ok(());
+            match filter.as_ref().map(TextEditor::as_str) {
+                // Text in the line: the first esc clears it (the board
+                // muscle — the narrowing lifts with the text).
+                Some(t) if !t.is_empty() => {
+                    if let Some(f) = filter.as_mut() {
+                        f.clear();
+                    }
+                    scroll = 0;
+                }
+                // An open empty line: esc hands the line back (the applied
+                // narrowing survives — reading continues).
+                Some(_) => {
+                    filter = None;
+                }
+                // No line: the modal closes (the invariant).
+                None => {
+                    *modal_slot = None;
+                    return Ok(());
+                }
+            }
         }
+        KeyCode::Char('/') if filter.is_none() => {
+            // Fresh line: re-editing starts from scratch (the palette's
+            // muscle); the applied narrowing lifts while typing — the live
+            // query is the line's own text.
+            filter = Some(TextEditor::new("", false));
+            scroll = 0;
+        }
+        KeyCode::Enter if filter.is_some() => {
+            // ⏎ keeps: the applied narrowing holds, the line closes, the
+            // caret is back to reading. An unchanged list keeps the scroll
+            // (nothing moved under the window); a changed one resets.
+            if let Some(f) = filter.take() {
+                if f.as_str() != applied {
+                    scroll = 0;
+                }
+                applied = f.as_str().to_string();
+            }
+        }
+        // The line owns its letters once it holds text; on an empty line
+        // the browse grammar still moves (the journal 362 rule — a help
+        // reader must not lose j/k to an empty filter line).
+        _ if filter.is_some() => match key.code {
+            KeyCode::Down | KeyCode::Char('j')
+                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
+            {
+                scroll = (scroll + 1).min(max)
+            }
+            KeyCode::Up | KeyCode::Char('k')
+                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
+            {
+                scroll = scroll.saturating_sub(1)
+            }
+            KeyCode::PageDown if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) => {
+                scroll = (scroll + 10).min(max)
+            }
+            KeyCode::PageUp if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) => {
+                scroll = scroll.saturating_sub(10)
+            }
+            KeyCode::Home | KeyCode::Char('g')
+                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
+            {
+                scroll = 0
+            }
+            KeyCode::End | KeyCode::Char('G')
+                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
+            {
+                scroll = max
+            }
+            _ => {
+                if let Some(f) = filter.as_mut() {
+                    f.handle_key(key);
+                    scroll = 0; // the list moved under the window
+                }
+            }
+        },
         KeyCode::Down | KeyCode::Char('j') => scroll = (scroll + 1).min(max),
         KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
         KeyCode::PageDown => scroll = (scroll + 10).min(max),
@@ -343,21 +468,32 @@ pub(crate) fn info_key(
         title,
         body,
         scroll,
+        filter,
+        applied,
     });
     Ok(())
 }
 
-/// The Info modal's visible rows: the body windowed to what the popup
-/// actually fits (`visible`, at most `INFO_VISIBLE`) logical lines at the
-/// scroll offset (the hand-wrapped text needs no display re-wrap — the
-/// popup is sized for its lines).
+/// The Info modal's visible rows: the body NARROWED to the query's
+/// matching lines (herdr #1825; empty query = the whole body), then
+/// windowed to what the popup actually fits (`visible`, at most
+/// `INFO_VISIBLE`) logical lines at the scroll offset (the hand-wrapped
+/// text needs no display re-wrap — the popup is sized for its lines). An
+/// empty narrowed body speaks its honest row (`no rows match the filter`
+/// — the journal's words).
 pub(crate) fn info_rows<'a>(
     title: &'a str,
     body: &'a str,
     scroll: usize,
     visible: usize,
+    query: &str,
 ) -> (&'a str, Vec<Line<'a>>) {
-    let lines: Vec<Line> = body.lines().map(Line::from).collect();
+    let narrowed = info_matches(body, query);
+    let lines: Vec<Line> = if narrowed.is_empty() {
+        vec![Line::from("no rows match the filter")]
+    } else {
+        narrowed.iter().map(|l| Line::from(*l)).collect()
+    };
     let vis = INFO_VISIBLE.min(visible.max(1));
     let s = scroll.min(lines.len().saturating_sub(vis));
     (title, lines.into_iter().skip(s).take(vis).collect())
@@ -383,10 +519,30 @@ pub(crate) fn info_pos(total: usize, scroll: usize, vis: usize) -> String {
 
 /// The footer's words: only the hands that act (the 773/884 rule). The
 /// scroll verbs live only where the body overflows the window — j/k MOVE
-/// here (an info has no filter, the letters are not typing hands) — and
+/// here (with no filter line open the letters are not typing hands; with
+/// an open line holding TEXT the letters type — the footer says so) — and
 /// esc closes always (the modal invariant).
-pub(crate) fn info_footer_segs(total: usize, vis: usize) -> Vec<String> {
+pub(crate) fn info_footer_segs(
+    total: usize,
+    vis: usize,
+    filter_open: bool,
+    narrowed: bool,
+) -> Vec<String> {
     let mut segs: Vec<String> = Vec::new();
+    if filter_open {
+        // The line is open: its hands are the news (the browse grammar on
+        // an empty line still moves — the journal 362 rule).
+        segs.extend([
+            "type narrows".to_string(),
+            "⏎ keep".to_string(),
+            "esc clear".to_string(),
+        ]);
+        return segs;
+    }
+    if narrowed {
+        segs.extend(["/ refine".to_string(), "esc close".to_string()]);
+        return segs;
+    }
     if total > vis {
         segs.extend([
             "↑↓/j/k move".to_string(),
@@ -409,10 +565,286 @@ mod info_tests {
             .join("\n")
     }
 
+    /// A finder body with repeating + mixed-case rows for the narrowing
+    /// pins.
+    fn finder_body() -> String {
+        [
+            "alpha One",
+            "beta two",
+            "ALPHA three",
+            "gamma four",
+            "delta five",
+        ]
+        .join("\n")
+    }
+
+    fn press(code: KeyCode) -> KeyEvent {
+        key(code)
+    }
+
+    /// One press through the REAL handler with the modal's CURRENT
+    /// filter/applied snapshotted first (the args borrow `slot` twice
+    /// otherwise — the two-phase borrow does not cover this order).
+    fn press_on(slot: &mut Option<Modal>, body: &str, scroll: usize, code: KeyCode) {
+        let f = slot_filter_clone(slot);
+        let a = slot_applied_clone(slot);
+        info_key(
+            slot,
+            " help ".into(),
+            body.to_string(),
+            scroll,
+            f,
+            a,
+            &press(code),
+            INFO_VISIBLE,
+        )
+        .unwrap();
+    }
+
+    // === the narrowing (herdr #1825) ===
+
+    #[test]
+    fn info_matches_is_case_insensitive_and_empty_is_passthrough() {
+        let b = finder_body();
+        let hits = info_matches(&b, "alpha");
+        assert_eq!(hits.len(), 2, "lowercase catches any case: {hits:?}");
+        assert_eq!(info_matches(&b, "ALPHA").len(), 2, "uppercase too");
+        assert_eq!(
+            info_matches(&b, "").len(),
+            b.lines().count(),
+            "empty = the whole body"
+        );
+        assert!(
+            info_matches(&b, "zeta").is_empty(),
+            "a miss narrows to none"
+        );
+    }
+
+    #[test]
+    fn info_rows_narrow_and_speak_the_honest_empty_row() {
+        let b = finder_body();
+        let (_, lines) = info_rows(" help ", &b, 0, INFO_VISIBLE, "alpha");
+        assert_eq!(lines.len(), 2, "only the matches are the body: {lines:?}");
+        let (_, none) = info_rows(" help ", &b, 0, INFO_VISIBLE, "zeta");
+        assert_eq!(none.len(), 1);
+        assert!(
+            none[0].to_string().contains("no rows match the filter"),
+            "an empty narrowed body says so, never an empty box: {none:?}"
+        );
+    }
+
+    #[test]
+    fn info_counter_speaks_only_when_narrowed() {
+        assert_eq!(info_counter(3, 40, true), " ▕ 3 of 40");
+        assert_eq!(
+            info_counter(40, 40, false),
+            "",
+            "unnarrowed = the range's job"
+        );
+        assert_eq!(info_counter(0, 0, true), "", "honest zero speaks nothing");
+    }
+
+    /// The round-trip through the REAL handler: `/` opens, letters TYPE
+    /// (the old catch-all CLOSED the info on any other key — the
+    /// regression this pin forbids), ⏎ keeps, esc peels text → line →
+    /// modal.
+    #[test]
+    fn the_filter_round_trips_through_info_key() {
+        let b = finder_body();
+        let mut slot = Some(Modal::Info {
+            title: " help ".into(),
+            body: b.clone(),
+            scroll: 0,
+            filter: None,
+            applied: String::new(),
+        });
+        // `/` opens the line.
+        press_on(&mut slot, &b, 0, KeyCode::Char('/'));
+        let Some(Modal::Info {
+            filter, applied, ..
+        }) = &slot
+        else {
+            panic!("the info stays under the filter");
+        };
+        assert!(
+            filter.is_some() && applied.is_empty(),
+            "a fresh line opens: {filter:?}"
+        );
+        // Letters type into the line — the info must NOT close (the old
+        // catch-all arm's contract dies here).
+        for ch in "alpha".chars() {
+            press_on(&mut slot, &b, 0, KeyCode::Char(ch));
+        }
+        match &slot {
+            Some(Modal::Info {
+                filter,
+                applied,
+                scroll,
+                ..
+            }) => {
+                let Some(f) = filter else {
+                    panic!("the line survives typing")
+                };
+                assert_eq!(f.as_str(), "alpha", "the letters typed");
+                assert_eq!(*scroll, 0, "the list moved — the window restarts");
+                assert!(applied.is_empty(), "nothing applied until ⏎");
+            }
+            other => panic!("typing closed the info: {other:?}"),
+        }
+        // ⏎ applies: the narrowing holds, the line closes.
+        press_on(&mut slot, &b, 0, KeyCode::Enter);
+        match &slot {
+            Some(Modal::Info {
+                filter, applied, ..
+            }) => {
+                assert!(filter.is_none(), "the line closed");
+                assert_eq!(applied, "alpha", "the narrowing holds");
+            }
+            other => panic!("⏎ closed the info: {other:?}"),
+        }
+        // `/` reopens a FRESH line.
+        press_on(&mut slot, &b, 0, KeyCode::Char('/'));
+        match &slot {
+            Some(Modal::Info { filter, .. }) => {
+                assert_eq!(filter.as_ref().map(|f| f.as_str()), Some(""), "fresh line");
+            }
+            other => panic!("/ closed the info: {other:?}"),
+        }
+        // Esc on an empty fresh line: the line closes, the applied
+        // narrowing survives.
+        press_on(&mut slot, &b, 0, KeyCode::Esc);
+        match &slot {
+            Some(Modal::Info {
+                filter, applied, ..
+            }) => {
+                assert!(filter.is_none(), "the empty line closed");
+                assert_eq!(applied, "alpha", "the applied narrowing survives");
+            }
+            other => panic!("esc closed the info: {other:?}"),
+        }
+        // Esc with no line: the modal closes (the invariant).
+        press_on(&mut slot, &b, 0, KeyCode::Esc);
+        assert!(slot.is_none(), "esc without a line closes the info");
+    }
+
+    /// The esc chain's first level: text in the line clears the TEXT (the
+    /// board muscle), the line stays.
+    #[test]
+    fn esc_clears_the_text_before_the_line() {
+        let b = finder_body();
+        let mut slot = Some(Modal::Info {
+            title: " help ".into(),
+            body: b.clone(),
+            scroll: 0,
+            filter: None,
+            applied: String::new(),
+        });
+        press_on(&mut slot, &b, 0, KeyCode::Char('/'));
+        for ch in "alpha".chars() {
+            press_on(&mut slot, &b, 0, KeyCode::Char(ch));
+        }
+        press_on(&mut slot, &b, 0, KeyCode::Esc);
+        match &slot {
+            Some(Modal::Info { filter, .. }) => {
+                let Some(f) = filter else {
+                    panic!("the line survives the text clear")
+                };
+                assert_eq!(f.as_str(), "", "the text cleared");
+            }
+            other => panic!("esc with text closed the info: {other:?}"),
+        }
+    }
+
+    /// The 362/884 pair on the line: an EMPTY line still answers the
+    /// browse grammar (j scrolls); once it holds text the letters TYPE
+    /// (a workflow named with a k was unsearchable once — never here).
+    #[test]
+    fn the_empty_line_scrolls_the_text_line_types() {
+        let b = body(); // 40 lines — scrollable
+        let mut slot = Some(Modal::Info {
+            title: " help ".into(),
+            body: b.clone(),
+            scroll: 0,
+            filter: None,
+            applied: String::new(),
+        });
+        press_on(&mut slot, &b, 0, KeyCode::Char('/'));
+        // j on the EMPTY line scrolls the body.
+        press_on(&mut slot, &b, 0, KeyCode::Char('j'));
+        match &slot {
+            Some(Modal::Info { scroll, .. }) => {
+                assert_eq!(*scroll, 1, "empty line: j scrolls")
+            }
+            other => panic!("j closed the info: {other:?}"),
+        }
+        // One letter gives the line text; the NEXT j must TYPE, not
+        // scroll.
+        press_on(&mut slot, &b, 1, KeyCode::Char('l'));
+        let before = match &slot {
+            Some(Modal::Info { scroll, .. }) => *scroll,
+            other => panic!("l closed the info: {other:?}"),
+        };
+        press_on(&mut slot, &b, before, KeyCode::Char('j'));
+        match &slot {
+            Some(Modal::Info { filter, scroll, .. }) => {
+                let Some(f) = filter else {
+                    panic!("the line survives")
+                };
+                assert_eq!(f.as_str(), "lj", "with text even j types (the 884 rule)");
+                assert_eq!(
+                    *scroll, 0,
+                    "the query changed — the window restarts at the top"
+                );
+            }
+            other => panic!("the typing j closed the info: {other:?}"),
+        }
+    }
+
+    /// The scroll clamp runs against the NARROWED list: two matches can
+    /// never page the window past their tail.
+    #[test]
+    fn the_scroll_clamps_to_the_narrowed_list() {
+        let b = finder_body();
+        let mut slot = Some(Modal::Info {
+            title: " help ".into(),
+            body: b.clone(),
+            scroll: 0,
+            filter: None,
+            applied: String::new(),
+        });
+        press_on(&mut slot, &b, 0, KeyCode::Char('/'));
+        for ch in "alpha".chars() {
+            press_on(&mut slot, &b, 0, KeyCode::Char(ch));
+        }
+        // ⏎ applies, then PgDn: 2 matches with an 18-row window — max 0.
+        press_on(&mut slot, &b, 0, KeyCode::Enter);
+        press_on(&mut slot, &b, 0, KeyCode::PageDown);
+        match &slot {
+            Some(Modal::Info { scroll, .. }) => {
+                assert_eq!(*scroll, 0, "two matches, no paging room")
+            }
+            other => panic!("PgDn closed the info: {other:?}"),
+        }
+    }
+
+    fn slot_filter_clone(slot: &Option<Modal>) -> Option<crate::text_editor::TextEditor> {
+        match slot {
+            Some(Modal::Info { filter, .. }) => filter.clone(),
+            _ => None,
+        }
+    }
+
+    fn slot_applied_clone(slot: &Option<Modal>) -> String {
+        match slot {
+            Some(Modal::Info { applied, .. }) => applied.clone(),
+            _ => String::new(),
+        }
+    }
+
     #[test]
     fn info_rows_window_the_body_to_info_visible_lines() {
         let b = body();
-        let (title, lines) = info_rows(" help ", &b, 0, INFO_VISIBLE);
+        let (title, lines) = info_rows(" help ", &b, 0, INFO_VISIBLE, "");
         assert_eq!(title, " help ");
         assert_eq!(lines.len(), INFO_VISIBLE, "the window is INFO_VISIBLE");
         assert!(
@@ -420,7 +852,7 @@ mod info_tests {
             "the top starts at 0"
         );
         // Scroll 5: the window slides, the count stays.
-        let (_, lines) = info_rows(" help ", &b, 5, INFO_VISIBLE);
+        let (_, lines) = info_rows(" help ", &b, 5, INFO_VISIBLE, "");
         assert_eq!(lines.len(), INFO_VISIBLE);
         assert!(
             lines[0].to_string().contains("line 5"),
@@ -435,7 +867,7 @@ mod info_tests {
         let max = body.lines().count().saturating_sub(INFO_VISIBLE);
         assert_eq!(max, 22);
         // A scroll past the end clamps to the last full window.
-        let (_, lines) = info_rows(" help ", &body, 999, INFO_VISIBLE);
+        let (_, lines) = info_rows(" help ", &body, 999, INFO_VISIBLE, "");
         assert!(
             lines.last().unwrap().to_string().contains("line 39"),
             "the tail visible"
@@ -446,12 +878,16 @@ mod info_tests {
             title: " help ".into(),
             body: body.clone(),
             scroll: 0,
+            filter: None,
+            applied: String::new(),
         });
         info_key(
             &mut slot,
             " help ".into(),
             body.clone(),
             0,
+            None,
+            String::new(),
             &key(KeyCode::PageDown),
             INFO_VISIBLE,
         )
@@ -466,6 +902,8 @@ mod info_tests {
             " help ".into(),
             body.clone(),
             scroll,
+            None,
+            String::new(),
             &key(KeyCode::Home),
             INFO_VISIBLE,
         )
@@ -480,6 +918,8 @@ mod info_tests {
             " help ".into(),
             body.clone(),
             0,
+            None,
+            String::new(),
             &key(KeyCode::Char('x')),
             INFO_VISIBLE,
         )
@@ -789,9 +1229,12 @@ mod info_tests {
     /// sells every arm info_key binds — and no other.
     #[test]
     fn the_info_footer_sells_only_the_hands_that_act() {
-        assert_eq!(info_footer_segs(5, 18), vec!["esc close".to_string()]);
         assert_eq!(
-            info_footer_segs(40, 18),
+            info_footer_segs(5, 18, false, false),
+            vec!["esc close".to_string()]
+        );
+        assert_eq!(
+            info_footer_segs(40, 18, false, false),
             vec![
                 "↑↓/j/k move".to_string(),
                 "PgUp/PgDn page".to_string(),

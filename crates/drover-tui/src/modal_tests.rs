@@ -354,6 +354,8 @@ fn sample_modal(name: &str) -> Modal {
             title: "t".into(),
             body: "b".into(),
             scroll: 0,
+            filter: None,
+            applied: String::new(),
         },
     }
 }

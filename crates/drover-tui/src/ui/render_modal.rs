@@ -374,13 +374,37 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
     // row exceeds the slice width, the title names the cut (` x{N}+`).
     let mut info_vis = crate::help::INFO_VISIBLE;
     let mut info_pos = String::new();
-    let info_crop: String = if let Modal::Info { body, scroll, .. } = modal {
+    // Owned clones: the match below needs `modal` whole — a borrowed
+    // filter field would hold it across the match arm (E0503). The editor
+    // is one short line; the clone is free.
+    let (mut modal_filter, mut modal_applied) =
+        (None::<crate::text_editor::TextEditor>, String::new());
+    let info_crop: String = if let Modal::Info {
+        body,
+        scroll,
+        filter,
+        applied,
+        ..
+    } = modal
+    {
+        modal_filter = filter.clone();
+        modal_applied = applied.clone();
         // The window this frame's popup actually shows (modal_h was
         // published above): the footer row is reserved (body_budget),
         // the clamp mirrors info_rows'.
-        info_vis =
-            crate::help::INFO_VISIBLE.min(crate::help::body_budget(usize::from(ui.modal_h)).max(1));
-        info_pos = crate::help::info_pos(body.lines().count(), *scroll, info_vis);
+        info_vis = crate::help::INFO_VISIBLE
+            .min(crate::help::body_budget(usize::from(ui.modal_h)).max(1))
+            .saturating_sub(usize::from(filter.is_some()));
+        let live = match filter.as_ref().map(|f| f.as_str()) {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => applied.clone(),
+        };
+        let narrowed_rows = crate::help::info_matches(body, &live).len();
+        info_pos = if narrowed_rows != body.lines().count() {
+            crate::help::info_counter(narrowed_rows, body.lines().count(), true)
+        } else {
+            crate::help::info_pos(narrowed_rows, *scroll, info_vis)
+        };
         let iw = (78usize.min(area.width as usize).saturating_sub(2)).saturating_sub(3);
         if body
             .lines()
@@ -403,12 +427,23 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             title,
             body,
             scroll,
+            ..
         } => {
+            let live = match &modal_filter {
+                Some(f) if !f.as_str().is_empty() => f.as_str().to_string(),
+                _ => modal_applied.clone(),
+            };
+            let narrowed = !live.is_empty();
             let (t, l) = crate::help::info_rows(
                 title,
                 body,
                 *scroll,
-                crate::help::body_budget(usize::from(ui.modal_h)),
+                // The filter line eats one body row while it is open (the
+                // footer is chrome and never a body row — the 868 contract
+                // extends to the line).
+                crate::help::body_budget(usize::from(ui.modal_h))
+                    .saturating_sub(usize::from(modal_filter.is_some())),
+                &live,
             );
             // The hand-wrapped lines are wider than a narrow popup: CROP,
             // never re-wrap — a wrapped line eats display rows and pushes
@@ -421,12 +456,38 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
                 .into_iter()
                 .map(|ln| crate::detail::hslice_line(&ln, 0, iw))
                 .collect::<Vec<_>>();
+            // The filter line (herdr #1825) rides as the LAST body row —
+            // the one honest typed-line renderer of the 793/794 family,
+            // the caret drawn only while the line is actually open.
+            if let Some(f) = modal_filter.as_ref() {
+                let suffix = if narrowed {
+                    format!(
+                        "  {}",
+                        crate::help::info_counter(
+                            crate::help::info_matches(body, &live).len(),
+                            body.lines().count(),
+                            true,
+                        )
+                        .trim_start()
+                    )
+                } else {
+                    String::new()
+                };
+                l.push(Line::from(crate::filter_line::filter_line_spans(
+                    " / ▏ ", f, &suffix, iw as u16, true,
+                )));
+            }
             // The footer: the modal's own words (the hands exist in
             // info_key — the 884 family sells them here; on a fitting body
             // only esc's promise). The LAST inner row — the body budget
             // already gave up this row (help::body_budget), so the
             // window's own tail stays in frame.
-            let segs = crate::help::info_footer_segs(body.lines().count(), info_vis);
+            let segs = crate::help::info_footer_segs(
+                body.lines().count(),
+                info_vis,
+                modal_filter.is_some(),
+                narrowed,
+            );
             let footer = crate::ui::verbs_line(area.width.saturating_sub(2) as usize, &segs, 1);
             l.push(Line::from(Span::styled(
                 footer,

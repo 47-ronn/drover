@@ -1719,6 +1719,8 @@ fn the_info_title_speaks_the_crop_at_narrow_geometry() {
         title: " help ".into(),
         body: crate::help::HELP.into(),
         scroll: 0,
+        filter: None,
+        applied: String::new(),
     });
     let wide = form_frame_at(&mut ui, 150, 44);
     let total = crate::help::HELP.lines().count();
@@ -1740,6 +1742,8 @@ fn the_info_title_speaks_the_crop_at_narrow_geometry() {
         title: " help ".into(),
         body: "short body".into(),
         scroll: 0,
+        filter: None,
+        applied: String::new(),
     });
     let bare = form_frame_at(&mut ui, 150, 44);
     assert!(
@@ -2105,6 +2109,8 @@ fn modals() -> Vec<(&'static str, Modal)> {
                 title: "t".into(),
                 body: "b".into(),
                 scroll: 0,
+                filter: None,
+                applied: String::new(),
             },
         ),
         (
@@ -4483,6 +4489,8 @@ fn the_modal_trace_names_are_short_and_explicit() {
         title: " help ".into(),
         body: "the whole help body would flood here".into(),
         scroll: 0,
+        filter: None,
+        applied: String::new(),
     };
     assert_eq!(named(&info), "info");
     // Every name is a lowercase word — greppable, no Debug noise.

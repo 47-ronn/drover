@@ -391,6 +391,8 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 title: " help ".into(),
                 body: crate::help::HELP.into(),
                 scroll: 0,
+                filter: None,
+                applied: String::new(),
             });
         }
         KeyCode::Esc => {

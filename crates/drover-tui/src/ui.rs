@@ -552,12 +552,26 @@ pub(crate) enum Modal {
         /// through this field.
         restore: Option<Box<Modal>>,
     },
-    /// Info text (help, errors) — any key closes.
+    /// Info text (help, host cards, job results) — esc closes (any other
+    /// key closes too while no filter line is open: the reading surfaces
+    /// have no other hands). The body is findable: `/` opens the live
+    /// filter (herdr #1825 — the keybind help narrows as you type), the
+    /// matching lines are the body, `⏎` keeps the narrowing and returns to
+    /// reading.
     Info {
         title: String,
         body: String,
         /// First visible body line (j/k/PgUp/PgDn scroll; esc closes).
         scroll: usize,
+        /// The open filter line (herdr #1825): while `Some`, printable
+        /// keys TYPE into it (the 884 rule — on an empty line the browse
+        /// grammar still scrolls), and the body narrows LIVE to the
+        /// matching lines. `⏎` applies (the line closes, the narrowing
+        /// holds), `/` reopens fresh, esc clears the text, then the line,
+        /// then closes the modal (the invariant holds at every level).
+        filter: Option<crate::text_editor::TextEditor>,
+        /// The applied narrowing (after ⏎). Empty = unfiltered.
+        applied: String,
     },
     /// P1.4 transcript of a workflow's FIRED task (`t` on the board): the
     /// full `TaskGet` answer — status/exit/error + complete output, not the
@@ -2325,6 +2339,8 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                 title: " help ".into(),
                 body: crate::help::HELP.into(),
                 scroll: 0,
+                filter: None,
+                applied: String::new(),
             });
             return Ok(());
         }
@@ -3894,11 +3910,15 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             title,
             body,
             scroll,
+            filter,
+            applied,
         } => crate::help::info_key(
             &mut ui.modal,
             title,
             body,
             scroll,
+            filter,
+            applied,
             key,
             // The body budget: the painted inner height minus the footer
             // row (the footer is chrome, never a body row — the window

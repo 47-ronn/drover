@@ -703,6 +703,8 @@ fn esc_still_closes_modals_with_direct_mode_off() {
         title: "h".into(),
         body: "b".into(),
         scroll: 0,
+        filter: None,
+        applied: String::new(),
     });
     let board = ui.board.blocking_read().clone();
     handle_key(&mut ui, &board, esc_key()).unwrap();
