@@ -4005,6 +4005,47 @@ describe("drover-bridge domain contracts", () => {
     expect(profilesBody[0]?.created_at).toBe(bridge.BOOTED_AT);
   });
 
+  it("speaks ONE desk truth under every computer label: the catalog's /c reads agree with the desk doors", async () => {
+    // The sessions catalog asks each computer's daemon for its
+    // workspaces and profiles (apiClientFor on every roster row — the
+    // 1089 transport; burned live, wave 1097). The fleet has one desk
+    // and one permanent profile, and the session rows we serve on EVERY
+    // computer already carry workspace_id "drover" and profile_name
+    // "default" — a host answering an empty roster would contradict its
+    // own rows (the 1051 doors-agree law). Scope is the transport
+    // label, not a different world: the per-computer doors say the
+    // desk's bytes verbatim.
+    const host = "057b6cd4-0ca6-4dd2-81f8-04ad348b64f7";
+    tauri.state.snap = fleetSnapshot();
+    const deskList = await api("/api/workspaces");
+    const deskListBody = (await deskList.json()) as { workspaces: unknown[] };
+    const cList = await api(`/c/${host}/api/workspaces`);
+    expect(cList.status).toBe(200);
+    const cListBody = (await cList.json()) as { workspaces: unknown[] };
+    expect(cListBody.workspaces).toEqual(deskListBody.workspaces);
+    expect(cListBody.workspaces[0]).toMatchObject({ id: "drover", name: "drover" });
+    expect(tauri.state.reports).toContain(`mapped GET /c/${host}/api/workspaces`);
+    // The detail door takes the label too — same desk, same boot stamp.
+    const cDetail = await api(`/c/${host}/api/workspaces/drover`);
+    expect(cDetail.status).toBe(200);
+    const cDetailBody = (await cDetail.json()) as { workspace: { id: string; created_at: string } };
+    expect(cDetailBody.workspace).toMatchObject({ id: "drover", created_at: bridge.BOOTED_AT });
+    // The profile registry rides the label with its one row — the word
+    // every pane's profile_name already speaks.
+    const deskProfiles = await api("/api/profiles");
+    const deskProfilesBody = (await deskProfiles.json()) as unknown[];
+    const cProfiles = await api(`/c/${host}/api/profiles`);
+    expect(cProfiles.status).toBe(200);
+    const cProfilesBody = (await cProfiles.json()) as Array<{ id: string; name: string; state: string }>;
+    expect(cProfilesBody).toEqual(deskProfilesBody);
+    expect(cProfilesBody[0]).toMatchObject({ name: "default", state: "active" });
+    expect(tauri.state.reports).toContain(`mapped GET /c/${host}/api/profiles`);
+    // The selection read is the same silence under every label.
+    const cSelection = await api(`/c/${host}/api/profiles/selection`);
+    expect(cSelection.status).toBe(200);
+    expect((await cSelection.json()) as unknown[]).toEqual([]);
+  });
+
   it("refuses the registry's write verbs on the desk: the room cannot remove or archive itself", async () => {
     // The desk row's menu (settings -> projects) offers Archive/Remove,
     // and their confirm dialog renders the failure's message slot — the

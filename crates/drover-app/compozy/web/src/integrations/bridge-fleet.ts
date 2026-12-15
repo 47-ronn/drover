@@ -449,17 +449,24 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
     // check-ins editor behind the heartbeat gate, and no report exists
     // to pick. The grid pins each with its reason.
   }
-  if (method === "GET" && path === "/api/profiles") {
-    // The fleet's one permanent profile — their launcher's gate.
+  const cProfiles = /^\/(?:c\/[^/]+\/)?api\/profiles$/.exec(path);
+  if (cProfiles && method === "GET") {
+    // The fleet's one permanent profile — their launcher's gate. The
+    // sessions catalog reads it per computer too (`GET /c/{id}/api/
+    // profiles`, burned live wave 1097): the rows we serve on every
+    // computer carry profile_name "default", so the host's answer is
+    // the same registry bytes — scope is transport, not a world (1051).
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapProfiles(s) : errorPayload(503, "drover: no snapshot")));
   }
-  if (method === "GET" && path === "/api/profiles/selection") {
-    // No profile selections — the shell's own default applies.
+  const cSelection = /^\/(?:c\/[^/]+\/)?api\/profiles\/selection$/.exec(path);
+  if (cSelection && method === "GET") {
+    // No profile selections — the shell's own default applies, under
+    // every computer label the same silence.
     report(key, "mapped");
     return Promise.resolve(json(200, []));
   }
-  const wsDetail = /^\/api\/workspaces\/([^/]+)$/.exec(path);
+  const wsDetail = /^\/(?:c\/[^/]+\/)?api\/workspaces\/([^/]+)$/.exec(path);
   if (wsDetail && method === "GET") {
     report(key, "mapped");
     return snapshot().then((s) =>

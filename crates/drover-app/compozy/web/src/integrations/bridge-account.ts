@@ -181,13 +181,22 @@ export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(json(200, { onboarding: { completed: true, completed_at: nowIso() } }));
   }
-  if (method === "GET" && path === "/api/workspaces") {
+  const wsList = /^\/(?:c\/[^/]+\/)?api\/workspaces$/.exec(path);
+  if (wsList && method === "GET") {
     // One workspace: the room. Sessions/agents organize under it. The
     // desk never changes — created_at/updated_at are THE process boot,
     // the detail door's own law ("the boot stamp — not a per-answer
     // churn"): a per-call stamp said "created 0m ago" on every poll and
     // disagreed with the detail door (the 677/678 class; the grid
     // caught it, wave 1053).
+    //
+    // The sessions catalog asks the question per computer too
+    // (`GET /c/{id}/api/workspaces` — apiClientFor on every roster row,
+    // the 1089 transport). Scope is the transport label, not a
+    // different world: the rows we serve on every computer already
+    // carry workspace_id "drover", so a host answering an empty roster
+    // would contradict its own rows — the same desk bytes answer under
+    // every label (the 1051 doors-agree law; burned live, wave 1097).
     report(key, "mapped");
     return Promise.resolve(
       json(200, {
