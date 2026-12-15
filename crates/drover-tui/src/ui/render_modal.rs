@@ -246,10 +246,18 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         _ => centered(area, 60, 50),
     };
     f.render_widget(Clear, popup);
-    // The ghost's geometry eye (wave 1101's hunt): the variant AND the
+    // The ghost's geometry eye (wave 1101's hunt): WHICH modal and the
     // rect it paints into, per frame — a degenerate/absent rect in the
     // trace means the paint, not the state, is where the ghost lives.
-    tracing::trace!(target: "paint", variant = ?modal, popup = ?popup, "render_modal");
+    // The SHORT name (wave 1104): a per-frame `?modal` Debug printed
+    // whole payloads (the help body — 6.9MB a minute during the 1103
+    // hunt) and trim_log evicted the hunt's own evidence. The Confirm's
+    // question stays its own short field — the 1101 reading lived on it.
+    let question = match &*modal {
+        Modal::Confirm { question, .. } => Some(question.as_str()),
+        _ => None,
+    };
+    tracing::trace!(target: "paint", variant = modal_name(modal), question, popup = ?popup, "render_modal");
     // The screen_h pattern for modals (wave 868): the keys page by what
     // is actually VISIBLE — a popup shrunk by a short terminal must not
     // leave the paging math living at a constant.

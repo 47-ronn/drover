@@ -4343,3 +4343,40 @@ fn the_flush_eye_reads_the_confirm_through_the_real_backend_bytes() {
         "the squashed match carries the question the terminal really received"
     );
 }
+
+/// The trace's short word (wave 1104): the per-frame/swallow traces must
+/// name the modal without printing its payload — the help body flooded
+/// the log 6.9MB a minute during the 1103 hunt and trim_log evicted the
+/// hunt's own evidence. The exhaustive match itself (no wildcard arm) is
+/// the structural guard: a future variant must name itself to compile.
+#[test]
+fn the_modal_trace_names_are_short_and_explicit() {
+    let named = |m: &Modal| modal_name(m);
+    // The hunt's protagonists, by their exact words.
+    let confirm = Modal::Confirm {
+        question: "cancel workflow 'w1104'?".into(),
+        then_do: Box::new(Action::CancelWorkflow {
+            id: "id".into(),
+            name: "w1104".into(),
+        }),
+        restore: None,
+    };
+    assert_eq!(named(&confirm), "confirm");
+    let info = Modal::Info {
+        title: " help ".into(),
+        body: "the whole help body would flood here".into(),
+        scroll: 0,
+    };
+    assert_eq!(named(&info), "info");
+    // Every name is a lowercase word — greppable, no Debug noise.
+    for name in [named(&confirm), named(&info), modal_name(&Modal::Settings)] {
+        assert!(!name.is_empty());
+        assert!(
+            name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+            "the name {name} is a short word, not Debug"
+        );
+        assert!(name.len() < 24, "the name {name} stays short");
+    }
+    // And none of the names carries the payload it replaced.
+    assert!(!named(&info).contains("help body"));
+}

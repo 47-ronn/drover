@@ -676,6 +676,42 @@ pub(crate) enum Modal {
     Settings,
 }
 
+/// The trace's short word for the modal (wave 1104): the eyes' traces
+/// fired `?modal` Debug PER FRAME and PER SWALLOWED KEY, printing whole
+/// payloads — the help body, transcripts, picker rows. The wave-1103 F1
+/// hunt alone flooded the log 6.9MB a minute and `trim_log` evicted the
+/// hunt's own evidence mid-hunt. The name is the fact a trace needs
+/// (WHICH modal); the payload lives in the capture and the flush eye's
+/// needle. No wildcard arm: a future variant must name itself to compile.
+pub(crate) fn modal_name(modal: &Modal) -> &'static str {
+    match modal {
+        Modal::PaneForm { .. } => "pane_form",
+        Modal::SendForm { .. } => "send_form",
+        Modal::KeyForm { .. } => "key_form",
+        Modal::ModelForm { .. } => "model_form",
+        Modal::DialogPicker { .. } => "dialogs",
+        Modal::ResumeForm { .. } => "resume_form",
+        Modal::SearchForm { .. } => "search_form",
+        Modal::FleetSearchForm { .. } => "fleet_search_form",
+        Modal::SearchHits { .. } => "search_hits",
+        Modal::FleetHits { .. } => "fleet_hits",
+        Modal::TranscriptView { .. } => "transcript_view",
+        Modal::FleetTranscript { .. } => "fleet_transcript",
+        Modal::Confirm { .. } => "confirm",
+        Modal::Info { .. } => "info",
+        Modal::TaskTranscript { .. } => "task_transcript",
+        Modal::Inbox { .. } => "inbox",
+        Modal::EnvelopeDetail { .. } => "envelope_detail",
+        Modal::Palette { .. } => "palette",
+        Modal::Journal { .. } => "journal",
+        Modal::ArmForm(_) => "arm_form",
+        Modal::SrcPicker(_) => "src_picker",
+        Modal::HostPicker(_) => "host_picker",
+        Modal::ModelPicker(_) => "model_picker",
+        Modal::Settings => "settings",
+    }
+}
+
 /// A finished async user-verb wire job (BACKLOG #15). A detached worker
 /// parks on the reply bound OFF the console thread and sends the result
 /// here; the app loop drains the channel each frame and fills the modal
@@ -2162,7 +2198,11 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
     // keyboard for minutes and the log could not name it — the operator
     // guessed instead of reading).
     if let Some(modal) = ui.modal.clone() {
-        tracing::trace!(target: "keys", variant = ?modal, "swallow: modal");
+        let question = match &modal {
+            Modal::Confirm { question, .. } => Some(question.as_str()),
+            _ => None,
+        };
+        tracing::trace!(target: "keys", variant = modal_name(&modal), question, "swallow: modal");
         return modal_key(ui, board, modal, &key);
     }
     // A detail screen: Esc/⏎ back (its verbs live in detail.rs).

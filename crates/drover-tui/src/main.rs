@@ -16,6 +16,7 @@ mod input_history;
 mod input_history_tests;
 mod journal;
 mod keys;
+mod log_gap;
 mod modal_tests;
 mod model_picker;
 mod notify;
@@ -312,9 +313,13 @@ async fn main() -> Result<()> {
             .create(true)
             .append(true)
             .open(&log_path)?;
+        // The log names its own silent holes (BACKLOG #55, the wave-1103
+        // find: an 86s subscriber stall looked like "not drawing" in
+        // archaeology). Straight into the stream, not via tracing — the
+        // suspect IS tracing's path.
         tracing_subscriber::fmt()
             .with_env_filter(log_filter)
-            .with_writer(std::sync::Mutex::new(file))
+            .with_writer(std::sync::Mutex::new(log_gap::GapWatch::new(file)))
             .init();
     } else {
         tracing_subscriber::fmt().with_env_filter(log_filter).init();
