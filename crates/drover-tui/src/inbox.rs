@@ -256,12 +256,23 @@ pub fn refresh_detail(env: &mut Envelope, live: &[Envelope]) {
 /// answer — the thing you'd paste into your editor), else the payload.
 /// `None` when both are empty (an empty OSC52 would CLEAR the clipboard).
 pub fn yankable(e: &Envelope) -> Option<String> {
-    let reply = e.reply.as_deref().unwrap_or("").trim();
+    // What you copy is what you SAW: every reading surface strips these
+    // words (the store borders strip host text at write — replied/failed;
+    // the row preview and the detail render strip again), so the copy —
+    // the LAST border, the exit to other apps — strips its own. The
+    // payload is the operator's verbatim bytes by design (the compose
+    // takes a paste as-is; a piped `--color` tool output rides it), so
+    // without this strip the reader would see clean text and paste ANSI
+    // garbage with a toast counting the invisible bytes (the 153/154
+    // class on the mail's copy exit; wave 1124).
+    let reply = drover_core::workflow::strip_ansi(e.reply.as_deref().unwrap_or("").trim())
+        .trim()
+        .to_string();
     if !reply.is_empty() {
-        return Some(reply.to_string());
+        return Some(reply);
     }
-    let payload = e.payload.trim();
-    (!payload.is_empty()).then(|| payload.to_string())
+    let payload = drover_core::workflow::strip_ansi(e.payload.trim());
+    (!payload.trim().is_empty()).then(|| payload.trim().to_string())
 }
 
 /// `R` (resend): a SPENT letter (✗ failed / ✓ replied) re-opens the send
@@ -3272,6 +3283,38 @@ mod tests {
         let mut blank = env("queued", None, 300);
         blank.payload = String::new();
         assert_eq!(yankable(&blank), None);
+    }
+
+    /// The copy exit strips its own (wave 1124): every READING surface
+    /// shows clean words — the store borders strip host text at write,
+    /// the row preview and the detail render strip again — so the yank,
+    /// the LAST border (the exit to other apps), strips too. Otherwise a
+    /// piped `--color` payload (the operator's verbatim bytes by design)
+    /// renders clean and pastes ANSI garbage while the toast counts the
+    /// invisible bytes — the 153/154 class on the mail's copy exit.
+    #[test]
+    fn the_yank_speaks_what_the_surfaces_show_never_the_store_bytes() {
+        // A colored reply (host text that reached an older border-less
+        // store): the paste carries what the detail shows.
+        let mut ansi_reply = env("replied", None, 100);
+        ansi_reply.reply = Some("\u{1b}[31mred answer\u{1b}[0m".into());
+        assert_eq!(yankable(&ansi_reply).as_deref(), Some("red answer"));
+        // The payload twin: the operator's piped colored tool output.
+        let mut ansi_payload = env("delivered", None, 200);
+        ansi_payload.payload = "git log --oneline \u{1b}[33mHEAD\u{1b}[0m -1".into();
+        assert_eq!(
+            yankable(&ansi_payload).as_deref(),
+            Some("git log --oneline HEAD -1"),
+            "what the reader saw is what the paste carries"
+        );
+        // The visible count the toast speaks is this text's count.
+        assert_eq!(
+            yankable(&ansi_payload).map(|t| t.chars().count()),
+            Some("git log --oneline HEAD -1".chars().count()),
+        );
+        // Clean words ride verbatim (the strip is lossless for humans).
+        let plain = env("replied", Some("plain answer"), 300);
+        assert_eq!(yankable(&plain).as_deref(), Some("plain answer"));
     }
 
     #[test]
