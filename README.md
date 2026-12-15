@@ -241,6 +241,13 @@ drover approve <id|name>  # release a parked (gated) workflow — its id8 works 
 drover cancel <id|name>   # end a workflow
 drover dump          # everything as JSON (for scripts)
 
+# The verbs' exit codes tell scripts the truth: a refusal — no such workflow,
+# an ambiguous name, nothing parked to approve, a reference with no recorded
+# events, no such envelope — prints its words AND exits 3 (distinct from 1 =
+# a hard error, 2 = bad usage); the happy paths and honest empties exit 0,
+# and `drover cancel` on an already-ended row stays 0 (idempotent: the asked
+# state already holds, so a cleanup script must not die on the race).
+
 # Or arm from the console: `a` on the [2] workflows board → the arm form.
 # The `src` row's `p` opens live tasks (`task_list`) — it starts on the dst
 # host and `Tab` cycles ALL command-capable hosts; pick one or more with ⏎,

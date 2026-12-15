@@ -316,6 +316,25 @@ fn ambiguity_note(id_or_name: &str, named: usize) -> Option<String> {
     })
 }
 
+/// The machine half of a CLI verb's honesty: the words speak to the
+/// operator, the verdict speaks to the script. `Done` = the asked state
+/// holds (including honest empties — "no workflows" — and the idempotent
+/// cancel on an already-ended row: like `mkdir -p`, the goal is already
+/// met and a cleanup script must not die on the race). `Refused` = the
+/// verb's words said no and NOTHING happened — a missing workflow, an
+/// ambiguous name, an approve with no gate to release, a reference with
+/// no recorded evidence. Hard input/IO errors stay `Err` (exit 1, the
+/// anyhow path); clap's usage errors exit 2; a refusal exits
+/// [`EXIT_REFUSED`] so a script can tell the three apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CliOutcome {
+    Done,
+    Refused,
+}
+
+/// The exit code a [`CliOutcome::Refused`] verb rides.
+pub(crate) const EXIT_REFUSED: i32 = 3;
+
 /// Store-only subcommands: no relay connection needed. (`config_dir` is used
 /// only by the console path — kept in the signature for symmetry.)
 pub(crate) async fn manage(
@@ -323,7 +342,7 @@ pub(crate) async fn manage(
     store: &Store,
     cmd: &Cmd,
     _config_dir: Option<&std::path::Path>,
-) -> Result<()> {
+) -> Result<CliOutcome> {
     match cmd {
         Cmd::Arm {
             name,
@@ -434,7 +453,7 @@ pub(crate) async fn manage(
                 println!("  gated: run `drover approve {handle}` when the board shows NEEDS YOU");
             }
             println!("  watch: drover list  ·  evidence: drover log {handle}");
-            Ok(())
+            Ok(CliOutcome::Done)
         }
         Cmd::Send {
             to,
@@ -453,18 +472,23 @@ pub(crate) async fn manage(
             println!("queued message {handle} → {to} (topic '{topic}')");
             println!("  a running drover delivers it on its next tick");
             println!("  watch: drover inbox --full {handle}  ·  evidence: drover log {handle}");
-            Ok(())
+            Ok(CliOutcome::Done)
         }
         Cmd::Inbox { full } => {
             if let Some(id) = full {
                 let (reference, ambiguous) = resolve_envelope(store, id)?;
                 if let Some(hits) = ambiguous {
                     print_handle_refusal(id, &hits);
-                    return Ok(());
+                    return Ok(CliOutcome::Refused);
                 }
                 let all = store.envelopes()?;
                 let Some(env) = all.iter().find(|e| Some(&e.id) == reference.as_ref()) else {
-                    anyhow::bail!("no envelope {id}");
+                    // The family words (approve/cancel's shape) on stdout —
+                    // the machine half rides the Refused verdict, the bail
+                    // used to move the words to stderr and exit 1 while its
+                    // siblings refused with 0: one contract now.
+                    println!("no envelope '{id}' (drover inbox to see what exists)");
+                    return Ok(CliOutcome::Refused);
                 };
                 println!(
                     "message {}  topic {}  → {}",
@@ -482,17 +506,17 @@ pub(crate) async fn manage(
                 if let Some(r) = &env.reply {
                     println!("--- reply ---\n{r}\n--- end ---");
                 }
-                return Ok(());
+                return Ok(CliOutcome::Done);
             }
             let all = store.envelopes()?;
             if all.is_empty() {
                 println!("no messages (drover send --to <agent> --topic <t> --payload '…')");
-                return Ok(());
+                return Ok(CliOutcome::Done);
             }
             for e in all {
                 println!("{}", inbox_row(&e, drover_core::now_ms()));
             }
-            Ok(())
+            Ok(CliOutcome::Done)
         }
         Cmd::Log { id } => {
             // Workflow id, workflow name, envelope id — plus the SHORT
@@ -523,7 +547,7 @@ pub(crate) async fn manage(
             }
             if let Some(hits) = ambiguous {
                 print_handle_refusal(id, &hits);
-                return Ok(());
+                return Ok(CliOutcome::Refused);
             }
             let events = store.events_for(&reference)?;
             let wf_name = store
@@ -572,8 +596,11 @@ pub(crate) async fn manage(
                 })
                 .unwrap_or_default();
             if events.is_empty() {
+                // A real run always carries at least its `armed` event — no
+                // events means the reference matched nothing. The words say
+                // it; the verdict makes a script see it too.
                 println!("no events recorded for {id}");
-                return Ok(());
+                return Ok(CliOutcome::Refused);
             }
             println!("== {reference} ({wf_name}) ==");
             for e in events {
@@ -584,18 +611,18 @@ pub(crate) async fn manage(
                     drover_core::workflow::truncate(&e.detail, 400)
                 );
             }
-            Ok(())
+            Ok(CliOutcome::Done)
         }
         Cmd::List => {
             let all = store.list()?;
             if all.is_empty() {
                 println!("no workflows (arm one: drover arm --name … --dst … --prompt …)");
-                return Ok(());
+                return Ok(CliOutcome::Done);
             }
             for w in all {
                 println!("{}", list_row(&w));
             }
-            Ok(())
+            Ok(CliOutcome::Done)
         }
         Cmd::Approve { id } => {
             let (wf, named, ambiguous) = resolve_wf(store, id)?;
@@ -604,7 +631,7 @@ pub(crate) async fn manage(
                     Some(hits) => print_handle_refusal(id, &hits),
                     None => println!("no workflow '{id}' (drover list to see what exists)"),
                 }
-                return Ok(());
+                return Ok(CliOutcome::Refused);
             };
             if let Some(note) = ambiguity_note(id, named) {
                 println!("{note}");
@@ -616,8 +643,12 @@ pub(crate) async fn manage(
                 );
             } else {
                 println!("{} ({}) is not parked at a gate", wf.id, wf.name);
+                // The gate was NOT released — nothing happened. A script
+                // waiting for the dispatch must see the refusal, not
+                // mistake it for success.
+                return Ok(CliOutcome::Refused);
             }
-            Ok(())
+            Ok(CliOutcome::Done)
         }
         Cmd::Cancel { id } => {
             let (wf, named, ambiguous) = resolve_wf(store, id)?;
@@ -626,7 +657,7 @@ pub(crate) async fn manage(
                     Some(hits) => print_handle_refusal(id, &hits),
                     None => println!("no workflow '{id}' (drover list to see what exists)"),
                 }
-                return Ok(());
+                return Ok(CliOutcome::Refused);
             };
             if let Some(note) = ambiguity_note(id, named) {
                 println!("{note}");
@@ -634,14 +665,18 @@ pub(crate) async fn manage(
             if store.cancel(&wf.id)? {
                 println!("cancelled {} ({})", wf.id, wf.name);
             } else {
+                // Already ended: the asked state already holds (the words
+                // still say it) — idempotent success, like `mkdir -p`. A
+                // cleanup script racing a second canceler must not die on
+                // `set -e`; an ending is never rewritten (wave 884).
                 println!("{} ({}) was already ended", wf.id, wf.name);
             }
-            Ok(())
+            Ok(CliOutcome::Done)
         }
         Cmd::Dump => {
             let all = store.list()?;
             println!("{}", serde_json::to_string_pretty(&all)?);
-            Ok(())
+            Ok(CliOutcome::Done)
         }
     }
 }
@@ -660,6 +695,7 @@ mod cli_tests {
     use super::resolve_kind;
     use super::resolve_wf;
     use super::wake_receipt_line;
+    use super::CliOutcome;
     use crate::{Cmd, Config};
     use drover_core::store::{HandleHit, Store};
     use drover_core::workflow::Workflow;
@@ -1225,6 +1261,118 @@ mod cli_tests {
             store.get(&found.id).unwrap().unwrap().state,
             "ended:done",
             "the verdict stands"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The machine half of the verbs' honesty (the words always spoke to
+    /// the operator; the exit code told scripts `Ok` on every refusal —
+    /// `drover approve w || alert` never fired its alert). The truth
+    /// table, driven through the real `manage` on a real store: a refusal
+    /// is `Refused` (the caller maps it to exit 3, distinct from anyhow's
+    /// 1 and clap's 2), the happy paths and honest empties are `Done`,
+    /// and the already-ended cancel stays `Done` (idempotent — the asked
+    /// state already holds; a cleanup script racing a second canceler
+    /// must not die on `set -e`).
+    #[test]
+    fn the_verbs_machine_verdicts_refuse_in_words_and_exit_codes() {
+        let dir = std::env::temp_dir().join(format!("drover-verdict-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("verdict.db"));
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: dir.join("verdict.db"),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = |cmd: &Cmd| rt.block_on(manage(&cfg, &store, cmd, None)).unwrap();
+
+        // On an empty store every lookup verb refuses: the words named it
+        // before, now the verdict does too.
+        assert_eq!(
+            run(&Cmd::Approve { id: "nope".into() }),
+            CliOutcome::Refused
+        );
+        assert_eq!(run(&Cmd::Cancel { id: "nope".into() }), CliOutcome::Refused);
+        assert_eq!(
+            run(&Cmd::Log { id: "nope".into() }),
+            CliOutcome::Refused,
+            "no events means nothing matched — a real run always carries armed"
+        );
+        assert_eq!(
+            run(&Cmd::Inbox {
+                full: Some("nope".into())
+            }),
+            CliOutcome::Refused,
+            "a missing envelope refuses in the family's words on stdout, not a stderr bail"
+        );
+        // Honest empties are not refusals.
+        assert_eq!(run(&Cmd::List), CliOutcome::Done);
+        assert_eq!(run(&Cmd::Inbox { full: None }), CliOutcome::Done);
+
+        // Arm an ungated workflow: Done — and since it is NOT parked,
+        // approve refuses WITHOUT touching the row.
+        let arm = Cmd::Arm {
+            name: Some("verb116".into()),
+            sources: Vec::new(),
+            join: None,
+            dst: Some("local".into()),
+            prompt: Some("the verdict pin".into()),
+            verify_on: None,
+            verify: None,
+            max_iter: None,
+            gate: None,
+            wake_in: None,
+            from_file: None,
+        };
+        assert_eq!(run(&arm), CliOutcome::Done);
+        assert_eq!(
+            run(&Cmd::Approve {
+                id: "verb116".into()
+            }),
+            CliOutcome::Refused,
+            "not parked at a gate — the gate was never released"
+        );
+        assert_eq!(
+            store.find_by_name("verb116").unwrap().expect("armed").state,
+            "armed",
+            "the refused approve left the row alone"
+        );
+        // The arm wrote its event: the evidence verb is Done.
+        let (wf, _, _) = resolve_wf(&store, "verb116").unwrap();
+        let wf = wf.expect("the name resolves");
+        assert_eq!(run(&Cmd::Log { id: wf.id.clone() }), CliOutcome::Done);
+
+        // Cancel lands: Done. Again: already ended — the words say it and
+        // the verdict stays Done (idempotent). Approve after the ending
+        // refuses again.
+        assert_eq!(run(&Cmd::Cancel { id: wf.id.clone() }), CliOutcome::Done);
+        assert_eq!(
+            run(&Cmd::Cancel { id: wf.id.clone() }),
+            CliOutcome::Done,
+            "already ended — the asked state holds"
+        );
+        assert_eq!(
+            run(&Cmd::Approve { id: wf.id.clone() }),
+            CliOutcome::Refused
+        );
+
+        // A letter queues and reads back by its id8: Done.
+        store.queue_envelope("ghost", "t", "body", "me").unwrap();
+        let env = store.envelopes().unwrap().pop().expect("queued");
+        assert_eq!(
+            run(&Cmd::Inbox {
+                full: Some(drover_core::engine::short_id(&env.id)),
+            }),
+            CliOutcome::Done
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

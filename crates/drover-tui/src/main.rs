@@ -370,7 +370,15 @@ async fn main() -> Result<()> {
 
     match &cli.cmd {
         Some(cmd) => {
-            cli::manage(&cfg, &store, cmd, cli.config_dir.as_deref()).await?;
+            // The machine half of the verbs' honesty (the words speak to
+            // the operator, the exit code to the script): a refused verb —
+            // no such workflow, an ambiguous name, nothing parked to
+            // approve, no recorded evidence — exits EXIT_REFUSED, distinct
+            // from anyhow's 1 and clap's 2.
+            let outcome = cli::manage(&cfg, &store, cmd, cli.config_dir.as_deref()).await?;
+            if outcome == cli::CliOutcome::Refused {
+                std::process::exit(cli::EXIT_REFUSED);
+            }
             Ok(())
         }
         None => {
