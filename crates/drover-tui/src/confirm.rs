@@ -40,6 +40,28 @@ pub(crate) fn verdict_words(name: &str, verdict: &str) -> String {
     format!("{name} already {verdict} — the verdict stands")
 }
 
+/// The dead-end words of the approve family, spoken at every surface that
+/// refuses before (or after) asking the store — one string so the
+/// press-time guards and the store-refusal leg can never drift.
+pub(crate) const NOT_PARKED: &str = "not parked at a gate";
+
+/// The approve verdict's words, shared by BOTH approve surfaces (the
+/// board's `y` and the detail card's `y`) so they can never drift:
+/// a release speaks the name (the board's receipt), the store's refusal
+/// keeps the family's dead-end words, and a STORE ERROR speaks its own —
+/// the row may well be parked, the write just failed; claiming "not
+/// parked" would be a lie about the world. The board's old path
+/// `?`-ed this error into the run loop, which ends the process — a
+/// transient sqlite hiccup (the 5 s busy timeout exhausted, a disk
+/// error) must never be a verdict, let alone a farewell.
+pub(crate) fn approve_words(res: &anyhow::Result<bool>, name: &str) -> String {
+    match res {
+        Ok(true) => format!("approved {name}"),
+        Ok(false) => NOT_PARKED.into(),
+        Err(e) => format!("approve failed: {e}"),
+    }
+}
+
 /// Execute the action the user just confirmed. `KillPane` rides the wire
 /// DETACHED (wave 745, its sibling PaneSend's way): the keypress returns at
 /// once, the single send worker parks on the reply bound, and the ack
@@ -609,6 +631,40 @@ mod behavior_tests {
             ui.toasts.iter().any(|t| t.text().contains("not one")),
             "the refusal speaks: {:?}",
             ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+    }
+
+    /// The approve verdict's truth table (the shared words — the board's
+    /// `y` and the detail's `y` can never drift): a release speaks the
+    /// NAME, the refusal is the family's dead-end words, and a STORE
+    /// ERROR speaks its own — never the refusal's words (the old detail
+    /// lie), never a bare "approved" without the name (the old detail
+    /// success).
+    #[test]
+    fn the_approve_verdict_speaks_all_three_legs() {
+        assert_eq!(approve_words(&Ok(true), "w1125"), "approved w1125");
+        assert_eq!(approve_words(&Ok(false), "w1125"), NOT_PARKED);
+        assert_eq!(
+            NOT_PARKED, "not parked at a gate",
+            "one string, every surface"
+        );
+        let broken: anyhow::Result<bool> = Err(anyhow::anyhow!("file is not a database"));
+        let words = approve_words(&broken, "w1125");
+        assert!(
+            words.starts_with("approve failed: "),
+            "the error names itself: {words}"
+        );
+        assert!(
+            words.contains("file is not a database"),
+            "the store's own words ride: {words}"
+        );
+        assert!(
+            !words.contains("not parked"),
+            "an error never claims the refusal: {words}"
+        );
+        assert!(
+            !words.contains("approved"),
+            "an error never claims the release: {words}"
         );
     }
 }

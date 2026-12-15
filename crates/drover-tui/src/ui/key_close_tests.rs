@@ -4380,3 +4380,92 @@ fn the_modal_trace_names_are_short_and_explicit() {
     // And none of the names carries the payload it replaced.
     assert!(!named(&info).contains("help body"));
 }
+
+/// The approve verdict's ERROR leg, live through the REAL board key
+/// handler: a store that cannot write (a corrupt file — sqlite's own
+/// words) must speak `approve failed: …` and the console must STAY. The
+/// old board path `?`-ed the store error into the run loop, which ends
+/// the process — one transient sqlite hiccup (the 5 s busy timeout
+/// exhausted, a disk error) was a farewell, not a verdict.
+#[test]
+fn a_broken_store_speaks_its_approve_error_and_the_console_stays() {
+    let mut ui = bare_ui();
+    let broken = std::env::temp_dir().join("drover-approve-broken.db");
+    std::fs::write(&broken, b"not a sqlite database at all").unwrap();
+    ui.store = std::sync::Arc::new(Store::load(broken));
+    let wf = Workflow {
+        id: "w1125".into(),
+        name: "w1125".into(),
+        sources: vec![],
+        join: drover_core::Join::All,
+        dst_agent: "local".into(),
+        prompt: "p".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: true,
+        state: "needs_human:no sources — the join is vacuously met: approve to dispatch".into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at: 0,
+        state_changed_at: 0,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    {
+        let mut b = ui.board.blocking_write();
+        b.workflows = vec![wf];
+    }
+    let board = ui.board.blocking_read().clone();
+    ui.view = View::Workflows;
+    ui.record_wf_sel(&board, 0);
+    let res = handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert!(
+        res.is_ok(),
+        "a store error is a verdict now, not a quit: {res:?}"
+    );
+    let t = ui.toasts.last().expect("the verdict spoke").text.clone();
+    assert!(
+        t.starts_with("approve failed: "),
+        "the error names itself: {t}"
+    );
+    assert!(
+        !t.contains("not parked"),
+        "an error never claims the refusal: {t}"
+    );
+    assert!(
+        !t.contains("approved"),
+        "an error never claims the release: {t}"
+    );
+}
+
+/// The detail card's `y` ERROR leg: the old `_` arm turned "the write
+/// failed" into "not parked at a gate" — a lie about a row that may well
+/// be parked. The same broken store now speaks its own words through the
+/// shared verdict, and the contract stays open (a reading surface never
+/// closes itself).
+#[test]
+fn the_details_y_names_a_store_error_instead_of_the_refusal_lie() {
+    let mut ui = bare_ui();
+    let broken = std::env::temp_dir().join("drover-approve-broken.db");
+    std::fs::write(&broken, b"not a sqlite database at all").unwrap();
+    ui.store = std::sync::Arc::new(Store::load(broken));
+    {
+        let mut b = ui.board.blocking_write();
+        b.workflows = Vec::new(); // the name falls through to the store, then the id8
+    }
+    let board = ui.board.blocking_read().clone();
+    ui.view = View::Workflows;
+    ui.detail = Some(Detail::Workflow("1125aa00".into()));
+    handle_key(&mut ui, &board, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+    let t = ui.toasts.last().expect("the verdict spoke").text.clone();
+    assert!(
+        t.starts_with("approve failed: "),
+        "the error names itself: {t}"
+    );
+    assert!(
+        !t.contains("not parked"),
+        "an error never claims the refusal (the old lie): {t}"
+    );
+    assert!(ui.detail.is_some(), "the contract stays open");
+}

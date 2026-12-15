@@ -506,13 +506,30 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
                 ui.detail_hx += 1;
                 return Ok(());
             }
-            KeyCode::Char('y') => match ui.store.approve(&id) {
-                Ok(true) => {
-                    toast(ui, "approved".into(), false);
+            KeyCode::Char('y') => {
+                // The verdict rides the shared words (confirm::approve_words,
+                // the board's `y` twin): success carries the NAME (the old
+                // toast was a bare "approved" while the board spoke the
+                // name), the store's refusal keeps the dead-end words, and
+                // a store ERROR speaks its own — the old `_` arm turned
+                // "the write failed" into "not parked at a gate", a lie
+                // about a row that may well be parked.
+                let name = {
+                    let b = ui.board.blocking_read();
+                    b.workflows
+                        .iter()
+                        .find(|w| w.id == *id)
+                        .map(|w| w.name.clone())
+                }
+                .or_else(|| ui.store.get(&id).ok().flatten().map(|w| w.name))
+                .unwrap_or_else(|| drover_core::engine::short_id(&id));
+                let res = ui.store.approve(&id);
+                let released = matches!(res, Ok(true));
+                toast(ui, crate::confirm::approve_words(&res, &name), !released);
+                if released {
                     let _ = ui.wake.try_send(());
                 }
-                _ => toast(ui, "not parked at a gate".into(), true),
-            },
+            }
             // `t`: the fired task's transcript, right from the detail.
             KeyCode::Char('t') => {
                 let wf = ui

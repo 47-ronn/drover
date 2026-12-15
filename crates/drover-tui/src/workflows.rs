@@ -378,11 +378,23 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         }
         KeyCode::Char('y') => {
             if let Some((wf, _)) = rows.get(ui.wf_idx) {
-                if wf.is_needs_human() && ui.store.approve(&wf.id)? {
-                    toast(ui, format!("approved {}", wf.name), false);
-                    let _ = ui.wake.try_send(());
+                // The press-time guard (919) keeps doomed asks off the
+                // store; the verdict itself — released, refused, or
+                // ERROR — rides the shared words (confirm::approve_words).
+                // The old `?` handed a store error to the run loop, which
+                // ends the process: a transient sqlite hiccup parked the
+                // UI thread up to the 5 s busy timeout and then QUIT the
+                // console. An error is a verdict now — spoken, the row
+                // untouched, the console alive.
+                if wf.is_needs_human() {
+                    let res = ui.store.approve(&wf.id);
+                    let released = matches!(res, Ok(true));
+                    toast(ui, crate::confirm::approve_words(&res, &wf.name), !released);
+                    if released {
+                        let _ = ui.wake.try_send(());
+                    }
                 } else {
-                    toast(ui, "not parked at a gate".into(), true);
+                    toast(ui, crate::confirm::NOT_PARKED.into(), true);
                 }
             } else {
                 toast(ui, row_missing_words(board), true);
