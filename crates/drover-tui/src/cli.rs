@@ -8,7 +8,10 @@ use crate::Cmd;
 use anyhow::{bail, Context as _, Result};
 use std::io::Read as _;
 
-/// A readable local timestamp for `drover log` (UTC HH:MM:SS + age).
+/// The stamp of one `drover log` line — `[dNNNNN HH:MM:SS]`, the UTC day
+/// count + time of day. The day count tells runs apart; the absolute time
+/// is evidence's currency (the F3 journal's relative age belongs to the
+/// live pipe, which is read minutes after the fact).
 fn age_stamp(at: u64) -> String {
     let secs = at / 1000;
     let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
@@ -466,6 +469,31 @@ pub(crate) enum CliOutcome {
 /// The exit code a [`CliOutcome::Refused`] verb rides.
 pub(crate) const EXIT_REFUSED: i32 = 3;
 
+/// The `drover log` header — the run's identity AND where it stands now.
+/// The evidence face is where every arm/send receipt sends the operator
+/// ("evidence: drover log {handle}"), and after reading the trail the
+/// board's own question — who holds the next step — used to need a second
+/// verb: the header said the uuid and the name, the state had to be
+/// re-derived from the events. It rides the SAME `holder` derivation the
+/// board and `drover list` speak (the 1127 law: one derivation, the faces
+/// cannot drift; the empty roster is the store-only surface's truth — the
+/// dst name rides as typed, the relay names the miss live). A reference
+/// that is not a workflow (a letter, a resumed task) keeps the bare
+/// header — their states speak on their own faces (`inbox --full`, the
+/// transcript). Pure — the pins hold the exact words; the verb speaks
+/// them through this one mouth.
+fn log_header(reference: &str, wf: Option<&Workflow>, fallback_name: &str) -> String {
+    match wf {
+        Some(wf) => format!(
+            "== {reference} ({}) — {} → {} ==",
+            wf.name,
+            wf.state,
+            crate::workflows::holder(wf, &[])
+        ),
+        None => format!("== {reference} ({fallback_name}) =="),
+    }
+}
+
 /// Store-only subcommands: no relay connection needed. (`config_dir` is used
 /// only by the console path — kept in the signature for symmetry.)
 pub(crate) async fn manage(
@@ -673,8 +701,9 @@ pub(crate) async fn manage(
                 return Ok(CliOutcome::Refused);
             }
             let events = store.events_for(&reference)?;
-            let wf_name = store
-                .get(&reference)?
+            let wf_row = store.get(&reference)?;
+            let wf_name = wf_row
+                .clone()
                 .map(|w| w.name)
                 .or_else(|| {
                     store
@@ -725,7 +754,7 @@ pub(crate) async fn manage(
                 println!("no events recorded for {id}");
                 return Ok(CliOutcome::Refused);
             }
-            println!("== {reference} ({wf_name}) ==");
+            println!("{}", log_header(&reference, wf_row.as_ref(), &wf_name));
             for e in events {
                 println!(
                     "{}  {:<10} {}",
@@ -841,6 +870,7 @@ mod cli_tests {
     use super::inbox_row;
     use super::inbox_tail;
     use super::list_row;
+    use super::log_header;
     use super::manage;
     use super::message_owner_name;
     use super::open_sibling_lines;
@@ -2314,6 +2344,87 @@ mod cli_tests {
             message_owner_name(&mk("", "kkk")),
             "message → kkk",
             "an empty topic falls to the destination"
+        );
+    }
+
+    /// The evidence face answers the board's own question (the 1127 law,
+    /// the log edition): the header carries the run's state and the
+    /// holder arrow through the SAME `holder` derivation the board and
+    /// `drover list` speak — after reading the trail, "where does the run
+    /// stand NOW" no longer needs a second verb. Every holder lane exact,
+    /// and a reference that is NOT a workflow keeps the bare header (a
+    /// letter's and a resumed task's states speak on their own faces).
+    #[test]
+    fn the_log_header_answers_where_the_run_stands_now() {
+        let now = drover_core::now_ms();
+        let base = Workflow {
+            id: "6c85dafb-f2f1-4a34-ae20-4e900039e398".into(),
+            name: "w1128".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "reply ok".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        // Parked at the gate → you.
+        let mut wf = base.clone();
+        wf.state = "needs_human:no sources — the join is vacuously met: approve to dispatch".into();
+        assert_eq!(
+            log_header(&wf.id, Some(&wf), ""),
+            "== 6c85dafb-f2f1-4a34-ae20-4e900039e398 (w1128) — needs_human:no sources — the join is vacuously met: approve to dispatch → you =="
+        );
+        // Armed with a future wake deadline → the deadline holds the step.
+        let mut wf = base.clone();
+        wf.require_gate = false;
+        wf.wake_at = Some(now + 60_000);
+        assert_eq!(
+            log_header(&wf.id, Some(&wf), ""),
+            "== 6c85dafb-f2f1-4a34-ae20-4e900039e398 (w1128) — armed → wake =="
+        );
+        // Armed ungated, no pending timer → the dst host holds the fire.
+        let mut wf = base.clone();
+        wf.require_gate = false;
+        assert_eq!(
+            log_header(&wf.id, Some(&wf), ""),
+            "== 6c85dafb-f2f1-4a34-ae20-4e900039e398 (w1128) — armed → local =="
+        );
+        // Fired: the dst still holds the iteration.
+        let mut wf = base.clone();
+        wf.require_gate = false;
+        wf.state = "fired".into();
+        wf.iterations = 1;
+        wf.fired_task = Some("aaaaaaaa-1111-0000-0000-000000000001".into());
+        assert_eq!(
+            log_header(&wf.id, Some(&wf), ""),
+            "== 6c85dafb-f2f1-4a34-ae20-4e900039e398 (w1128) — fired → local =="
+        );
+        // Ended: the ending speaks itself, twice, as the board's row does.
+        let mut wf = base.clone();
+        wf.require_gate = false;
+        wf.state = "ended:done".into();
+        assert_eq!(
+            log_header(&wf.id, Some(&wf), ""),
+            "== 6c85dafb-f2f1-4a34-ae20-4e900039e398 (w1128) — ended:done → done =="
+        );
+        // NOT a workflow — a letter or a resumed task keeps the bare
+        // header (the fallback name rides; no state leg to speak).
+        assert_eq!(
+            log_header("task-9", None, "resumed \"d\" on local"),
+            "== task-9 (resumed \"d\" on local) =="
+        );
+        assert_eq!(
+            log_header("env-1", None, "message 'w817probe'"),
+            "== env-1 (message 'w817probe') =="
         );
     }
 
