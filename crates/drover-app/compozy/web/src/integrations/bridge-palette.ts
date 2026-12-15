@@ -494,5 +494,21 @@ export async function routePalette(ctx: RouteCtx): Promise<Response | null> {
     const args = (body["args"] ?? {}) as Record<string, unknown>;
     return snapshot().then((s) => paletteInvokeOf(id, args, s));
   }
+
+  // The dispatch telemetry: EVERY dispatched command (a menu item, a
+  // palette ⏎) fires this door fire-and-forget (reportUsage → catch
+  // console.warn — the 1088 live sweep caught the Go menu's "Open
+  // Marketplace" dispatch burning it). Their declared success is 204
+  // "Recorded", no content, and NO slot reads a body word — a refusal
+  // word would be read by nobody (the 1083 law) while the dispatch's
+  // own console.warn would nag per click. 204 = received and dropped:
+  // the fleet keeps no usage store, and the rank-signals read next
+  // door (also on the tail — their weights fixture is not in the
+  // vendored tree) still says none. Their declared shape speaks.
+  if (method === "POST" && path === "/api/cmd-palette/usage") {
+    report(key, "mapped");
+    return Promise.resolve(new Response(null, { status: 204 }));
+  }
+
   return null;
 }

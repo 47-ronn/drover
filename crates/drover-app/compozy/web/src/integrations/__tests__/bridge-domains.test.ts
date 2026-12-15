@@ -604,6 +604,78 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/workspaces/drover/loops");
   });
 
+  it("leaves the loops' sub-doors on the tail: rows the empty catalog never renders", async () => {
+    // The 1088 machine sweep of the loops family (the 1076 rule): every
+    // sub-door acts on or describes a LOOP ROW — loop-nodes lists a
+    // loop's nodes, the node verbs (pause/resume/cancel/requeue) act on
+    // a run's node, the run reads (turns/briefing/nodes/timeline)
+    // describe a run. The catalog next door answers {loops: []} and the
+    // fleet runs no loops — no row exists on screen to click through,
+    // so the honest tail answers them all (the roster-gate class).
+    for (const path of [
+      "/api/workspaces/drover/loop-nodes",
+      "/api/workspaces/drover/loop-runs/r1/turns",
+      "/api/workspaces/drover/loop-runs/r1/briefing",
+      "/api/workspaces/drover/loop-runs/r1/nodes",
+      "/api/workspaces/drover/loop-runs/r1/timeline",
+      "/api/workspaces/drover/loop-runs/r1/nodes/n1/pause",
+      "/api/workspaces/drover/loop-runs/r1/nodes/n1/resume",
+      "/api/workspaces/drover/loop-runs/r1/nodes/n1/cancel",
+      "/api/workspaces/drover/loop-runs/r1/nodes/n1/requeue",
+    ]) {
+      const method = path.endsWith("/pause") || path.endsWith("/resume") || path.endsWith("/cancel") || path.endsWith("/requeue") ? "POST" : "GET";
+      const res = await api(path, { method });
+      expect(res.status, path).toBe(503);
+      expect(await res.json(), path).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
+  it("answers the palette's dispatch telemetry with their 204 and leaves the scorer on the tail", async () => {
+    // The 1088 LIVE sweep (the 1074 rule, on the real app): every
+    // dispatched command — the Go menu's "Open Marketplace", a palette
+    // ⏎ — fires POST /api/cmd-palette/usage fire-and-forget (their
+    // reportUsage → catch console.warn). Their declared success is 204
+    // "Recorded" with no content and NO slot reads a body word, so the
+    // fleet's answer is their own shape: received, nothing kept.
+    const usage = await api("/api/cmd-palette/usage?profile=default", {
+      method: "POST",
+      body: JSON.stringify({ workspace: "drover", command_id: "app.open.marketplace", query: "" }),
+    });
+    expect(usage.status).toBe(204);
+    expect(await usage.text()).toBe("");
+    expect(tauri.state.reports).toContain("mapped POST /api/cmd-palette/usage");
+    // The rest of the family stays on the tail CONSCIOUSLY:
+    // rank-signals — their hook collapses ANY failure to `data: null`
+    // (the palette's own absent state; the run goes unranked, no body
+    // word is ever read) and the honest empty would require their
+    // scorer's Weights constants, which are NOT in the vendored tree
+    // (their fixture imports Go-internal testdata that was never
+    // vendored — a mapped empty would invent ~20 tuning numbers, the
+    // 1058 law). personalization has no consumer beyond the type,
+    // clients lives only in their mocks, and the views/view-sessions
+    // family is the program-view machinery the fleet's catalog rows
+    // (no view payloads) never open — zero burns in the live drive.
+    for (const [method, path] of [
+      ["GET", "/api/cmd-palette/rank-signals"],
+      ["GET", "/api/cmd-palette/personalization"],
+      ["POST", "/api/cmd-palette/clients"],
+      ["GET", "/api/cmd-palette/views/desk"],
+      ["POST", "/api/cmd-palette/views/desk/open"],
+      ["POST", "/api/cmd-palette/view-sessions/v1"],
+      ["POST", "/api/cmd-palette/view-sessions/v1/events"],
+    ] as const) {
+      const res = await api(path, { method });
+      expect(res.status, `${method} ${path}`).toBe(503);
+      expect(await res.json(), `${method} ${path}`).toEqual({
+        code: 503,
+        message: `drover: ${path} is not mapped yet`,
+      });
+    }
+  });
+
   // ---- the dock pages (their Go menu surfaces with no fleet subject) ----
   // ---- Marketplace and Automations: the honest empty, their words. ----
 
