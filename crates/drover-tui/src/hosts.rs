@@ -200,7 +200,7 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         .unwrap_or(0);
     let overflow_v = total > inner_h;
     let cut = crate::detail::cut_word(widest, inner_w);
-    let card_title = card_title(send_only, overflow_v, cut, card_scroll, total);
+    let card_title = card_title(send_only, overflow_v, cut, card_scroll, total, inner_w);
     let shown: Vec<Line<'static>> = card
         .iter()
         .skip(card_scroll)
@@ -217,43 +217,70 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
 }
 
 /// The card's title words (the 773 rule — a hint only where it acts, the
-/// detail_title family): the verbs always; the reading place only where it
-/// acts — a vertical overflow names the position (`scroll 5/29`), a
-/// horizontal cut names the FACT `x24+` (the 866 screen word: the card has
-/// no ←/→ of its own — the tree's fold owns them — so the word says "this
-/// row is cropped, more to the right", not "press something"). The place
-/// word is BARE of `↑↓` for the same reason (wave 948, the 866 word's own
-/// sibling): the card has no ↑↓ of its own either — the tree's cursor owns
-/// them, and pressing them re-aims the card (a host change resets the
-/// place to the head — the 862 fresh-open contract). The card's own
-/// movers are `g/G` (the footer's `g/G card`) and the wheel; the word
-/// names the place, the footer names the verb. A fitting card keeps the
-/// quiet verb line. The position sits FIRST after the identity — the
-/// verbs trail, so a narrow terminal clips the verbs and keeps the place
-/// (the 741 priority).
-fn card_title(
+/// detail_title family), fitted against the REAL budget: a title renders
+/// between the corners (`width-2`) and the frame truncates whatever is
+/// longer — the composer must know that budget, or the frame composes
+/// silently. The rank is FACT, place, verbs: the cut fact outranks the
+/// scroll place (the 944 law over the 741 convenience) because no key
+/// reaches the crop — the card has no ←/→ of its own (the tree's fold
+/// owns them), so the title is the fact's ONLY mouth; the place is
+/// discoverable (the wheel, `g/G` — the footer names the movers). The
+/// 741 priority keeps its letter: the verbs still trail, so a narrow
+/// frame takes them first. The place word stays BARE of `↑↓` (wave 948,
+/// the 866 word's own sibling — the card has no ↑↓ either; pressing them
+/// re-aims the tree and a host change resets the place to the head, the
+/// 862 fresh-open contract). And a word speaks WHOLE or stays silent — a
+/// clipped word lies in the family's own voice (`scroll 1/1`, `x2`, a
+/// `⏎ d` readable as the `d re-scan` verb it is not). A fitting card
+/// keeps the quiet verb line. (BACKLOG #64: the old scroll-first order
+/// let the frame eat the fact on the very width where the crop exists —
+/// ` host card — scroll 1/17┐`.)
+pub(crate) fn card_title(
     send_only: bool,
     overflow_v: bool,
     cut: Option<String>,
     scroll: usize,
     total: usize,
+    budget: usize,
 ) -> String {
+    use unicode_width::UnicodeWidthStr;
     let verbs = if send_only {
-        "send-only: it runs nothing".to_string()
+        "send-only: it runs nothing"
     } else {
-        "⏎ dialogs · / search · S fleet · m model · K key · d re-scan · D diag".to_string()
+        "⏎ dialogs · / search · S fleet · m model · K key · d re-scan · D diag"
     };
-    let mut pos = Vec::new();
-    if overflow_v {
-        pos.push(format!("scroll {}/{}", scroll + 1, total.max(1)));
-    }
+    let mut facts: Vec<String> = Vec::new();
     if let Some(w) = cut {
-        pos.push(w);
+        facts.push(w);
     }
-    if pos.is_empty() {
-        format!(" host card — {verbs} ")
+    if overflow_v {
+        facts.push(format!("scroll {}/{}", scroll + 1, total.max(1)));
+    }
+    let mut shown: Vec<&str> = Vec::new();
+    let mut used = " host card — ".width();
+    for w in facts.iter().map(|s| s.as_str()) {
+        let sep = usize::from(!shown.is_empty()) * 3;
+        if used + sep + w.width() <= budget {
+            shown.push(w);
+            used += sep + w.width();
+        }
+    }
+    // The verb line rides as its tokens (a prefix of the list, the primary
+    // verbs first — the 741 letter: a narrow frame takes the verbs from the
+    // tail); a send-only verdict is a one-token list.
+    for v in verbs.split(" · ") {
+        let sep = usize::from(!shown.is_empty()) * 3;
+        if used + sep + v.width() <= budget {
+            shown.push(v);
+            used += sep + v.width();
+        } else {
+            break;
+        }
+    }
+    if shown.is_empty() {
+        " host card — ".to_string()
     } else {
-        format!(" host card — {} · {verbs} ", pos.join(" · "))
+        format!(" host card — {} ", shown.join(" · "))
     }
 }
 

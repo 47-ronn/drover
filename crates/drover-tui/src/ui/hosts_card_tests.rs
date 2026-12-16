@@ -350,6 +350,82 @@ fn a_cropped_row_names_the_fact_in_the_title() {
     );
 }
 
+/// BACKLOG #64 (the wave-1171 live find): the old scroll-first order let
+/// the frame eat the cut fact on the very width where the crop exists —
+/// the place rode the title to the corner (` host card — scroll 1/17┐`)
+/// and `x24+` died behind it, unnamed. The rank now puts the FACT first
+/// (the 944 law: no key reaches the crop, the title is its only mouth)
+/// and drops what doesn't fit WHOLE — the place yields in one piece
+/// instead of lying in fragments.
+#[test]
+fn the_cut_fact_survives_the_narrow_frame_the_place_dies_whole() {
+    let mut ui = super::key_close_tests::bare_ui();
+    let b = busy_board();
+    ui.view = View::Hosts;
+    // 60×16: the tree takes 34, the card 26 — the title budget is 24 and
+    // BOTH overflows race for it (18 rows, the caps row is 36 chars).
+    let s = draw(&mut ui, &b, 60, 16);
+    assert!(
+        s.contains("x24+"),
+        "the 944 fact survives the frame it names: {s}"
+    );
+    assert!(
+        !s.contains("scroll"),
+        "the place yields WHOLE — no fraction, no orphan word: {s}"
+    );
+    assert!(
+        !s.contains("⏎ d") && !s.contains("/ se"),
+        "no verb fragment reads as the verb it is not: {s}"
+    );
+}
+
+/// The rank and the whole-fit discipline as a truth table (pure layer):
+/// fact, place, verbs at EVERY width; a word rides only when it fits
+/// entirely; the exact old bytes of a fitting place stay fitting.
+#[test]
+fn the_card_title_rank_is_fact_place_verbs_and_nothing_rides_half() {
+    let cut = || Some("x24+".to_string());
+    // Generous budget: everything rides, in the rank order.
+    assert_eq!(
+        crate::hosts::card_title(false, true, cut(), 0, 18, 200),
+        " host card — x24+ · scroll 1/18 · ⏎ dialogs · / search · S fleet · m model · K key · d re-scan · D diag "
+    );
+    // The #64 frame (budget 24): the fact rides; the place and the verbs
+    // stay silent WHOLE — the title ends clean before the corner.
+    assert_eq!(
+        crate::hosts::card_title(false, true, cut(), 0, 18, 24),
+        " host card — x24+ "
+    );
+    // The place alone at budget 24 rides EXACTLY — the old live bytes of
+    // the scroll-only frame are not a regression.
+    assert_eq!(
+        crate::hosts::card_title(false, true, None, 0, 18, 24),
+        " host card — scroll 1/18 "
+    );
+    // One column less and the place drops WHOLE — never a lying fraction.
+    assert_eq!(
+        crate::hosts::card_title(false, true, None, 0, 18, 23),
+        " host card — ⏎ dialogs "
+    );
+    // A fitting card keeps the quiet verb line (the 773 rule, unchanged).
+    assert_eq!(
+        crate::hosts::card_title(false, false, None, 0, 18, 200),
+        " host card — ⏎ dialogs · / search · S fleet · m model · K key · d re-scan · D diag "
+    );
+    // A send-only verdict is the verb line's sibling: it trails too, and
+    // yields to the fact whole — no `send-only: it r` fragment.
+    assert_eq!(
+        crate::hosts::card_title(true, true, cut(), 0, 18, 24),
+        " host card — x24+ "
+    );
+    // The budget is in DISPLAY cells and the composer counts them so: the
+    // verdict (26 cells) drops at 24 but rides at 40.
+    assert_eq!(
+        crate::hosts::card_title(true, false, None, 0, 18, 40),
+        " host card — send-only: it runs nothing "
+    );
+}
+
 /// THE no-wrap pin: over a wide row the LOGICAL rows keep their own
 /// display rows — a wrapping paragraph ballooned them and pushed the
 /// dialogs out of a narrow pane entirely.
