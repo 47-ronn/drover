@@ -127,10 +127,10 @@ pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig) -> Rect {
 pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
     let rows = settings_rows(cfg);
     let inner_w = area.width.saturating_sub(2);
-    let title = if rows.iter().any(|row| row.width() > usize::from(inner_w)) {
-        format!(" ui settings x{inner_w}+ ")
-    } else {
-        " ui settings ".to_string()
+    let widest = rows.iter().map(|row| row.width()).max().unwrap_or(0);
+    let title = match crate::detail::cut_word(widest, usize::from(inner_w)) {
+        Some(w) => format!(" ui settings {w} "),
+        None => " ui settings ".to_string(),
     };
     let block = Block::new()
         .borders(Borders::ALL)

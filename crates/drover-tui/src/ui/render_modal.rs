@@ -439,14 +439,14 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             crate::help::info_pos(narrowed_rows, *scroll, info_vis)
         };
         let iw = (78usize.min(area.width as usize).saturating_sub(2)).saturating_sub(3);
-        if body
+        let widest = body
             .lines()
-            .any(|l| unicode_width::UnicodeWidthStr::width(l) > iw)
-        {
-            format!(" x{iw}+")
-        } else {
-            String::new()
-        }
+            .map(unicode_width::UnicodeWidthStr::width)
+            .max()
+            .unwrap_or(0);
+        crate::detail::cut_word(widest, iw)
+            .map(|w| format!(" {w}"))
+            .unwrap_or_default()
     } else {
         String::new()
     };

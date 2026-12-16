@@ -91,10 +91,10 @@ pub(crate) fn render_diag(
 ) {
     let rows = diag_rows(name, res);
     let inner_w = area.width.saturating_sub(2);
-    let title = if rows.iter().any(|row| row.width() > usize::from(inner_w)) {
-        format!(" diag · {name} x{inner_w}+ ")
-    } else {
-        format!(" diag · {name} ")
+    let widest = rows.iter().map(|row| row.width()).max().unwrap_or(0);
+    let title = match crate::detail::cut_word(widest, usize::from(inner_w)) {
+        Some(w) => format!(" diag · {name} {w} "),
+        None => format!(" diag · {name} "),
     };
     let block = Block::new()
         .borders(Borders::ALL)

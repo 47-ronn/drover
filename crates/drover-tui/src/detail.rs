@@ -113,6 +113,20 @@ pub(crate) fn detail_title(
 /// cells (emoji, box-drawing) and a char-counted slice could still
 /// overpaint the pane edge and wrap the tail into the next row. A glyph
 /// straddling either edge is dropped — the window stays exact.
+/// The named cut (the 944 law — ONE word across the family): `x{N}+`
+/// names the width the rows actually slice at, spoken only when a row
+/// really exceeds it. The CALLER owns the cut width — the Info popup
+/// slices 3 short of the border (the anti-wrap margin: a crop exactly
+/// AT the wrap boundary still wraps the tail word), the card, the
+/// settings and the diag slice AT the border — so the marker's number
+/// differs per surface BY DESIGN; the word and the law do not. A new
+/// cropping surface takes this helper, never re-shapes the word: an
+/// unnamed cut hides the tails forever (the 863 data lie alive on
+/// narrow frames — the poll hint read `min ` for `min 250 ms`).
+pub(crate) fn cut_word(widest: usize, cut_w: usize) -> Option<String> {
+    (widest > cut_w).then(|| format!("x{cut_w}+"))
+}
+
 pub(crate) fn hslice_line(line: &Line<'_>, x: usize, w: usize) -> Line<'static> {
     use unicode_width::UnicodeWidthChar;
     if w == 0 {
@@ -655,6 +669,19 @@ pub(crate) fn detail_key(ui: &mut Ui, code: KeyCode) -> Result<()> {
 #[cfg(test)]
 mod detail_tests {
     use super::*;
+
+    /// The named cut's truth table (the 944 law, ONE word across the
+    /// family): a row that fits names no cut; a row wider than the cut
+    /// width names `x{N}+` with the ACTUAL slice width — the Info
+    /// popup's anti-wrap margin (−3) rides the caller's number, the
+    /// word never reshapes per surface.
+    #[test]
+    fn the_cut_word_names_the_actual_slice_width_only_when_a_row_exceeds_it() {
+        assert_eq!(cut_word(65, 58).as_deref(), Some("x58+"));
+        assert_eq!(cut_word(59, 58).as_deref(), Some("x58+"));
+        assert_eq!(cut_word(58, 58), None, "exactly the cut width fits");
+        assert_eq!(cut_word(0, 0), None, "an empty surface names no cut");
+    }
 
     /// Minimal contract for the roster-words pins (the confirm.rs shape).
     fn confirm_wf() -> Workflow {

@@ -199,15 +199,8 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         .max()
         .unwrap_or(0);
     let overflow_v = total > inner_h;
-    let overflow_h = widest > inner_w;
-    let card_title = card_title(
-        send_only,
-        overflow_v,
-        overflow_h,
-        card_scroll,
-        total,
-        inner_w,
-    );
+    let cut = crate::detail::cut_word(widest, inner_w);
+    let card_title = card_title(send_only, overflow_v, cut, card_scroll, total);
     let shown: Vec<Line<'static>> = card
         .iter()
         .skip(card_scroll)
@@ -241,10 +234,9 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
 fn card_title(
     send_only: bool,
     overflow_v: bool,
-    overflow_h: bool,
+    cut: Option<String>,
     scroll: usize,
     total: usize,
-    inner_w: usize,
 ) -> String {
     let verbs = if send_only {
         "send-only: it runs nothing".to_string()
@@ -255,8 +247,8 @@ fn card_title(
     if overflow_v {
         pos.push(format!("scroll {}/{}", scroll + 1, total.max(1)));
     }
-    if overflow_h {
-        pos.push(format!("x{inner_w}+"));
+    if let Some(w) = cut {
+        pos.push(w);
     }
     if pos.is_empty() {
         format!(" host card — {verbs} ")
