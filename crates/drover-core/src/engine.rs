@@ -2108,12 +2108,12 @@ impl UiRequest {
 }
 
 /// The engine tick's length in seconds — the board's repaint cadence: a
-/// [`Board`] snapshot is published after every pass, so a row written by
-/// an OUTSIDE hand (a script's `drover arm`/`cancel` into the same store)
-/// becomes visible on the console board within one tick. Console-side
-/// actions wake the loop instantly (`ui.wake`), and the `r` key forces a
-/// tick now. ONE source of truth: the loop's `TICK` and the F4 settings
-/// row (BACKLOG #58's honest word) both read this.
+/// [`crate::board::Board`] snapshot is published after every pass, so a
+/// row written by an OUTSIDE hand (a script's `drover arm`/`cancel` into
+/// the same store) becomes visible on the console board within one tick.
+/// Console-side actions wake the loop instantly (`ui.wake`), and the `r`
+/// key forces a tick now. ONE source of truth: the loop's `TICK` and the
+/// F4 settings row (BACKLOG #58's honest word) both read this.
 pub const BOARD_TICK_SECS: u64 = 5;
 
 /// The long-running engine: connect → tick loop → reconnect, forever.
