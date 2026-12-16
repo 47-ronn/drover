@@ -49,6 +49,9 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         // the help window's `INFO_VISIBLE + 5` — 23 rows for 11 content
         // rows — and the 62-column box clipped three row tails).
         Modal::Settings => crate::settings::settings_rect(area, &ui.cfg),
+        // Host diag (wave 1157): fixed-content — the box is what its own
+        // rows need (the settings contract).
+        Modal::HostDiag { name, res, .. } => crate::diag::diag_rect(area, name, res.as_ref()),
         // The help: wide enough for its hand-wrapped 72-char lines (no
         // re-wrap — the scroll window counts LOGICAL lines, so display
         // wrapping would push the tail below the fold again). The height
@@ -368,6 +371,12 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         crate::settings::render_settings(f, popup, &ui.cfg);
         return;
     }
+    // Host diag (wave 1157): its own renderer — the report's rows, the
+    // honest reading words while the probe is on the wire.
+    if let Modal::HostDiag { name, res, .. } = modal {
+        crate::diag::render_diag(f, popup, name, res.as_ref());
+        return;
+    }
     // The envelope detail: its own full-screen scrollable renderer.
     if let Modal::EnvelopeDetail {
         env, scroll, hx, ..
@@ -443,6 +452,7 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
     };
     let (title, lines, scroll_to): (&str, Vec<Line>, Option<usize>) = match modal {
         Modal::Settings => unreachable!("broken out above — settings has its own renderer"),
+        Modal::HostDiag { .. } => unreachable!("broken out above — host diag has its own renderer"),
         Modal::Confirm { question, .. } => {
             let (t, l) = crate::confirm::confirm_rows(question);
             (t, l, None)

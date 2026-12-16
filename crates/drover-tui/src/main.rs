@@ -232,6 +232,7 @@ mod cli;
 mod clip_tests;
 mod confirm;
 mod detail;
+mod diag;
 mod dialogs;
 mod forms;
 mod geometry;

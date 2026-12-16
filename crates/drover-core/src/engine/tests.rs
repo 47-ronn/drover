@@ -4564,3 +4564,41 @@ async fn tick_reports_a_stalled_workflow_without_a_host() {
         }
     );
 }
+
+// ─── host diagnostics (wave 1157): the report's words ──────────────────
+
+#[test]
+fn diag_report_leads_with_the_wire_and_rides_the_body() {
+    let out = ExecOut {
+        exit_code: 0,
+        stdout: " 09:41 up 2 days\nload average: 0.1\n".into(),
+        stderr: String::new(),
+    };
+    let report = diag_report(&out, std::time::Duration::from_millis(41));
+    assert!(
+        report.starts_with("wire answered in 41 ms"),
+        "the wire round-trip LEADS: {report}"
+    );
+    assert!(
+        report.contains("load average: 0.1"),
+        "the body rides: {report}"
+    );
+}
+
+#[test]
+fn diag_report_names_a_failing_probe_and_an_empty_answer() {
+    let out = ExecOut {
+        exit_code: 3,
+        stdout: "   ".into(),
+        stderr: String::new(),
+    };
+    let report = diag_report(&out, std::time::Duration::from_millis(9));
+    assert!(
+        report.contains("probe exited 3"),
+        "a non-zero exit is named: {report}"
+    );
+    assert!(
+        report.contains("answered with no output"),
+        "an empty answer says so, never a blank modal: {report}"
+    );
+}

@@ -195,7 +195,10 @@ drover — the console
               ⏎ on a host = dialogs (pick → resume · / filters the
               list by title/provider/cwd) · on a CLI = its model
               (the picker filters on / too — letters still jump)
-              ⏎ on a pane = jump to it · m model · K key · d re-scan
+              ⏎ on a pane = jump to it · m model · K key · d re-scan ·
+              D diagnostics (one read-only probe — uptime, memory,
+              disk — with the wire's round-trip time leading; a
+              send-only host refuses: it runs nothing)
               (m/K act on the ROW's own CLI — a pane row edits the CLI
               that runs it, a host row falls back to the first editable;
               shell rows refuse — bash has no model and no key slot)

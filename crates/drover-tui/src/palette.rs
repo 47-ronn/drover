@@ -148,6 +148,11 @@ pub fn host_cmds() -> Vec<Cmd> {
             key: k(KeyCode::Char('d')),
         },
         Cmd {
+            label: "host diagnostics",
+            hint: "D",
+            key: k(KeyCode::Char('D')),
+        },
+        Cmd {
             label: "edit model",
             hint: "m",
             key: k(KeyCode::Char('m')),

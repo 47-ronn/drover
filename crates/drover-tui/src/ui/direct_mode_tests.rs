@@ -231,6 +231,12 @@ pub(crate) fn ui_with_engine() -> (
     std::thread::spawn(move || {
         while let Some(msg) = rx.blocking_recv() {
             match msg {
+                UiRequest::Diag { reply, .. } => {
+                    // The `D` probe rides the same channel: answer with a
+                    // tiny honest report so the chord stays the only
+                    // variable under test.
+                    let _ = reply.send(Ok("wire answered in 1 ms\n\nup 0 min".into()));
+                }
                 UiRequest::Cmd {
                     agent, cmd, reply, ..
                 } => {

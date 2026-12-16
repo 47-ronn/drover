@@ -6,8 +6,8 @@ use crate::board::Board;
 use crate::detail::agent_detail_lines;
 use crate::text_editor::TextEditor;
 use crate::ui::{
-    board_detected, hosts_tree, model_picker_for, rescan, simple_block, state_color, toast,
-    tree_key, Modal, TreeKind, Ui, View, BG_CMD_TIMEOUT, PAL,
+    board_detected, host_diag, hosts_tree, model_picker_for, rescan, simple_block, state_color,
+    toast, tree_key, Modal, TreeKind, Ui, View, BG_CMD_TIMEOUT, PAL,
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -494,6 +494,14 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             // host the cursor had left, and `d` would have re-scanned THAT.)
             if let Some(a) = ui.agents().get(row.agent_idx).cloned() {
                 rescan(ui, &a);
+            }
+        }
+        KeyCode::Char('D') => {
+            // Host diagnostics (wave 1157): one read-only probe — uptime /
+            // memory / disk + the wire's round-trip time — on the row's OWN
+            // host. The row is the source of truth (the `d` lesson above).
+            if let Some(a) = ui.agents().get(row.agent_idx).cloned() {
+                host_diag(ui, &a);
             }
         }
         KeyCode::Char('m') | KeyCode::Enter if row.kind == TreeKind::Cli => {

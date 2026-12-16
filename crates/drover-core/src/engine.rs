@@ -1947,6 +1947,40 @@ pub enum UiRequest {
         agent: String,
         reply: oneshot::Sender<std::result::Result<(), String>>,
     },
+    /// One READ-ONLY diagnostics probe on a host — the console's `D` on a
+    /// tree row. A static compound command (uptime / memory / disk), never
+    /// interpolated: the operator's question is "why is this host flaky",
+    /// and the answer rides the same exec the auto-scan uses. The reply
+    /// carries the honest report text (the wire's round-trip time leads).
+    Diag {
+        agent: String,
+        reply: oneshot::Sender<std::result::Result<String, String>>,
+    },
+}
+
+/// The diagnostics probe: one static read-only shell line. `;` separators —
+/// a missing tool (no `free` on mac) leaves an honest gap instead of killing
+/// the whole answer. NEVER interpolate: the probe is fixed by design.
+pub(crate) const DIAG_SCRIPT: &str =
+    "uptime; echo; free -m 2>/dev/null | head -4; echo; df -h . 2>/dev/null | tail -2";
+
+/// The exec bound for the probe (the tui worker waits longer and says so).
+pub(crate) const DIAG_TIMEOUT_MS: u64 = 6_000;
+
+/// Shape the probe's answer into the report the modal shows: the wire's
+/// round-trip time LEADS (it is the diagnostic for "why is this host slow"),
+/// a non-zero exit is named, the body rides verbatim.
+pub(crate) fn diag_report(out: &ExecOut, took: std::time::Duration) -> String {
+    let mut head = format!("wire answered in {} ms", took.as_millis());
+    if out.exit_code != 0 {
+        head.push_str(&format!(" · probe exited {}", out.exit_code));
+    }
+    let body = out.stdout.trim_end();
+    if body.is_empty() {
+        format!("{head}\n\n(the host answered with no output)")
+    } else {
+        format!("{head}\n\n{body}")
+    }
 }
 
 impl UiRequest {
@@ -1955,6 +1989,7 @@ impl UiRequest {
         match self {
             UiRequest::Cmd { agent, .. } => agent,
             UiRequest::Rescan { agent, .. } => agent,
+            UiRequest::Diag { agent, .. } => agent,
         }
     }
 
@@ -1965,6 +2000,9 @@ impl UiRequest {
                 let _ = reply.send(Err("drover is offline (reconnecting)".into()));
             }
             UiRequest::Rescan { reply, .. } => {
+                let _ = reply.send(Err("drover is offline (reconnecting)".into()));
+            }
+            UiRequest::Diag { reply, .. } => {
                 let _ = reply.send(Err("drover is offline (reconnecting)".into()));
             }
         }
@@ -1985,6 +2023,9 @@ impl UiRequest {
                 let _ = reply.send(Err(text));
             }
             UiRequest::Rescan { reply, .. } => {
+                let _ = reply.send(Err(text));
+            }
+            UiRequest::Diag { reply, .. } => {
                 let _ = reply.send(Err(text));
             }
         }
@@ -2536,6 +2577,27 @@ async fn serve(
             let target = scan_target(&roster, &agent);
             scan_agent(board.clone(), peer.clone(), store.clone(), target).await;
             let _ = reply.send(Ok(()));
+        }
+        UiRequest::Diag { agent, reply } => {
+            // The same gate the scan rides: a send-only peer runs nothing —
+            // the probe would park its lane for the peer's command timeout.
+            let roster = peer.roster().await;
+            if let Err(text) = rescan_gate(&roster, &agent) {
+                let _ = reply.send(Err(text));
+                return;
+            }
+            let started = std::time::Instant::now();
+            match peer.exec(&agent, DIAG_SCRIPT, DIAG_TIMEOUT_MS).await {
+                Ok(out) => {
+                    let _ = reply.send(Ok(diag_report(&out, started.elapsed())));
+                }
+                Err(e) => {
+                    let _ = reply.send(Err(format!(
+                        "the probe never came back in {} ms: {e}",
+                        started.elapsed().as_millis()
+                    )));
+                }
+            }
         }
     }
 }

@@ -2228,6 +2228,14 @@ fn modals() -> Vec<(&'static str, Modal)> {
             },
         ),
         ("Settings", Modal::Settings),
+        (
+            "HostDiag",
+            Modal::HostDiag {
+                name: "kkk".into(),
+                job: 1,
+                res: Some(Ok("wire answered in 12 ms\n\nup 2 days".into())),
+            },
+        ),
     ]
 }
 

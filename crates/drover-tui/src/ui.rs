@@ -302,6 +302,9 @@ pub(crate) const BG_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// minute each on a dead host) and writes the board directly — the console
 /// parks at most this long, an unbounded wait is the same freeze class.
 const RESCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The `D` diagnostics worker's bound: one beat past the core exec bound
+/// (6 s) so the engine's honest words win the race, never the worker's.
+const DIAG_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 // === palette: one meaning per color (herdr/compozy lesson) ==============
 
@@ -449,6 +452,16 @@ pub(crate) enum Modal {
     /// worker (the two wire reads used to park the console up to 60 s on a
     /// silent host); `drain_jobs` fills it when the reply lands.
     ModelPicker(crate::model_picker::ModelPickerState),
+    /// Host diagnostics (`D` on a tree row, wave 1157): one read-only
+    /// probe (uptime / memory / disk) on the host's own exec path. Opens
+    /// INSTANTLY with honest reading words — the answer lands in the OPEN
+    /// modal by job id (the 822 contract: closed or re-aimed never
+    /// resurrects); a send-only peer refuses in words before the wire.
+    HostDiag {
+        name: String,
+        job: u64,
+        res: Option<std::result::Result<String, String>>,
+    },
     /// Set the API key of (agent, kind), for a picked provider. `path` is
     /// the FILE the write touches — the form says WHERE before ⏎ (wave
     /// 1031, the live find: the frame said only "writes:" while the
@@ -775,6 +788,7 @@ pub(crate) fn modal_name(modal: &Modal) -> &'static str {
         Modal::SrcPicker(_) => "src_picker",
         Modal::HostPicker(_) => "host_picker",
         Modal::ModelPicker(_) => "model_picker",
+        Modal::HostDiag { .. } => "host_diag",
         Modal::Settings => "settings",
     }
 }
@@ -922,6 +936,12 @@ pub(crate) enum JobDone {
     /// The `d` re-scan: the outcome speaks from the drain, words pre-computed
     /// by the worker (success / verbatim error / the still-running note).
     Scanned { words: String, err: bool },
+    /// The `D` diagnostics probe (wave 1157): fills the OPEN HostDiag modal
+    /// whose job matches; a closed modal drops the answer (never resurrects).
+    Diag {
+        job: u64,
+        res: std::result::Result<String, String>,
+    },
 }
 
 /// One detached pane verb (wave 745, the last of the wave-22/23/24 class in
@@ -3680,6 +3700,65 @@ pub(crate) fn build_tree(
 /// minute; this is the impatient version.
 /// Re-scan `a`'s CLIs and dialogs. The host comes from the caller (the row
 /// under the cursor) — the verbs act on the host they show.
+/// Host diagnostics (`D` on a tree row, wave 1157): the modal opens
+/// INSTANTLY with honest reading words; a detached worker parks on the
+/// reply bound OFF the console thread and the drain fills the open modal
+/// by job id (the 822 contract). SEND-ONLY gate first — a send-only peer
+/// runs nothing, the probe would park its lane for nothing (the same
+/// instant-fail contract as rescan/cmd).
+pub(crate) fn host_diag(ui: &mut Ui, a: &drover_core::AgentInfo) {
+    if !a.accepts_commands {
+        toast(
+            ui,
+            format!("{} is send-only (it runs nothing)", a.name),
+            true,
+        );
+        return;
+    }
+    let job = next_job_id();
+    ui.modal = Some(Modal::HostDiag {
+        name: a.name.clone(),
+        job,
+        res: None,
+    });
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let sent = drover_core::models::send_bounded(
+        &ui.req,
+        UiRequest::Diag {
+            agent: a.id.clone(),
+            reply: tx,
+        },
+    );
+    match sent {
+        Ok(()) => {
+            let (name, job_tx) = (a.name.clone(), ui.job_tx.clone());
+            let _ = std::thread::Builder::new()
+                .name("drover-diag".into())
+                .spawn(move || {
+                    // The core exec is bounded at 6 s; the worker waits a
+                    // beat longer so the ENGINE's own words win the race.
+                    let res = match drover_core::models::recv_bounded(rx, DIAG_WAIT) {
+                        Ok(res) => res,
+                        Err(_) => Err(format!(
+                            "{name} went quiet — no answer in {} s (esc closes; try again)",
+                            DIAG_WAIT.as_secs()
+                        )),
+                    };
+                    let _ = job_tx.send(JobDone::Diag { job, res });
+                });
+        }
+        Err(e) => {
+            // The lane was full (a stalled wire call) — the modal is open
+            // and honest: fill it here instead of promising an answer.
+            if let Some(Modal::HostDiag { job: j, res, .. }) = &mut ui.modal {
+                if *j == job {
+                    *res = Some(Err(e.to_string()));
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn rescan(ui: &mut Ui, a: &drover_core::AgentInfo) {
     // SEND-ONLY gate (wave 28 lead): a send-only peer runs nothing, so a
     // re-scan can never be answered — the request would park that agent's
@@ -4172,6 +4251,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             crate::help::body_budget(usize::from(ui.modal_h)),
         ),
         Modal::Settings => crate::settings::settings_key(ui),
+        Modal::HostDiag { .. } => crate::diag::diag_key(ui),
         Modal::PaneForm {
             field,
             agent,

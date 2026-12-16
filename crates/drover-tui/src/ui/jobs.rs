@@ -265,6 +265,18 @@ impl Ui {
                     outcome,
                 } => self.drain_read(kind, agent, outcome),
                 JobDone::Scanned { words, err } => toast(self, words, err),
+                JobDone::Diag { job, res } => {
+                    // Fill the OPEN modal whose job matches — a closed or
+                    // re-aimed one is never resurrected (the 822 contract).
+                    if let Some(Modal::HostDiag {
+                        job: j, res: slot, ..
+                    }) = &mut self.modal
+                    {
+                        if *j == job {
+                            *slot = Some(res);
+                        }
+                    }
+                }
             }
         }
     }
