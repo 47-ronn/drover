@@ -2615,7 +2615,7 @@ pub(crate) fn osc52_sink() -> &'static std::sync::Mutex<Vec<u8>> {
 
 /// Write the title bytes to the terminal (best-effort). Under test the
 /// bytes land in the shared console-sequences sink (see [`emit_osc52`] and
-/// [`osc52_sink`]) — an OSC 0 in the harness's captured log would repaint
+/// `osc52_sink`) — an OSC 0 in the harness's captured log would repaint
 /// every log viewer's title bar (the osc52 lesson, one family further).
 pub(crate) fn emit_title(bytes: &[u8]) {
     #[cfg(test)]

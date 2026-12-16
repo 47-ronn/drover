@@ -1685,9 +1685,31 @@ async fn verify_fail_loops_then_exhausts() {
         "second iteration dispatched"
     );
     assert_eq!(fleet.dispatched.lock().unwrap().len(), 2);
-    // The retry prompt carries the verify failure context.
+    // The retry prompt carries the FULL payment (the 327-line promise): the
+    // new iteration header, the verify evidence, and the previous follow-up
+    // output — the retry task must KNOW what happened before it.
     let p2 = fleet.dispatched.lock().unwrap()[1].1.clone();
+    assert!(
+        p2.contains("iteration 2/2"),
+        "retry names its iteration: {p2}"
+    );
     assert!(p2.contains("previous iteration failed verify"));
+    assert!(
+        p2.contains("verify exit 1"),
+        "the verify evidence rides: {p2}"
+    );
+    assert!(
+        p2.contains("previous follow-up output:\ndone work"),
+        "the failed iteration's output feeds the retry: {p2}"
+    );
+    assert!(
+        !p2.contains("src ok"),
+        "sources rode along once (iteration 1) — not re-attached"
+    );
+    // The iteration-1 prompt is the counter-proof: no fail block there.
+    let p1 = fleet.dispatched.lock().unwrap()[0].1.clone();
+    assert!(p1.contains("iteration 1/2"));
+    assert!(!p1.contains("previous iteration failed verify"));
 
     let ft2 = s.get("w1").unwrap().unwrap().fired_task.clone().unwrap();
     fleet.finish("dst", &ft2, TaskStatus::Done);
@@ -1702,6 +1724,11 @@ async fn verify_fail_loops_then_exhausts() {
         fleet.dispatched.lock().unwrap().len(),
         2,
         "budget respected"
+    );
+    let note = s.get("w1").unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        note.contains("verify failed after 2 iteration(s)"),
+        "exhausted speaks its count: {note}"
     );
 }
 
