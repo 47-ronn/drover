@@ -258,22 +258,32 @@ pub(crate) fn transcript_key(
             }
         }
         _ if filter.is_some() => {
+            // The line owns its letters FROM THE FIRST KEYSTROKE (wave
+            // 1176 — the 795 law family-wide); the row navigation lives on
+            // the keys that never collide with text — ALWAYS (the
+            // journal's law). Space stays the page twin on an empty line
+            // (the transcript's own grammar, both branches); with text it
+            // types.
             let empty_line = filter.as_ref().map_or(true, |f| f.as_str().is_empty());
             match key.code {
-                KeyCode::Down | KeyCode::Char('j') if empty_line => sc = sc.saturating_add(1),
-                KeyCode::Up | KeyCode::Char('k') if empty_line => sc = sc.saturating_sub(1),
-                KeyCode::PageDown | KeyCode::Char(' ') if empty_line => {
+                KeyCode::Down => sc = sc.saturating_add(1),
+                KeyCode::Up => sc = sc.saturating_sub(1),
+                KeyCode::PageDown => {
                     sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
                 }
-                KeyCode::PageUp if empty_line => {
-                    sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE)
+                KeyCode::Char(' ') if empty_line => {
+                    sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
                 }
-                KeyCode::Home | KeyCode::Char('g') if empty_line => sc = 0,
-                KeyCode::End | KeyCode::Char('G') if empty_line => sc = usize::MAX,
+                KeyCode::PageUp => sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
+                KeyCode::Home => sc = 0,
+                KeyCode::End => sc = usize::MAX,
                 _ => {
                     if let Some(f) = filter.as_mut() {
-                        f.handle_key(key);
-                        sc = 0; // the list moved — the window restarts
+                        // TRUE = an edit — the window restarts; FALSE = a
+                        // foreign key — the reader's place stands.
+                        if f.handle_key(key) {
+                            sc = 0; // the list moved — the window restarts
+                        }
                     }
                 }
             }
@@ -577,9 +587,12 @@ pub(crate) fn view_rows(
 
 /// The transcript's footer sells only the verbs that can act (the 773
 /// rule — the journal's 871 words): `esc close` always speaks; the
-/// vertical family (`↑↓/j/k scroll · PgUp/PgDn page · g/G top/end ·
-/// n/total`) only where the body overflows — `clamp_scroll` keeps the
-/// offset at 0 otherwise, so those keys are honest no-ops; `←/→ hscroll`
+/// vertical family (`↑↓ scroll · PgUp/PgDn page · Home/End top/end ·
+/// n/total` while the filter line is OPEN — the letters are the line's
+/// then, wave 1176; `↑↓/j/k scroll · PgUp/PgDn page · g/G top/end ·
+/// n/total` when no line holds the keys) only where the body overflows —
+/// `clamp_scroll` keeps the offset at 0 otherwise, so those keys are
+/// honest no-ops; `←/→ hscroll`
 /// (· `x{hx}+` once scrolled — the journal's words) only where a line is
 /// wider than the window (`clamp_h` refuses otherwise); the iteration
 /// walk (`p prev` / `n next`, wave 1146) only where a NEIGHBOUR exists —
@@ -604,6 +617,11 @@ pub(crate) fn transcript_footer(
     body_total: usize,
     hcur: usize,
     hlen: usize,
+    // The filter line's state (wave 1176): while it is OPEN the letters
+    // are the line's (the 795 law) — the footer sells the row navigation
+    // the keys that never collide with text carry, never j/k/g/G.
+    line_open: bool,
+    typing: bool,
 ) -> String {
     let mut segs: Vec<String> = Vec::new();
     let tall = total > body_h;
@@ -621,9 +639,18 @@ pub(crate) fn transcript_footer(
         segs.push("/ refine".into());
     }
     if tall {
-        segs.push("↑↓/j/k scroll".into());
-        segs.push("PgUp/PgDn page".into());
-        segs.push("g/G top/end".into());
+        if line_open {
+            segs.push("↑↓ scroll".into());
+            segs.push("PgUp/PgDn page".into());
+            segs.push("Home/End top/end".into());
+            if typing {
+                segs.push("←/→ caret".into());
+            }
+        } else {
+            segs.push("↑↓/j/k scroll".into());
+            segs.push("PgUp/PgDn page".into());
+            segs.push("g/G top/end".into());
+        }
     }
     if wide {
         segs.push(if hx > 0 {
@@ -816,6 +843,8 @@ pub(crate) fn render_task_transcript(
             body_total,
             hcur,
             history.len(),
+            filter.is_some(),
+            filter.is_some_and(|f| !f.as_str().is_empty()),
         ),
         Style::new().fg(PAL.subtext),
     )));
@@ -1401,7 +1430,7 @@ mod render_smoke_tests {
         );
         let total = transcript_lines(&t, 1_061_000).len();
         assert_eq!(
-            transcript_footer(total, 16, 30, 78, 0, 0, false, 0, 0, 0, 0),
+            transcript_footer(total, 16, 30, 78, 0, 0, false, 0, 0, 0, 0, false, false),
             format!("↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · 1/{total} · esc close")
         );
         let mut scroll = 0usize;
@@ -1447,7 +1476,7 @@ mod render_smoke_tests {
     fn the_footer_yields_whole_segments_and_keeps_esc_close() {
         // The exact 60×16 body arithmetic: tall (total 40 > body 8) and
         // wide (widest 60 > inner 53) — every vertical verb acts.
-        let f = transcript_footer(40, 8, 60, 53, 0, 0, false, 0, 0, 0, 0);
+        let f = transcript_footer(40, 8, 60, 53, 0, 0, false, 0, 0, 0, 0, false, false);
         assert_eq!(
             f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
             "whole segments, least-important first, esc kept:\n{f}"
@@ -1458,11 +1487,11 @@ mod render_smoke_tests {
         );
         // Even the scroll family yields before the way out: a tiny window
         // reads just `esc close` (keep = 1 is the floor, never empty).
-        let f = transcript_footer(40, 8, 60, 12, 0, 0, false, 0, 0, 0, 0);
+        let f = transcript_footer(40, 8, 60, 12, 0, 0, false, 0, 0, 0, 0, false, false);
         assert_eq!(f, "esc close", "the way out is the last to yield: {f}");
         // Scrolled once, the hscroll segment carries its marker — and
         // yields WHOLE when the width runs out (never `←/→ hs` half-word).
-        let f = transcript_footer(40, 8, 60, 53, 3, 5, false, 0, 0, 0, 0);
+        let f = transcript_footer(40, 8, 60, 53, 3, 5, false, 0, 0, 0, 0, false, false);
         assert_eq!(
             f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
             "the xN+ marker yields with its segment: {f}"
@@ -1473,7 +1502,7 @@ mod render_smoke_tests {
     /// the width-yield must not move the standard frame a character.
     #[test]
     fn the_footer_keeps_every_segment_at_the_standard_width() {
-        let f = transcript_footer(40, 8, 120, 90, 0, 0, false, 0, 0, 0, 0);
+        let f = transcript_footer(40, 8, 120, 90, 0, 0, false, 0, 0, 0, 0, false, false);
         assert_eq!(
             f,
             "↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · ←/→ hscroll · 1/40 · esc close"
@@ -1531,12 +1560,12 @@ mod render_smoke_tests {
         t.error = None;
         t.result = Some("w".repeat(200));
         assert_eq!(
-            transcript_footer(9, 16, 200, 78, 0, 0, false, 0, 0, 0, 0),
+            transcript_footer(9, 16, 200, 78, 0, 0, false, 0, 0, 0, 0, false, false),
             "←/→ hscroll · esc close",
             "wide earns the hint, the marker waits for a real offset"
         );
         assert_eq!(
-            transcript_footer(9, 16, 200, 78, 0, 1, false, 0, 0, 0, 0),
+            transcript_footer(9, 16, 200, 78, 0, 1, false, 0, 0, 0, 0, false, false),
             "←/→ hscroll · x1+ · esc close",
             "one column scrolled — the marker speaks"
         );

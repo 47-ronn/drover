@@ -257,10 +257,10 @@ F3 event journal (from any view): what the engine/peer observed — the
               here). Live: follows events while the modal is open.
               Type to filter — a real editor: ←/→ move the caret (they
               hscroll only while the query is empty), ctrl+a/e ends,
-              ctrl+u/k/w/d kill/delete · on an empty query j/k move,
-              PgUp/PgDn page, g/G top/end — with text those letters
-              type into it (case-insensitive; ↑↓/PgUp/PgDn keep moving
-              the rows, X/T keep acting on the row) ·
+              ctrl+u/k/w/d kill/delete · the letters type from the first
+              keystroke (a query that begins with j/k/g/G is typeable),
+              ↑↓/PgUp/PgDn keep moving the rows, Home/End jump the ends,
+              X/T keep acting on the row ·
               X stops the live resumed task
               the row speaks about (a confirm; the journal speaks its
               end) ·
@@ -360,8 +360,10 @@ forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              both searches, model, key — nothing rides the wire empty).
 / finds:      the help, any info popup and the task transcript carry a
              live filter — / opens the line, the body narrows as you
-             type (case insensitive); on an empty line the browse
-             grammar still moves; ⏎ keeps the narrowing and closes
+             type (case insensitive); the letters type from the first
+             keystroke (a needle that begins with j/k/g/G lands whole),
+             the row navigation (arrows, PgUp/PgDn, Home/End) always
+             moves the body; ⏎ keeps the narrowing and closes
              the line, / reopens it, esc clears the text, then the
              line, then closes (the transcript's narrowing survives
              its live refetch — reading a running task stays narrowed).
@@ -416,11 +418,12 @@ fn live_query(filter: Option<&TextEditor>, applied: &str) -> String {
 /// One key on an open Info modal: esc closes for real at every level
 /// (text → line → modal — the invariant holds at each: a closed modal is
 /// never re-created). `/` opens the filter line; while it is open the
-/// printable keys TYPE into it (the 884 rule — a query with text owns the
-/// letters; an EMPTY line still answers the browse grammar, the journal
-/// 362 rule); `⏎` applies the narrowing and closes the line; the scroll
-/// arms clamp to the NARROWED body (a query that moved the list must not
-/// leave the window past its tail).
+/// printable keys TYPE into it FROM THE FIRST KEYSTROKE (wave 1176 — the
+/// 795 law family-wide: a query that begins with `j` was untypeable from
+/// an empty line, "jump" landed as "ump"); the row navigation (↑↓
+/// PgUp/PgDn Home/End) moves the body ALWAYS; `⏎` applies the narrowing
+/// and closes the line; the scroll arms clamp to the NARROWED body (a
+/// query that moved the list must not leave the window past its tail).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn info_key(
     modal_slot: &mut Option<Modal>,
@@ -484,40 +487,27 @@ pub(crate) fn info_key(
                 applied = f.as_str().to_string();
             }
         }
-        // The line owns its letters once it holds text; on an empty line
-        // the browse grammar still moves (the journal 362 rule — a help
-        // reader must not lose j/k to an empty filter line).
+        // The line owns its letters FROM THE FIRST KEYSTROKE (wave 1176 —
+        // the 795 law family-wide; the old empty-query browse arms ate the
+        // first `j` of "jump"). The row navigation lives on the keys that
+        // never collide with text: ↑↓ move, PgUp/PgDn page, Home/End jump
+        // the ends — ALWAYS (the journal's own law; ctrl+a/e stay the
+        // line's ends).
         _ if filter.is_some() => match key.code {
-            KeyCode::Down | KeyCode::Char('j')
-                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
-            {
-                scroll = (scroll + 1).min(max)
-            }
-            KeyCode::Up | KeyCode::Char('k')
-                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
-            {
-                scroll = scroll.saturating_sub(1)
-            }
-            KeyCode::PageDown if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) => {
-                scroll = (scroll + 10).min(max)
-            }
-            KeyCode::PageUp if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) => {
-                scroll = scroll.saturating_sub(10)
-            }
-            KeyCode::Home | KeyCode::Char('g')
-                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
-            {
-                scroll = 0
-            }
-            KeyCode::End | KeyCode::Char('G')
-                if filter.as_ref().map_or(true, |f| f.as_str().is_empty()) =>
-            {
-                scroll = max
-            }
+            KeyCode::Down => scroll = (scroll + 1).min(max),
+            KeyCode::Up => scroll = scroll.saturating_sub(1),
+            KeyCode::PageDown => scroll = (scroll + 10).min(max),
+            KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+            KeyCode::Home => scroll = 0,
+            KeyCode::End => scroll = max,
             _ => {
                 if let Some(f) = filter.as_mut() {
-                    f.handle_key(key);
-                    scroll = 0; // the list moved under the window
+                    // TRUE = an edit — the list moved under the window,
+                    // the view restarts at the top; FALSE = a foreign key
+                    // (an F-chord) — the reader's place stands.
+                    if f.handle_key(key) {
+                        scroll = 0;
+                    }
                 }
             }
         },
@@ -823,11 +813,14 @@ mod info_tests {
         }
     }
 
-    /// The 362/884 pair on the line: an EMPTY line still answers the
-    /// browse grammar (j scrolls); once it holds text the letters TYPE
-    /// (a workflow named with a k was unsearchable once — never here).
+    /// The 795 law family-wide (wave 1176): the line is a real editor
+    /// FROM THE FIRST KEYSTROKE — a query that begins with `j` lands
+    /// whole ("jump" used to land as "ump", the old empty-line browse
+    /// arms ate the letter). The row navigation lives on the keys that
+    /// never collide with text and ALWAYS moves the body: the arrows
+    /// scroll with an empty line AND mid-filter, Home/End jump the ends.
     #[test]
-    fn the_empty_line_scrolls_the_text_line_types() {
+    fn the_line_types_from_the_first_letter_the_navigation_moves_the_rows() {
         let b = body(); // 40 lines — scrollable
         let mut slot = Some(Modal::Info {
             title: " help ".into(),
@@ -837,34 +830,78 @@ mod info_tests {
             applied: String::new(),
         });
         press_on(&mut slot, &b, 0, KeyCode::Char('/'));
-        // j on the EMPTY line scrolls the body.
+        // `j` on the EMPTY line TYPES (the old code scrolled instead).
         press_on(&mut slot, &b, 0, KeyCode::Char('j'));
-        match &slot {
-            Some(Modal::Info { scroll, .. }) => {
-                assert_eq!(*scroll, 1, "empty line: j scrolls")
-            }
-            other => panic!("j closed the info: {other:?}"),
-        }
-        // One letter gives the line text; the NEXT j must TYPE, not
-        // scroll.
-        press_on(&mut slot, &b, 1, KeyCode::Char('l'));
-        let before = match &slot {
-            Some(Modal::Info { scroll, .. }) => *scroll,
-            other => panic!("l closed the info: {other:?}"),
-        };
-        press_on(&mut slot, &b, before, KeyCode::Char('j'));
         match &slot {
             Some(Modal::Info { filter, scroll, .. }) => {
                 let Some(f) = filter else {
                     panic!("the line survives")
                 };
-                assert_eq!(f.as_str(), "lj", "with text even j types (the 884 rule)");
+                assert_eq!(f.as_str(), "j", "the first letter types (1176)");
+                assert_eq!(*scroll, 0, "typing does not move the body");
+            }
+            other => panic!("j closed the info: {other:?}"),
+        }
+        // The ARROWS move the body — ALWAYS (the row navigation never
+        // collides with text). Clear the dead needle first.
+        press_on(&mut slot, &b, 0, KeyCode::Backspace);
+        press_on(&mut slot, &b, 0, KeyCode::Down);
+        match &slot {
+            Some(Modal::Info { scroll, .. }) => {
+                assert_eq!(*scroll, 1, "↓ moves the body on an empty line")
+            }
+            other => panic!("↓ closed the info: {other:?}"),
+        }
+        // A needle with matches: type `e` (the body is "line N" rows),
+        // the window restarts at the top, and ↓ STILL moves the rows
+        // mid-filter.
+        press_on(&mut slot, &b, 1, KeyCode::Char('e'));
+        match &slot {
+            Some(Modal::Info { scroll, .. }) => {
+                assert_eq!(*scroll, 0, "the query changed — the window restarts")
+            }
+            other => panic!("e closed the info: {other:?}"),
+        }
+        press_on(&mut slot, &b, 0, KeyCode::Down);
+        match &slot {
+            Some(Modal::Info { scroll, .. }) => {
+                assert_eq!(*scroll, 1, "↓ moves the body mid-filter")
+            }
+            other => panic!("↓ closed the info mid-filter: {other:?}"),
+        }
+        // And `j` TYPES on — the needle lands whole ("ej" now narrows to
+        // nothing, the datum's point: no letter is browse-food).
+        press_on(&mut slot, &b, 1, KeyCode::Char('j'));
+        match &slot {
+            Some(Modal::Info { filter, scroll, .. }) => {
+                let Some(f) = filter else {
+                    panic!("the line survives")
+                };
+                assert_eq!(f.as_str(), "ej", "with text even j types");
                 assert_eq!(
                     *scroll, 0,
                     "the query changed — the window restarts at the top"
                 );
             }
             other => panic!("the typing j closed the info: {other:?}"),
+        }
+        // Home/End jump the ends — always (the g/G twins are the line's
+        // letters now). Clear back to a live body first.
+        press_on(&mut slot, &b, 1, KeyCode::Backspace);
+        press_on(&mut slot, &b, 1, KeyCode::Backspace);
+        press_on(&mut slot, &b, 0, KeyCode::End);
+        match &slot {
+            Some(Modal::Info { scroll, .. }) => {
+                assert!(*scroll > 1, "End jumps to the end")
+            }
+            other => panic!("End closed the info: {other:?}"),
+        }
+        press_on(&mut slot, &b, 0, KeyCode::Home);
+        match &slot {
+            Some(Modal::Info { scroll, .. }) => {
+                assert_eq!(*scroll, 0, "Home jumps back to the top")
+            }
+            other => panic!("Home closed the info: {other:?}"),
         }
     }
 

@@ -207,20 +207,22 @@ fn typing_filters_and_arrows_move_for_real() {
         _ => panic!("modal stays open"),
     }
     // Backspace clears the filter; the full tail is visible again and
-    // j/k browse once more (the empty line keeps the browse grammar).
+    // the letters are STILL the filter's (wave 1176 — the line is a real
+    // editor from the first keystroke): `j` types, the rows move with
+    // the ARROWS.
     handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
     handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
     match &ui.modal {
-        Some(Modal::Journal { query, cursor, .. }) => {
-            assert_eq!(query.as_str(), "");
-            assert_eq!(*cursor, 2, "j walks the visible rows");
+        Some(Modal::Journal { query, .. }) => {
+            assert_eq!(query.as_str(), "j", "the first letter types (1176)");
         }
         _ => panic!("modal stays open"),
     }
-    handle_key(&mut ui, &board, press(KeyCode::Char('k'))).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
     match &ui.modal {
         Some(Modal::Journal { cursor, .. }) => {
-            assert_eq!(*cursor, 1, "k walks back up");
+            assert_eq!(*cursor, 1, "the arrow walks the visible rows");
         }
         _ => panic!("modal stays open"),
     }
@@ -236,6 +238,32 @@ fn typing_filters_and_arrows_move_for_real() {
     }
     handle_key(&mut ui, &board, esc()).unwrap();
     assert!(ui.modal.is_none(), "Esc must close the journal");
+}
+
+#[test]
+fn a_query_beginning_with_a_browse_letter_types_whole() {
+    // THE 1175 live datum: typing "joined" into an EMPTY journal filter
+    // landed as "oined" — the first `j` was the browse grammar's (the
+    // 884-era empty-query arms), and every query that begins with
+    // j/k/g/G was untypeable. The 795 law family-wide (wave 1176): the
+    // line is a real editor FROM THE FIRST KEYSTROKE; the letters are
+    // the filter's. Red on the old code (the `j` moved the cursor, the
+    // query stayed empty).
+    let (mut ui, board) = board_with_journal();
+    handle_key(&mut ui, &board, press(KeyCode::F(3))).unwrap();
+    for c in "joined".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(c))).unwrap();
+    }
+    match &ui.modal {
+        Some(Modal::Journal { query, .. }) => {
+            assert_eq!(
+                query.as_str(),
+                "joined",
+                "the needle lands whole — no letter is browse-food"
+            );
+        }
+        _ => panic!("modal stays open"),
+    }
 }
 
 #[test]
@@ -333,10 +361,20 @@ fn page_home_end_and_esc_for_real() {
     handle_key(&mut ui, &board, press(KeyCode::Home)).unwrap();
     assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
     // g/G too.
+    // The letters are the filter's now (wave 1176): G/g TYPE, the ends
+    // ride Home/End (the legs above).
     handle_key(&mut ui, &board, press(KeyCode::Char('G'))).unwrap();
-    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 24, .. })));
+    assert!(
+        matches!(&ui.modal, Some(Modal::Journal { query, .. }) if query.as_str() == "G"),
+        "G types into the filter"
+    );
+    handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
     handle_key(&mut ui, &board, press(KeyCode::Char('g'))).unwrap();
-    assert!(matches!(&ui.modal, Some(Modal::Journal { cursor: 0, .. })));
+    assert!(
+        matches!(&ui.modal, Some(Modal::Journal { query, .. }) if query.as_str() == "g"),
+        "g types into the filter"
+    );
+    handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
     // Esc closes for real — the guard class (see key_close_tests).
     handle_key(&mut ui, &board, esc()).unwrap();
     assert!(ui.modal.is_none(), "Esc must close the journal");

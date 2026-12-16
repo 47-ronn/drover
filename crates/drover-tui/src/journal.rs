@@ -359,20 +359,23 @@ pub(crate) fn open_workflow_journal(
 }
 
 /// The journal modal's keys — the interactive layer over the pure
-/// filtering: on an EMPTY query j/k move, PgUp/PgDn page, g/G ends and
-/// ←/→ hscroll long lines (the hint paints only where a line actually
-/// overflows the window — arrows that cannot act are not advertised,
-/// wave 890); once the query has text those letters TYPE
-/// into the filter (the inbox's 795 rule, found live in wave 884 — a
-/// workflow named with a k was unsearchable, "w884-blocked" landed as
-/// "w884-bloced" because k moved the cursor), ↑↓/PgUp/PgDn keep moving,
-/// ←/→ move the caret. X/T are NOT letters: they act on the row the
-/// cursor sits on — mid-filter too (the filter found that row; there is
-/// no arrow substitute for stop/read; lowercase x/t still type,
-/// matching is case-insensitive). The editor itself is wave 793's:
-/// ctrl+a/e ends, ctrl+u/k/w/d kill/delete mid-line — not append-only.
-/// esc closes, and so does F3 again (the opener toggles — the 759
-/// family).
+/// filtering: the filter is a REAL EDITOR FROM THE FIRST KEYSTROKE (the
+/// 795 law, extended to this family by wave 1176 — the inbox never stole
+/// a letter, and a query that begins with `j`/`k`/`g`/`G` was
+/// untypeable from an empty line: "joined" landed as "oined", the live
+/// find of the 1175 pass). The letters serve the query; the ROW
+/// NAVIGATION lives on the keys that never collide with text: ↑↓ move,
+/// PgUp/PgDn page (both ALWAYS — with text too, the 884 rule's other
+/// half), Home/End jump the ends; ←/→ hscroll long lines while the
+/// query is empty (the hint paints only where a line actually
+/// overflows — wave 890) and move the CARET once it has text (wave
+/// 793). X/T are NOT letters: they act on the row the cursor sits on —
+/// mid-filter too (the filter found that row; there is no arrow
+/// substitute for stop/read; there is no lowercase twin left behind —
+/// every letter types now, and `X`/`T` stay verbs). The editor itself
+/// is wave 793's: ctrl+a/e ends, ctrl+u/k/w/d kill/delete mid-line —
+/// not append-only. esc closes, and so does F3 again (the opener
+/// toggles — the 759 family).
 pub(crate) fn journal_key(
     ui: &mut Ui,
     entries: Vec<drover_core::board::JournalLine>,
@@ -384,19 +387,20 @@ pub(crate) fn journal_key(
     let n = visible(&entries, query.as_str()).len();
     cursor = clamp_cursor(cursor, n);
     // Write the mutated state back after every edit; the Esc/Enter
-    // arms close outright and never re-create the modal. Navigation
-    // letters (j/k, g/G) are dispatched BEFORE the editor arm ONLY on
-    // an empty query — the browse grammar. With text they fall through
-    // and TYPE (wave 884, the inbox's 795 rule: the journal and the
-    // board stole j/k from their own filters; the inbox never did).
-    // X/T stay row verbs on any query state (no arrow substitute).
-    // ←/→ scroll long lines horizontally (P2 #9 dobór) while the query
-    // is empty; once it has text they move the CARET (the editor owns
-    // them, wave 793). F3 is the journal's own opener: pressed again
-    // it CLOSES (the 759 family — ctrl+k closes the palette, F1/F4
-    // close theirs on any key; the 890 live trap: the second F3 fell
-    // into the editor arm and the journal stayed, eating the next
-    // keys into its filter).
+    // arms close outright and never re-create the modal. The LETTERS
+    // are the filter's from the first keystroke (wave 1176 — the 795
+    // law family-wide; the old empty-query browse arms ate the first
+    // `j` of "joined"): they fall through to the editor arm and TYPE.
+    // The ROW NAVIGATION lives on the keys that never collide with
+    // text: ↑↓ move, PgUp/PgDn page, Home/End jump the ends — always
+    // (the 884 rule's other half: with text too). X/T stay row verbs
+    // on any query state (no arrow substitute). ←/→ scroll long lines
+    // horizontally (P2 #9 dobór) while the query is empty; once it has
+    // text they move the CARET (the editor owns them, wave 793). F3 is
+    // the journal's own opener: pressed again it CLOSES (the 759
+    // family — ctrl+k closes the palette, F1/F4 close theirs on any
+    // key; the 890 live trap: the second F3 fell into the editor arm
+    // and the journal stayed, eating the next keys into its filter).
     let reopen = |ui: &mut Ui,
                   entries: Vec<drover_core::board::JournalLine>,
                   query: TextEditor,
@@ -442,27 +446,7 @@ pub(crate) fn journal_key(
             );
             Ok(())
         }
-        KeyCode::Char('j') if query.as_str().is_empty() => {
-            reopen(
-                ui,
-                entries,
-                query,
-                crate::journal::move_cursor(cursor, n, 1),
-                hx,
-            );
-            Ok(())
-        }
         KeyCode::Up => {
-            reopen(
-                ui,
-                entries,
-                query,
-                crate::journal::move_cursor(cursor, n, -1),
-                hx,
-            );
-            Ok(())
-        }
-        KeyCode::Char('k') if query.as_str().is_empty() => {
             reopen(
                 ui,
                 entries,
@@ -496,15 +480,7 @@ pub(crate) fn journal_key(
             reopen(ui, entries, query, 0, hx);
             Ok(())
         }
-        KeyCode::Char('g') if query.as_str().is_empty() => {
-            reopen(ui, entries, query, 0, hx);
-            Ok(())
-        }
         KeyCode::End => {
-            reopen(ui, entries, query, n.saturating_sub(1), hx);
-            Ok(())
-        }
-        KeyCode::Char('G') if query.as_str().is_empty() => {
             reopen(ui, entries, query, n.saturating_sub(1), hx);
             Ok(())
         }
@@ -873,9 +849,9 @@ pub(crate) fn render_journal(
                 ]);
             } else {
                 segs.extend([
-                    "j/k move".to_string(),
+                    "↑↓ move".to_string(),
                     "PgUp/PgDn page".to_string(),
-                    "g/G top/end".to_string(),
+                    "Home/End top/end".to_string(),
                 ]);
                 // The arrows are honest no-ops when every line fits the
                 // window (the clamp refuses: widest ≤ line_w keeps x at 0)
@@ -2485,18 +2461,19 @@ mod filter_editor_tests {
         }
         assert_eq!(q.as_str(), "w884-gate", "g/G type too");
 
-        // The EMPTY line keeps the browse grammar: j moves the cursor,
-        // nothing is typed (two rows so the walk has somewhere to go).
+        // The line is a real editor FROM THE FIRST KEYSTROKE (wave 1176):
+        // j/k TYPE on an empty query too — the rows move with the ARROWS
+        // (Down/Up arms below). Two rows so a needle has somewhere to go.
         // X/T deliberately stay row verbs on ANY query state — the row
         // verbs have no arrow substitute (see the X arm's comment).
         let two = vec![
             ev_line("local", "workflow w884-blocked ended blocked"),
             ev_line("local", "host joined"),
         ];
-        let (_, c, _) = press(&mut ui, &two, TextEditor::default(), 0, 0, &key('j'));
-        assert_eq!(c, 1, "j still moves on the empty query");
-        let (_, c, _) = press(&mut ui, &two, TextEditor::default(), 1, 0, &key('k'));
-        assert_eq!(c, 0, "k still moves on the empty query");
+        let (q, ..) = press(&mut ui, &two, TextEditor::default(), 0, 0, &key('j'));
+        assert_eq!(q.as_str(), "j", "the first letter types (1176)");
+        let (q, ..) = press(&mut ui, &two, TextEditor::default(), 0, 0, &key('k'));
+        assert_eq!(q.as_str(), "k", "k types too");
     }
 
     #[test]
