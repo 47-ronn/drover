@@ -75,7 +75,14 @@ pub(crate) fn diag_rect(
 
 /// The renderer: the block shell, then the rows — each row its own
 /// single-line rect inside the border, NEVER past it (the wave-86 spill
-/// class). Long report lines clip AT the border honestly.
+/// class).
+///
+/// The cut is NAMED (the 944 law, the settings' 1169 word): the report
+/// rides VERBATIM from the host — its lines can be longer than a narrow
+/// frame, where they slice at the border silently. An unstated cut hides
+/// the tails forever ("an honest AT-the-border clip" is the 863 lie in
+/// miniature), so a frame narrower than the report names the cut in the
+/// title (` x{N}+`), where the Info/settings family names it.
 pub(crate) fn render_diag(
     f: &mut Frame,
     area: Rect,
@@ -83,10 +90,16 @@ pub(crate) fn render_diag(
     res: Option<&std::result::Result<String, String>>,
 ) {
     let rows = diag_rows(name, res);
+    let inner_w = area.width.saturating_sub(2);
+    let title = if rows.iter().any(|row| row.width() > usize::from(inner_w)) {
+        format!(" diag · {name} x{inner_w}+ ")
+    } else {
+        format!(" diag · {name} ")
+    };
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(PAL.accent))
-        .title(format!(" diag · {name} "));
+        .title(title);
     let inner = block.inner(area);
     f.render_widget(Clear, area);
     f.render_widget(block, area);
@@ -224,6 +237,37 @@ mod diag_tests {
         assert!(s.contains(" diag · kkk "), "the title renders: {s}");
         assert!(s.contains("wire answered"), "the wire line: {s}");
         assert!(s.contains("load average"), "the body: {s}");
+    }
+
+    /// The named cut (the 944 law, the settings' 1169 word): a frame
+    /// narrower than the report slices the verbatim lines silently —
+    /// the title must NAME the cut (the report has no horizontal
+    /// reader). A frame that fits the report names no cut — the marker
+    /// is the clamp's word, not a fixture of the title.
+    #[test]
+    fn a_clamped_diag_names_the_cut_in_the_title() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let res = Some(&Ok(REPORT.to_string()));
+        // 40 columns: the widest report line (43) exceeds the 38-wide
+        // inner — the title names the cut where the lines actually
+        // slice.
+        let mut term = Terminal::new(TestBackend::new(40, 14)).unwrap();
+        let r = diag_rect(Rect::new(0, 0, 40, 14), "kkk", res);
+        term.draw(|f| render_diag(f, r, "kkk", res)).unwrap();
+        let s = frame_string(&term);
+        assert!(
+            s.contains(" diag · kkk x38+ "),
+            "the title names the cut on a clamped frame: {s}"
+        );
+        // A frame that fits the report names no cut.
+        let mut wide = Terminal::new(TestBackend::new(150, 44)).unwrap();
+        let r = diag_rect(Rect::new(0, 0, 150, 44), "kkk", res);
+        wide.draw(|f| render_diag(f, r, "kkk", res)).unwrap();
+        assert!(
+            !frame_string(&wide).contains("x38+"),
+            "a fitting frame names no cut"
+        );
     }
 
     /// Any key closes for real, and nothing re-creates the modal (the
