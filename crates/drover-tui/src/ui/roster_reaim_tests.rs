@@ -159,6 +159,10 @@ fn the_watched_host_leaving_resets_the_strip_and_speaks() {
 fn the_reset_is_quiet_on_the_second_tick_of_the_same_empty_roster() {
     let (mut ui, _cap) = ui_with_engine();
     ui.record_sel(0); // watching `local`
+                      // The loss the test simulates happens AFTER a life: the console saw
+                      // the populated roster before it emptied (the boot-before-publish
+                      // hold is the wave-1153 case, pinned in place_tests).
+    ui.roster_seen = true;
     let board = roster(&mut ui, &[]);
     ui.retarget_agent(&board);
     assert_eq!(ui.agent_idx, 0);

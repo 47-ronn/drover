@@ -36,6 +36,7 @@ pub(crate) fn bare() -> Ui {
         agent_idx: 0,
         sel_id: String::new(),
         sel_name: String::new(),
+        roster_seen: false,
         panes: Vec::new(),
         pane_idx: 0,
         pane_sel: None,

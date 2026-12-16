@@ -242,6 +242,7 @@ pub(crate) fn ui_on_engine(
         agent_idx: 0,
         sel_id: String::new(),
         sel_name: String::new(),
+        roster_seen: false,
         panes,
         pane_idx: 0,
         pane_sel: None,

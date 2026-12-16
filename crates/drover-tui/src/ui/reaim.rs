@@ -218,6 +218,11 @@ impl Ui {
     /// host's subtree recounted) — the tree re-aim runs either way (wave
     /// 784: the early return used to skip it).
     pub(crate) fn retarget_agent(&mut self, board: &Board) {
+        // The roster's arrival marks the console: from here on an empty
+        // roster is a REAL loss, not the boot's quiet (the 745 speak).
+        if !board.agents.is_empty() {
+            self.roster_seen = true;
+        }
         let id_at = board.agents.get(self.agent_idx).map(|a| a.id.as_str());
         if id_at == Some(self.sel_id.as_str()) {
             self.retarget_tree(board);
@@ -229,6 +234,15 @@ impl Ui {
             // roster — re-seat it on the same host (the hosts.rs reseat
             // rule: the card and the verbs must name what the cursor is on).
             self.retarget_tree(board);
+            return;
+        }
+        // An empty roster BEFORE the first publish proves nothing gone —
+        // the boot, where a restored place (wave 1153) holds an id the
+        // roster has not delivered yet. Hold the selection; the publish
+        // seats it. A NAMED-and-seen selection on an empty roster is the
+        // live loss (every peer left): the gone-branch below speaks, as
+        // it always has.
+        if board.agents.is_empty() && !self.roster_seen {
             return;
         }
         // The watched host is no longer in the roster.

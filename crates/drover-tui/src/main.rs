@@ -27,6 +27,8 @@ mod navigator;
 mod notify;
 mod palette;
 mod paste;
+mod place;
+mod place_tests;
 mod settings;
 mod src_picker;
 mod text_editor;

@@ -97,6 +97,22 @@ impl InputHistory {
     pub fn is_empty(&self) -> bool {
         self.ring.is_empty()
     }
+
+    /// Restore a saved ring (the place file, wave 1153): the lines come
+    /// oldest first, and only the last [`HISTORY_CAP`] survive — the cap
+    /// is the contract, the newest entries are the muscle memory.
+    pub fn extend<I: IntoIterator<Item = String>>(&mut self, lines: I) {
+        let mut v: Vec<String> = lines.into_iter().collect();
+        if v.len() > HISTORY_CAP {
+            v.drain(..v.len() - HISTORY_CAP);
+        }
+        self.ring.extend(v);
+    }
+
+    /// The ring's snapshot (oldest first) — the place file's `lines`.
+    pub fn lines(&self) -> Vec<String> {
+        self.ring.iter().cloned().collect()
+    }
 }
 
 #[cfg(test)]

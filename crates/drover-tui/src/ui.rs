@@ -65,6 +65,7 @@ mod fleet;
 mod jobs;
 mod paint_watch;
 mod panes;
+mod place;
 mod reaim;
 mod render;
 mod render_modal;
@@ -1534,6 +1535,13 @@ pub(crate) struct Ui {
     /// longer be resolved to a name by then). Never compared against the
     /// roster; the address truth lives in [Self::sel_id].
     pub(crate) sel_name: String,
+    /// Whether a non-empty roster has reached this console at least once.
+    /// The re-aim's discriminator between the BOOT (the roster has not
+    /// published yet — a restored place, wave 1153, holds an id the roster
+    /// has to deliver; hold) and the LIVE loss (every peer left — the
+    /// gone-branch speaks, as it always has). A name cannot tell these
+    /// apart: the restored aim carries its name from the file.
+    pub(crate) roster_seen: bool,
     /// The place the operator came FROM — the ctrl+o record (the
     /// jump-back's [`crate::jump_back::PrevAim`]). Every authoritative move
     /// ([Self::select_agent] / [Self::select_pane]) snapshots the current
@@ -2002,6 +2010,7 @@ fn app(
         agent_idx: 0,
         sel_id: String::new(),
         sel_name: String::new(),
+        roster_seen: false,
         panes: Vec::new(),
         pane_idx: 0,
         pane_sel: None,
@@ -2069,10 +2078,31 @@ fn app(
         scrollback,
         poll_ticks,
     };
-    // First paint: prime the pane list for the top agent — and record its
-    // name, so the first tick's roster re-aim sees the selection already
-    // in sync (no double refresh).
-    ui.record_sel(0);
+    // THE CONSOLE KEEPS THE PLACE (wave 1153): the boot reads
+    // `<config-dir>/place.json` — the last standing place — and lands on
+    // it: the aimed agent (by id; the roster seats the index on its
+    // first tick), its pane pin, the view, the board row, the sent-line
+    // ring and the unsent draft. No file (first run) or a bare place
+    // (the console was never aimed): today's boot — the roster's first
+    // row. The keeper writes only when the live place moves off the
+    // saved one (the slow tick) and at every quit path.
+    let mut keeper = boot.reload.as_ref().map(|(dir, _, _)| {
+        crate::place::PlaceKeep::new(dir.clone(), crate::place::Place::load(dir))
+    });
+    let restored = keeper.as_ref().and_then(|k| k.restored().cloned());
+    match &restored {
+        Some(p) if !p.agent_id.is_empty() => ui.apply_restored(p),
+        _ => ui.record_sel(0),
+    }
+    if let Some(p) = &restored {
+        // The memory half (ring + draft) rides even a bare place.
+        ui.apply_restored_memory(p);
+    }
+    // First paint: prime the pane list — and record the name, so the
+    // first tick's roster re-aim sees the selection already in sync (no
+    // double refresh). With a restored aim the roster delivers the id
+    // instead (the keeper's `last` holds the file's place, so a boot
+    // that changes nothing writes nothing).
     ui.refresh_panes();
     ui.refresh_screen();
     ui.strip_host = Some(ui.agent_name());
@@ -2085,6 +2115,12 @@ fn app(
         // released, companion dropped by the caller) — never a mid-flight
         // murder (wave 656).
         if boot.stop.requested() {
+            // SIGTERM == ctrl+q: the place file gets the same final
+            // flush the key path gives (the console's last words stay
+            // true — where it stood when the stop landed).
+            if let Some(k) = keeper.as_mut() {
+                k.flush(&ui);
+            }
             return Err(anyhow!(QUIT));
         }
         // The 828 probe: the terminal can die under the console (tmux
@@ -2096,6 +2132,9 @@ fn app(
             tracing::error!(
                 "drover console: the terminal is gone (stdin hung up) — quitting cleanly; the companion dies with us"
             );
+            if let Some(k) = keeper.as_mut() {
+                k.flush(&ui);
+            }
             return Err(anyhow!(QUIT));
         }
         let snapshot: Board = ui.board.blocking_read().clone();
@@ -2248,7 +2287,14 @@ fn app(
                         "key event"
                     );
                     if key.kind == KeyEventKind::Press {
-                        handle_key(&mut ui, &snapshot, key)?;
+                        // A quit rides this `?`: the place gets its final
+                        // flush on the way out — ctrl+q right after a
+                        // keystroke leaves the freshest place behind.
+                        handle_key(&mut ui, &snapshot, key).inspect_err(|_e| {
+                            if let Some(k) = keeper.as_mut() {
+                                k.flush(&ui);
+                            }
+                        })?;
                     }
                 }
                 Event::Mouse(m) => crate::mouse::handle_mouse(&mut ui, &snapshot, m),
@@ -2262,6 +2308,15 @@ fn app(
             // screen must answer at the poll rate (4 Hz) and the typed burst
             // is flushed once the keyboard goes quiet. Otherwise ~1 Hz.
             ui.ticks = ui.ticks.wrapping_add(1);
+            // THE PLACE FLUSH (wave 1153): every 8 idle ticks (~2 s) the
+            // live place is captured and written only when it moved off
+            // the saved one — navigation, sends and draft edits land in
+            // the file within one cadence, without a write per keystroke.
+            if ui.ticks % 8 == 0 {
+                if let Some(k) = keeper.as_mut() {
+                    k.flush(&ui);
+                }
+            }
             // A drag held at the pane's edge keeps walking the buffer:
             // events only arrive on movement, the tick is what makes a
             // HELD edge scroll (mouse_sel.rs, herdr selection_autoscroll).
@@ -4598,6 +4653,8 @@ mod navigator_tests;
 mod pane_reaim_tests;
 #[cfg(test)]
 mod paste_tests;
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 mod roster_reaim_tests;
 #[cfg(test)]

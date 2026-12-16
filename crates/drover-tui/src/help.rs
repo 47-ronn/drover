@@ -354,7 +354,12 @@ ctrl+q quits from anywhere; esc backs out of anything. Control chords
              it copies: ctrl+v in the compose line pastes the last
              yank (copy-mode y, a mouse drag, an inbox y) at the
              caret — the way from an agent's output into the next
-             prompt is one chord, no outer-clipboard dance.";
+             prompt is one chord, no outer-clipboard dance. A restart
+             keeps the place: the aimed agent and pane, the view, the
+             board row, the sent-line history (↑ recalls across
+             restarts) and the unsent draft survive in
+             <config-dir>/place.json — you sit back down where the
+             last console stood.";
 
 use crate::text_editor::TextEditor;
 
@@ -1311,5 +1316,26 @@ mod info_tests {
         assert_eq!(body_budget(19), 18, "the standard inner: 18 body + footer");
         assert_eq!(body_budget(12), 11, "the short-terminal inner");
         assert_eq!(body_budget(0), 1, "no underflow: the window never vanishes");
+    }
+
+    /// The place contract is advertised (wave 1153): F1 names what a
+    /// restart keeps and where it lives — a feature the words don't
+    /// sell is a feature the operator can't find. (The phrases ride the
+    /// whitespace-flat body: they wrap across hand-wrapped lines.)
+    #[test]
+    fn help_names_the_restart_place_contract() {
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("A restart keeps the place"),
+            "the Everywhere paragraph sells the restore"
+        );
+        assert!(
+            HELP.contains("<config-dir>/place.json"),
+            "the words name where the place lives"
+        );
+        assert!(
+            help_flat.contains("the unsent draft survive"),
+            "the draft is part of the promise"
+        );
     }
 }

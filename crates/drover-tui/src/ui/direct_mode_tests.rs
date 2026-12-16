@@ -397,6 +397,7 @@ pub(crate) fn ui_with_engine() -> (
         agent_idx: 0,
         sel_id: String::new(),
         sel_name: String::new(),
+        roster_seen: false,
         panes: vec![drover_core::remote_agents_shared::PaneInfo {
             target: "ra:test.0".into(),
             pane_id: "%1".into(),
