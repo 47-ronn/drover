@@ -579,6 +579,17 @@ fn log_header(reference: &str, wf: Option<&Workflow>, fallback_name: &str) -> St
     }
 }
 
+/// The header's workflow row for a `drover log` reference: the direct
+/// workflow hit first (the id/name currency), then the fired-task bridge —
+/// the OWNER's row, so the header answers where the run stands on EVERY
+/// currency the journal and the board cards sell (the 1127 law: the trail
+/// and its header cannot disagree about whose story it is). Letters and
+/// resumed dialog's tasks return None — the bare header stands; their
+/// states speak on their own faces (`inbox --full`, the live header).
+fn header_wf_row(store: &Store, reference: &str, direct: Option<Workflow>) -> Option<Workflow> {
+    direct.or_else(|| store.workflow_by_any_fired_task(reference).ok().flatten())
+}
+
 /// Store-only subcommands: no relay connection needed. (`config_dir` is used
 /// only by the console path — kept in the signature for symmetry.)
 pub(crate) async fn manage(
@@ -786,7 +797,7 @@ pub(crate) async fn manage(
                 return Ok(CliOutcome::Refused);
             }
             let events = store.events_for(&reference)?;
-            let wf_row = store.get(&reference)?;
+            let wf_row = header_wf_row(store, &reference, store.get(&reference)?);
             // The task row ONCE — the header's human words and the
             // live-task leg below both speak from it.
             let task = store.resume_task_by_task_id(&reference).ok().flatten();
@@ -1036,6 +1047,7 @@ mod cli_tests {
     use super::ambiguity_note;
     use super::dump_row;
     use super::handle_refusal_lines;
+    use super::header_wf_row;
     use super::inbox_full_lines;
     use super::inbox_row;
     use super::inbox_tail;
@@ -2810,6 +2822,98 @@ mod cli_tests {
             log_header("env-1", None, "message 'w817probe'"),
             "== env-1 (message 'w817probe') =="
         );
+    }
+
+    #[test]
+    fn the_task_handle_header_rides_the_owner_row_every_currency() {
+        // The 1161 live find: `drover log <fired-task-id8>` printed the
+        // workflow's whole trail under a BARE header — the 1127 law
+        // (the header answers where the run stands) stopped at the
+        // workflow currency, and the journal/card handle — the README's
+        // own example — still needed the state re-derived from the
+        // events it just showed. The header's row now rides the same
+        // bridge the trail rides; the letter and the resumed task keep
+        // their own faces.
+        let dir = std::env::temp_dir().join(format!("drover-loghdr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("loghdr.db"));
+        let mut wf = Workflow {
+            id: "dddddddd-0000-4000-8000-00000000e116".into(),
+            name: "aud1".into(),
+            sources: Vec::new(),
+            join: drover_core::workflow::Join::All,
+            dst_agent: "local".into(),
+            prompt: "audit probe".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 1,
+            state_changed_at: 1,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        assert!(store.insert(&wf).unwrap());
+        let current = "eeeeeeee-0000-4000-8000-00000000e116";
+        let superseded = "ffffffff-0000-4000-8000-00000000e116";
+        assert!(
+            store.set_fired(&wf.id, superseded, 1).unwrap(),
+            "the fire lands"
+        );
+        assert!(
+            store.redispatch(&wf.id, current, 2).unwrap(),
+            "the re-fire lands"
+        );
+        // The run ends; the handle book keeps both keys.
+        store
+            .set_ended(&wf.id, drover_core::workflow::Ending::Done, None)
+            .unwrap();
+        wf.state = "ended:done".into();
+        wf.iterations = 2;
+        wf.fired_task = Some(current.into());
+
+        // Every fired currency resolves to the OWNER row.
+        for task in [current, superseded] {
+            let direct = store.get(task).unwrap();
+            let owner = header_wf_row(&store, task, direct)
+                .expect("the fired handle carries the owner row");
+            assert_eq!(owner.id, wf.id, "the owner of {task}");
+        }
+        // The direct hit still wins for the workflow currency.
+        wf.fired_task = Some(current.into());
+        let direct = store.get(&wf.id).unwrap();
+        assert_eq!(
+            header_wf_row(&store, &wf.id, direct.clone())
+                .expect("direct")
+                .id,
+            wf.id,
+            "the workflow's own row — no bridge needed"
+        );
+        // And the header, fed the owner row, speaks where the run
+        // stands — the reference stays the handle the operator typed.
+        let owner = header_wf_row(&store, current, store.get(current).unwrap()).expect("owner");
+        assert_eq!(
+            log_header(current, Some(&owner), "aud1"),
+            "== eeeeeeee-0000-4000-8000-00000000e116 (aud1) — ended:done → done =="
+        );
+        // A letter's dispatched task: no workflow-fired task — None, the
+        // bare header stands (the envelope's arc speaks on its own face).
+        let env = store
+            .queue_envelope("local", "review", "look", "me")
+            .unwrap();
+        let letter_task = "10809ef7-ad81-413e-b011-03536a7191a6";
+        store.set_envelope_delivered(&env.id, letter_task).unwrap();
+        assert!(header_wf_row(&store, letter_task, store.get(letter_task).unwrap()).is_none());
+        // A resumed dialog's task: the same None (the live header answers).
+        let resumed = "6ed42fbf-b4d6-4de0-84d3-f9c320fb9bd7";
+        store
+            .track_resume_task("local", "Fleet-chat", resumed)
+            .unwrap();
+        assert!(header_wf_row(&store, resumed, store.get(resumed).unwrap()).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The tasks row's words (the third family's machine face): the

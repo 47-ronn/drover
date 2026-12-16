@@ -744,6 +744,23 @@ impl Store {
         rows.next().transpose().map_err(Into::into)
     }
 
+    /// The owner workflow ROW of a fired task's reference — the header's
+    /// state-bearing leg: the current column first, then the superseded
+    /// book (the exact bridge [`Self::events_for`] rides, so the header
+    /// and the trail it prints can never disagree about whose story it
+    /// is). A reference that is no workflow-fired task — a letter, a
+    /// resumed dialog's task — returns None: their states speak on their
+    /// own faces (`inbox --full`, the live header).
+    pub fn workflow_by_any_fired_task(&self, task_id: &str) -> Result<Option<Workflow>> {
+        if let Some(w) = self.workflow_by_fired_task(task_id)? {
+            return Ok(Some(w));
+        }
+        match self.fired_task_owner(task_id)? {
+            Some(owner) => self.get(&owner),
+            None => Ok(None),
+        }
+    }
+
     /// The owner workflow of ANY task the workflow ever fired (the
     /// handle book, wave 826): current AND superseded iterations. The
     /// evidence bridge for a journal-spoken handle the `fired_task`
@@ -3446,6 +3463,59 @@ mod tests {
                 "the header names the owner: {task}"
             );
         }
+    }
+
+    #[test]
+    fn the_header_bridge_returns_the_owner_row_for_every_fired_handle() {
+        // The header's state-bearing leg (wave 1161): the trail a task
+        // handle opens is the OWNER's — the row the header reads must
+        // come from the same bridge, or the header stays bare while the
+        // events below it tell the run's state (the 1127 lie, alive on
+        // the journal/card currency). Current column AND superseded book
+        // return the owner ROW (state and holder ride it); a letter's
+        // dispatched task and a resumed dialog's task are nobody's
+        // workflow — None, the bare header is their own face's word.
+        let s = tmp_store("header-bridge");
+        let mut w = wf("bbbbbbbb-c050-4b0a-8b05-0e06ce94b050");
+        w.name = "w1161-bridge".into();
+        s.insert(&w).unwrap();
+        let current = "11111111-aa50-4c63-9ba4-4a1f2e56c7aa";
+        let superseded = "22222222-bb50-4d02-9f10-8e3a7d94b521";
+        assert!(s.set_fired(&w.id, superseded, 1).unwrap(), "the fire lands");
+        assert!(
+            s.redispatch(&w.id, current, 2).unwrap(),
+            "the re-fire lands (armed → fired by set_fired first)"
+        );
+        // The run ends; the handle book keeps both keys.
+        s.set_ended(&w.id, crate::workflow::Ending::Done, None)
+            .unwrap();
+
+        for task in [current, superseded] {
+            let owner = s
+                .workflow_by_any_fired_task(task)
+                .unwrap()
+                .expect("the fired handle carries its owner's row");
+            assert_eq!(owner.id, w.id, "the owner: {task}");
+            assert_eq!(owner.name, "w1161-bridge");
+            assert_eq!(
+                owner.state, "ended:done",
+                "the header reads the run's state from this row"
+            );
+        }
+        // The nobody's-workflow references stay None — the bare header is
+        // their own face's word (their states speak on their own faces).
+        assert!(
+            s.workflow_by_any_fired_task("00000000-0000-0000-0000-000000000000")
+                .unwrap()
+                .is_none(),
+            "a stranger matches nothing"
+        );
+        let resumed = "33333333-cc50-4e02-9f10-8e3a7d94b521";
+        s.track_resume_task("local", "Fleet-chat", resumed).unwrap();
+        assert!(
+            s.workflow_by_any_fired_task(resumed).unwrap().is_none(),
+            "a resumed dialog's task is no workflow-fired task"
+        );
     }
 
     #[test]
