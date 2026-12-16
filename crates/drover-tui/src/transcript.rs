@@ -7,6 +7,7 @@
 //! it here. ANSI escape garbage is stripped (same `strip_ansi` the board
 //! uses); scrolling is plain line math, unit-tested.
 
+use crate::text_editor::TextEditor;
 use crate::ui::{shorten, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
@@ -99,12 +100,44 @@ pub fn transcript_body(task: &AutonomousTask) -> Vec<String> {
 }
 
 /// Every rendered line (header + blank separator + body). Total line count
-/// for scroll clamping.
+/// for scroll clamping. (Production renders the pieces separately since
+/// the narrowing — the header never filters away; the tests read the
+/// whole.)
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn transcript_lines(task: &AutonomousTask, now_ms: u64) -> Vec<String> {
     let mut lines = transcript_header(task, now_ms);
     lines.push(String::new());
     lines.extend(transcript_body(task));
     lines
+}
+
+/// The narrowing (the 1142 family, herdr #1825): case-insensitive
+/// substring per line; an empty query is the honest passthrough.
+pub fn filter_lines(lines: &[String], query: &str) -> Vec<String> {
+    let q = query.to_ascii_lowercase();
+    lines
+        .iter()
+        .filter(|l| q.is_empty() || l.to_ascii_lowercase().contains(&q))
+        .cloned()
+        .collect()
+}
+
+/// The narrowed line list: the header facts ALWAYS render (the task's
+/// identity never filters away — a counter over matches means nothing
+/// without knowing which task they belong to), the body narrows.
+pub fn transcript_lines_filtered(
+    task: &AutonomousTask,
+    now_ms: u64,
+    query: &str,
+) -> (Vec<String>, usize, usize) {
+    let header = transcript_header(task, now_ms);
+    let body = transcript_body(task);
+    let shown = filter_lines(&body, query);
+    let narrowed = !query.is_empty();
+    let mut lines = header;
+    lines.push(String::new());
+    lines.extend(shown.iter().cloned());
+    (lines, shown.len(), if narrowed { body.len() } else { 0 })
 }
 
 /// Clamp a scroll offset: can't scroll past the last full page; an empty
@@ -165,8 +198,9 @@ pub fn verify_stale(board_wf: Option<&drover_core::Workflow>, verify_ts: u64) ->
 }
 
 /// The transcript modal's keys: the vertical scroll (j/k, PgUp/PgDn,
-/// g/G with the render-side clamp), the horizontal scroll (←/→), and
-/// esc. Everything else is the pure `transcript` layer's data.
+/// g/G with the render-side clamp), the horizontal scroll (←/→), the
+/// `/` filter (the 1142 family), and esc. Everything else is the pure
+/// `transcript` layer's data.
 #[allow(clippy::too_many_arguments)] // the modal's full state
 pub(crate) fn transcript_key(
     ui: &mut Ui,
@@ -181,18 +215,66 @@ pub(crate) fn transcript_key(
     receipt: Option<String>,
     job: Option<u64>,
     restore: Option<Box<Modal>>,
+    mut filter: Option<TextEditor>,
+    mut applied: String,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut sc = scroll;
     let mut hh = hx;
     match key.code {
         KeyCode::Esc => {
-            // Wave 843 (the 800 family): the transcript that REPLACED a
-            // reading surface returns it on esc — the journal's `T` holds
-            // the journal, and `esc` puts the operator back mid-read.
-            // `None` (the board's `t`, the detail card) closes outright.
-            ui.modal = restore.map(|m| *m);
-            return Ok(());
+            // The peel (the 1142 family): text clears, then the line
+            // closes, and only at the last level the 843 restore (the
+            // journal's `T` hands the operator back mid-read) or the
+            // close.
+            match filter.as_ref().map(TextEditor::as_str) {
+                Some(t) if !t.is_empty() => {
+                    if let Some(f) = filter.as_mut() {
+                        f.clear();
+                    }
+                    sc = 0;
+                }
+                Some(_) => {
+                    filter = None;
+                }
+                None => {
+                    ui.modal = restore.map(|m| *m);
+                    return Ok(());
+                }
+            }
+        }
+        KeyCode::Char('/') if filter.is_none() => {
+            filter = Some(TextEditor::new("", false));
+            sc = 0;
+        }
+        KeyCode::Enter if filter.is_some() => {
+            if let Some(f) = filter.take() {
+                if f.as_str() != applied {
+                    sc = 0;
+                }
+                applied = f.as_str().to_string();
+            }
+        }
+        _ if filter.is_some() => {
+            let empty_line = filter.as_ref().map_or(true, |f| f.as_str().is_empty());
+            match key.code {
+                KeyCode::Down | KeyCode::Char('j') if empty_line => sc = sc.saturating_add(1),
+                KeyCode::Up | KeyCode::Char('k') if empty_line => sc = sc.saturating_sub(1),
+                KeyCode::PageDown | KeyCode::Char(' ') if empty_line => {
+                    sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
+                }
+                KeyCode::PageUp if empty_line => {
+                    sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE)
+                }
+                KeyCode::Home | KeyCode::Char('g') if empty_line => sc = 0,
+                KeyCode::End | KeyCode::Char('G') if empty_line => sc = usize::MAX,
+                _ => {
+                    if let Some(f) = filter.as_mut() {
+                        f.handle_key(key);
+                        sc = 0; // the list moved — the window restarts
+                    }
+                }
+            }
         }
         KeyCode::Down | KeyCode::Char('j') => sc = sc.saturating_add(1),
         KeyCode::Up | KeyCode::Char('k') => sc = sc.saturating_sub(1),
@@ -219,6 +301,8 @@ pub(crate) fn transcript_key(
         receipt,
         job,
         restore,
+        filter,
+        applied,
     });
     Ok(())
 }
@@ -381,6 +465,9 @@ pub(crate) fn view_rows(
 /// the journal's footer) — and the line is WIDTH-fitted whole-segment
 /// (`verbs_line`, keep = 1): narrow geometry yields whole segments,
 /// never crops mid-word.
+/// The footer's words + the narrowing counter (the 1142 family): the
+/// counter rides FIRST when a filter holds.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn transcript_footer(
     total: usize,
     body_h: usize,
@@ -388,10 +475,25 @@ pub(crate) fn transcript_footer(
     inner_w: usize,
     scroll: usize,
     hx: usize,
+    narrowed: bool,
+    shown: usize,
+    body_total: usize,
 ) -> String {
     let mut segs: Vec<String> = Vec::new();
     let tall = total > body_h;
     let wide = widest > inner_w;
+    if narrowed {
+        // The narrowing is the news: the counter rides FIRST (the shout
+        // ranking — the words that moved are what the reader came for),
+        // and `/` stays sold while the applied narrowing holds (the Info
+        // footer's muscle — the way back to the line must be named).
+        segs.push(
+            crate::help::info_counter(shown, body_total, true)
+                .trim_start()
+                .to_string(),
+        );
+        segs.push("/ refine".into());
+    }
     if tall {
         segs.push("↑↓/j/k scroll".into());
         segs.push("PgUp/PgDn page".into());
@@ -428,6 +530,8 @@ pub(crate) fn render_task_transcript(
     hx: &mut usize,
     verify: &[String],
     receipt: Option<&str>,
+    query: &str,
+    filter: Option<&crate::text_editor::TextEditor>,
 ) {
     let Some(task) = task else {
         // The resume receipt (wave 771): the host no longer keeps the
@@ -479,15 +583,26 @@ pub(crate) fn render_task_transcript(
         f.render_widget(p, area);
         return;
     };
-    let lines = crate::transcript::transcript_lines(task, drover_core::now_ms());
-    // P1.4 dobór: the verify journal rides below the task's own output —
-    // the WHY behind the verdict (command, exit code, output tail).
-    let mut lines = lines;
+    // The narrowing (the 1142 family): the live query narrows the BODY
+    // (output + error) while the header facts ALWAYS render — the task's
+    // identity never filters away (a counter means nothing without
+    // knowing which task the matches belong to). The verify journal
+    // renders unchanged below.
+    let narrowed = !query.is_empty();
+    let body_total = transcript_body(task).len();
+    let (mut lines, shown_body_len, _body_total) =
+        transcript_lines_filtered(task, drover_core::now_ms(), query);
+    // The verify journal renders unchanged below the (narrowed) body.
     lines.extend(verify.iter().cloned());
     let total = lines.len();
     // Inside the border: a head line + a hint line + the windowed body.
+    // The open filter line eats one body row (the 868 contract extends to
+    // the line — the footer is chrome and never a body row).
     let inner_h = area.height.saturating_sub(2) as usize;
-    let body_h = inner_h.saturating_sub(2).max(1);
+    let body_h = inner_h
+        .saturating_sub(2)
+        .saturating_sub(usize::from(filter.is_some()))
+        .max(1);
     let inner_w = area.width.saturating_sub(2) as usize;
     *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
     let widest = lines
@@ -496,17 +611,54 @@ pub(crate) fn render_task_transcript(
         .max()
         .unwrap_or(0);
     *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
-    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 2);
+    let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
     let head = format!(
         "agent {agent} · task {}",
         drover_core::engine::short_id(&task.id)
     );
     rows.push(Line::from(Span::styled(head, Style::new().fg(PAL.subtext))));
+    // An empty narrowed body speaks its honest row (the 153 rule —
+    // never a silently empty modal).
+    if narrowed && shown_body_len == 0 && body_h > 0 {
+        rows.push(Line::from(Span::styled(
+            "no rows match the filter",
+            Style::new().fg(PAL.subtext),
+        )));
+    }
     for l in lines.iter().skip(*scroll).take(body_h) {
         rows.push(Line::from(crate::hscroll::window(l, *hx, inner_w)));
     }
+    if let Some(f) = filter {
+        // The counter rides the line's suffix (the 793/794 shape): the
+        // narrowing's news is `N of M` over the BODY rows.
+        let suffix = if narrowed {
+            format!(
+                "  {}",
+                crate::help::info_counter(shown_body_len, body_total, true).trim_start()
+            )
+        } else {
+            String::new()
+        };
+        rows.push(Line::from(crate::filter_line::filter_line_spans(
+            " / ▏ ",
+            f,
+            &suffix,
+            inner_w as u16,
+            true,
+        )));
+    }
     rows.push(Line::from(Span::styled(
-        crate::transcript::transcript_footer(total, body_h, widest, inner_w, *scroll, *hx),
+        crate::transcript::transcript_footer(
+            total,
+            body_h,
+            widest,
+            inner_w,
+            *scroll,
+            *hx,
+            narrowed,
+            shown_body_len,
+            body_total,
+        ),
         Style::new().fg(PAL.subtext),
     )));
     let p = Paragraph::new(rows).block(
@@ -577,6 +729,316 @@ mod render_smoke_tests {
             .join("\n")
     }
 
+    // === the narrowing (the 1142 family on the transcript) ===
+
+    /// A body with repeating + mixed-case rows for the filter pins.
+    fn finder_task() -> AutonomousTask {
+        AutonomousTask {
+            result: Some("alpha One\nbeta two\nALPHA three\ngamma four".into()),
+            error: Some("boom failed".into()),
+            ..render_task()
+        }
+    }
+
+    fn press_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
+    }
+
+    /// One press through the REAL handler: the modal is snapshotted from
+    /// the Ui itself (the two-phase borrow cannot pass &mut ui and
+    /// &mut ui.modal together).
+    fn press_on(ui: &mut Ui, code: KeyCode) {
+        let Some(Modal::TaskTranscript {
+            wf_name,
+            agent,
+            task,
+            scroll,
+            hx,
+            verify,
+            wf_id,
+            verify_ts,
+            receipt,
+            job,
+            restore,
+            filter,
+            applied,
+        }) = ui.modal.clone()
+        else {
+            panic!("press_on needs an open transcript");
+        };
+        transcript_key(
+            ui,
+            wf_name,
+            agent,
+            task,
+            scroll,
+            hx,
+            verify,
+            wf_id,
+            verify_ts,
+            receipt,
+            job,
+            restore,
+            filter,
+            applied,
+            &press_key(code),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn filter_lines_is_case_insensitive_and_empty_is_passthrough() {
+        let lines = vec![
+            "alpha One".to_string(),
+            "beta two".to_string(),
+            "ALPHA three".to_string(),
+        ];
+        assert_eq!(filter_lines(&lines, "alpha").len(), 2, "any case matches");
+        assert_eq!(filter_lines(&lines, "ALPHA").len(), 2);
+        assert_eq!(filter_lines(&lines, "").len(), 3, "empty = the whole body");
+        assert!(
+            filter_lines(&lines, "zeta").is_empty(),
+            "a miss narrows to none"
+        );
+    }
+
+    /// The header facts NEVER filter away: a counter over matches means
+    /// nothing without knowing which task they belong to.
+    #[test]
+    fn the_header_survives_the_narrowing() {
+        let t = finder_task();
+        let (lines, shown, total) = transcript_lines_filtered(&t, 1_000_000, "alpha");
+        let joined: Vec<&String> = lines.iter().collect();
+        assert!(
+            joined.iter().any(|l| l.contains("task")),
+            "the header facts always render: {joined:?}"
+        );
+        assert_eq!(shown, 2, "only the matching body rows count");
+        assert_eq!(total, 8, "the body total is the UNNARROWED count");
+    }
+
+    /// The round-trip through the REAL handler: `/` opens, letters type,
+    /// ⏎ applies (the narrowing holds, the line closes), esc peels text →
+    /// line → and the final level honors the 843 restore.
+    /// The loading-modal shape with a task/filter per call.
+    fn open_t(ui: &mut Ui, task: Option<AutonomousTask>, restore: Option<Box<Modal>>) {
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task,
+            scroll: 0,
+            hx: 0,
+            verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
+            receipt: None,
+            job: None,
+            restore,
+            filter: None,
+            applied: String::new(),
+        });
+    }
+
+    #[test]
+    fn the_transcript_filter_round_trips_through_transcript_key() {
+        let t = finder_task();
+        let mut ui = crate::ui::job_tests::bare();
+        let fields = |ui: &Ui| -> (Option<crate::text_editor::TextEditor>, String, usize) {
+            match &ui.modal {
+                Some(Modal::TaskTranscript {
+                    filter,
+                    applied,
+                    scroll,
+                    ..
+                }) => (filter.clone(), applied.clone(), *scroll),
+                _ => (None, String::new(), 0),
+            }
+        };
+        open_t(&mut ui, Some(t.clone()), None);
+        // `/` opens the line.
+        press_on(&mut ui, KeyCode::Char('/'));
+        let (f, a, _) = fields(&ui);
+        assert!(f.is_some() && a.is_empty(), "a fresh line opens");
+        // Letters type — the transcript never closes mid-word.
+        for ch in "alpha".chars() {
+            press_on(&mut ui, KeyCode::Char(ch));
+        }
+        let (f, a, sc) = fields(&ui);
+        assert_eq!(
+            f.as_ref().map(|e| e.as_str()),
+            Some("alpha"),
+            "the letters typed"
+        );
+        assert!(a.is_empty(), "nothing applied until ⏎");
+        assert_eq!(sc, 0, "the list moved — the window restarts");
+        // ⏎ applies: the narrowing holds, the line closes.
+        press_on(&mut ui, KeyCode::Enter);
+        let (f, a, _) = fields(&ui);
+        assert!(f.is_none(), "the line closed");
+        assert_eq!(a, "alpha", "the applied narrowing holds");
+        // `/` reopens fresh.
+        press_on(&mut ui, KeyCode::Char('/'));
+        let (f, _, _) = fields(&ui);
+        assert_eq!(f.as_ref().map(|e| e.as_str()), Some(""), "fresh line");
+        // Esc on the empty line closes the line; the applied survives.
+        press_on(&mut ui, KeyCode::Esc);
+        let (f, a, _) = fields(&ui);
+        assert!(f.is_none() && a == "alpha");
+        // Esc with no line: the final level — no restore means the close.
+        press_on(&mut ui, KeyCode::Esc);
+        assert!(
+            ui.modal.is_none(),
+            "esc without a line closes (restore None)"
+        );
+    }
+
+    /// The 843 restore at the peel's last level: the journal's `T`
+    /// transcript hands the journal back mid-read.
+    #[test]
+    fn the_final_esc_hands_the_restored_surface_back() {
+        let t = finder_task();
+        let journal = Modal::Journal {
+            entries: Vec::new(),
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        };
+        let mut ui = crate::ui::job_tests::bare();
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: Some(t.clone()),
+            scroll: 0,
+            hx: 0,
+            verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
+            receipt: None,
+            job: None,
+            restore: Some(Box::new(journal)),
+            filter: None,
+            applied: String::new(),
+        });
+        press_on(&mut ui, KeyCode::Esc);
+        assert!(
+            matches!(ui.modal, Some(Modal::Journal { .. })),
+            "the last esc returns the reading surface"
+        );
+    }
+
+    /// THE REFETCH PIN (the wave's signature wrinkle): a running task's
+    /// ~2s refresh must not silently lift the reader's narrowing — the
+    /// filter and the applied query ride fill_task.
+    #[test]
+    fn the_narrowing_survives_a_live_refetch() {
+        use crate::ui::JobDone;
+        let mut ui = crate::ui::job_tests::bare();
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "w".into(),
+            agent: "local".into(),
+            task: Some(finder_task()),
+            scroll: 2,
+            hx: 0,
+            verify: Vec::new(),
+            wf_id: None,
+            verify_ts: 0,
+            receipt: None,
+            job: Some(7),
+            restore: None,
+            filter: Some(crate::text_editor::TextEditor::new("alpha", false)),
+            applied: String::new(),
+        });
+        let mut fresh = finder_task();
+        fresh.result = Some("alpha One\nalpha Two\nbeta three".into());
+        ui.job_tx
+            .send(JobDone::Task {
+                job: 7,
+                task: Ok(Some(fresh)),
+            })
+            .unwrap();
+        ui.drain_jobs();
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                filter,
+                applied: _,
+                task,
+                ..
+            }) => {
+                assert_eq!(
+                    filter.as_ref().map(|e| e.as_str()),
+                    Some("alpha"),
+                    "the open line survives the refetch"
+                );
+                let Some(t) = task else {
+                    panic!("the fresh task landed")
+                };
+                let narrowed = filter_lines(&transcript_body(t), "alpha");
+                assert_eq!(narrowed.len(), 2, "the narrowing reads the FRESH body");
+            }
+            other => panic!("the refetch killed the transcript: {other:?}"),
+        }
+    }
+
+    /// The paint: narrowed rows only + the counter + the line; a miss
+    /// speaks its honest row (never a silently empty modal).
+    #[test]
+    fn the_narrowed_frame_paints_matches_counter_and_honest_miss() {
+        let t = finder_task();
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let filter = crate::text_editor::TextEditor::new("alpha", false);
+        let frame = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf-name",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &[],
+                None,
+                "alpha",
+                Some(&filter),
+            );
+        });
+        assert!(frame.contains("alpha One"), "the match renders: {frame}");
+        assert!(!frame.contains("beta two"), "the non-match is gone");
+        assert!(
+            frame.contains("2 of 8"),
+            "the counter over the body: {frame}"
+        );
+        assert!(
+            frame.contains("/ refine"),
+            "the way back to the line is sold: {frame}"
+        );
+        assert!(
+            frame.contains("/ ▏ alpha"),
+            "the line paints with its query"
+        );
+        let empty = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf-name",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &[],
+                None,
+                "zeta",
+                Some(&crate::text_editor::TextEditor::new("zeta", false)),
+            );
+        });
+        assert!(
+            empty.contains("no rows match the filter") && empty.contains("0 of 8"),
+            "a miss speaks honestly: {empty}"
+        );
+    }
+
     fn render_task() -> AutonomousTask {
         AutonomousTask {
             id: "t-123".into(),
@@ -609,6 +1071,8 @@ mod render_smoke_tests {
                 &mut hx,
                 &verify,
                 None,
+                "",
+                None,
             );
         });
         assert!(s.contains(" task transcript — wf-name "), "title: {s}");
@@ -639,6 +1103,8 @@ mod render_smoke_tests {
                 &mut scroll,
                 &mut hx,
                 &verify,
+                None,
+                "",
                 None,
             );
         });
@@ -676,6 +1142,8 @@ mod render_smoke_tests {
                 &mut hx,
                 &verify,
                 None,
+                "",
+                None,
             );
         });
         assert!(s.contains("esc close"), "the footer still speaks: {s}");
@@ -712,7 +1180,7 @@ mod render_smoke_tests {
         );
         let total = transcript_lines(&t, 1_061_000).len();
         assert_eq!(
-            transcript_footer(total, 16, 30, 78, 0, 0),
+            transcript_footer(total, 16, 30, 78, 0, 0, false, 0, 0),
             format!("↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · 1/{total} · esc close")
         );
         let mut scroll = 0usize;
@@ -728,6 +1196,8 @@ mod render_smoke_tests {
                 &mut scroll,
                 &mut hx,
                 &verify,
+                None,
+                "",
                 None,
             );
         });
@@ -754,7 +1224,7 @@ mod render_smoke_tests {
     fn the_footer_yields_whole_segments_and_keeps_esc_close() {
         // The exact 60×16 body arithmetic: tall (total 40 > body 8) and
         // wide (widest 60 > inner 53) — every vertical verb acts.
-        let f = transcript_footer(40, 8, 60, 53, 0, 0);
+        let f = transcript_footer(40, 8, 60, 53, 0, 0, false, 0, 0);
         assert_eq!(
             f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
             "whole segments, least-important first, esc kept:\n{f}"
@@ -765,11 +1235,11 @@ mod render_smoke_tests {
         );
         // Even the scroll family yields before the way out: a tiny window
         // reads just `esc close` (keep = 1 is the floor, never empty).
-        let f = transcript_footer(40, 8, 60, 12, 0, 0);
+        let f = transcript_footer(40, 8, 60, 12, 0, 0, false, 0, 0);
         assert_eq!(f, "esc close", "the way out is the last to yield: {f}");
         // Scrolled once, the hscroll segment carries its marker — and
         // yields WHOLE when the width runs out (never `←/→ hs` half-word).
-        let f = transcript_footer(40, 8, 60, 53, 3, 5);
+        let f = transcript_footer(40, 8, 60, 53, 3, 5, false, 0, 0);
         assert_eq!(
             f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
             "the xN+ marker yields with its segment: {f}"
@@ -780,7 +1250,7 @@ mod render_smoke_tests {
     /// the width-yield must not move the standard frame a character.
     #[test]
     fn the_footer_keeps_every_segment_at_the_standard_width() {
-        let f = transcript_footer(40, 8, 120, 90, 0, 0);
+        let f = transcript_footer(40, 8, 120, 90, 0, 0, false, 0, 0);
         assert_eq!(
             f,
             "↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · ←/→ hscroll · 1/40 · esc close"
@@ -812,6 +1282,8 @@ mod render_smoke_tests {
                 &mut hx,
                 &verify,
                 None,
+                "",
+                None,
             );
         });
         assert!(
@@ -834,12 +1306,12 @@ mod render_smoke_tests {
         t.error = None;
         t.result = Some("w".repeat(200));
         assert_eq!(
-            transcript_footer(9, 16, 200, 78, 0, 0),
+            transcript_footer(9, 16, 200, 78, 0, 0, false, 0, 0),
             "←/→ hscroll · esc close",
             "wide earns the hint, the marker waits for a real offset"
         );
         assert_eq!(
-            transcript_footer(9, 16, 200, 78, 0, 1),
+            transcript_footer(9, 16, 200, 78, 0, 1, false, 0, 0),
             "←/→ hscroll · x1+ · esc close",
             "one column scrolled — the marker speaks"
         );
@@ -857,6 +1329,8 @@ mod render_smoke_tests {
                     &mut scroll,
                     &mut h,
                     &verify,
+                    None,
+                    "",
                     None,
                 );
             });
@@ -892,6 +1366,8 @@ mod render_smoke_tests {
                 &mut hx,
                 &verify,
                 None,
+                "",
+                None,
             );
         });
         assert!(
@@ -918,6 +1394,8 @@ mod render_smoke_tests {
                 &mut hx,
                 &verify,
                 Some("resumed \"Echo w771\" on local — failed\ncancelled by user"),
+                "",
+                None,
             );
         });
         assert!(

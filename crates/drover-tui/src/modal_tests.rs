@@ -270,6 +270,8 @@ fn sample_modal(name: &str) -> Modal {
             wf_name: "w".into(),
             agent: "local".into(),
             receipt: None,
+            filter: None,
+            applied: String::new(),
             task: Some(drover_core::remote_agents_shared::AutonomousTask {
                 id: "t-1".into(),
                 initiator: None,

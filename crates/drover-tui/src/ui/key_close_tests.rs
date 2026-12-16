@@ -2127,6 +2127,8 @@ fn modals() -> Vec<(&'static str, Modal)> {
                 receipt: None,
                 job: None,
                 restore: None,
+                filter: None,
+                applied: String::new(),
             },
         ),
         (
@@ -2143,6 +2145,8 @@ fn modals() -> Vec<(&'static str, Modal)> {
                 receipt: None,
                 job: Some(9),
                 restore: None,
+                filter: None,
+                applied: String::new(),
             },
         ),
         (
@@ -2852,6 +2856,8 @@ fn the_transcript_modal_paints_over_the_detail_overlay() {
         receipt: None,
         job: None,
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     let frame = form_frame(&mut ui);
     assert!(
@@ -3037,6 +3043,8 @@ fn esc_over_detail_transcript_walks_modal_then_detail() {
         receipt: None,
         job: None,
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     let b = board.blocking_read().clone();
     handle_key(&mut ui, &b, esc()).unwrap();
@@ -3849,6 +3857,8 @@ fn transcript_refresh_not_found_keeps_the_snapshot() {
         receipt: None,
         job: Some(7),
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     ui.fill_task(7, Ok(None));
     match &ui.modal {
@@ -3891,6 +3901,8 @@ fn transcript_refresh_error_keeps_snapshot_initial_fill_still_closes() {
         receipt: None,
         job: Some(7),
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     ui.fill_task(7, Err("wire down".into()));
     assert!(matches!(
@@ -3915,6 +3927,8 @@ fn transcript_refresh_error_keeps_snapshot_initial_fill_still_closes() {
         receipt: None,
         job: Some(9),
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     ui.fill_task(9, Err("wire down".into()));
     assert!(ui.modal.is_none(), "the initial fill answers hard");
@@ -3966,6 +3980,8 @@ fn verify_journal_lands_in_the_open_transcript_when_the_board_moves() {
         receipt: None,
         job: None,
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     // ONE frame: the journal is read from the store and painted.
     let frame = form_frame_at(&mut ui, 92, 42);
@@ -4008,6 +4024,8 @@ fn verify_journal_lands_in_the_open_transcript_when_the_board_moves() {
         receipt: Some("receipt".into()),
         job: None,
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     let frame = form_frame_at(&mut ui, 92, 42);
     assert!(

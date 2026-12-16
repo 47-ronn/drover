@@ -127,6 +127,8 @@ fn loading_transcript(job: u64) -> Modal {
         receipt: None,
         job: Some(job),
         restore: None,
+        filter: None,
+        applied: String::new(),
     }
 }
 
@@ -325,6 +327,8 @@ fn fill_task_delivers_the_task_and_keeps_the_scroll_position() {
         receipt: None,
         job: Some(3),
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     ui.job_tx
         .send(JobDone::Task {
@@ -372,6 +376,8 @@ fn fill_task_keeps_a_receipt_modal_open_when_the_host_forgot_the_task() {
         receipt: Some("resumed \"Echo w771\" on a1 — done\nalive-again".into()),
         job: Some(3),
         restore: None,
+        filter: None,
+        applied: String::new(),
     });
     ui.job_tx
         .send(JobDone::Task {

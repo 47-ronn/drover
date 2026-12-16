@@ -179,7 +179,7 @@ impl Ui {
     /// started them. Job ids must match: a result for a closed or replaced
     /// modal is dropped — a closed modal is never resurrected (the
     /// invisible-modal bug class, by construction).
-    pub(super) fn drain_jobs(&mut self) {
+    pub(crate) fn drain_jobs(&mut self) {
         while let Ok(done) = self.jobs.try_recv() {
             match done {
                 JobDone::Models {
@@ -1159,7 +1159,8 @@ impl Ui {
             receipt,
             task: held,
             restore,
-            ..
+            filter,
+            applied,
         }) = self.modal.clone()
         else {
             return;
@@ -1181,6 +1182,11 @@ impl Ui {
                     receipt,
                     job: None,
                     restore,
+                    // The narrowing rides the refetch: a running task's
+                    // ~2s refresh must not silently lift the reader's
+                    // filter (the вчерашнее-состояние class).
+                    filter,
+                    applied,
                 });
             }
             Ok(None) => {
@@ -1202,6 +1208,8 @@ impl Ui {
                         receipt,
                         job: None,
                         restore,
+                        filter,
+                        applied,
                     });
                 } else {
                     self.modal = None;
@@ -1232,6 +1240,8 @@ impl Ui {
                         receipt,
                         job: None,
                         restore,
+                        filter,
+                        applied,
                     });
                 }
             }

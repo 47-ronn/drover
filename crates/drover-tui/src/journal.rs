@@ -1969,6 +1969,8 @@ mod tests {
             receipt: None,
             job: None,
             restore,
+            filter: None,
+            applied: String::new(),
         });
         let board = ui.board.blocking_read().clone();
         crate::ui::handle_key(

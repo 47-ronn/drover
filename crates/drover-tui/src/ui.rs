@@ -611,6 +611,18 @@ pub(crate) enum Modal {
         receipt: Option<String>,
         /// The loading job this modal waits on, if any.
         job: Option<u64>,
+        /// The open `/` filter line (the 1142 family — herdr #1825): while
+        /// `Some`, printable keys TYPE into it and the OUTPUT rows narrow
+        /// LIVE (the header facts stay — the task's identity never
+        /// filters away). On an empty line the browse grammar still
+        /// scrolls; with text the letters type (the 884 rule), ←/→ move
+        /// the caret.
+        filter: Option<crate::text_editor::TextEditor>,
+        /// The applied narrowing (after ⏎). Empty = unfiltered. Both ride
+        /// every live refetch — a running task's ~2s refresh must not
+        /// silently lift the reader's narrowing (the вчерашнее-состояние
+        /// class).
+        applied: String,
         /// The modal this transcript REPLACED (wave 843, the 800 family):
         /// the journal's `T` swaps the journal for the transcript, so esc
         /// must return the journal — a reading surface never closes itself
@@ -2912,6 +2924,8 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<B
         receipt: None,
         job: Some(job),
         restore,
+        filter: None,
+        applied: String::new(),
     });
 }
 
@@ -2977,6 +2991,8 @@ pub(crate) fn open_resume_transcript(
         receipt,
         job: Some(job),
         restore,
+        filter: None,
+        applied: String::new(),
     });
 }
 
@@ -3901,9 +3917,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             receipt,
             job,
             restore,
+            filter,
+            applied,
         } => crate::transcript::transcript_key(
             ui, wf_name, agent, task, scroll, hx, verify, wf_id, verify_ts, receipt, job, restore,
-            key,
+            filter, applied, key,
         ),
 
         Modal::Info {
@@ -4389,7 +4407,7 @@ mod hosts_verb_tests;
 #[cfg(test)]
 mod id_address_tests;
 #[cfg(test)]
-mod job_tests;
+pub(crate) mod job_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]

@@ -304,12 +304,13 @@ forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              the form — words, the form stays, the caret lands on the
              row that refused (arm, send, ctrl+p's on agent, resume,
              both searches, model, key — nothing rides the wire empty).
-/ finds:      while the help (or any info popup) is open, / opens the
-             filter line — the body narrows LIVE as you type (case
-             insensitive); on an empty line j/k/PgUp/PgDn/g/G
-             still move; ⏎ keeps the narrowing and closes the
-             line, / reopens it, esc clears the text, then the
-             line, then closes.
+/ finds:      the help, any info popup and the task transcript carry a
+             live filter — / opens the line, the body narrows as you
+             type (case insensitive); on an empty line the browse
+             grammar still moves; ⏎ keeps the narrowing and closes
+             the line, / reopens it, esc clears the text, then the
+             line, then closes (the transcript's narrowing survives
+             its live refetch — reading a running task stays narrowed).
 ctrl+q quits from anywhere; esc backs out of anything.";
 
 use crate::text_editor::TextEditor;

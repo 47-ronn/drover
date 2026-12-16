@@ -278,6 +278,22 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
     // no re-wrap — scroll math needs exact line counts). BACKLOG #15:
     // `task: None` = the loading job is still in flight — a loading row,
     // not a frozen empty frame.
+    // The live query: the open line's text wins, the applied narrowing
+    // holds while the line is closed (the 1142 law). Owned clones — the
+    // match below borrows the modal's scroll/hx mutably.
+    let (tq, tf) = if let Modal::TaskTranscript {
+        filter, applied, ..
+    } = modal
+    {
+        let live = match filter.as_ref().map(|f| f.as_str()) {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => applied.clone(),
+        };
+        (live, filter.clone())
+    } else {
+        (String::new(), None)
+    };
+    let tf = tf.as_ref();
     if let Modal::TaskTranscript {
         verify,
         wf_name,
@@ -299,6 +315,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             hx,
             verify,
             receipt.as_deref(),
+            &tq,
+            tf,
         );
         return;
     }
