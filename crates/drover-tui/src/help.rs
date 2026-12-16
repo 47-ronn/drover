@@ -188,6 +188,9 @@ drover — the console
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
               ◉ on a pane row = the pane your screen is watching
               j/k move · PgUp/PgDn page (the page is the tree's height)
+              the tree's shape follows the focus: a host's pane rows
+              render only while the cursor is inside that host, and a
+              step across hosts lands on the neighbor's host row
               ←/→ or h/l (or space) fold/unfold · click opens a branch ·
               right-click aims a row + its palette (no unfold)
               g/G scroll the host card to its top/end (a tall card on a
