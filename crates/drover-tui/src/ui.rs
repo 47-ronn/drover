@@ -393,6 +393,12 @@ pub(crate) enum Modal {
         field: usize,
         agent: TextEditor,
         name: TextEditor,
+        /// Where the pane starts (wave 1152): an absolute path on the
+        /// host, OPTIONAL — empty rides as `None` and the pane lands
+        /// wherever the host's agent defaults. The wire's `cwd` field
+        /// was always sent `None` before; every new pane then began
+        /// with a hand `cd` before any work could happen.
+        cwd: TextEditor,
         /// Index into `CLI_TEMPLATES` (detected for this host).
         cli_idx: usize,
         /// The CLI snapshot the form CARRIES (wave 822): opened with shell
@@ -2975,6 +2981,7 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 field: 0,
                 agent: TextEditor::new(aim.as_str(), true),
                 name: TextEditor::new("", true),
+                cwd: TextEditor::new("", true),
                 cli_idx: 0,
                 clis: vec![0],
                 job: Some(job),
@@ -4114,10 +4121,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             field,
             agent,
             name,
+            cwd,
             cli_idx,
             clis,
             job,
-        } => crate::forms::pane_form_key(ui, field, agent, name, cli_idx, clis, job, key),
+        } => crate::forms::pane_form_key(ui, field, agent, name, cwd, cli_idx, clis, job, key),
         Modal::ArmForm(mut f) => crate::forms::arm_form_key(ui, &mut f, key),
         Modal::SrcPicker(p) => crate::src_picker::picker_key(ui, p, key),
         Modal::HostPicker(p) => crate::host_picker::picker_key(ui, p, key),

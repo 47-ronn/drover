@@ -669,28 +669,29 @@ pub(crate) fn pane_form_key(
     field: usize,
     agent: TextEditor,
     name: TextEditor,
+    cwd: TextEditor,
     cli_idx: usize,
     clis: Vec<usize>,
     job: Option<u64>,
     key: &KeyEvent,
 ) -> Result<()> {
-    let (mut f, mut a, mut n, mut ci) = (field, agent, name, cli_idx);
-    let mut fields: [&mut TextEditor; 2] = [&mut a, &mut n];
-    let n_rows = 3usize; // agent, name, cli picker
+    let (mut f, mut a, mut n, mut d, mut ci) = (field, agent, name, cwd, cli_idx);
+    let mut fields: [&mut TextEditor; 3] = [&mut a, &mut n, &mut d];
+    let n_rows = 4usize; // agent, name, cwd, cli picker
     let mut action = None;
     match key.code {
         KeyCode::Down | KeyCode::Tab => f = (f + 1) % n_rows,
         KeyCode::Up | KeyCode::BackTab => f = f.saturating_sub(1),
-        KeyCode::Left if f == 2 => {
+        KeyCode::Left if f == 3 => {
             // previous offered CLI
             let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
             ci = clis[pos.saturating_sub(1)];
         }
-        KeyCode::Right if f == 2 => {
+        KeyCode::Right if f == 3 => {
             let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
             ci = *clis.get((pos + 1).min(clis.len() - 1)).unwrap_or(&0);
         }
-        KeyCode::Char(' ') if f == 2 => {
+        KeyCode::Char(' ') if f == 3 => {
             let pos = clis.iter().position(|&x| x == ci).unwrap_or(0);
             ci = *clis.get((pos + 1) % clis.len().max(1)).unwrap_or(&0);
         }
@@ -712,6 +713,7 @@ pub(crate) fn pane_form_key(
                     field: 0,
                     agent: a,
                     name: n,
+                    cwd: d,
                     cli_idx: ci,
                     clis,
                     job,
@@ -719,7 +721,12 @@ pub(crate) fn pane_form_key(
                 return Ok(());
             }
             ui.modal = None;
-            action = Some((a.trim().to_string(), n.trim().to_string(), ci));
+            action = Some((
+                a.trim().to_string(),
+                n.trim().to_string(),
+                d.trim().to_string(),
+                ci,
+            ));
         }
         _ => {
             if let Some(b) = fields.get_mut(f) {
@@ -727,7 +734,7 @@ pub(crate) fn pane_form_key(
             }
         }
     }
-    if let Some((agent_s, name_s, ci)) = action {
+    if let Some((agent_s, name_s, cwd_s, ci)) = action {
         // Default name = the CLI's name (typing one is optional).
         let name_s = if name_s.is_empty() {
             crate::ui::CLI_TEMPLATES
@@ -756,7 +763,10 @@ pub(crate) fn pane_form_key(
         let cmd = drover_core::remote_agents_shared::Command::PaneStart {
             name: name_s.clone(),
             command: cmd_opt,
-            cwd: None,
+            // Wave 1152: the pane starts where the work is. Empty rides
+            // as None — the agent's default (the wire's optional field,
+            // honored host-side by `tmux new-window -c`).
+            cwd: if cwd_s.is_empty() { None } else { Some(cwd_s) },
         };
         let (host, pane_name) = (agent_s.clone(), name_s.clone());
         crate::ui::spawn_wire_job(ui, agent_s.as_str(), cmd, move |outcome| {
@@ -772,6 +782,7 @@ pub(crate) fn pane_form_key(
             field: f,
             agent: a,
             name: n,
+            cwd: d,
             cli_idx: ci,
             clis,
             job,
@@ -955,6 +966,7 @@ pub(crate) fn pane_form_rows(
     field: usize,
     agent: &TextEditor,
     name: &TextEditor,
+    cwd: &TextEditor,
     cli_idx: usize,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
     let all: Vec<String> = CLI_TEMPLATES
@@ -970,10 +982,11 @@ pub(crate) fn pane_form_rows(
         vec![
             form_line("on agent", agent, field == 0),
             form_line("name", name, field == 1),
+            form_line("in dir", cwd, field == 2),
             Line::from(vec![
                 Span::styled(
                     format!("{:<10}", "cli"),
-                    if field == 2 {
+                    if field == 3 {
                         Style::new().fg(PAL.accent).bold()
                     } else {
                         Style::new().fg(PAL.subtext)
@@ -987,7 +1000,7 @@ pub(crate) fn pane_form_rows(
             ]),
             Line::from(""),
             Line::from(Span::styled(
-                "tab next · ⏎ start · esc cancel · name optional (defaults to the cli)",
+                "tab next · ⏎ start · esc cancel · name optional (defaults to the cli) · in dir optional (empty = the agent's default)",
                 Style::new().fg(PAL.subtext),
             )),
         ],
@@ -2841,6 +2854,7 @@ mod form_window_tests {
         let (_, rows, _) = pane_form_rows(
             0,
             &TextEditor::new("kkk", true),
+            &TextEditor::new("", true),
             &TextEditor::new("", true),
             0,
         );

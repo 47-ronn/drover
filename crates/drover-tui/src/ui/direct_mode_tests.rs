@@ -287,6 +287,18 @@ pub(crate) fn ui_with_engine() -> (
                     if let drover_core::remote_agents_shared::Command::PaneKill { target } = &cmd {
                         FAKE_WIRE_KILLS.lock().unwrap().push(target.clone());
                     }
+                    if let drover_core::remote_agents_shared::Command::PaneStart { cwd, .. } = &cmd
+                    {
+                        // Wave 1152: WHERE the pane was asked to start —
+                        // the debug form (`Some("…")` / `None`) keeps the
+                        // empty-cwd case assertable by a unique agent
+                        // needle (statics are shared across tests).
+                        FAKE_WIRE_ASKS.lock().unwrap().push((
+                            agent.clone(),
+                            "pstart",
+                            format!("{cwd:?}"),
+                        ));
+                    }
                     if let drover_core::remote_agents_shared::Command::TaskCancel { id } = &cmd {
                         FAKE_WIRE_CANCELS.lock().unwrap().push(id.clone());
                     }

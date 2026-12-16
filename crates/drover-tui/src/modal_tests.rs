@@ -134,6 +134,7 @@ fn sample_modal(name: &str) -> Modal {
             field: 0,
             agent: TextEditor::from("local"),
             name: TextEditor::new("", true),
+            cwd: crate::text_editor::TextEditor::new("", true),
             cli_idx: 0,
             clis: vec![0],
             job: None,

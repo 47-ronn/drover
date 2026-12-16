@@ -343,6 +343,7 @@ fn pane_start_returns_at_once_and_the_strip_lands_from_the_drain() {
         field: 1,
         agent: crate::text_editor::TextEditor::new("local", true),
         name: crate::text_editor::TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("", true),
         cli_idx: 0,
         clis: vec![0],
         job: None,
@@ -979,6 +980,7 @@ fn a_failed_cli_probe_keeps_shell_and_speaks_once() {
         field: 0,
         agent: TextEditor::from("local"),
         name: TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("", true),
         cli_idx: 0,
         clis: vec![0],
         job: Some(7),
@@ -1010,9 +1012,10 @@ fn the_pane_form_keys_cycle_the_carried_list_without_wire() {
     let (mut ui, _cap) = ui_with_engine();
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(Modal::PaneForm {
-        field: 2,
+        field: 3, // the cli picker (agent · name · cwd · cli — wave 1152)
         agent: TextEditor::from("local"),
         name: TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("", true),
         cli_idx: 0,
         clis: vec![0, 2],
         job: None,
@@ -1051,6 +1054,7 @@ fn an_empty_agent_refuses_the_pane_start_in_the_form_no_wire_rides() {
         field: 1,
         agent: TextEditor::new("", true),
         name: TextEditor::from("w1109"),
+        cwd: crate::text_editor::TextEditor::new("", true),
         cli_idx: 0,
         clis: vec![0],
         job: None,
@@ -1089,6 +1093,7 @@ fn an_empty_agent_refuses_the_pane_start_in_the_form_no_wire_rides() {
         field: 0,
         agent: TextEditor::from("local"),
         name: TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("", true),
         cli_idx: 0,
         clis: vec![0],
         job: None,
@@ -1113,6 +1118,7 @@ fn every_form_refuses_an_empty_contract_in_form() {
                 field: 1,
                 agent: TextEditor::new("", true),
                 name: TextEditor::new("", true),
+                cwd: crate::text_editor::TextEditor::new("", true),
                 cli_idx: 0,
                 clis: vec![0],
                 job: None,
@@ -1286,4 +1292,98 @@ fn the_key_set_speaks_the_mask_and_never_the_secret() {
         })
         .unwrap();
     ui.drain_until_toast("set key: no reply within the bound");
+}
+
+// === wave 1152: the pane starts where the work is (cwd) =================
+
+/// A filled `in dir` rides the wire: the form's submit carries
+/// `Some(path)` — the host honors it with `tmux new-window -c`. The
+/// needle is the unique path (statics are shared across tests).
+#[test]
+fn the_cwd_rides_the_pane_start_when_filled() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = ui.board.blocking_read().clone();
+    ui.modal = Some(Modal::PaneForm {
+        field: 2,
+        agent: crate::text_editor::TextEditor::new("local", true),
+        name: crate::text_editor::TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("/tmp/hold-1152-a", true),
+        cli_idx: 0,
+        clis: vec![0],
+        job: None,
+    });
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    // The round trip first: the ask is detached — wait for its words,
+    // THEN the recording is guaranteed to have happened.
+    ui.drain_until_toast("pane 'shell'");
+    let asks = crate::ui::direct_mode_tests::FAKE_WIRE_ASKS
+        .lock()
+        .unwrap()
+        .clone();
+    assert!(
+        asks.iter()
+            .any(|(a, k, v)| a == "local" && *k == "pstart" && v == "Some(\"/tmp/hold-1152-a\")"),
+        "the cwd rode the wire: {asks:?}"
+    );
+}
+
+/// Empty (or whitespace) `in dir` rides as `None` — the agent's default
+/// start place is preserved. The unique AGENT makes the record mine
+/// (the debug `None` alone is shared with every other pane-form test).
+#[test]
+fn an_empty_cwd_rides_none_the_default_start_holds() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents.push(crate::ui::direct_mode_tests::agent("local2"));
+    }
+    let board = ui.board.blocking_read().clone();
+    ui.modal = Some(Modal::PaneForm {
+        field: 2,
+        agent: crate::text_editor::TextEditor::new("local2", true),
+        name: crate::text_editor::TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("   ", true),
+        cli_idx: 0,
+        clis: vec![0],
+        job: None,
+    });
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    ui.drain_until_toast("pane 'shell'");
+    let asks = crate::ui::direct_mode_tests::FAKE_WIRE_ASKS
+        .lock()
+        .unwrap()
+        .clone();
+    assert!(
+        asks.iter()
+            .any(|(a, k, v)| a == "local2" && *k == "pstart" && v == "None"),
+        "the default start rides None: {asks:?}"
+    );
+}
+
+/// The walk visits the new row: two Tabs from `on agent` land on
+/// `in dir` and typing goes into it (the editor grammar, not a picker).
+#[test]
+fn the_form_walk_visits_the_cwd_and_types_into_it() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = ui.board.blocking_read().clone();
+    ui.modal = Some(Modal::PaneForm {
+        field: 0,
+        agent: crate::text_editor::TextEditor::new("local", true),
+        name: crate::text_editor::TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("", true),
+        cli_idx: 0,
+        clis: vec![0],
+        job: None,
+    });
+    handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
+    let on_cwd = matches!(&ui.modal, Some(Modal::PaneForm { field: 2, .. }));
+    assert!(on_cwd, "the third row is in dir");
+    handle_key(&mut ui, &board, press(KeyCode::Char('x'))).unwrap();
+    match &ui.modal {
+        Some(Modal::PaneForm { cwd, .. }) => {
+            assert_eq!(cwd.as_str(), "x", "typing lands in the cwd editor");
+        }
+        other => panic!("the form stays, got {other:?}"),
+    }
 }

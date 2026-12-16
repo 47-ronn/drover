@@ -163,11 +163,12 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 inbox_return,
             });
         }
-        // pane form: agent · name · (cli picker row).
+        // pane form: agent · name · cwd · (cli picker row).
         Some(Modal::PaneForm {
             field,
             mut agent,
             mut name,
+            mut cwd,
             cli_idx,
             clis,
             job,
@@ -175,12 +176,14 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             let ed = match field {
                 0 => &mut agent,
                 1 => &mut name,
+                2 => &mut cwd,
                 _ => {
                     paste_nowhere(ui);
                     ui.modal = Some(Modal::PaneForm {
                         field,
                         agent,
                         name,
+                        cwd,
                         cli_idx,
                         clis,
                         job,
@@ -193,6 +196,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
                 field,
                 agent,
                 name,
+                cwd,
                 cli_idx,
                 clis,
                 job,

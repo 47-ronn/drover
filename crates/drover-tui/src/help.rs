@@ -18,7 +18,11 @@ drover — the console
               kill
               panes = what the host's agent hosts — ctrl+p asks it to
                 start one (drover's own companion hosts them in its
-                private tmux; panes from your own terminal don't show)
+                private tmux; panes from your own terminal don't show);
+                the form takes on agent · name · in dir · cli — in dir
+                is OPTIONAL: an absolute path on the host starts the
+                pane THERE (tmux -c), empty lands wherever the host's
+                agent defaults
               agents strip: ↻ autonomous (acts on its own) · · plain —
                 capability, not state: ● ◐ ✓ ✝ are per-pane glyphs
               a same-named host carries (id8) on rows, titles and the

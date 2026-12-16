@@ -108,10 +108,11 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             field,
             agent,
             name,
+            cwd,
             cli_idx,
             ..
         } => {
-            let (_, rows, _) = crate::forms::pane_form_rows(*field, agent, name, *cli_idx);
+            let (_, rows, _) = crate::forms::pane_form_rows(*field, agent, name, cwd, *cli_idx);
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -522,10 +523,11 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             field,
             agent,
             name,
+            cwd,
             cli_idx,
             ..
         } => {
-            let (t, l, f) = crate::forms::pane_form_rows(*field, agent, name, *cli_idx);
+            let (t, l, f) = crate::forms::pane_form_rows(*field, agent, name, cwd, *cli_idx);
             (t, l, Some(f))
         }
         Modal::ArmForm(f) => {
