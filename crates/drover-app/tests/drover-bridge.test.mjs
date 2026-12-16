@@ -1004,7 +1004,7 @@ test("a workspace the catalog never served reads empty in the catalog stream", a
   sock.close();
 });
 
-test("no event bus: the catalog socket refuses instead of going silent", { skip: "the socket refuse/close contract moved — re-learn vs bridge-terminals (#64)" }, async () => {
+test("no event bus: the catalog socket refuses instead of going silent", async () => {
   // A connected-but-never-pushing stream would make their front trust
   // stale data and slow its polling (the wave-676 rule) — an honest
   // failure keeps their REST refetch beat.
@@ -1032,12 +1032,13 @@ test("an OUTPUT frame is [0x01][seq u64 BE][clear+home, text]", () => {
   assert.equal(text, "\x1b[2J\x1b[Hhello"); // a capture REPLACES the screen
 });
 
-test("the socket is the pane: snapshot, live events, typing, detach", { skip: "the first-frame/pane contract moved — re-learn vs bridge-terminals (#64)" }, async () => {
+test("the socket is the pane: snapshot, live events, typing, detach", async () => {
   const sent = [];
   let listener = null;
   const t = {
     core: {
       invoke: (cmd, args) => {
+        if (cmd === "state") return Promise.resolve(STATE); // the attach reads the catalog's title word once
         if (cmd === "pane_scrollback") return Promise.resolve("the screen\nline two");
         if (cmd === "pane_send") { sent.push(args); return Promise.resolve(null); }
         return Promise.reject(new Error("no such command"));
@@ -1069,7 +1070,9 @@ test("the socket is the pane: snapshot, live events, typing, detach", { skip: "t
   assert.equal(frames[0][0], 0x02);
   assert.deepEqual(attached, { seq: 0, truncated: true, cols: 180, rows: 45, mode: "pipe" });
   assert.equal(frames[1][0], 0x05);
-  assert.equal(JSON.parse(decoder.decode(frames[1].subarray(1))).title, "kkk:bash.0");
+  // the title frame speaks the pane's CATALOG word, not the target —
+  // the target was the exact stand-in their own rule refuses (dbb81bf)
+  assert.equal(JSON.parse(decoder.decode(frames[1].subarray(1))).title, "bash");
   assert.equal(frames[2][0], 0x01);
   assert.match(decoder.decode(frames[2].subarray(9)), /the screen\nline two$/);
 
@@ -1349,7 +1352,7 @@ test("instance rows: one mapping behind both doors, the send-only peer is no ins
   // (mapInstances wraps them with the counts)
 });
 
-test("no event bus: the session catalog socket refuses instead of going silent", { skip: "the socket refuse/close contract moved — re-learn vs bridge-sessions-stream (#64)" }, async () => {
+test("no event bus: the session catalog socket refuses instead of going silent", async () => {
   const frames = [];
   let errored = null;
   let closeCode = null;
@@ -1542,7 +1545,7 @@ test("the profile registry is one permanent profile in their own row math", asyn
   assert.equal(isQuiet(rows), true, "one profile: the switcher keeps quiet");
 });
 
-test("the profiles log door: the profile component opens quiet, the dashboard variant stays native", { skip: "the quiet-door contract moved — re-learn vs mapProfiles (#64)" }, async () => {
+test("the profiles log door: the profile component opens quiet, the dashboard variant stays native", async () => {
   // the WS shim routes by the query word: component=profile is ours
   assert.equal(isProfilesLogStreamUrl("ws://tauri.localhost/api/logs/stream?component=profile&all_profiles=true&replay=false"), true);
   assert.equal(isProfilesLogStreamUrl("ws://tauri.localhost/api/logs/stream?workspace_id=drover&profile=default"), false);
@@ -1754,7 +1757,11 @@ const SNAPSHOT_WF = {
   ...STATE,
   updated_at: 1764763200000,
   workflows: [
-    WF("w1", "armed-one", "armed", { created_at: 1764763195000 }), // 5s young at NOW
+    // 5s young at NOW — the WAIT began when the row entered armed, so
+    // the youth rides state_changed_at (created_at is the row's age;
+    // a re-armed old row waited a minute, not its birth 3d — the card's
+    // own formatDurationMs word)
+    WF("w1", "armed-one", "armed", { created_at: 1764763195000, state_changed_at: 1764763195000 }),
     WF("w2", "gated-one", "needs_human:gate", { require_gate: true }),
     WF("w3", "fired-one", "fired", { fired_task: "t-1", iterations: 2, max_iterations: 3 }),
     WF("w4", "done-one", "ended:done"),
@@ -1776,7 +1783,7 @@ test("the fleet's state words speak their dashboard statuses", () => {
   assert.equal(taskStateOf("ended:stalled"), "canceled");
 });
 
-test("the dashboard aggregates are the board's own counts, nothing clamped", { skip: "the queue/backlog word moved — re-learn vs bridge-observe-overview (#64)" }, () => {
+test("the dashboard aggregates are the board's own counts, nothing clamped", () => {
   const NOW = 1764763200000;
   const d = taskDashboardOf(SNAPSHOT_WF.workflows, SNAPSHOT_WF.updated_at, NOW);
   const t = d.totals;
@@ -1819,7 +1826,7 @@ test("the dashboard aggregates are the board's own counts, nothing clamped", { s
   assert.equal(d.queue.oldest_queue_age_ms, 5000);
   assert.equal(d.queue.backlog_threshold_ms, 60000);
   // a queue older than their threshold warns — that is the information
-  const staleQueue = taskDashboardOf([WF("w-old", "old-armed", "armed", { created_at: NOW - 61_000 })], NOW, NOW);
+  const staleQueue = taskDashboardOf([WF("w-old", "old-armed", "armed", { created_at: NOW - 61_000, state_changed_at: NOW - 61_000 })], NOW, NOW);
   assert.equal(staleQueue.queue.backlog_warning, true);
   assert.equal(staleQueue.queue.backlog_status, "warning");
   assert.equal(staleQueue.health.queue_backlog, true);
@@ -3227,7 +3234,7 @@ test("the heartbeat frame carries the store's revision — a layout save outruns
     "their hook refreshes through the GET door when this outruns the cache — one store");
 });
 
-test("the socket speaks open → snapshot → heartbeats, absorbs writes, closes once", { skip: "the wm socket lifecycle contract moved — re-learn vs bridge-window-commands (#64)" }, async () => {
+test("the socket speaks open → snapshot → heartbeats, absorbs writes, closes once", async () => {
   const socket = new DroverWindowManagerSocket(WM_WS);
   const events = [];
   const closeEvents = [];

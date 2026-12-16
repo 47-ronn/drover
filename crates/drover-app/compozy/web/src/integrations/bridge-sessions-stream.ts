@@ -268,7 +268,7 @@ export class DroverSessionCatalogSocket {
       this.onclose,
       typeof CloseEvent === "function"
         ? new CloseEvent("close", { code: 1000 })
-        : (new Event("close") as CloseEvent),
+        : (Object.assign(new Event("close"), { code: 1000 }) as CloseEvent),
     );
   }
 }

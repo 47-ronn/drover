@@ -95,12 +95,11 @@ node --import ./crates/drover-app/tests/ts-ext-register.mjs --test \
 
 CI keeps three gates green on every push: the rust workspace
 (`drover-app` excluded on musl targets — tauri cannot target musl),
-`bridge-tests` (vitest), and `android-apk` (the same debug apk every
-push); release.yml attaches that apk and the deb bundle on tags.
-
-A skipped test here is a named contract debt, never silence: the skip
-reason says which bridge module moved and what is owed (the socket-era
-expectations live in the owner's BACKLOG as one re-learn item).
+`bridge-tests` (vitest over the bridge's contracts, then the pure-layer
+node harness — a test nothing runs dies silently: the harness was dead
+from the module split until a README wave ran it), and `android-apk`
+(the same debug apk every push); release.yml attaches that apk and the
+deb bundle on tags.
 
 ## Honesty ledger (deliberate holes, not gaps)
 

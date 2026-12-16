@@ -65,6 +65,9 @@ jobs:
       - name: vitest (the bridge's contracts live in src/integrations)
         working-directory: crates/drover-app/compozy/web
         run: node node_modules/vitest/vitest.mjs run src/integrations
+      - name: the bridge's pure-layer harness (node --test, no bun) — unrun tests die silently (the 988–991 lesson)
+        working-directory: crates/drover-app
+        run: node --import ./tests/ts-ext-register.mjs --test tests/drover-bridge.test.mjs
 
   # The BACKLOG's own CI threshold (stage 0, the owner's words): the
   # console's static musl binary and the app's Android scaffold are
