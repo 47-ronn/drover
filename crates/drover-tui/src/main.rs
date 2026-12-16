@@ -227,6 +227,7 @@ enum Cmd {
 }
 
 mod cli;
+mod clip_tests;
 mod confirm;
 mod detail;
 mod dialogs;

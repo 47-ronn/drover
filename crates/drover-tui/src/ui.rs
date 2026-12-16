@@ -1599,6 +1599,13 @@ pub(crate) struct Ui {
     pub(crate) direct: bool,
     /// Printable keys typed in direct mode, coalesced into one send.
     pub(crate) direct_buf: String,
+    /// The console holds what it copies (wave 1151): every yank — copy
+    /// mode's `y`, a mouse drag, the inbox's `y` — rides the one mouth
+    /// (`yank_out`) that puts the text here after the OSC52 write, and
+    /// ctrl+v in the compose line pastes it at the caret. One slot (the
+    /// last yank): a ring is settings-for-settings until pain. Direct
+    /// mode never sees the chord — ctrl+v there is the pane's C-v byte.
+    pub(crate) clip: String,
     /// Tick counter for the screen poll (every ~1 s).
     pub(crate) ticks: u32,
 
@@ -2004,6 +2011,7 @@ fn app(
         hist: crate::input_history::InputHistory::default(),
         direct: false,
         direct_buf: String::new(),
+        clip: String::new(),
         ticks: 0,
         wf_idx: 0,
         wf_sel_id: String::new(),
@@ -2688,6 +2696,20 @@ pub(crate) fn osc52_bytes(text: &str, in_tmux: bool) -> Vec<u8> {
     bytes
 }
 
+/// The ONE mouth every yank rides (wave 1151): the OSC52 write to the
+/// system clipboard, the held slot ctrl+v pastes from, and the teaching
+/// toast. Four sites converged here (copy mode's `y`, a mouse drag, the
+/// inbox list and detail) — the old code emitted + toasted per-site, so
+/// the held text existed nowhere inside the console and the only way from
+/// "read an error in the pane" to "paste it into a prompt" was the outer
+/// terminal's clipboard dance.
+pub(crate) fn yank_out(ui: &mut Ui, text: &str) {
+    emit_osc52(text, ui.term_caps.tmux);
+    ui.clip = text.to_string();
+    let n = text.chars().count();
+    toast(ui, format!("copied {n} chars · ctrl+v pastes"), false);
+}
+
 pub(crate) fn emit_osc52(text: &str, in_tmux: bool) {
     let bytes = osc52_bytes(text, in_tmux);
     #[cfg(test)]
@@ -2892,6 +2914,25 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         // Direct mode (wave 5): hand the keyboard to the agent — Tab
         // completion, arrows, ctrl+c, Esc. ctrl+t again returns.
         KeyCode::Char('t') if ctrl => ui.enter_direct(),
+        // The held paste (wave 1151): ctrl+v inserts what the console
+        // copied — the compose line is the surface the yank was FOR
+        // (read an error in the pane, paste it into the next prompt).
+        // Same path a bracketed paste takes (fold to one line, land at
+        // the caret, no early Enter); nothing held says so instead of
+        // being a dead key. In direct mode the chord never arrives here
+        // — it is the pane's C-v byte (the 1014 law).
+        KeyCode::Char('v') if ctrl => {
+            if ui.clip.is_empty() {
+                toast(
+                    ui,
+                    "nothing held — copy-mode y, a drag or an inbox y fills ctrl+v".into(),
+                    true,
+                );
+            } else {
+                let held = ui.clip.clone();
+                ui.paste_compose(&held);
+            }
+        }
         // Pane lifecycle.
         KeyCode::Char('p') if ctrl => {
             let name = ui.agent_name();

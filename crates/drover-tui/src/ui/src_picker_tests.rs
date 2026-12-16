@@ -1830,7 +1830,7 @@ fn envelope_detail_yanks_and_esc_returns_to_the_row_you_came_from() {
     assert!(
         ui.toasts
             .iter()
-            .any(|t| t.text.contains("copied") && t.text.contains("OSC52")),
+            .any(|t| t.text.contains("copied") && t.text.contains("ctrl+v pastes")),
         "y yanks from the detail: {:?}",
         ui.toasts
     );

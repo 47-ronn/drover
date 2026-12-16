@@ -23,7 +23,7 @@
 //! stays truthful to the text and the PAINT parks the cell on the last
 //! visible glyph instead of dropping it.
 
-use crate::ui::{emit_osc52, toast, Ui};
+use crate::ui::{toast, Ui};
 use anyhow::Result;
 use crossterm::event::KeyEvent;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -970,10 +970,8 @@ fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
         toast(ui, "nothing to copy on this line".into(), true);
         return;
     };
-    let n = text.chars().count();
-    emit_osc52(&text, ui.term_caps.tmux);
+    crate::ui::yank_out(ui, &text);
     exit_copy(ui);
-    toast(ui, format!("copied {n} chars · OSC52"), false);
 }
 
 /// `o`: open the URL under the cursor. Copy mode STAYS — the operator may

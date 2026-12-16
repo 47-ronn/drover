@@ -91,7 +91,9 @@ drover — the console
                 older output), n/N repeat the search's way, ⌕ i/n in
                 the footer) ·
                 y yank (OSC52) · o open the link under the cursor (the
-                row it sits on; xdg-open) · esc exit
+                row it sits on; xdg-open) · esc exit — every yank holds
+                the text inside the console: ctrl+v in the compose line
+                pastes it (see the compose row)
 
 [2] workflows  the board (grouped NEEDS YOU / running / verifying /
               waiting / ended)
@@ -344,7 +346,11 @@ ctrl+q quits from anywhere; esc backs out of anything. Control chords
              answer the Russian ЙЦУКЕН layout by the physical key — с
              is ctrl+c, л is ctrl+k — so the chords you know work
              while you type Russian; the letters themselves are never
-             rewritten (typing stays Russian).";
+             rewritten (typing stays Russian). The console holds what
+             it copies: ctrl+v in the compose line pastes the last
+             yank (copy-mode y, a mouse drag, an inbox y) at the
+             caret — the way from an agent's output into the next
+             prompt is one chord, no outer-clipboard dance.";
 
 use crate::text_editor::TextEditor;
 

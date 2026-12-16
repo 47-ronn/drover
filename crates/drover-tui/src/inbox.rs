@@ -3,7 +3,7 @@
 //! console showed nothing. The board already carries the envelopes (publish
 //! copies the store); this pure layer renders them. No wire involved.
 
-use crate::ui::{emit_osc52, toast, Modal, Ui, PAL};
+use crate::ui::{toast, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::{envelope::Envelope, Board};
@@ -523,11 +523,7 @@ pub(crate) fn detail_key(
             return Ok(());
         }
         KeyCode::Char('y') => match yankable(&env) {
-            Some(text) => {
-                let n = text.chars().count();
-                emit_osc52(&text, ui.term_caps.tmux);
-                toast(ui, format!("copied {n} chars · OSC52"), false);
-            }
+            Some(text) => crate::ui::yank_out(ui, &text),
             None => toast(ui, "nothing to copy".into(), true),
         },
         // `R`: resend the letter you are reading — the verb lives here
@@ -884,11 +880,7 @@ pub(crate) fn modal_key(
         KeyCode::Char('y') if !typing => {
             if let Some(e) = visible.get(cursor) {
                 match crate::inbox::yankable(e) {
-                    Some(text) => {
-                        let n = text.chars().count();
-                        emit_osc52(&text, ui.term_caps.tmux);
-                        toast(ui, format!("copied {n} chars · OSC52"), false);
-                    }
+                    Some(text) => crate::ui::yank_out(ui, &text),
                     None => toast(ui, "nothing to copy on this line".into(), true),
                 }
             } else {

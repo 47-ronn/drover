@@ -426,9 +426,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 toast(ui, "nothing to copy on this line".into(), true);
                 return;
             };
-            let n = text.chars().count();
-            crate::ui::emit_osc52(&text, ui.term_caps.tmux);
-            toast(ui, format!("copied {n} chars · OSC52"), false);
+            crate::ui::yank_out(ui, &text);
         }
         _ => {}
     }
@@ -861,7 +859,7 @@ mod mouse_sel_tests {
         assert!(
             ui.toasts
                 .iter()
-                .any(|t| t.text().contains("copied 12 chars · OSC52")),
+                .any(|t| t.text().contains("copied 12 chars · ctrl+v pastes")),
             "release copies at once, got: {last}"
         );
         assert!(ui.mouse_sel.is_none(), "the gesture ends at the release");
@@ -1039,7 +1037,7 @@ mod mouse_sel_tests {
         assert!(
             ui.toasts
                 .iter()
-                .any(|t| t.text().contains("copied 4 chars · OSC52")),
+                .any(|t| t.text().contains("copied 4 chars · ctrl+v pastes")),
             "release copies the word at once (copy_on_select)"
         );
         assert!(ui.mouse_sel.is_none(), "the gesture ends at the release");
@@ -1070,7 +1068,7 @@ mod mouse_sel_tests {
         assert!(
             ui.toasts
                 .iter()
-                .any(|t| t.text().contains("copied 10 chars · OSC52")),
+                .any(|t| t.text().contains("copied 10 chars · ctrl+v pastes")),
             "whole words ride along: {:?}",
             ui.toasts.last().map(|t| t.text())
         );
@@ -1293,7 +1291,7 @@ mod mouse_sel_tests {
         assert!(
             ui.toasts
                 .iter()
-                .any(|t| t.text().contains("copied 4 chars · OSC52")),
+                .any(|t| t.text().contains("copied 4 chars · ctrl+v pastes")),
             "the word rode the selection into the yank"
         );
         assert!(ui.copy.is_none(), "y leaves copy mode");

@@ -56,6 +56,7 @@ fn bare_ui() -> Ui {
         hist: crate::input_history::InputHistory::default(),
         direct: false,
         direct_buf: String::new(),
+        clip: String::new(),
         ticks: 0,
         wf_idx: 0,
         wf_sel_id: String::new(),

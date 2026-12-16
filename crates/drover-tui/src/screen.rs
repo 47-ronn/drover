@@ -581,6 +581,7 @@ pub(crate) fn compose_hint(scroll: u16, has_hist: bool, avail: usize) -> String 
             "esc clear".to_string(),
             "↑↓ history".to_string(),
             "ctrl+t direct".to_string(),
+            "ctrl+v paste".to_string(),
         ]
     } else {
         vec![
@@ -588,6 +589,7 @@ pub(crate) fn compose_hint(scroll: u16, has_hist: bool, avail: usize) -> String 
             "esc clear".to_string(),
             "ctrl+t direct".to_string(),
             "PgUp scroll".to_string(),
+            "ctrl+v paste".to_string(),
         ]
     };
     format!("   {}", crate::ui::verbs_line(avail, &segments, 0))
@@ -683,11 +685,11 @@ mod render_tests {
     fn the_compose_hint_rides_whole_at_the_standard_frame() {
         assert_eq!(
             compose_hint(0, false, 200),
-            "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll"
+            "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll · ctrl+v paste"
         );
         assert_eq!(
             compose_hint(0, true, 200),
-            "   ⏎ send · esc clear · ↑↓ history · ctrl+t direct"
+            "   ⏎ send · esc clear · ↑↓ history · ctrl+t direct · ctrl+v paste"
         );
     }
 
