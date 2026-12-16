@@ -344,6 +344,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                             anchor: pos,
                             cursor: pos,
                             word: false,
+                            moved: false,
                         },
                         |(ws, we)| crate::mouse_sel::MouseSel {
                             anchor: crate::copy_mode::Pos {
@@ -355,6 +356,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                                 col: we,
                             },
                             word: true,
+                            moved: false,
                         },
                     )
                 } else {
@@ -362,6 +364,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                         anchor: pos,
                         cursor: pos,
                         word: false,
+                        moved: false,
                     }
                 };
                 ui.mouse_sel = Some(sel);
@@ -401,6 +404,11 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                     ),
                 );
                 sel.cursor = crate::mouse_sel::drag_cursor(sel, &lines, raw);
+                // The pointer moved — remember it past the clamp: an empty
+                // row's max_col is 0, the clamped cells can collapse onto
+                // one point, and the release must still know this was a
+                // drag (its verdict has to speak, not die as a "just-click").
+                sel.moved = true;
                 ui.mouse_gest.drag_edge = crate::mouse_sel::edge_zone(ui.hit.screen, row);
             }
         }
@@ -414,7 +422,17 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 return;
             };
             let inside = ui.view == View::Screen && ui.hit.has(ui.hit.screen, col, row);
-            if !inside || !sel.is_drag() {
+            if !inside {
+                return;
+            }
+            // A just-click is silent — "no selection" (the terminal's own
+            // contract). But a pointer that MOVED is a drag even when the
+            // clamp collapsed its cells back onto one point (an empty row's
+            // max_col is 0): the collapse used to eat the gesture whole and
+            // the release died quietly — a drag over the empty half of a
+            // pane said nothing, ever (the live 1197/1198 find). The moved
+            // pointer reaches the verdict and the verdict speaks.
+            if !sel.is_drag() && !sel.moved {
                 return;
             }
             let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
@@ -924,6 +942,39 @@ mod mouse_sel_tests {
             "a click is not a selection: no yank, no toast"
         );
         assert!(ui.mouse_sel.is_none(), "the gesture is gone either way");
+    }
+
+    /// The empty-half drag (live find, waves 1197/1198): a drag whose rows
+    /// are empty clamps anchor AND cursor onto one cell (`max_col` of an
+    /// empty row is 0) — the collapsed gesture used to die as a
+    /// just-click, silent. The pointer moved; the verdict must speak the
+    /// same words a copy-mode y on a blank line speaks.
+    #[test]
+    fn a_drag_over_empty_space_speaks_the_refusal_not_silence() {
+        let mut ui = sel_ui();
+        ui.screen = "alpha beta\ngamma delta\n\n\nprompt$ \nline five\nline six".into();
+        let b = board_of(&ui);
+        // Row 2 of the buffer is EMPTY: drover row 4 = buffer row 2. The
+        // press and the drag both clamp to col 0 — but the pointer moved.
+        handle_mouse(&mut ui, &b, press(30, 4));
+        handle_mouse(&mut ui, &b, drag(36, 4));
+        handle_mouse(&mut ui, &b, release(36, 4));
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text().contains("nothing to copy on this line")),
+            "the moved pointer's verdict speaks, got: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        assert!(
+            !ui.toasts.iter().any(|t| t.text().contains("copied")),
+            "and there is nothing to copy — no yank toast either"
+        );
+        assert!(ui.mouse_sel.is_none(), "the gesture ended at the release");
+        assert!(
+            !ui.toasts.is_empty(),
+            "silence was the defect: exactly one refusal, not zero toasts"
+        );
     }
 
     #[test]

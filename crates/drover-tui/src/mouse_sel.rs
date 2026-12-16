@@ -32,6 +32,14 @@ pub(crate) struct MouseSel {
     pub anchor: Pos,
     pub cursor: Pos,
     pub word: bool,
+    /// The pointer MOVED since the press, even when the clamped cells
+    /// collapsed back onto one point (an empty row's `max_col` is 0 — a
+    /// drag over empty space clamps anchor and cursor onto the same cell,
+    /// and `is_drag()` can no longer tell it from a just-click). The
+    /// release needs the distinction: a just-click is silent, a moved
+    /// pointer that yanked nothing must speak the refusal (the 839 law:
+    /// an advertised gesture never swallows).
+    pub moved: bool,
 }
 
 impl MouseSel {
@@ -271,6 +279,7 @@ mod tests {
             anchor: p,
             cursor: p,
             word: false,
+            moved: false,
         };
         assert!(
             !click.is_drag(),
@@ -280,6 +289,7 @@ mod tests {
             anchor: p,
             cursor: Pos { row: 5, col: 2 },
             word: false,
+            moved: false,
         };
         assert!(drag.is_drag(), "any cell change makes the gesture a drag");
     }
@@ -292,6 +302,7 @@ mod tests {
             anchor: Pos { row: 0, col: 6 },
             cursor: Pos { row: 1, col: 4 },
             word: false,
+            moved: false,
         };
         assert_eq!(fwd.yank_text(&ls), Some("beta\ngamma".into()));
         // Backward drag (the pointer went up): the same text, normalized.
@@ -299,6 +310,7 @@ mod tests {
             anchor: fwd.cursor,
             cursor: fwd.anchor,
             word: false,
+            moved: false,
         };
         assert_eq!(
             back.yank_text(&ls),
@@ -317,6 +329,7 @@ mod tests {
             anchor: Pos { row: 0, col: 8 },
             cursor: Pos { row: 1, col: 0 },
             word: false,
+            moved: false,
         };
         assert_eq!(sel.yank_text(&ls), Some("\n".into()));
         // Empty text stays honest: nothing to copy.
@@ -358,6 +371,7 @@ mod tests {
             anchor: Pos { row: 0, col: 0 },
             cursor: Pos { row: 0, col: 0 },
             word: false,
+            moved: false,
         };
         // (1,2) lands inside "gamma" — a plain drag stops exactly there.
         assert_eq!(
@@ -373,6 +387,7 @@ mod tests {
             anchor,
             cursor: anchor,
             word: true,
+            moved: false,
         };
         // Forward: the pointer inside "gamma" grows the cursor to gamma's
         // END — the drag takes whole words, not chars.
