@@ -113,9 +113,10 @@ pub(crate) fn refresh(
 
 /// The picker's keys — the interactive layer: Esc returns to the arm form
 /// (VISIBLE — the picker can never eat keys), j/k move over the SHOWN
-/// rows, PgUp/PgDn page a big fleet, Home/End jump to the shown ends, ⏎
-/// fills dst with the picked host and returns the form with the focus ON
-/// the dst row (Tab continues to the prompt naturally).
+/// rows, PgUp/PgDn page a big fleet, Home/End jump to the shown ends, g/G
+/// walk the same ends (the dialogs pattern — the letters are otherwise
+/// dead here), ⏎ fills dst with the picked host and returns the form with
+/// the focus ON the dst row (Tab continues to the prompt naturally).
 ///
 /// The filter (the 792–806 family, here too — wave 809): `/` starts
 /// typing, every printable key then feeds the query (the verbs gate on
@@ -171,6 +172,16 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: HostPickerState, key: &KeyEvent) ->
         KeyCode::End if !p.typing => {
             p.cursor = shown_idx.last().copied().unwrap_or(0);
         }
+        // The dialogs pattern (d3dd7a3's ends wave): the letters are
+        // otherwise dead here, so g/G walk the shown ends like dialogs'
+        // own pair — and the footer names them (the 841 rule: a verb the
+        // footer advertises never swallows).
+        KeyCode::Char('g') if !p.typing => {
+            p.cursor = shown_idx.first().copied().unwrap_or(0);
+        }
+        KeyCode::Char('G') if !p.typing => {
+            p.cursor = shown_idx.last().copied().unwrap_or(0);
+        }
         KeyCode::Enter => {
             if p.typing {
                 // Applied filter claims no focus (the 794 rule); Enter on
@@ -211,7 +222,7 @@ pub(crate) const HOSTS_VISIBLE: usize = 14;
 
 /// How many host rows fit the popup on THIS terminal (wave 869, the 868
 /// contract): the popup is content-sized, but a short terminal CLAMPS it
-/// — and the header (~95 chars) wraps at a narrow width. The budget
+/// — and the header (~106 chars) wraps at a narrow width. The budget
 /// subtracts that overhead WRAPPED at the narrowest plausible popup (the
 /// elastic floor), never as a row constant: an uncounted wrap is a
 /// clipped tail and a cursor walking rows nobody painted. The `borders`
@@ -220,7 +231,7 @@ pub(crate) const HOSTS_VISIBLE: usize = 14;
 /// area, so the true inner is `area_h − 4`, not `− 2`.
 pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
     let iw = usize::from(area_w * 60 / 100).max(20);
-    let header = 95usize.div_ceil(iw); // `the fleet's command-capable hosts — …`
+    let header = 106usize.div_ceil(iw); // `the fleet's command-capable hosts — …`
     let filter = 2; // the query line (grows while typing — pads wide)
     let counter = 1; // `… N of M`, when it appears
     let borders = 2; // the clamped popup's own border rows
@@ -255,7 +266,7 @@ pub(crate) fn picker_rows(
     let keys = if p.typing {
         "letters filter · ←/→ caret · ⏎ keep · esc cancel"
     } else {
-        "⏎ pick · j/k move · / filter · PgUp/PgDn page · esc cancel"
+        "⏎ pick · j/k move · / filter · PgUp/PgDn page · g/G ends · esc cancel"
     };
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
         format!(" the fleet's command-capable hosts — {keys}"),
@@ -699,6 +710,88 @@ mod tests {
         );
     }
 
+    /// The ends dictionary (the dialogs pattern): the letters are otherwise
+    /// dead here, so g/G walk the shown ends like dialogs' own pair — the
+    /// footer names them, and under an applied filter the ends are the
+    /// SHOWN ends. The other letters stay dead (no letter-jump here), and
+    /// under the caret g/G feed the filter like every other letter.
+    #[test]
+    fn g_and_g_walk_the_shown_ends_like_dialogs() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        // Unfiltered: g is the head, G is the tail.
+        press_key(&mut ui, host_state(fleet(5), 2), KeyCode::Char('g'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.cursor, 0, "g is the head");
+        press_key(&mut ui, host_state(fleet(5), 2), KeyCode::Char('G'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.cursor, 4, "G is the tail");
+        // Under an applied filter the ends are the SHOWN ends: "a" shows
+        // alpha, gamma, delta, omega (full-list ranks 0, 2, 3, 4). The
+        // cursor sits on alpha (rank 0); G lands on the shown tail — omega
+        // (rank 4) — never on a hidden row, and never nowhere (red on the
+        // old code: G was a dead letter and the cursor stayed on alpha).
+        let filtered = |cursor| {
+            let mut st = host_state(
+                ["alpha", "beta", "gamma", "delta", "omega"]
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect(),
+                cursor,
+            );
+            st.query = crate::text_editor::TextEditor::new("a", true);
+            st
+        };
+        press_key(&mut ui, filtered(0), KeyCode::Char('G'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(
+            p.cursor, 4,
+            "G is the tail of the SHOWN set (omega, not a hidden row)"
+        );
+        press_key(&mut ui, filtered(4), KeyCode::Char('g'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.cursor, 0, "g is the head of the SHOWN set (alpha)");
+        // The other letters stay dead — no letter-jump here (the dialogs
+        // grammar): idle 'x' keeps the cursor where it was.
+        press_key(&mut ui, host_state(fleet(5), 2), KeyCode::Char('x'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.cursor, 2, "a dead letter never moves the cursor");
+        // Under the caret g/G feed the filter like every letter (the 795
+        // family): the ends verbs gate on !typing. "g" matches gamma — the
+        // cursor stays on the row it named (the shown set still holds it).
+        let mut typing = host_state(
+            ["alpha", "beta", "gamma", "delta", "omega"]
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            2,
+        );
+        typing.typing = true;
+        press_key(&mut ui, typing, KeyCode::Char('g'));
+        let Some(Modal::HostPicker(p)) = &ui.modal else {
+            panic!("the picker stays, got {:?}", ui.modal)
+        };
+        assert_eq!(p.query.as_str(), "g", "the caret's g types, never jumps");
+        assert!(p.typing, "the edit keeps the caret");
+        assert_eq!(p.cursor, 2, "the cursor never moves while typing");
+        // And the footer names the pair (the 841 rule — the word rides).
+        let (_, rows) = picker_rows(&host_state(fleet(5), 0), HOSTS_VISIBLE);
+        let title = rows[0].to_string();
+        assert!(
+            title.contains("g/G ends"),
+            "the footer advertises the ends pair: {title}"
+        );
+    }
+
     // --- wave 810: the open picker follows the fleet (the 802 class) ----
 
     /// A host that JOINS lands in the still-open picker and the cursor
@@ -893,7 +986,7 @@ mod tests {
     fn budget_keeps_the_const_at_the_standard_geometry_and_shrinks_low() {
         // 150×44: the popup fits whole — the const page everyone knows.
         assert_eq!(rows_budget(44, 150), HOSTS_VISIBLE);
-        // 60×16: the popup clamps AND the ~95-char header wraps — the
+        // 60×16: the popup clamps AND the ~106-char header wraps — the
         // honest budget is a fraction of the const, never 0.
         let short = rows_budget(16, 60);
         assert!(short < HOSTS_VISIBLE, "60×16 shrinks: {short}");

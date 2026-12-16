@@ -44,8 +44,9 @@ pub(crate) struct ModelPickerState {
 
 /// How many model rows the window shows (`picker_rows` windows around the
 /// cursor by the same number) — one PgUp/PgDn step moves the cursor by
-/// exactly this page. Letters stay the wave-129 letter-jump, so the ends
-/// ride paging alone here.
+/// exactly this page. Letters stay the wave-129 letter-jump (over the
+/// SHOWN set), so the ends ride Home/End here — the family walker; g/G
+/// stay letter-jump's letters.
 pub(crate) const MODELS_VISIBLE: usize = 12;
 
 /// How many model rows fit the popup on THIS terminal (wave 869, the 868
@@ -74,9 +75,9 @@ pub(crate) fn rows_budget(area_h: u16, area_w: u16) -> usize {
 }
 
 /// The picker's keys: j/k move over the SHOWN rows (never on an empty/
-/// loading list), PgUp/PgDn page (same guards), ⏎ sets the cursor model on
-/// the host, a letter (NOT typing) jumps to its first prefix match, esc
-/// cancels.
+/// loading list), PgUp/PgDn page (same guards), Home/End jump to the
+/// shown ends, ⏎ sets the cursor model on the host, a letter (NOT
+/// typing) jumps to its first match over the SHOWN set, esc cancels.
 ///
 /// The filter (the 792–796 family, here too): `/` starts typing, every
 /// printable key then feeds the query (the letter-jump gates on `!typing`
@@ -132,7 +133,8 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
         // A host can expose dozens of models — page the SHOWN list (the
         // wave-10 board pattern; the window in `picker_rows` is
         // MODELS_VISIBLE rows). NO g/G: the letters stay the wave-129
-        // letter-jump when idle and feed the filter when typing.
+        // letter-jump when idle and feed the filter when typing — the
+        // ends ride Home/End instead (the family walker).
         // The page rides what the renderer LAST painted (wave 869, the
         // 868 contract): the popup shrinks on a short terminal and the
         // const page would walk the cursor through rows nobody sees.
@@ -145,6 +147,15 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
             };
             cursor =
                 crate::wf_filter::shown_page(&shown, cursor, page, key.code == KeyCode::PageDown);
+        }
+        KeyCode::Home if !typing => {
+            // The ends ride Home/End (the family walker — dialogs, src and
+            // host pickers walk the shown ends the same way; keys that
+            // never collide with the letter-jump or the filter).
+            cursor = shown.first().copied().unwrap_or(0);
+        }
+        KeyCode::End if !typing => {
+            cursor = shown.last().copied().unwrap_or(0);
         }
         KeyCode::Enter => {
             if typing {
@@ -205,11 +216,15 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
             cursor = crate::wf_filter::shown_reseat(&shown, cursor);
         }
         _ => {
-            // Idle letters stay the wave-129 letter-jump: any char jumps
-            // to the first match (prefix first, then SUBSTRING). No
-            // match: the cursor stays.
+            // Idle letters stay the wave-129 letter-jump — over the SHOWN
+            // set (the family law: the cursor names a shown row at every
+            // key; a full-list jump under an applied filter landed the
+            // cursor on a hidden row, the highlight vanished and the next
+            // key silently reseated it). Any char jumps to its first match
+            // (prefix first, then SUBSTRING). No match in the shown set:
+            // the cursor stays.
             if let KeyCode::Char(ch) = key.code {
-                if let Some(pos) = jump_to(&list, ch) {
+                if let Some(pos) = jump_to(&list, &shown, ch) {
                     cursor = pos;
                 }
             }
@@ -401,14 +416,20 @@ pub(crate) fn picker_rows(
 /// here is `opencode/…`, a bare letter can never prefix-match, the hint
 /// promised a jump that could not happen). `None`: no match, keep the
 /// cursor.
-fn jump_to(list: &[String], ch: char) -> Option<usize> {
+fn jump_to(list: &[String], shown: &[usize], ch: char) -> Option<usize> {
     let needle = ch.to_lowercase().to_string();
     // The MODEL name only (after the provider slash) — the provider
     // itself must never match ("opencode" contains 'd', 'e', 'n'…).
     let name = |m: &String| m.rsplit('/').next().unwrap_or(m).to_lowercase();
-    list.iter()
-        .position(|m| name(m).starts_with(&needle))
-        .or_else(|| list.iter().position(|m| name(m).contains(&needle)))
+    // The jump rides the SHOWN set (the family law: the cursor names a
+    // shown row at every key) — find the rank in what the operator sees,
+    // then map it back to the full-list index. No filter → shown is the
+    // whole list in order, so the match is byte-for-byte the old walk.
+    let rank = shown
+        .iter()
+        .position(|&i| name(&list[i]).starts_with(&needle))
+        .or_else(|| shown.iter().position(|&i| name(&list[i]).contains(&needle)));
+    rank.map(|r| shown[r])
 }
 
 #[cfg(test)]
@@ -492,7 +513,8 @@ mod jump_tests {
         .iter()
         .map(|s| (*s).to_string())
         .collect();
-        assert_eq!(jump_to(&list, 'd'), Some(2), "d jumps to deepseek");
+        let shown = shown_models(&list, "");
+        assert_eq!(jump_to(&list, &shown, 'd'), Some(2), "d jumps to deepseek");
     }
 
     #[test]
@@ -501,7 +523,8 @@ mod jump_tests {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        assert_eq!(jump_to(&list, 'b'), Some(0), "the first match wins");
+        let shown = shown_models(&list, "");
+        assert_eq!(jump_to(&list, &shown, 'b'), Some(0), "the first match wins");
     }
 
     #[test]
@@ -511,7 +534,8 @@ mod jump_tests {
             "opencode/big-pickle".to_string(),
         ]
         .to_vec();
-        assert_eq!(jump_to(&list, 'z'), None);
+        let shown = shown_models(&list, "");
+        assert_eq!(jump_to(&list, &shown, 'z'), None);
     }
 
     // --- the picker filters as you type (the 792–796 family, here too) --
@@ -603,6 +627,109 @@ mod jump_tests {
             }
             other => panic!("the picker stays, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_letter_jumps_within_the_shown_set_under_an_applied_filter() {
+        // The family law (stated in every picker's edit arm): the cursor
+        // names a shown row at every key. The wave-129 jump rode the FULL
+        // list — under an applied filter it landed the cursor on a hidden
+        // row: the highlight vanished from the frame and the next key's
+        // reseat silently dropped the jump. The jump now walks the shown
+        // set: no match in what the operator sees — the cursor stays.
+        let (mut ui, _cap) = ui_with_engine();
+        let models: Vec<String> = [
+            "opencode/beam-free",
+            "opencode/big-pickle",
+            "opencode/deepseek-v4",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        // Applied filter "b": shown = beam-free + big-pickle; deepseek is
+        // hidden (the 794 rule — an applied filter claims no focus).
+        // Cursor 2 (deepseek) is stale — the entry reseat lands on the
+        // first shown row first.
+        let applied = typed_state(models.clone(), 2, "b", false);
+        picker_key(&mut ui, applied, &key(KeyCode::Char('d'))).unwrap();
+        assert_eq!(
+            cursor_of(&ui),
+            0,
+            "a hidden row never takes the cursor — the jump stays in the shown set"
+        );
+        // A letter the SHOWN set does hold still jumps (substring rank 1):
+        picker_key(
+            &mut ui,
+            typed_state(models.clone(), 0, "b", false),
+            &key(KeyCode::Char('p')),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 1, "the jump walks the shown set");
+        // Without a filter the jump is byte-for-byte the old walk (the
+        // whole list is shown): 'd' reaches deepseek.
+        picker_key(
+            &mut ui,
+            typed_state(models, 0, "", false),
+            &key(KeyCode::Char('d')),
+        )
+        .unwrap();
+        assert_eq!(
+            cursor_of(&ui),
+            2,
+            "no filter — the whole list is the shown set"
+        );
+    }
+
+    #[test]
+    fn home_end_walk_the_shown_ends_last_picker_catches_up() {
+        // The ends dictionary: dialogs, src and host pickers walk the shown
+        // ends with Home/End — the model picker rode paging alone (a stale
+        // comment from before the family's Home/End era; 352 models on a
+        // live host = 30 PgDn presses). Letters keep the letter-jump, so
+        // Home/End are the collision-free ends keys.
+        let (mut ui, _cap) = ui_with_engine();
+        let models: Vec<String> = (0..30).map(|i| format!("opencode/model-{i:02}")).collect();
+        picker_key(
+            &mut ui,
+            typed_state(models.clone(), 5, "", false),
+            &key(KeyCode::Home),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 0, "Home is the head");
+        picker_key(
+            &mut ui,
+            typed_state(models.clone(), 5, "", false),
+            &key(KeyCode::End),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 29, "End is the tail");
+        // Under an applied filter the ends are the SHOWN ends: "model-2"
+        // shows 20..=29 — from inside the shown set (25), Home lands on 20,
+        // never on a hidden row (red on the old code: the dead key left the
+        // cursor on 25).
+        picker_key(
+            &mut ui,
+            typed_state(models.clone(), 25, "model-2", false),
+            &key(KeyCode::Home),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 20, "Home is the head of the SHOWN set");
+        picker_key(
+            &mut ui,
+            typed_state(models.clone(), 20, "model-2", false),
+            &key(KeyCode::End),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 29, "End is the tail of the SHOWN set");
+        // A filter matching nothing: the honest 0 (the render says "no
+        // models match" — there is no row to point at).
+        picker_key(
+            &mut ui,
+            typed_state(models, 7, "zzz", false),
+            &key(KeyCode::End),
+        )
+        .unwrap();
+        assert_eq!(cursor_of(&ui), 0, "an empty shown set lands on 0");
     }
 
     #[test]
