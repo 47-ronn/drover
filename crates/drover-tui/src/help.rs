@@ -113,9 +113,9 @@ drover — the console
 
 [2] workflows  the board (grouped NEEDS YOU / running / verifying /
               waiting / ended)
-              j/k move · PgUp/PgDn page · n next NEEDS YOU (wraps; the
-              walk rides the SHOWN rows — a narrowed board walks its
-              own;
+              j/k move · PgUp/PgDn page · Home/End ends · n next NEEDS
+              YOU (wraps; the walk and the ends ride the SHOWN rows —
+              a narrowed board walks its own;
               landing is the feedback, y then approves) · y approve ·
               x cancel · a arm ·
               R re-arm an ENDED workflow (pre-fills the arm form;
@@ -188,16 +188,19 @@ drover — the console
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
               ◉ on a pane row = the pane your screen is watching
               j/k move · PgUp/PgDn page (the page is the tree's height)
+              · Home/End ends (the first/last visible row)
               the tree's shape follows the focus: a host's pane rows
               render only while the cursor is inside that host, and a
               step across hosts lands on the neighbor's host row
               ←/→ or h/l (or space) fold/unfold · click opens a branch ·
               right-click aims a row + its palette (no unfold)
               g/G scroll the host card to its top/end (a tall card on a
-              short frame)
+              short frame) — the ROWS' ends are Home/End; g/G is the
+              card's scroll, never the walk
               ⏎ on a host = dialogs (pick → resume · / filters the
-              list by title/provider/cwd) · on a CLI = its model
-              (the picker filters on / too — letters still jump)
+              list by title/provider/cwd · g/G its ends) · on a CLI =
+              its model (the picker filters on / too — letters still
+              jump, within the SHOWN set; Home/End are the ends)
               ⏎ on a pane = jump to it · m model · K key · d re-scan ·
               D diagnostics (one read-only probe — uptime, memory,
               disk, the fleet's own tmux panes — with the wire's
@@ -208,6 +211,8 @@ drover — the console
               shell rows refuse — bash has no model and no key slot)
               / search history · S search the whole fleet (every
               drivable host's index — the merged hits name the host;
+              the hits walk like every list: j/k · PgUp/PgDn · g/G ·
+              Home/End;
               o on a hit opens that host's screen — ⏎ reads the
               context, o goes to watch)
               a CLI with many panes caps them (8) + … N more · ⏎ show
@@ -1123,6 +1128,53 @@ mod info_tests {
         assert!(
             HELP.contains("contract answers the row's\n              verbs"),
             "the full-screen contract repeats the row verbs — spoken"
+        );
+    }
+
+    #[test]
+    fn help_sells_the_ends_the_walk_actually_has() {
+        // Waves 1176–1178 completed the ends dictionary in code (board,
+        // tree, hits, pickers); HELP and README are the surfaces an
+        // operator actually reads — every bound ends-hand is spoken there
+        // (the 853/997 family: bound but unspoken = a dead key to the
+        // reader). The [3] disambiguation is the news: there g/G is the
+        // card's scroll, and the ends needed their own keys (1178).
+        assert!(
+            HELP.contains("Home/End ends · n next NEEDS"),
+            "the board's ends are spoken where the walk is (1178)"
+        );
+        assert!(
+            HELP.contains("· Home/End ends (the first/last visible row)"),
+            "the tree's ends are spoken (1178)"
+        );
+        assert!(
+            HELP.contains("the ROWS' ends are Home/End; g/G is the"),
+            "on [3] g/G is the card's scroll, never the walk — said"
+        );
+        assert!(
+            HELP.contains("the hits walk like every list"),
+            "both hits modals speak the ends"
+        );
+        assert!(
+            HELP.contains("within the SHOWN set; Home/End are the ends)"),
+            "the model picker's letters jump the SHOWN set (1177); Home/End are its ends"
+        );
+        assert!(
+            HELP.contains("g/G its ends"),
+            "the dialogs picker's g/G ends are spoken"
+        );
+        let readme = include_str!("../../../README.md");
+        assert!(
+            readme.contains("`Home`/`End` ends"),
+            "README's key table speaks the ends on the list rows"
+        );
+        assert!(
+            readme.contains("not the rows' walk"),
+            "README carries the g/G-is-the-card disambiguation"
+        );
+        assert!(
+            readme.contains("`g`/`G` the list's ends"),
+            "README speaks the dialogs picker's g/G ends"
         );
     }
 
