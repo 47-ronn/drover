@@ -9,7 +9,7 @@
 //! This module is the PURE mapping (key event → what to send); the UI owns the
 //! mode, the coalescing buffer and the wire.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 /// What one key sends to the pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +131,52 @@ pub fn translate(key: &KeyEvent) -> Send {
         KeyCode::Char(c) => Send::Text(c.to_string()),
         _ => Send::Nothing,
     }
+}
+
+/// Translate one mouse event over the pane's own surface into the SGR 1006
+/// cell bytes. `row`/`col` are the pane's 1-based viewport coordinates — the
+/// caller owns the geometry (which box cell is which pane cell); this is the
+/// pure byte mapping, the same as `translate` above.
+///
+/// The fidelity law is the wave-1014/1148 one, extended to the pointing
+/// device (herdr #4685's reason: with mouse bytes forwarded, "bridge clients
+/// can click buttons in apps that enable mouse reporting"): the encoding is
+/// what a real terminal delivers and tmux itself forwards — press `M`,
+/// release `m`, wheel 64/65 press-only (xterm never sends wheel releases),
+/// button-motion 32-34; shift/alt/ctrl ride +4/+8/+16 in the button byte.
+/// Plain motion (`Moved`) forwards nothing: no drover surface ever had
+/// hover, and a wire call per pixel is junk with no reader.
+pub fn translate_mouse(m: &MouseEvent, row: usize, col: usize) -> Option<String> {
+    fn button_of(b: MouseButton) -> u8 {
+        match b {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+        }
+    }
+    let mut byte = match m.kind {
+        MouseEventKind::Down(b) => button_of(b),
+        MouseEventKind::Up(b) => button_of(b),
+        MouseEventKind::Drag(b) => 32 + button_of(b),
+        MouseEventKind::ScrollUp => 64,
+        MouseEventKind::ScrollDown => 65,
+        _ => return None,
+    };
+    if m.modifiers.contains(KeyModifiers::SHIFT) {
+        byte += 4;
+    }
+    if m.modifiers.contains(KeyModifiers::ALT) {
+        byte += 8;
+    }
+    if m.modifiers.contains(KeyModifiers::CONTROL) {
+        byte += 16;
+    }
+    let final_byte = if matches!(m.kind, MouseEventKind::Up(_)) {
+        'm'
+    } else {
+        'M'
+    };
+    Some(format!("\x1b[<{byte};{col};{row}{final_byte}"))
 }
 
 #[cfg(test)]
@@ -414,6 +460,81 @@ mod tests {
         assert_eq!(
             translate(&press(KeyCode::Char('7'), c)),
             Send::Key("C-_".into())
+        );
+    }
+
+    /// The mouse mapping speaks SGR 1006 cells: press `M`, release `m`,
+    /// wheel 64/65 press-only, drag rides 32+, modifiers +4/+8/+16 in the
+    /// button byte, coordinates 1-based (the caller's pane cells). `Moved`
+    /// forwards nothing — bytes with no reader are junk.
+    #[test]
+    fn mouse_events_speak_sgr_cell_bytes() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        fn ev(kind: MouseEventKind, mods: KeyModifiers) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column: 0,
+                row: 0,
+                modifiers: mods,
+            }
+        }
+        let none = KeyModifiers::NONE;
+        let (l, m, r) = (MouseButton::Left, MouseButton::Middle, MouseButton::Right);
+        // A click at pane cell (col 4, row 5): col then row, 1-based.
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Down(l), none), 5, 4),
+            Some("\x1b[<0;4;5M".into())
+        );
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Up(l), none), 5, 4),
+            Some("\x1b[<0;4;5m".into()),
+            "the release speaks the lowercase byte"
+        );
+        // Wheel is press-only, 64 up / 65 down.
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::ScrollUp, none), 2, 7),
+            Some("\x1b[<64;7;2M".into())
+        );
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::ScrollDown, none), 2, 7),
+            Some("\x1b[<65;7;2M".into())
+        );
+        // Drag = button-motion 32+; middle/right buttons keep their numbers.
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Drag(l), none), 9, 1),
+            Some("\x1b[<32;1;9M".into())
+        );
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Down(m), none), 1, 1),
+            Some("\x1b[<1;1;1M".into())
+        );
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Up(r), none), 1, 1),
+            Some("\x1b[<2;1;1m".into())
+        );
+        // Modifiers ride the button byte: ctrl=16, alt=8, shift=4, stacked.
+        let c = KeyModifiers::CONTROL;
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Down(l), c), 3, 3),
+            Some("\x1b[<16;3;3M".into())
+        );
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Down(l), KeyModifiers::ALT), 3, 3),
+            Some("\x1b[<8;3;3M".into())
+        );
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Down(l), KeyModifiers::SHIFT), 3, 3),
+            Some("\x1b[<4;3;3M".into())
+        );
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::ScrollUp, c | KeyModifiers::SHIFT), 3, 3),
+            Some("\x1b[<84;3;3M".into()),
+            "64 + 16 + 4: the wheel keeps its modifiers too"
+        );
+        // Plain motion forwards nothing.
+        assert_eq!(
+            translate_mouse(&ev(MouseEventKind::Moved, none), 1, 1),
+            None
         );
     }
 }

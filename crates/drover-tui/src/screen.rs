@@ -660,7 +660,7 @@ pub(crate) fn compose_hint(scroll: u16, has_hist: bool, avail: usize) -> String 
 /// sentence routes nowhere).
 pub(crate) fn direct_hint(avail: usize) -> String {
     let segments = [
-        "Tab/arrows/ctrl+c/Esc go to the agent".to_string(),
+        "keys+mouse go to the agent".to_string(),
         "ctrl+t compose".to_string(),
         "ctrl+q quit".to_string(),
     ];
@@ -796,11 +796,11 @@ mod render_tests {
     fn the_direct_hint_yields_whole_too() {
         assert_eq!(
             direct_hint(200),
-            "   Tab/arrows/ctrl+c/Esc go to the agent · ctrl+t compose · ctrl+q quit"
+            "   keys+mouse go to the agent · ctrl+t compose · ctrl+q quit"
         );
         assert_eq!(
             direct_hint(40),
-            "   Tab/arrows/ctrl+c/Esc go to the agent",
+            "   keys+mouse go to the agent",
             "the routing sentence stays whole"
         );
         assert_eq!(direct_hint(20), "   ", "a half sentence routes nowhere");

@@ -205,6 +205,19 @@ impl Ui {
         );
     }
 
+    /// Hand one mouse gesture's bytes to the pane (direct mode): the bytes
+    /// ride the SAME coalescing buffer as typed text — the pane's stdin is
+    /// a byte stream, one flush may carry the whole gesture. A release or a
+    /// wheel step flushes at once (a click must not wait for the tick);
+    /// press and drag-motion coalesce to the 250 ms cadence instead of one
+    /// wire call per pixel.
+    pub(crate) fn direct_mouse(&mut self, sgr: String, flush_now: bool) {
+        self.direct_buf.push_str(&sgr);
+        if flush_now {
+            self.flush_direct();
+        }
+    }
+
     /// Route one key in direct mode. `ctrl+t` leaves, `ctrl+q` quits before
     /// this is reached; everything else is the agent's.
     pub(super) fn direct_key(&mut self, key: &KeyEvent) {

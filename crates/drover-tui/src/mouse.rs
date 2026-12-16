@@ -15,6 +15,19 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
     if ui.modal.is_some() || ui.detail.is_some() {
         return;
     }
+    // DIRECT hands the pointing device to the pane — the wave-1014/1148
+    // keyboard law extended to the mouse (herdr #4685's class: with mouse
+    // bytes forwarded, clients can click buttons in apps that enable mouse
+    // reporting). Over the pane's own surface every event becomes the pane's
+    // own SGR bytes; drover's furniture (the strip, the borders, the blank
+    // under a short pane) keeps its verbs, and a scrolled snapshot stays
+    // drover's — history rows are not the screen the bytes would land on.
+    if ui.direct && ui.view == View::Screen && ui.copy.is_none() && ui.pane().is_some() {
+        if let Some((bytes, flush)) = direct_bytes(ui, &m) {
+            ui.direct_mouse(bytes, flush);
+            return;
+        }
+    }
     let (col, row) = (m.column, m.row);
     match m.kind {
         MouseEventKind::ScrollUp => {
@@ -430,6 +443,41 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
         }
         _ => {}
     }
+}
+
+/// The pane's 1-based SGR coordinates for one mouse event over the live
+/// screen body, plus whether the gesture's bytes flush at once (a release
+/// and a wheel step do; a press and drag-motion coalesce behind the tick).
+/// `None` = not the pane's surface: the borders, the strip, the blank rows
+/// under a short pane, a scrolled snapshot — the caller falls through to
+/// drover's own handlers, exactly like compose mode.
+fn direct_bytes(ui: &Ui, m: &MouseEvent) -> Option<(String, bool)> {
+    use crossterm::event::MouseEventKind;
+    let r = ui.hit.screen;
+    let (col, row) = (m.column, m.row);
+    // Inner cells only: the borders are drover's furniture, not the pane.
+    let inner = col > r.x
+        && col < r.x.saturating_add(r.width.saturating_sub(1))
+        && row > r.y
+        && row < r.y.saturating_add(r.height.saturating_sub(1));
+    if !inner || ui.scroll != 0 {
+        return None;
+    }
+    // scroll == 0 means the capture IS the pane's viewport (history 0):
+    // buffer row == viewport row, so a cell on a row the pane has is the
+    // pane's cell. Blank dead space below a short pane is drover's.
+    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+    let buffer_row = ui.hit.screen_first_row + usize::from(row - r.y - 1);
+    if buffer_row >= lines.len() {
+        return None;
+    }
+    let pane_row = buffer_row + 1;
+    let pane_col = usize::from(col - r.x);
+    let flush = matches!(
+        m.kind,
+        MouseEventKind::Up(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+    );
+    crate::keys::translate_mouse(m, pane_row, pane_col).map(|bytes| (bytes, flush))
 }
 
 #[cfg(test)]
@@ -1689,6 +1737,276 @@ mod board_wheel_tests {
             shown.get(ui.wf_idx).map(|(w, _)| w.id.as_str()),
             Some("c"),
             "the selection is the target INSIDE the shown rows"
+        );
+    }
+}
+
+#[cfg(test)]
+mod direct_mouse_forward_tests {
+    //! DIRECT hands the pointing device to the pane: over the pane's own
+    //! surface a click is the pane's own SGR bytes (the 1014/1148 keyboard
+    //! law extended to the mouse; herdr #4685's class). The pins drive the
+    //! REAL handler and the REAL send worker: the bytes the fake wire
+    //! receives are the bytes the pane's stdin gets.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    };
+    use ratatui::layout::Rect;
+    use std::time::Duration;
+
+    /// The selection fixture, direct. The box at (26, 1) 118×36 — inner
+    /// origin (27, 2); a click at (30, 5) is pane cell col 4, row 4.
+    fn direct_ui() -> (
+        Ui,
+        std::sync::mpsc::Receiver<(String, bool, Option<String>)>,
+    ) {
+        let (mut ui, cap) = ui_with_engine();
+        ui.view = View::Screen;
+        ui.screen = "alpha beta\ngamma delta\nepsilon zeta\nprompt$ \nline five\nline six".into();
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.hit.screen = Rect::new(26, 1, 118, 36);
+        ui.hit.screen_first_row = 0;
+        ui.direct = true;
+        (ui, cap)
+    }
+
+    fn mouse(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn click(col: u16, row: u16, mods: KeyModifiers) -> Vec<MouseEvent> {
+        vec![
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: col,
+                row,
+                modifiers: mods,
+            },
+            MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: col,
+                row,
+                modifiers: mods,
+            },
+        ]
+    }
+
+    fn board_of(ui: &Ui) -> Board {
+        ui.board.blocking_read().clone()
+    }
+
+    #[test]
+    fn a_direct_click_lands_as_the_panes_own_press_and_release() {
+        let (mut ui, cap) = direct_ui();
+        let b = board_of(&ui);
+        for m in click(30, 5, KeyModifiers::NONE) {
+            handle_mouse(&mut ui, &b, m);
+        }
+        assert!(
+            ui.mouse_sel.is_none(),
+            "the click is the agent's input, not a drover selection"
+        );
+        // The whole gesture rides one send (press+release coalesce behind
+        // the release's flush): pane cell col 30-26=4, row 4 — 1-based.
+        let (text, enter, keys) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            text, "\x1b[<0;4;4M\x1b[<0;4;4m",
+            "press M + release m, one send, the pane's own cells"
+        );
+        assert!(!enter && keys.is_none(), "the gesture is literal text");
+        assert!(
+            cap.try_recv().is_err(),
+            "one gesture, one send — no trailing noise"
+        );
+    }
+
+    #[test]
+    fn compose_mode_clicks_still_select() {
+        // The same gestures with direct OFF are today's selection: no wire
+        // bytes, the drag yanks (a press-drag-release, the 775 family — a
+        // just-click consumes the gesture before a drag could grow).
+        let (mut ui, cap) = direct_ui();
+        ui.direct = false;
+        let b = board_of(&ui);
+        handle_mouse(
+            &mut ui,
+            &b,
+            mouse(MouseEventKind::Down(MouseButton::Left), 30, 5),
+        );
+        assert!(cap.try_recv().is_err(), "no bytes: the mouse is drover's");
+        handle_mouse(
+            &mut ui,
+            &b,
+            mouse(MouseEventKind::Drag(MouseButton::Left), 32, 6),
+        );
+        handle_mouse(
+            &mut ui,
+            &b,
+            mouse(MouseEventKind::Up(MouseButton::Left), 32, 6),
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text().contains("copied")),
+            "the compose drag still selects and copies"
+        );
+        assert!(cap.try_recv().is_err(), "and still no pane bytes");
+    }
+
+    #[test]
+    fn direct_wheel_forwards_and_keeps_the_snapshot() {
+        let (mut ui, cap) = direct_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, mouse(MouseEventKind::ScrollUp, 30, 5));
+        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(text, "\x1b[<64;4;4M", "wheel up speaks 64, press-only");
+        assert_eq!(
+            ui.scroll, 0,
+            "the snapshot does not scroll — the agent's view moves"
+        );
+    }
+
+    #[test]
+    fn ctrl_click_rides_the_modifier_byte() {
+        let (mut ui, cap) = direct_ui();
+        let b = board_of(&ui);
+        for m in click(30, 5, KeyModifiers::CONTROL) {
+            handle_mouse(&mut ui, &b, m);
+        }
+        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            text, "\x1b[<16;4;4M\x1b[<16;4;4m",
+            "ctrl rides +16 in the button byte"
+        );
+    }
+
+    #[test]
+    fn drag_bytes_coalesce_behind_the_release() {
+        let (mut ui, cap) = direct_ui();
+        let b = board_of(&ui);
+        for m in click(30, 5, KeyModifiers::NONE) {
+            handle_mouse(&mut ui, &b, m);
+        }
+        let press_and_release = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(press_and_release.0, "\x1b[<0;4;4M\x1b[<0;4;4m");
+        // A drag: motion coalesces — one send when the release flushes.
+        handle_mouse(
+            &mut ui,
+            &b,
+            mouse(MouseEventKind::Drag(MouseButton::Left), 31, 5),
+        );
+        handle_mouse(
+            &mut ui,
+            &b,
+            mouse(MouseEventKind::Drag(MouseButton::Left), 32, 6),
+        );
+        assert!(
+            cap.try_recv().is_err(),
+            "motion waits: no wire call per pixel"
+        );
+        handle_mouse(
+            &mut ui,
+            &b,
+            mouse(MouseEventKind::Up(MouseButton::Left), 33, 6),
+        );
+        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            text, "\x1b[<32;5;4M\x1b[<32;6;5M\x1b[<0;7;5m",
+            "motion-motion-release, one stream, in order"
+        );
+    }
+
+    #[test]
+    fn borders_and_blank_space_stay_drovers() {
+        let (mut ui, cap) = direct_ui();
+        let b = board_of(&ui);
+        // The top border row (y=1) and the left border column (x=26).
+        for m in [
+            click(30, 1, KeyModifiers::NONE),
+            vec![MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 26,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            }],
+        ]
+        .concat()
+        {
+            handle_mouse(&mut ui, &b, m);
+        }
+        assert!(
+            cap.try_recv().is_err(),
+            "drover's furniture keeps its verbs — no pane bytes"
+        );
+        // The pane has 6 lines; the box is 34 inner rows — a click on the
+        // blank under the pane is not a click on the agent's screen.
+        for m in click(30, 20, KeyModifiers::NONE) {
+            handle_mouse(&mut ui, &b, m);
+        }
+        assert!(
+            cap.try_recv().is_err(),
+            "the blank below a short pane is drover's, not the pane's"
+        );
+    }
+
+    #[test]
+    fn a_scrolled_snapshot_stays_drovers() {
+        let (mut ui, cap) = direct_ui();
+        ui.scroll = 3;
+        let b = board_of(&ui);
+        for m in click(30, 5, KeyModifiers::NONE) {
+            handle_mouse(&mut ui, &b, m);
+        }
+        assert!(
+            cap.try_recv().is_err(),
+            "history rows are not the live screen the bytes would land on"
+        );
+        assert!(
+            ui.mouse_sel.is_none(),
+            "and nothing was selected by accident"
+        );
+    }
+
+    #[test]
+    fn direct_keys_still_flush_a_pending_gesture_first() {
+        // Order matters: the pane's stdin is a stream — a typed char
+        // pending in the buffer lands BEFORE the mouse bytes appended
+        // after it, in one flush.
+        let (mut ui, cap) = direct_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, mouse(MouseEventKind::ScrollUp, 30, 5));
+        let (wheel, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            wheel, "\x1b[<64;4;4M",
+            "the wheel's flush carries no strays"
+        );
+        let mut k = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        k.kind = KeyEventKind::Press;
+        crate::ui::handle_key(&mut ui, &b, k).unwrap();
+        assert!(
+            cap.try_recv().is_err(),
+            "typed text coalesces — the keyboard-quiet flush owns it"
+        );
+        for m in click(30, 5, KeyModifiers::NONE) {
+            handle_mouse(&mut ui, &b, m);
+        }
+        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            text, "x\x1b[<0;4;4M\x1b[<0;4;4m",
+            "the stream order: typed char first, then the click"
         );
     }
 }

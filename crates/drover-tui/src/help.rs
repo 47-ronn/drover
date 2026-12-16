@@ -90,7 +90,12 @@ drover — the console
                 into the same byte stay folded (ctrl+Enter = Enter);
                 super/meta/hyper chords send nothing (no junk, no
                 lying letter); a Russian layout's ctrl+letter arrives
-                as the physical Latin key (с is ctrl+c)
+                as the physical Latin key (с is ctrl+c). The mouse
+                hands over too: over the pane's surface a click is the
+                pane's own SGR bytes (press/release, drag, wheel;
+                ctrl/alt/shift ride the button byte) — a mouse TUI is
+                clickable; the borders, the strip and copy mode stay
+                drover's
               ctrl+y / F2 copy mode: hjkl move · w/b/e SMALL words (a
                 word is a run of one class — letters/digits or
                 punctuation — so foo/bar hops token by token) · W/B/E
