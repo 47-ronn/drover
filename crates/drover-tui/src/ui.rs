@@ -4774,4 +4774,6 @@ mod wf_detail_tests;
 #[cfg(test)]
 mod wf_reaim_tests;
 #[cfg(test)]
+mod wf_wire_word_tests;
+#[cfg(test)]
 mod workflow_filter_tests;

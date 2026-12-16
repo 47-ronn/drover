@@ -35,6 +35,7 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         &rows,
         ui.wf_idx,
         list_area.width as usize,
+        board.connected,
         crate::ui::board_rows(board).is_empty(),
         &board.agents,
     );
@@ -129,10 +130,11 @@ pub(crate) use drover_core::workflow::holder;
 /// The board's list items + a map from workflow index to item index (group
 /// headers are items as well, so the two index spaces differ). `width` is
 /// the list pane's width — the note slice takes what the row has left.
-fn wf_items(
+pub(crate) fn wf_items(
     rows: &[(Workflow, &'static str)],
     sel: usize,
     width: usize,
+    connected: bool,
     board_empty: bool,
     roster: &[drover_core::AgentInfo],
 ) -> (Vec<ListItem<'static>>, Vec<usize>) {
@@ -221,8 +223,11 @@ fn wf_items(
         let used: usize = spans.iter().map(Span::width).sum();
         let budget = width.saturating_sub(used + 2).min(120);
         if budget >= 24 {
-            if let Some(n) = w.note.as_deref() {
-                let slice = shorten(&note_oneline(n), budget);
+            // WHY the row waits, one mouth: offline, a BLANK note on a
+            // pending state is the wire's word; a store note is the
+            // engine's last word and wins (the 969 witness stays).
+            if let Some(n) = row_why(&w.state, w.note.as_deref(), connected) {
+                let slice = shorten(&n, budget);
                 spans.push(Span::styled(
                     format!("  {slice}"),
                     Style::new().fg(PAL.subtext),
@@ -609,6 +614,50 @@ pub(crate) fn workflow_filter_keys(ui: &mut Ui, board: &Board, key: KeyEvent) ->
 }
 
 /// The operator reads a workflow's why where the row is: the board's row and
+/// The console-offline word (BACKLOG #46, variant (в)): while the wire is
+/// down the engine does not tick at all (the step machine rides the
+/// connected loop) — a judgment-pending row would sit SILENT until the
+/// link returns, and the operator would read the silence as progress.
+/// The display says what actually holds the next step. The store's note
+/// is the engine's last word and wins (an armed row already carries its
+/// unreachable witness); only a BLANK note on a pending state speaks.
+/// A human (`needs_human`) or a verdict (`ended`) holds the row
+/// regardless of the wire — the words would be a lie there.
+#[must_use]
+pub(crate) fn wire_holds_the_next_step(
+    state: &str,
+    note: Option<&str>,
+    connected: bool,
+) -> Option<&'static str> {
+    const WORD: &str = "waiting for the wire — the room judges when it returns";
+    if connected {
+        return None;
+    }
+    // The states the engine judges on its ticks (the stalled-check list):
+    // each of them moves only when a tick runs — silence means the WIRE
+    // holds them, not the world.
+    let pending =
+        state == "armed" || state == "approved" || state == "fired" || state == "verifying";
+    if !pending {
+        return None;
+    }
+    if note.is_some_and(|n| !n.trim().is_empty()) {
+        return None;
+    }
+    Some(WORD)
+}
+
+/// The row's WHY slot, one mouth (BACKLOG #46 (в)): offline, a BLANK note
+/// on a pending state is the wire's word (the engine does not tick
+/// offline — silence would read as progress); a store note is the
+/// engine's last word and wins. Online only the store note speaks.
+#[must_use]
+pub(crate) fn row_why(state: &str, note: Option<&str>, connected: bool) -> Option<String> {
+    wire_holds_the_next_step(state, note, connected)
+        .map(str::to_string)
+        .or_else(|| note.filter(|n| !n.trim().is_empty()).map(note_oneline))
+}
+
 /// `drover list` are both single-line surfaces, but notes are multi-line (a
 /// failure note is `follow-up failed: ` + newline + the runner's output).
 /// Collapse every whitespace run — newlines included — into one space. The

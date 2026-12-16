@@ -317,6 +317,13 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
         if note.is_empty() {
             lines.push(Line::from("note    "));
         }
+    } else if let Some(word) =
+        crate::workflows::wire_holds_the_next_step(&w.state, None, board.connected)
+    {
+        // The same mouth as the row (BACKLOG #46 (в)): offline, a pending
+        // row with no engine note is held by the wire — the card says so
+        // where the operator reads the why.
+        lines.push(Line::from(format!("note    {word}")));
     }
     lines.push(Line::from(format!(
         "age     created {} ago · last transition {} ago",
