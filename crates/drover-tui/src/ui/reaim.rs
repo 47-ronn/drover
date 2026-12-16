@@ -6,6 +6,16 @@ use super::*;
 impl Ui {
     /// Select an agent by index: rebinds panes/screen, always back to live.
     pub(crate) fn select_agent(&mut self, idx: usize) {
+        // The jump-back record (ctrl+o): a move that changes the HOST
+        // snapshots where the console stands before the switch overwrites
+        // it. A re-pick of the same host (a verb that cannot move, a
+        // re-click) moves nothing — the record must not flip onto the
+        // standing place. An empty sel_id (boot, or the roster just lost
+        // the watched host) snaps to nothing and the old record survives.
+        let moving = self.agents().get(idx).map(|a| a.id.as_str()) != Some(self.sel_id.as_str());
+        if moving {
+            self.snap_prev_aim();
+        }
         // Direct mode is bound to the pane you aimed at: flush what was typed
         // into it, then leave the mode before the target changes.
         self.flush_direct();
@@ -161,6 +171,20 @@ impl Ui {
         }
     }
 
+    /// Snapshot the CURRENT place into the jump-back record (ctrl+o): the
+    /// id is the address, the name rides for the refusal's words, the aimed
+    /// pane's target rides for the pane-level flip. An empty id (boot, or
+    /// the roster just lost the watched host) is no place — the snap is
+    /// skipped and the old record survives.
+    pub(super) fn snap_prev_aim(&mut self) {
+        let id = self.sel_id.clone();
+        let name = self.sel_name.clone();
+        let pane = self.panes.get(self.pane_idx).map(|p| p.target.clone());
+        if let Some(prev) = crate::jump_back::PrevAim::snap(&id, &name, pane.as_deref()) {
+            self.prev_aim = Some(prev);
+        }
+    }
+
     /// Re-aim the tree cursor by ITS row (wave 784, the pane-merge and
     /// tick reshape): the tree's rows rebuild from the roster, the pane
     /// list and the folds — the index follows the identity or keeps its
@@ -222,6 +246,26 @@ impl Ui {
 
     /// Select a pane of the current agent: new screen, back to live.
     pub(crate) fn select_pane(&mut self, idx: usize) {
+        // The jump-back record (ctrl+o), pane edition: a move that changes
+        // the PANE snapshots the place (the same-agent flip lives on this
+        // record). The async landing of a pending jump must NOT re-record —
+        // it is the completion of a move already recorded at the operator's
+        // press — so the landing calls [Self::select_pane_landed] directly.
+        let moving = self.panes.get(idx).map(|p| p.target.clone()) != self.pane().map(|p| p.target);
+        if moving {
+            self.snap_prev_aim();
+        }
+        self.select_pane_landed(idx);
+    }
+
+    /// The pane re-aim WITHOUT the jump-back record: the async landing of a
+    /// pending jump ([`Ui::drain_panes`]) runs this — the record was taken
+    /// when the operator pressed the jump; the strip's arrival is that same
+    /// move finishing, and recording here would flip the record onto the
+    /// destination (the way home would be lost).
+    pub(crate) fn select_pane_landed(&mut self, idx: usize) {
+        // Direct mode is bound to the pane you aimed at: flush what was
+        // typed into it, then leave the mode before the target changes.
         self.flush_direct();
         self.direct = false;
         self.pane_idx = idx;

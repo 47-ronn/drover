@@ -1528,6 +1528,15 @@ pub(crate) struct Ui {
     /// longer be resolved to a name by then). Never compared against the
     /// roster; the address truth lives in [Self::sel_id].
     pub(crate) sel_name: String,
+    /// The place the operator came FROM — the ctrl+o record (the
+    /// jump-back's [`crate::jump_back::PrevAim`]). Every authoritative move
+    /// ([Self::select_agent] / [Self::select_pane]) snapshots the current
+    /// place before overwriting it; the async landing of a pending jump
+    /// re-aims WITHOUT re-recording (the landing is that move's completion,
+    /// not a new origin). Roster churn leaves the record alone — it speaks
+    /// ids, and a host that left the roster holds its way back until it
+    /// returns.
+    pub(crate) prev_aim: Option<crate::jump_back::PrevAim>,
     /// Panes of the selected agent (from `pane_list`).
     pub(crate) panes: Vec<drover_core::remote_agents_shared::PaneInfo>,
     pub(crate) pane_idx: usize,
@@ -2010,6 +2019,7 @@ fn app(
         expanded: std::collections::HashSet::new(),
         pane_activity: std::collections::HashMap::new(),
         fleet: Default::default(),
+        prev_aim: None,
         copy: None,
         copy_search: None,
         copy_search_back: false,
@@ -2554,6 +2564,88 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
                                     format!("no waiting panes on {name}")
                                 };
                                 toast(ui, msg, false);
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        // Jump back (ctrl+o): the fleet's alternate screen (herdr's
+        // `last_pane` lesson — "prefix+tab for global back-and-forth").
+        // Every move snapshots where the console stood; this chord returns
+        // to it — agent AND pane — and flips again: the operator's
+        // ping-pong between two places is one key, not a re-search. The
+        // verdict is pure ([crate::jump_back::plan]): nothing recorded →
+        // the honest zero; the record IS here → words, no churn; the
+        // recorded host left the roster → words, the record HELDS (hosts
+        // rejoin); otherwise the landing — cross-host through select_agent
+        // + the pending jump (the ctrl+n order: the move clears a jump, so
+        // the jump is set AFTER), same-host through select_pane, a missing
+        // pane through the same pending jump whose arrival speaks its
+        // honest `gone`. Behind the direct handover: there the agent owns
+        // the keyboard, ctrl+o is its own. In copy mode the chord waits —
+        // the copy grammar holds the keys (the ctrl+g rule).
+        KeyCode::Char('o') if ctrl => {
+            use crate::jump_back::Plan;
+            let roster: Vec<(String, String)> = board
+                .agents
+                .iter()
+                .map(|a| (a.id.clone(), a.name.clone()))
+                .collect();
+            let cur_agent = ui.sel_id.clone();
+            let cur_pane = ui.pane().map(|p| p.target);
+            match crate::jump_back::plan(
+                ui.prev_aim.as_ref(),
+                &cur_agent,
+                cur_pane.as_deref(),
+                &roster,
+            ) {
+                Plan::Nowhere => {
+                    toast(
+                        ui,
+                        "no earlier place yet — ctrl+o remembers where you came from".into(),
+                        false,
+                    );
+                }
+                Plan::AlreadyThere => {
+                    toast(ui, "jump back: you are at the earlier place".into(), false);
+                }
+                Plan::HostGone { name } => {
+                    toast(
+                        ui,
+                        format!("{name} left the roster — the way back holds until it returns"),
+                        false,
+                    );
+                }
+                Plan::Land { idx, pane } => {
+                    if ui.view != View::Screen {
+                        ui.view = View::Screen;
+                    }
+                    let land_id = roster[idx].0.clone();
+                    let same = land_id == cur_agent;
+                    match pane {
+                        None => {
+                            // The recorded place was the host itself: the
+                            // same-host verdict is AlreadyThere upstream —
+                            // this arm only ever moves.
+                            if !same {
+                                ui.select_agent(idx);
+                            }
+                        }
+                        Some(t) => {
+                            if same {
+                                match ui.panes.iter().position(|p| p.target == t) {
+                                    Some(pi) => ui.select_pane(pi),
+                                    None => ui.fleet.set_pending_jump(land_id, t),
+                                }
+                            } else {
+                                ui.select_agent(idx);
+                                // select_agent clears a pending jump (a
+                                // manual move outranks it) — the jump is
+                                // set AFTER the move, exactly the ctrl+n
+                                // order.
+                                ui.fleet.set_pending_jump(land_id, t);
                             }
                         }
                     }
@@ -4436,6 +4528,8 @@ mod id_address_tests;
 pub(crate) mod job_tests;
 #[cfg(test)]
 mod journal_tests;
+#[cfg(test)]
+mod jump_back_tests;
 #[cfg(test)]
 pub(crate) mod key_close_tests;
 #[cfg(test)]

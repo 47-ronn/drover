@@ -848,7 +848,12 @@ impl Ui {
                     let jump_host = self.display_name(&jump_agent);
                     match self.panes.iter().position(|p| p.target == target) {
                         Some(i) => {
-                            self.select_pane(i);
+                            // The landing, not a new move: the record was
+                            // taken at the operator's press (select_agent)
+                            // — select_pane_landed re-aims without
+                            // flipping the jump-back record onto the
+                            // destination.
+                            self.select_pane_landed(i);
                             toast(self, format!("→ {target} ({jump_host})"), false);
                         }
                         None => {

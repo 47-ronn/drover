@@ -197,6 +197,16 @@ ctrl+g        fleet navigator (from any view): every agent and pane the
               the cursor drops when the pane's strip arrives), an agent
               row moves the aim · esc (or ctrl+g again) closes.
 
+ctrl+o        jump back — the previous place (agent + pane) you came
+              from, from any view: every move records where the console
+              stood, this chord returns to it and flips again (the
+              ping-pong between two screens is one key, not a
+              re-search).
+              Nothing recorded → it says so · already there → words, no
+              move · the recorded host left the roster → the way back
+              holds until it returns · a recorded pane that died speaks
+              its honest `gone` when the strip arrives.
+
 F3 event journal (from any view): what the engine/peer observed — the
               connection, hosts joining/leaving, task transitions,
               auto-scans,

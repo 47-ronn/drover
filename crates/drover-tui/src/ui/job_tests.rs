@@ -66,6 +66,7 @@ pub(crate) fn bare() -> Ui {
         expanded: std::collections::HashSet::new(),
         pane_activity: std::collections::HashMap::new(),
         fleet: Default::default(),
+        prev_aim: None,
         copy: None,
         copy_search: None,
         copy_search_back: false,

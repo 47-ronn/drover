@@ -15,6 +15,8 @@ mod inbox;
 mod input_history;
 mod input_history_tests;
 mod journal;
+mod jump_back;
+mod jump_back_tests;
 mod keys;
 mod log_gap;
 mod modal_tests;
