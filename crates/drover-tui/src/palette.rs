@@ -458,6 +458,11 @@ pub(crate) fn render_palette(
     *cursor = clamp_cursor(*cursor, n);
 
     let inner_h = area.height.saturating_sub(2) as usize;
+    // The row-width budget (BACKLOG #56, the 1110 sweep find): the hint
+    // rides WHOLE or stays silent — never a cut `enter` → `ente` (the
+    // 741/1172 law at row scale). " ▸ "/"   " + label + gap + hint must
+    // hold the inner columns together.
+    let inner_w = area.width.saturating_sub(2) as usize;
     // The popup is sized from the content (`popup_height` — wave 644), so
     // paint every filtered item it was sized for; a clamped SHORT terminal
     // keeps the query and the hint visible first and folds the tail of the
@@ -479,22 +484,35 @@ pub(crate) fn render_palette(
         true,
     )));
     for (i, cmd) in filtered.iter().enumerate().skip(top).take(body_h) {
+        let hint = shorten(cmd.hint, 8);
+        let fits = 3 + cmd.label.chars().count() + 2 + hint.chars().count() <= inner_w;
         if i == *cursor {
             let mut spans = vec![
                 Span::styled(" ▸ ", Style::new().fg(PAL.accent)),
                 Span::styled(cmd.label, Style::new().fg(PAL.accent).bold()),
             ];
-            spans.push(Span::raw(" ".repeat(2)));
-            spans.push(Span::styled(
-                shorten(cmd.hint, 8),
-                Style::new().fg(PAL.subtext),
-            ));
+            if fits {
+                spans.push(Span::raw(" ".repeat(2)));
+                spans.push(Span::styled(hint, Style::new().fg(PAL.subtext)));
+            }
             rows.push(Line::from(spans));
         } else {
-            rows.push(Line::from(Span::styled(
+            let mut spans = vec![Span::styled(
                 format!("   {}", cmd.label),
                 Style::new().fg(PAL.text),
-            )));
+            )];
+            // BACKLOG #56 (the 1110 sweep find): the hint rides EVERY row —
+            // the palette is the discoverability layer, and a key the
+            // operator must walk the cursor onto to learn wastes the walk
+            // (README: "each item = the same key as the view's handler").
+            // Same grammar as the cursor row (gap + `shorten` 8), dim: the
+            // accent stays the selection's voice, the hint is furniture —
+            // the ⏎-affordance stays readable at one glance.
+            if fits {
+                spans.push(Span::raw(" ".repeat(2)));
+                spans.push(Span::styled(hint, Style::new().fg(PAL.subtext)));
+            }
+            rows.push(Line::from(spans));
         }
     }
     // The empty state SPEAKS (the family: the journal's "no events match",
@@ -565,6 +583,115 @@ mod render_smoke_tests {
         assert!(s.contains(" 2 of 2"), "the counter: {s}");
         assert!(s.contains("arm"), "the row renders: {s}");
         assert!(s.contains("type to filter"), "the hint: {s}");
+    }
+
+    /// BACKLOG #56 (the 1110 sweep find): the hint rides EVERY row — the
+    /// palette is the discoverability layer, and a key the operator must
+    /// walk the cursor onto to learn wastes the walk. The non-selected row
+    /// speaks the same grammar as the cursor row (label + gap + hint), dim;
+    /// the cursor row keeps its own (the ⏎-affordance) — accent marks the
+    /// selection, the hint is furniture everywhere.
+    #[test]
+    fn every_row_carries_its_key_hint() {
+        let items = items();
+        let mut cursor = 1usize; // the SECOND row selected, the first speaks too
+        let s = frame_string(60, 12, |f, a| {
+            render_palette(
+                f,
+                a,
+                &items,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
+        });
+        assert!(
+            s.contains("   arm  a"),
+            "a non-selected row carries its hint:\n{s}"
+        );
+        assert!(
+            s.contains("▸ rescan host  d"),
+            "the cursor row keeps its hint:\n{s}"
+        );
+        // And the walk does not change the grammar: back at the head the
+        // other row speaks its key the same way.
+        let mut cursor = 0usize;
+        let s = frame_string(60, 12, |f, a| {
+            render_palette(
+                f,
+                a,
+                &items,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
+        });
+        assert!(
+            s.contains("   rescan host  d"),
+            "the walked-off row keeps its hint:\n{s}"
+        );
+    }
+
+    /// The 741/1172 law at row scale: the hint rides WHOLE or stays
+    /// silent — a row whose label eats the budget never shows a cut
+    /// `ctrl+g` → `ct` painted at the edge (the widget would clip
+    /// mid-word; the clamp keeps the row honest). Both branches: the
+    /// cursor row and the furniture row (same lie class).
+    #[test]
+    fn a_row_that_cannot_hold_the_hint_yields_it_whole() {
+        let key = items()[0].key;
+        // 43 chars: indent 3 + label + gap 2 = 48 of a 50-column inner —
+        // the 6-char "ctrl+g" would start at column 49 and paint a cut
+        // "ct" at the edge.
+        let long = Cmd {
+            label: "long command label that ends before its key",
+            hint: "ctrl+g",
+            key,
+        };
+        assert_eq!(long.label.chars().count(), 43, "the geometry literal");
+        let items = vec![long.clone()];
+        let mut cursor = 0usize;
+        let s = frame_string(52, 12, |f, a| {
+            render_palette(
+                f,
+                a,
+                &items,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
+        });
+        assert!(
+            !s.contains("key  ct"),
+            "the cursor row never shows a cut hint at the edge:\n{s}"
+        );
+        assert!(
+            s.contains("ends before its key"),
+            "the label itself stays whole:\n{s}"
+        );
+        assert!(s.contains('▸'), "the selection still marks itself:\n{s}");
+        // The furniture branch is bound by the same law.
+        let filler = Cmd {
+            label: "filler",
+            hint: "f",
+            key,
+        };
+        let items = vec![long, filler];
+        let mut cursor = 1usize; // the long row is furniture now
+        let s = frame_string(52, 12, |f, a| {
+            render_palette(
+                f,
+                a,
+                &items,
+                &crate::text_editor::TextEditor::default(),
+                &mut cursor,
+            );
+        });
+        assert!(
+            !s.contains("key  ct"),
+            "the furniture row never shows a cut hint either:\n{s}"
+        );
+        assert!(
+            s.contains("▸ filler  f"),
+            "the row that FITS keeps its hint:\n{s}"
+        );
     }
 
     #[test]
