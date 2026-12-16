@@ -194,6 +194,34 @@ fn a_page_is_one_honest_step_before_the_renderer_has_drawn() {
     assert_eq!(ui.tree_idx, aim, "back again");
 }
 
+/// The ends join the walk (the 1176/1177 dictionary — Home/End reach
+/// the first/last VISIBLE row; the card scroll pair g/G stays the
+/// card's, so the ends needed their own keys).
+#[test]
+fn home_end_walk_the_tree_ends_g_g_stay_the_cards_scroll() {
+    let (mut ui, board, _aim) = aimed_ui();
+    let n = hosts_tree(&board, &ui).len();
+    assert!(n >= 2, "the fixture has rows to walk: {n}");
+    crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::End)).unwrap();
+    assert_eq!(ui.tree_idx, n - 1, "End is the last visible row");
+    assert_eq!(
+        ui.tree_sel.as_deref(),
+        Some(tree_key(&hosts_tree(&board, &ui)[n - 1], &board).as_str()),
+        "the aim rides the end row's key"
+    );
+    crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::Home)).unwrap();
+    assert_eq!(ui.tree_idx, 0, "Home is the first row");
+    // g/G stay the card's scroll pair (wave 867): the tree cursor and
+    // its aim never move.
+    crate::hosts::host_keys(&mut ui, &board, page_key(KeyCode::Char('G'))).unwrap();
+    assert_eq!(ui.tree_idx, 0, "G scrolls the card, never the rows");
+    assert_eq!(
+        ui.tree_sel.as_deref(),
+        Some(tree_key(&hosts_tree(&board, &ui)[0], &board).as_str()),
+        "the aim stays on the head row"
+    );
+}
+
 // === The journal door's landing (`aim_hosts_at`, wave 879): the
 // doc-comment's "unit-tested" promise becomes pins (the 0.14 rule: a
 // claim a test does not back is a doc lie waiting to rot). ============

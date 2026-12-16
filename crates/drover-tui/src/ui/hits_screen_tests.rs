@@ -70,6 +70,75 @@ fn o_on_a_per_host_hit_lands_the_screen_on_the_hits_agent() {
     assert!(ui.modal.is_none(), "the jump closes the hits");
 }
 
+/// The ends join the walk (the 1176/1177 dictionary): Home/End reach
+/// the first/last hit like every list — the hits modals held only the
+/// g/G pair; the modal stays, the cursor rides.
+#[test]
+fn home_end_walk_the_search_hits_ends() {
+    let (mut ui, _cap) = ui_with_engine();
+    let b = board_with(vec![agent("local")]);
+    ui.modal = Some(Modal::SearchHits {
+        agent: "local".into(),
+        hits: vec![hit(1), hit(2), hit(3)],
+        cursor: 1,
+        win: 0,
+    });
+    handle_key(&mut ui, &b, key(KeyCode::End)).unwrap();
+    match &ui.modal {
+        Some(Modal::SearchHits { cursor, .. }) => {
+            assert_eq!(*cursor, 2, "End is the last hit");
+        }
+        other => panic!("the hits stay, got {other:?}"),
+    }
+    handle_key(&mut ui, &b, key(KeyCode::Home)).unwrap();
+    match &ui.modal {
+        Some(Modal::SearchHits { cursor, .. }) => {
+            assert_eq!(*cursor, 0, "Home is the first hit");
+        }
+        other => panic!("the hits stay, got {other:?}"),
+    }
+}
+
+/// The fleet edition of the same ends: Home/End walk the MERGED rows.
+#[test]
+fn home_end_walk_the_fleet_hits_ends() {
+    let (mut ui, _cap) = ui_with_engine();
+    let b = board_with(vec![agent("kkk"), agent("local")]);
+    ui.modal = Some(Modal::FleetHits {
+        rows: vec![
+            FleetRow {
+                agent: "kkk".into(),
+                hit: hit(1),
+            },
+            FleetRow {
+                agent: "local".into(),
+                hit: hit(2),
+            },
+            FleetRow {
+                agent: "local".into(),
+                hit: hit(3),
+            },
+        ],
+        cursor: 1,
+        notes: vec![],
+        win: 0,
+    });
+    handle_key(&mut ui, &b, key(KeyCode::End)).unwrap();
+    match &ui.modal {
+        Some(Modal::FleetHits { cursor, .. }) => {
+            assert_eq!(*cursor, 2, "End is the merged list's tail");
+        }
+        other => panic!("the hits stay, got {other:?}"),
+    }
+    handle_key(&mut ui, &b, key(KeyCode::Home)).unwrap();
+    match &ui.modal {
+        Some(Modal::FleetHits { cursor, .. }) => {
+            assert_eq!(*cursor, 0, "Home is the merged list's head");
+        }
+        other => panic!("the hits stay, got {other:?}"),
+    }
+}
+
 /// THE pin, fleet edition: the row carries its host in the label column —
 /// `o` lands the screen on the ROW's host, whatever the operator was
 /// aimed at before (the merged list spans the fleet; each row answers

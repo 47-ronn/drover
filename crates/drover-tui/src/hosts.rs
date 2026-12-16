@@ -388,6 +388,26 @@ pub(crate) fn page_tree_cursor(ui: &mut Ui, board: &Board, down: bool) {
     }
 }
 
+/// Jump the tree cursor to a VISIBLE end (the 1176/1177 dictionary:
+/// Home/End walk the shown ends on every list — the tree was the last
+/// list without them; its g/G are the card's scroll pair, so the ends
+/// needed their own keys). The cursor re-seats exactly like a j/k step:
+/// the selection rides the row's key, the focus (and the card) follow it.
+pub(crate) fn jump_tree_cursor(ui: &mut Ui, board: &Board, end: bool) {
+    let rows = hosts_tree(board, ui);
+    let n = rows.len();
+    if n == 0 {
+        return;
+    }
+    ui.tree_idx = if end { n - 1 } else { 0 };
+    if let Some(r) = rows.get(ui.tree_idx) {
+        ui.tree_sel = Some(tree_key(r, board));
+        if focus_host(ui, r.agent_idx) {
+            reseat(ui, board);
+        }
+    }
+}
+
 pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
     // Row-independent verbs answer FIRST — even on an EMPTY tree (a drained
     // roster: the relay went away, every peer left). The fleet search and
@@ -457,6 +477,11 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
         KeyCode::PageDown | KeyCode::PageUp => {
             page_tree_cursor(ui, board, key.code == KeyCode::PageDown);
         }
+        // The ends join the walk (the 1176/1177 dictionary — Home/End
+        // reach the first/last VISIBLE row; the card scroll pair g/G
+        // stays untouched, the ends needed their own keys).
+        KeyCode::Home => jump_tree_cursor(ui, board, false),
+        KeyCode::End => jump_tree_cursor(ui, board, true),
         // The card joins the reading family (wave 867): g/G are its head/
         // tail pair — on a low terminal the dialogs tail sat below the
         // fold with no way to reach it. G means "as far as it goes": the

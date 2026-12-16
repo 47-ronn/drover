@@ -3988,6 +3988,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
                 KeyCode::Char('g') => c = 0,
                 KeyCode::Char('G') => c = n.saturating_sub(1),
+                // The ends join the walk (the 1176/1177 dictionary):
+                // Home/End reach the first/last hit like every list.
+                KeyCode::Home => c = 0,
+                KeyCode::End => c = n.saturating_sub(1),
                 KeyCode::Char('o') => {
                     // The row's bench door (the 1030 dictionary, fleet
                     // edition): the row CARRIES its host (the label
@@ -4111,6 +4115,10 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                 }
                 KeyCode::Char('g') => c = 0,
                 KeyCode::Char('G') => c = n.saturating_sub(1),
+                // The ends join the walk (the 1176/1177 dictionary):
+                // Home/End reach the first/last hit like every list.
+                KeyCode::Home => c = 0,
+                KeyCode::End => c = n.saturating_sub(1),
                 KeyCode::Char('o') => {
                     // The row's bench door (the 1030 dictionary, hits
                     // edition): the hit NAMES its host — `o` opens THAT

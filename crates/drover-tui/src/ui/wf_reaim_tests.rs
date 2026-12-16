@@ -112,3 +112,36 @@ fn the_cursor_records_what_it_moves_onto() {
     assert_eq!(ui.wf_idx, 0);
     assert_eq!(ui.wf_sel_id, "a");
 }
+
+/// The ends join the walk (the 1176/1177 dictionary: Home/End reach the
+/// SHOWN ends on every LIST — the board's list mode was the last one
+/// without them). The TYPING line keeps its editor caret (the pinned
+/// 794 contract: the board's query edits mid-line like every typed
+/// line — Home/End are the editor's there); an APPLIED filter (the
+/// caret gone) narrows the ends to the SHOWN set — never a hidden row.
+#[test]
+fn home_end_walk_the_shown_ends_list_and_applied_filter() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_two("needs_human", "needs_human");
+    ui.view = View::Workflows;
+    handle_key(&mut ui, &board, key(KeyCode::End)).unwrap();
+    assert_eq!(ui.wf_idx, 1, "End is the shown tail");
+    assert_eq!(ui.wf_sel_id, "b", "the aim rides the tail's identity");
+    handle_key(&mut ui, &board, key(KeyCode::Home)).unwrap();
+    assert_eq!(ui.wf_idx, 0, "Home is the shown head");
+    // Typing keeps the editor's caret grammar (the pinned 794 contract):
+    // Home/End under the caret move the CARET, never the rows.
+    ui.wf_filter.typing = true;
+    ui.wf_filter.set_text("wB");
+    handle_key(&mut ui, &board, key(KeyCode::End)).unwrap();
+    assert_eq!(ui.wf_idx, 0, "the caret's End never walks rows");
+    assert!(ui.wf_filter.typing, "the caret keys never close the line");
+    // An applied filter (the caret gone) narrows the ends: "wB" shows
+    // only b — the ends are that one row's ends, never a hidden row's.
+    ui.wf_filter.typing = false;
+    handle_key(&mut ui, &board, key(KeyCode::End)).unwrap();
+    assert_eq!(ui.wf_idx, 0, "the narrowed list's tail");
+    handle_key(&mut ui, &board, key(KeyCode::Home)).unwrap();
+    assert_eq!(ui.wf_idx, 0, "the narrowed list's head");
+    assert_eq!(ui.wf_sel_id, "b");
+}

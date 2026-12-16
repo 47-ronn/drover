@@ -286,6 +286,20 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
             );
             ui.record_wf_sel(board, cur);
         }
+        // The ends join the walk (the 1176 dictionary: Home/End move the
+        // rows ALWAYS on a list surface — the board was the last list
+        // without them; the walk rides the SHOWN rows like every verb
+        // here, so the ends are the SHOWN ends).
+        KeyCode::Home => {
+            if n > 0 {
+                ui.record_wf_sel(board, 0);
+            }
+        }
+        KeyCode::End => {
+            if n > 0 {
+                ui.record_wf_sel(board, n - 1);
+            }
+        }
         KeyCode::Char('n') => {
             // The last mile for the header's shout (wave 878): `!! N needs
             // you` says `[2] then n·y` — `n` IS the "then". The cursor rides
