@@ -66,7 +66,14 @@ drover — the console
               ctrl+t DIRECT: every key goes to the agent — Tab
               completion,
                 arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q
-                quits)
+                quits). The pane gets the pane's own bytes: C-/S-/M-
+                arrows,
+                C-Home/S-End, C-PPage, S-IC/C-DC, C-F5 forward as the
+                real chords (C-Left = word-jump); keys whose modifiers
+                fold
+                into the same byte stay folded (ctrl+Enter = Enter);
+                super/meta/hyper chords send nothing (no junk, no
+                lying letter)
               ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
                 ends · v select · V whole lines · shift+arrows extend ·
                 PgUp/PgDn · g/G · / ? search — a real editor (←/→ caret,

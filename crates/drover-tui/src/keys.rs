@@ -24,26 +24,70 @@ pub enum Send {
 
 /// Translate one key event. drover's own escape hatches (`ctrl+t` compose,
 /// `ctrl+q` quit) are handled by the UI before this sees the key.
+///
+/// The fidelity law (the wave-1014 law, extended in 1148 to the keys whose
+/// bytes actually differ): **the byte decides**. A modifier that a real
+/// terminal ENCODES into distinct bytes gets forwarded (tmux combined names
+/// — herdr's #4581/#5017 class: ctrl+arrows are word-jumps, shift+arrows
+/// select, alt+arrows are their own binds; a pane behind a wrapper must
+/// receive what a local keyboard would have produced). A modifier that
+/// FOLDS into the same byte (ctrl+Enter == Enter's 0x0d, ctrl+shift+letter
+/// == the letter's control byte) stays folded. A chord with NO legacy byte
+/// at all (super/meta/hyper + letter) sends NOTHING — typing the bare
+/// letter would be a lie, and escape-code junk is worse.
 pub fn translate(key: &KeyEvent) -> Send {
+    // The exotic-chord gate: SUPER/META/HYPER have no legacy byte — a plain
+    // terminal never even delivers them (the desktop eats them), and a
+    // kitty-protocol terminal delivers bytes no shell can read. The honest
+    // send is NOTHING, everywhere, before any arm folds them into a
+    // different real chord (herdr 0.9.4: those shortcuts "no longer type
+    // escape-code junk into apps that can't read them" — and a bare letter
+    // typed by accident reads as the agent's intent, which is worse).
+    if key
+        .modifiers
+        .intersects(KeyModifiers::SUPER | KeyModifiers::META | KeyModifiers::HYPER)
+    {
+        return Send::Nothing;
+    }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    fn prefixed(ctrl: bool, alt: bool, shift: bool, base: &str) -> Send {
+        let mut name = String::new();
+        if ctrl {
+            name.push_str("C-");
+        }
+        if alt {
+            name.push_str("M-");
+        }
+        if shift {
+            name.push_str("S-");
+        }
+        name.push_str(base);
+        Send::Key(name)
+    }
     match key.code {
+        // The byte-folded keys: their modifier forms share the plain key's
+        // byte on every real terminal, so the fold IS the fidelity (a
+        // plain-shell pane cannot read more).
         KeyCode::Enter => Send::Key("Enter".into()),
-        KeyCode::Tab => Send::Key("Tab".into()),
+        KeyCode::Tab => Send::Key(if shift { "BTab" } else { "Tab" }.into()),
         KeyCode::BackTab => Send::Key("BTab".into()),
         KeyCode::Backspace => Send::Key("BSpace".into()),
         KeyCode::Esc => Send::Key("Escape".into()),
-        KeyCode::Up => Send::Key("Up".into()),
-        KeyCode::Down => Send::Key("Down".into()),
-        KeyCode::Left => Send::Key("Left".into()),
-        KeyCode::Right => Send::Key("Right".into()),
-        KeyCode::Home => Send::Key("Home".into()),
-        KeyCode::End => Send::Key("End".into()),
-        KeyCode::PageUp => Send::Key("PPage".into()),
-        KeyCode::PageDown => Send::Key("NPage".into()),
-        KeyCode::Insert => Send::Key("IC".into()),
-        KeyCode::Delete => Send::Key("DC".into()),
-        KeyCode::F(n) => Send::Key(format!("F{n}")),
+        // The byte-distinct keys: forward the chord the pane's terminal
+        // would have received locally.
+        KeyCode::Up => prefixed(ctrl, alt, shift, "Up"),
+        KeyCode::Down => prefixed(ctrl, alt, shift, "Down"),
+        KeyCode::Left => prefixed(ctrl, alt, shift, "Left"),
+        KeyCode::Right => prefixed(ctrl, alt, shift, "Right"),
+        KeyCode::Home => prefixed(ctrl, alt, shift, "Home"),
+        KeyCode::End => prefixed(ctrl, alt, shift, "End"),
+        KeyCode::PageUp => prefixed(ctrl, alt, shift, "PPage"),
+        KeyCode::PageDown => prefixed(ctrl, alt, shift, "NPage"),
+        KeyCode::Insert => prefixed(ctrl, alt, shift, "IC"),
+        KeyCode::Delete => prefixed(ctrl, alt, shift, "DC"),
+        KeyCode::F(n) => prefixed(ctrl, alt, shift, &format!("F{n}")),
         KeyCode::Char(c) if ctrl => {
             // tmux control notation. LETTERS are canonical LOWERCASE: real
             // terminals cannot distinguish ctrl+shift+a from ctrl+a (the
@@ -54,15 +98,18 @@ pub fn translate(key: &KeyEvent) -> Send {
             // (the wave-1014 truth; the old pin pinned the lie by name).
             // Punctuation: the forms a terminal actually produces for
             // ctrl+@ [ \ ] ^ _ — single characters, tmux's own grammar.
+            // alt stacked (C-M-x): the legacy terminal sends ESC + the
+            // control byte — two bytes tmux composes from the one name.
+            let m = if alt { "M-" } else { "" };
             let name = match c.to_ascii_lowercase() {
-                'a'..='z' => Some(format!("C-{}", c.to_ascii_lowercase())),
-                '@' => Some("C-Space".to_string()),
-                '[' => Some("C-[".to_string()),
-                '\\' => Some("C-\\".to_string()),
-                ']' => Some("C-]".to_string()),
-                '^' => Some("C-^".to_string()),
-                '_' => Some("C-_".to_string()),
-                ' ' => Some("C-Space".to_string()),
+                'a'..='z' => Some(format!("C-{m}{}", c.to_ascii_lowercase())),
+                '@' => Some(format!("C-{m}Space")),
+                '[' => Some(format!("C-{m}[")),
+                '\\' => Some(format!("C-{m}\\")),
+                ']' => Some(format!("C-{m}]")),
+                '^' => Some(format!("C-{m}^")),
+                '_' => Some(format!("C-{m}_")),
+                ' ' => Some(format!("C-{m}Space")),
                 // The LEGACY-byte forms: terminals send ctrl+\ ] ^ _ as the
                 // bytes 0x1c-0x1f (and ctrl+Space as 0x00), and crossterm
                 // decodes THOSE as the digit chars 4/5/6/7 (and space) with
@@ -72,10 +119,10 @@ pub fn translate(key: &KeyEvent) -> Send {
                 // mode (the wave-1014 live find: ^\ never landed). A
                 // literal ctrl+4 is the same byte on real terminals — the
                 // byte decides, the name is tmux's canonical form.
-                '4' => Some("C-\\".to_string()),
-                '5' => Some("C-]".to_string()),
-                '6' => Some("C-^".to_string()),
-                '7' => Some("C-_".to_string()),
+                '4' => Some(format!("C-{m}\\")),
+                '5' => Some(format!("C-{m}]")),
+                '6' => Some(format!("C-{m}^")),
+                '7' => Some(format!("C-{m}_")),
                 _ => None,
             };
             name.map_or(Send::Nothing, Send::Key)
@@ -187,6 +234,155 @@ mod tests {
         assert_eq!(
             translate(&press(KeyCode::Null, KeyModifiers::NONE)),
             Send::Nothing
+        );
+    }
+
+    /// The byte-distinct keys forward their modifiers (the wave-1148
+    /// fidelity): a real terminal ENCODES ctrl+Left as CSI 1;5D — the pane
+    /// behind the wrapper deserves the same bytes a local keyboard would
+    /// have produced (herdr #4581/#5017 class; the tmux combined names are
+    /// the grammar, verified live: `C-Left` lands as ^[[1;5D, `C-M-S-Left`
+    /// as ^[[1;8D).
+    #[test]
+    fn navigation_keys_forward_their_modifiers_as_tmux_names() {
+        let c = KeyModifiers::CONTROL;
+        let s = KeyModifiers::SHIFT;
+        let a = KeyModifiers::ALT;
+        assert_eq!(
+            translate(&press(KeyCode::Left, c)),
+            Send::Key("C-Left".into()),
+            "ctrl+Left is bash word-jump — plain Left loses it"
+        );
+        assert_eq!(translate(&press(KeyCode::Up, s)), Send::Key("S-Up".into()));
+        assert_eq!(
+            translate(&press(KeyCode::Down, a)),
+            Send::Key("M-Down".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Right, c | s)),
+            Send::Key("C-S-Right".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Home, c)),
+            Send::Key("C-Home".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::End, s)),
+            Send::Key("S-End".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::PageUp, c)),
+            Send::Key("C-PPage".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::PageDown, a)),
+            Send::Key("M-NPage".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Insert, s)),
+            Send::Key("S-IC".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Delete, c)),
+            Send::Key("C-DC".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::F(5), c)),
+            Send::Key("C-F5".into())
+        );
+        // The stacked form: every modifier the terminal encoded rides.
+        assert_eq!(
+            translate(&press(KeyCode::Left, c | a | s)),
+            Send::Key("C-M-S-Left".into())
+        );
+    }
+
+    /// The byte-FOLDED keys keep the fold (the other half of the law):
+    /// their modifier forms share the plain key's byte on every real
+    /// terminal, so a plain-shell pane cannot read more — and forwarding a
+    /// combined name would send junk (tmux `C-Enter` is a sequence the
+    /// shell prints literally, the herdr 0.9.4 junk class).
+    #[test]
+    fn byte_folding_keys_keep_the_fold() {
+        let c = KeyModifiers::CONTROL;
+        let s = KeyModifiers::SHIFT;
+        assert_eq!(
+            translate(&press(KeyCode::Enter, c)),
+            Send::Key("Enter".into()),
+            "ctrl+Enter byte == Enter byte"
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Enter, s)),
+            Send::Key("Enter".into())
+        );
+        // shift+Tab is CSI Z — crossterm decodes it as BackTab on legacy
+        // terminals; where a kitty outer reports Tab|SHIFT instead, the
+        // pane still gets the BTab byte.
+        assert_eq!(
+            translate(&press(KeyCode::BackTab, KeyModifiers::NONE)),
+            Send::Key("BTab".into())
+        );
+        assert_eq!(translate(&press(KeyCode::Tab, s)), Send::Key("BTab".into()));
+        assert_eq!(
+            translate(&press(KeyCode::Backspace, c)),
+            Send::Key("BSpace".into())
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Esc, c)),
+            Send::Key("Escape".into())
+        );
+    }
+
+    /// The exotic-chord gate: SUPER/META/HYPER chords have no legacy byte
+    /// anywhere (the desktop eats them on plain terminals; kitty delivers
+    /// bytes no shell reads). They die as honest NOTHINGS — a bare letter
+    /// typed by accident reads as the agent's intent, which is worse
+    /// (herdr 0.9.4, the junk class).
+    #[test]
+    fn exotic_chords_die_as_nothing_everywhere() {
+        let sup = KeyModifiers::SUPER;
+        assert_eq!(
+            translate(&press(KeyCode::Char('t'), sup)),
+            Send::Nothing,
+            "super+t must not type a lying t"
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Char('h'), KeyModifiers::META)),
+            Send::Nothing
+        );
+        assert_eq!(
+            translate(&press(
+                KeyCode::Char('k'),
+                KeyModifiers::HYPER | KeyModifiers::ALT
+            )),
+            Send::Nothing,
+            "exotic beats alt — no junk, no fold"
+        );
+        assert_eq!(
+            translate(&press(
+                KeyCode::Char('x'),
+                KeyModifiers::CONTROL | KeyModifiers::SUPER
+            )),
+            Send::Nothing,
+            "no fold to C-x either: the operator pressed something the pane cannot say"
+        );
+        assert_eq!(
+            translate(&press(KeyCode::Left, sup)),
+            Send::Nothing,
+            "the gate is total: navigation keys too"
+        );
+    }
+
+    /// alt stacked on the ctrl-char arm: ctrl+alt+x is ESC + the control
+    /// byte on a legacy terminal — two bytes tmux composes from `C-M-x`.
+    #[test]
+    fn ctrl_alt_letters_stack_the_meta_prefix() {
+        assert_eq!(
+            translate(&press(
+                KeyCode::Char('x'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            )),
+            Send::Key("C-M-x".into())
         );
     }
 
