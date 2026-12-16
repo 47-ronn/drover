@@ -26,7 +26,13 @@ drover — the console
                 name stays clean. The board's `local (ambiguous)` dst
                 word = the name is not an address (dispatch refuses)
               agent state per pane (read off its screen, 1 Hz):
-                ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead
+                ● working · ◐ waiting (asks you) · ✓ idle · ✝ dead —
+                the agent CLIs speak their own dialogs (opencode,
+                claude, codex, gemini, qwen, amp, aider, grok, droid,
+                cursor-agent, kimi, kiro, kilo, cline, copilot, crush,
+                goose and the rest of the herdr manifest family): their
+                menus and composers are evidence, never mistaken for a
+                fresh shell prompt
               a pane you are NOT watching announces itself — on ANY
                 agent (the state reads walk the whole fleet, one pane
                 per idle tick): a question (working→waiting) quiet, a

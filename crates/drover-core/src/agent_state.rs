@@ -104,6 +104,10 @@ const WAITING_MARKERS: &[&str] = &[
     "permission",
     "allow this",
     "allow always",
+    "allow execution",
+    "apply this change",
+    "trust the folder",
+    "waiting for user confirmation",
     "needs your input",
     "waiting for input",
     "waiting for your",
@@ -170,10 +174,47 @@ pub fn detect(screen: &str, dead: bool) -> AgentState {
 }
 
 /// Agent CLIs whose dialogs are their own output: their hay is never
-/// filtered. Everything else — a plain shell AND a shell pane running a
-/// program — filters its typed lines.
+/// filtered. The names are tmux's `pane_current_command` basenames — the
+/// real terminal-agent binaries. The founding trio started the list; the
+/// rest is the herdr detect-manifest family (their manifest ids ARE the
+/// binary names, 2026-06..08) plus the same-shape CLIs the fleet actually
+/// installs (aider, crush, goose). Everything else — a plain shell AND a
+/// shell pane running a program — filters its typed lines and takes the
+/// fresh-prompt override: an unknown AGENT CLI otherwise lies idle (its
+/// composer line ends in `>`/`❯`, so the wave-788 shell law reads it as a
+/// fresh prompt and buries the question dialog above it — the strip said
+/// ✓, the announce never fired, ctrl+n walked past).
 fn is_agent_cli(command: &str) -> bool {
-    matches!(command.trim(), "opencode" | "claude" | "codex")
+    const AGENT_CLIS: &[&str] = &[
+        // The founding trio (wave 2).
+        "opencode",
+        "claude",
+        "codex",
+        // The herdr detect-manifest family: their ids are the binaries.
+        "gemini",
+        "qwen",
+        "amp",
+        "grok",
+        "droid",
+        "kimi",
+        "kiro",
+        "kilo",
+        "cline",
+        "copilot",
+        "cursor-agent",
+        "antigravity",
+        "hermes",
+        "pi",
+        "muse",
+        "maki",
+        "letta",
+        "devin",
+        // The same shape, real installs, no manifest upstream.
+        "aider",
+        "crush",
+        "goose",
+    ];
+    AGENT_CLIS.contains(&command.trim())
 }
 
 /// Lines a shell prefixed with its prompt: the operator's TYPING, not the
@@ -387,6 +428,39 @@ rm: remove regular file 'old.txt'?";
 I can refactor this two ways.
 
 Should I keep the public API stable?";
+
+    /// gemini-style tool confirmation: the dialog words ride mid-screen
+    /// while the COMPOSER stays visible at the bottom (`>` line — qwen and
+    /// gemini keep their input box through everything, their manifests say
+    /// so). Before the 1149 widening this pane was classified by the SHELL
+    /// rules: the composer line read as a fresh prompt and the question
+    /// above it was buried — false idle on a question.
+    const GEMINI_CONFIRM: &str = "\
+│ Editing src/main.rs
+│
+│ Allow execution of: cargo test
+│
+│ ❯ Yes, allow once
+│   Yes, allow always
+│   No (esc)
+
+> type your message";
+
+    /// qwen's status phrase (their manifest: "Waiting for user
+    /// confirmation...") with the composer still visible.
+    const QWEN_CONFIRM: &str = "\
+⠋ Reading repository...
+● Analyzing changes
+
+Waiting for user confirmation...
+> ";
+
+    /// An unknown agent CLI mid-stream (no markers at all): the composer
+    /// line is the ONLY thing on screen. The shell law must NOT read it
+    /// as a fresh prompt — but while the screen keeps changing the
+    /// activity rule speaks (working); settled, an unknown CLI at its
+    /// composer stays honest-idle (no evidence either way).
+    const UNKNOWN_COMPOSER: &str = "> ";
 
     #[test]
     fn opencode_idle_is_idle() {
@@ -722,5 +796,125 @@ kkk@host ~/dev/drover $ ./release-checks
         let none = [Some(Idle), Some(Working), None];
         assert_eq!(next_waiting(&none, 1), None);
         assert_eq!(next_waiting(&[], 0), None);
+    }
+
+    /// The wave-1149 widening: the gate carries the herdr manifest family
+    /// (ids = binary names) plus the same-shape installs. Every listed
+    /// name takes the agent path (full hay, no fresh-prompt override);
+    /// shells and anonymous programs do not.
+    #[test]
+    fn the_agent_cli_gate_carries_the_manifest_family() {
+        for cli in [
+            "opencode",
+            "claude",
+            "codex",
+            "gemini",
+            "qwen",
+            "amp",
+            "grok",
+            "droid",
+            "kimi",
+            "kiro",
+            "kilo",
+            "cline",
+            "copilot",
+            "cursor-agent",
+            "antigravity",
+            "hermes",
+            "pi",
+            "muse",
+            "maki",
+            "letta",
+            "devin",
+            "aider",
+            "crush",
+            "goose",
+        ] {
+            assert!(
+                is_agent_cli(cli),
+                "{cli} must take the agent path (full hay, no prompt override)"
+            );
+        }
+        // The non-agents stand: shells, the anonymous foreground program,
+        // the empty command.
+        for not in ["bash", "sh", "zsh", "fish", "sleep", "grep", "vim", ""] {
+            assert!(
+                !is_agent_cli(not),
+                "{not:?} must keep the shell/program rules"
+            );
+        }
+    }
+
+    /// THE fix: composer-visible CLIs (gemini/qwen keep their input box
+    /// through everything — their manifests say so) must not be buried by
+    /// the fresh-prompt law. Pre-1149 the composer's `> ` bottom read as a
+    /// fresh shell prompt and the confirmation above it was forced idle:
+    /// the strip said ✓, the announce never fired, ctrl+n walked past.
+    #[test]
+    fn composer_visible_clis_are_not_buried_by_the_fresh_prompt() {
+        assert_eq!(
+            detect_active(QWEN_CONFIRM, "qwen", false, false),
+            AgentState::Waiting,
+            "the composer line is the CLI's own chrome, not a shell prompt"
+        );
+        assert_eq!(
+            detect_active(GEMINI_CONFIRM, "gemini", false, false),
+            AgentState::Waiting,
+            "allow-execution dialog + composer: the dialog decides"
+        );
+        // Settled and silent (changed=false): the gate still says the
+        // composer CLI is an agent — no prompt override, and the dialog
+        // markers hold.
+        assert_eq!(
+            detect_active(QWEN_CONFIRM, "qwen", false, false),
+            detect_active(QWEN_CONFIRM, "qwen", false, true),
+            "changed must not matter once a dialog marker matched"
+        );
+    }
+
+    /// The shell laws stand unmoved (788/790): a fresh shell prompt still
+    /// buries an old question for SHELLS, and a silent unknown program is
+    /// still working. The widening gave agent CLIs their own path — it
+    /// took nothing from the shell's.
+    #[test]
+    fn the_shell_fresh_prompt_still_wins_for_shells() {
+        // The SAME qwen screen, run under a shell: the composer line ends
+        // in `> ` — a fresh prompt, the answer was taken, idle (the 788
+        // law is the shell's truth, not a lie).
+        assert_eq!(
+            detect_active(QWEN_CONFIRM, "bash", false, false),
+            AgentState::Idle
+        );
+        // A composer-only screen under a shell: idle settled…
+        assert_eq!(
+            detect_active(UNKNOWN_COMPOSER, "bash", false, false),
+            AgentState::Idle
+        );
+        // …and the fresh prompt stays decisive even mid-change (the 788
+        // law: the prompt is the answer — the shell echoed and returned;
+        // streaming-working needs a NON-prompt screen, the existing pins
+        // hold that half).
+        assert_eq!(
+            detect_active(UNKNOWN_COMPOSER, "bash", false, true),
+            AgentState::Idle
+        );
+    }
+
+    /// The evidence-backed phrases (herdr's gemini/qwen manifests) that
+    /// the generic tables missed: each alone is a waiting word.
+    #[test]
+    fn the_manifest_phrases_are_waiting_markers() {
+        for phrase in [
+            "│ Allow execution of: cargo test",
+            "│ Apply this change",
+            "Do you trust the folder?",
+            "Waiting for user confirmation...",
+        ] {
+            assert_eq!(
+                detect(phrase, false),
+                AgentState::Waiting,
+                "{phrase:?} alone must speak for the human"
+            );
+        }
     }
 }
