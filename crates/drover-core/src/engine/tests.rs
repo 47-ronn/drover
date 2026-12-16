@@ -4602,3 +4602,27 @@ fn diag_report_names_a_failing_probe_and_an_empty_answer() {
         "an empty answer says so, never a blank modal: {report}"
     );
 }
+
+#[test]
+fn the_diag_probe_reads_only_the_fleets_own_ra_session() {
+    // The privacy pin (wave 1160): the tmux tail of the probe addresses the
+    // fleet's dedicated `ra` session by its EXACT name (`=ra`) — never a
+    // bare `tmux ls`, which on a remote companion would name the OWNER's
+    // own sessions. The probe sees the socket the companion itself uses
+    // for panes; the container the fleet owns is the container it shows.
+    // LIST-WINDOWS, not list-panes: a pane target names the session's
+    // CURRENT window only (the live find — a two-pane fleet showed one
+    // line), while the agent's model is one WINDOW per pane.
+    assert!(
+        DIAG_SCRIPT.contains("list-windows -t =ra"),
+        "the fleet-only filter rides: {DIAG_SCRIPT}"
+    );
+    assert!(
+        !DIAG_SCRIPT.contains("tmux ls") && !DIAG_SCRIPT.contains("list-panes"),
+        "a bare ls would leak the owner's sessions; a panes target lies: {DIAG_SCRIPT}"
+    );
+    assert!(
+        DIAG_SCRIPT.contains("2>/dev/null"),
+        "a host without the session leaves an honest gap, not an error"
+    );
+}

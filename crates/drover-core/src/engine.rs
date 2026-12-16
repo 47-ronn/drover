@@ -1960,9 +1960,11 @@ pub enum UiRequest {
 
 /// The diagnostics probe: one static read-only shell line. `;` separators —
 /// a missing tool (no `free` on mac) leaves an honest gap instead of killing
-/// the whole answer. NEVER interpolate: the probe is fixed by design.
-pub(crate) const DIAG_SCRIPT: &str =
-    "uptime; echo; free -m 2>/dev/null | head -4; echo; df -h . 2>/dev/null | tail -2";
+/// the whole answer. NEVER interpolate: the probe is fixed by design. The
+/// tmux tail reads ONLY the fleet's dedicated `ra` session (the container
+/// the host's agent itself uses for panes — same socket, whatever env
+/// says): the owner's own sessions are never named.
+pub(crate) const DIAG_SCRIPT: &str = "uptime; echo; free -m 2>/dev/null | head -4; echo; df -h . 2>/dev/null | tail -2; echo; tmux list-windows -t =ra -F '#{window_name}  #{pane_current_command}' 2>/dev/null | head -8";
 
 /// The exec bound for the probe (the tui worker waits longer and says so).
 pub(crate) const DIAG_TIMEOUT_MS: u64 = 6_000;

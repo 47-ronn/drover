@@ -197,8 +197,9 @@ drover — the console
               (the picker filters on / too — letters still jump)
               ⏎ on a pane = jump to it · m model · K key · d re-scan ·
               D diagnostics (one read-only probe — uptime, memory,
-              disk — with the wire's round-trip time leading; a
-              send-only host refuses: it runs nothing)
+              disk, the fleet's own tmux panes — with the wire's
+              round-trip time leading; a send-only host refuses: it
+              runs nothing)
               (m/K act on the ROW's own CLI — a pane row edits the CLI
               that runs it, a host row falls back to the first editable;
               shell rows refuse — bash has no model and no key slot)
