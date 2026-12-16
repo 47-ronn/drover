@@ -499,6 +499,57 @@ pub(crate) fn scrollbar_thumb(
     Some((thumb_top, thumb_len))
 }
 
+/// The scrolled read's place, kept against the fresh frame (herdr's
+/// "stays pinned when you navigate into history"): a captured frame is the
+/// pane's LAST lines — every fresh capture rotates the top forward — while
+/// `scroll` is a distance FROM THE BOTTOM, so landing a frame with the raw
+/// distance slides the window over the very rows the operator is reading.
+/// The anchor is the old viewport's rows as TEXT: found in the fresh frame,
+/// that content keeps its screen rows (the bottom distance grows by the
+/// lines the agent printed underneath). Repeated rows (shell prompts) ride
+/// the occurrence closest to the expected spot. The anchor dies honestly
+/// when the reading spot left the wire's memory entirely: the oldest
+/// surviving rows (the frame's top) are the closest place. Pure — pinned by
+/// tests.
+pub(crate) fn pinned_scroll(old: &str, new: &str, old_scroll: u16, viewport_h: u16) -> u16 {
+    let vh = viewport_h.max(1) as usize;
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let old_total = old_lines.len();
+    let new_total = new_lines.len();
+    // The window the operator sees right now (the paint's own arithmetic:
+    // end = total - scroll, the rows above it).
+    let scroll = (old_scroll as usize).min(old_total.saturating_sub(vh));
+    let end_old = old_total - scroll;
+    let top_old = end_old.saturating_sub(vh);
+    let window = &old_lines[top_old..end_old];
+    let max_new = new_total.saturating_sub(vh);
+    // The anchor must be a FULL viewport: a shorter old frame cannot be
+    // scrolled at all — nothing to pin, follow live (zero).
+    if window.len() != vh || vh == 0 {
+        return 0;
+    }
+    // The fresh frame's expected spot of the same content: the frame grows
+    // by the appended lines (short buffers) or rotates forward under the
+    // capture cap — the closest occurrence wins either way.
+    let expected = top_old + new_total.saturating_sub(old_total);
+    let mut pinned = usize::MAX;
+    let mut best_dist = usize::MAX;
+    for j in 0..=max_new {
+        if &new_lines[j..j + vh] == window {
+            let dist = expected.abs_diff(j);
+            if dist < best_dist {
+                best_dist = dist;
+                pinned = j;
+            }
+        }
+    }
+    if pinned == usize::MAX {
+        return max_new as u16; // the anchor left the wire's memory
+    }
+    (new_total - pinned - vh) as u16
+}
+
 /// The compose input line's spans: the editor's VIEWPORT (the cursor stays
 /// visible however long the line grows), the bar-cursor at its position,
 /// then `→ target` and the hints — which keep their columns instead of
@@ -1519,6 +1570,151 @@ mod render_tests {
             scrollbar_thumb(0, 0, 20, 20, 15),
             None,
             "a fitting buffer promises nothing"
+        );
+    }
+
+    // --- the scrolled read's pin (herdr: "stays pinned when you navigate
+    // into history") ------------------------------------------------------
+
+    /// A helper speaking the contract itself: the rows the operator sees.
+    fn visible(text: &str, scroll: u16, vh: usize) -> Vec<String> {
+        let all: Vec<&str> = text.lines().collect();
+        let end = all.len() - scroll as usize;
+        all[end - vh..end].iter().map(|l| l.to_string()).collect()
+    }
+
+    /// Output appended below a scrolled window moves the distance, not the
+    /// rows: the fresh frame holds the same lines PLUS the new ones, so the
+    /// pin grows `scroll` by exactly what the agent printed and the
+    /// operator keeps reading what they were reading.
+    #[test]
+    fn the_pin_holds_the_rows_when_output_appends_below() {
+        let vh = 10;
+        let old = (0..50)
+            .map(|i| format!("row {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let was = visible(&old, 20, vh);
+        let new = (0..55)
+            .map(|i| format!("row {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pinned = pinned_scroll(&old, &new, 20, vh as u16);
+        assert_eq!(
+            pinned, 25,
+            "the bottom distance grows by the 5 printed lines"
+        );
+        assert_eq!(
+            visible(&new, pinned, vh),
+            was,
+            "the rows on screen are the rows that were on screen"
+        );
+    }
+
+    /// The capture cap rotates the frame: the same content now sits HIGHER
+    /// in the frame (its index dropped by the rotated lines) — the pin
+    /// follows it and the rows stay put.
+    #[test]
+    fn the_pin_follows_the_anchor_through_a_rotated_frame() {
+        let vh = 10;
+        let old = (100..144)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let was = visible(&old, 12, vh);
+        // 3 lines printed below; the cap keeps the frame at 44 lines, so
+        // the top 3 ("l100".."l102") rotated out.
+        let new = (103..147)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pinned = pinned_scroll(&old, &new, 12, vh as u16);
+        assert_eq!(pinned, 15, "the distance grows by the 3 rotated lines");
+        assert_eq!(visible(&new, pinned, vh), was, "the reading place held");
+    }
+
+    /// Repeated rows (a quiet stretch of shell prompts) anchor on the
+    /// occurrence closest to the expected spot — not the first, not a
+    /// random one.
+    #[test]
+    fn the_pin_takes_the_occurrence_closest_to_the_expected_spot() {
+        let vh = 4;
+        let lines = |from: usize, to: usize| {
+            (from..to)
+                .map(|i| {
+                    if i % 3 == 0 {
+                        "bash-5.2$ ".to_string()
+                    } else {
+                        format!("unique-{i}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let old = lines(0, 40);
+        // Rotate by 6: the true anchor sits 6 rows higher than expected.
+        let new = lines(6, 46);
+        let pinned = pinned_scroll(&old, &new, 8, vh as u16);
+        assert_eq!(visible(&new, pinned, vh), visible(&old, 8, vh));
+    }
+
+    /// A repainted live screen (the bottom of the frame) does not move the
+    /// pin: the anchor is the SCROLLED rows, the tail may change freely.
+    #[test]
+    fn a_repainted_bottom_does_not_move_the_pin() {
+        let vh = 10;
+        let old: Vec<String> = (0..44).map(|i| format!("l{i}")).collect();
+        let mut new = old.clone();
+        // The bottom 5 rows repaint (a fresh prompt + new output).
+        for l in new.iter_mut().skip(39) {
+            *l = format!("fresh {l}");
+        }
+        let (old_s, new_s) = (old.join("\n"), new.join("\n"));
+        let pinned = pinned_scroll(&old_s, &new_s, 10, vh as u16);
+        assert_eq!(visible(&new_s, pinned, vh), visible(&old_s, 10, vh));
+    }
+
+    /// The honest death: the anchor left the wire's memory entirely (more
+    /// lines printed than the frame remembers above the reading spot) —
+    /// the pin lands on the oldest surviving rows, the frame's top.
+    #[test]
+    fn the_anchor_gone_pins_the_oldest_surviving_rows() {
+        let vh = 10;
+        let old = (0..44)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Rotate by 35: the old window ("l22".."l31") is gone — only
+        // "l35".."l43" of its world survives.
+        let new = (35..79)
+            .map(|i| format!("l{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pinned = pinned_scroll(&old, &new, 12, vh as u16);
+        let max = (44 - vh) as u16;
+        assert_eq!(
+            pinned, max,
+            "the frame's top is the closest surviving place"
+        );
+        assert_eq!(
+            visible(&new, pinned, vh),
+            (35..45).map(|i| format!("l{i}")).collect::<Vec<_>>(),
+            "the oldest rows show"
+        );
+    }
+
+    /// Totality guards: live (scroll 0) never pins — it follows the tail;
+    /// a frame shorter than the viewport cannot be scrolled at all.
+    #[test]
+    fn live_and_unscrollable_frames_never_pin() {
+        let vh = 10;
+        let old = "a\nb\nc";
+        let new = "a\nb\nc\nd";
+        assert_eq!(pinned_scroll(old, new, 0, vh as u16), 0, "live follows");
+        assert_eq!(
+            pinned_scroll("x", "x\ny", 5, vh as u16),
+            0,
+            "nothing scrollable — nothing pinned"
         );
     }
 

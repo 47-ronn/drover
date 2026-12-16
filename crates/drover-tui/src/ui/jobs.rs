@@ -404,6 +404,22 @@ impl Ui {
             // text — pane text is pane text whatever the window.
             let want_now = if self.scroll > 0 { self.scrollback } else { 0 };
             if want == want_now {
+                // THE PIN (herdr's "stays pinned when you navigate into
+                // history"): a scrolled landing keeps the rows the
+                // operator reads — the raw bottom-distance would slide the
+                // window forward by every line the agent printed under it.
+                // Only a SCROLLED old frame pins: the crossing's first
+                // landing (old frame live, history 0) keeps the raw
+                // distance it always had, and live (scroll 0) keeps
+                // following the tail. Copy mode never lands here.
+                if self.scroll > 0 && self.history > 0 {
+                    self.scroll = crate::screen::pinned_scroll(
+                        &self.screen,
+                        &text,
+                        self.scroll,
+                        self.screen_h,
+                    );
+                }
                 self.screen = text;
                 self.history = want;
             }

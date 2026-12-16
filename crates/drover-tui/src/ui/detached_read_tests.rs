@@ -316,6 +316,118 @@ fn the_scrolled_read_lands_and_the_screen_grows() {
     assert_eq!(ui.scroll, 5, "the view position survived the landing");
 }
 
+// --- the scrolled read's pin (herdr: "stays pinned when you navigate into
+// history") ---------------------------------------------------------------
+
+/// The rows the operator sees right now (the paint's own arithmetic).
+fn visible_rows(ui: &Ui, vh: usize) -> Vec<String> {
+    let all: Vec<&str> = ui.screen.lines().collect();
+    let end = all.len() - ui.scroll as usize;
+    all[end - vh..end].iter().map(|l| l.to_string()).collect()
+}
+
+fn landed_lines(from: usize, to: usize) -> String {
+    (from..to)
+        .map(|i| format!("l{i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A scrolled landing holds the rows the operator reads: the agent printed
+/// below, the fresh frame rotates forward, and the pin grows the bottom
+/// distance instead of sliding the window over the text.
+#[test]
+fn a_scrolled_landing_holds_the_rows_the_operator_reads() {
+    let (mut ui, _cap) = ui_with_engine();
+    let vh = 5;
+    ui.screen_h = vh as u16;
+    ui.screen = landed_lines(0, 44);
+    ui.scroll = 10;
+    ui.history = drover_core::config::DEFAULT_SCROLLBACK; // the old frame is scrolled
+    let was = visible_rows(&ui, vh as usize);
+    // The same world, 3 lines further: the frame rotates, content shifts up.
+    let landing = JobDone::Read {
+        kind: ReadKind::Screen {
+            target: "ra:test.0".into(),
+            history: drover_core::config::DEFAULT_SCROLLBACK,
+        },
+        agent: "local".into(),
+        outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+            text: landed_lines(3, 47),
+        }),
+    };
+    ui.job_tx.send(landing).unwrap();
+    ui.drain_jobs();
+    assert_eq!(ui.scroll, 13, "the distance grew by the 3 printed lines");
+    assert_eq!(
+        visible_rows(&ui, vh as usize),
+        was,
+        "the reading place held through the landing"
+    );
+}
+
+/// The crossing's FIRST landing (the old frame is still the live screen,
+/// history 0) keeps the raw distance it always had — the pin starts once a
+/// scrolled frame is on display, and the regime never flips to live.
+#[test]
+fn the_first_scrolled_frame_keeps_its_raw_distance() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.screen = "live frame\nrow\nrow\nrow\nrow".into();
+    ui.scroll = 2;
+    ui.history = 0; // the live frame — the crossing just happened
+    let landing = JobDone::Read {
+        kind: ReadKind::Screen {
+            target: "ra:test.0".into(),
+            history: drover_core::config::DEFAULT_SCROLLBACK,
+        },
+        agent: "local".into(),
+        outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+            text: (0..30)
+                .map(|i| format!("h{i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }),
+    };
+    ui.job_tx.send(landing).unwrap();
+    ui.drain_jobs();
+    assert_eq!(
+        ui.scroll, 2,
+        "no pin on a live old frame — the raw distance"
+    );
+    assert!(ui.scroll > 0, "the scrolled regime stays scrolled");
+}
+
+/// The anchor gone through the real handler: the reading spot left the
+/// wire's memory — the landing pins the frame's oldest rows honestly.
+#[test]
+fn a_landing_whose_anchor_is_gone_pins_the_oldest_rows() {
+    let (mut ui, _cap) = ui_with_engine();
+    let vh = 5;
+    ui.screen_h = vh as u16;
+    ui.screen = landed_lines(0, 44);
+    ui.scroll = 10;
+    ui.history = drover_core::config::DEFAULT_SCROLLBACK;
+    // A wholly different world (the pane was cleared and refilled): no
+    // anchor survives.
+    let landing = JobDone::Read {
+        kind: ReadKind::Screen {
+            target: "ra:test.0".into(),
+            history: drover_core::config::DEFAULT_SCROLLBACK,
+        },
+        agent: "local".into(),
+        outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+            text: (0..20)
+                .map(|i| format!("other {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }),
+    };
+    ui.job_tx.send(landing).unwrap();
+    ui.drain_jobs();
+    let max = 20 - vh;
+    assert_eq!(ui.scroll, max as u16, "the oldest surviving rows show");
+}
+
 /// The history-window guard: a Screen read lands only when its history
 /// request still matches what the surface wants NOW — a scrolled read
 /// landing after the operator snapped back to live drops (else history

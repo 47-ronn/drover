@@ -73,6 +73,12 @@ drover — the console
               PgUp/PgDn scroll back · ctrl+u / ctrl+d half page
               ctrl+e (or End) snap to live · typing while scrolled
               returns
+              the scrolled read pins its place: new output slides under
+                the window — the rows you read stay put while the agent
+                prints (herdr's stays-pinned-when-you-navigate-into-
+                history law); the distance badge grows instead of the
+                text moving; when the reading spot leaves the pane's
+                memory the view lands on the oldest rows the pane keeps
               ctrl+t DIRECT: every key goes to the agent — Tab
               completion,
                 arrows, ctrl+c, Esc (ctrl+t again to compose, ctrl+q
@@ -1352,6 +1358,22 @@ mod info_tests {
         assert!(
             !help_flat.contains("the row it sits on"),
             "the per-row workaround is dead words"
+        );
+    }
+
+    /// The scrolled read's words follow the wave-1155 pin: F1 sells the
+    /// place-hold (herdr's stays-pinned law) — the badge grows instead of
+    /// the text moving.
+    #[test]
+    fn help_sells_the_scrolled_pin() {
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("the scrolled read pins its place"),
+            "F1 says the pin: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("the distance badge grows instead of the text moving"),
+            "the badge is the honest witness, not a silent slide"
         );
     }
 }
