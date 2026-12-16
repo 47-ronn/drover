@@ -85,6 +85,17 @@ pub(crate) fn settings_rows(cfg: &UiConfig) -> Vec<Line<'static>> {
                 Style::new().fg(PAL.subtext),
             ),
         ]),
+        Line::from(vec![
+            Span::styled(format!("{:<14}", "board"), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                format!("{} s", drover_core::engine::BOARD_TICK_SECS),
+                Style::new().fg(PAL.text),
+            ),
+            Span::styled(
+                "   engine-tick cadence — r forces one now",
+                Style::new().fg(PAL.subtext),
+            ),
+        ]),
         Line::from(""),
         Line::from(Span::styled(
             "[ui] notify / scrollback / poll_ms in <config-dir>/config.toml;",
@@ -203,7 +214,7 @@ mod render_tests {
         let cfg = UiConfig::default();
         let rows = settings_rows(&cfg);
         let widest = rows.iter().map(Line::width).max().unwrap_or(0);
-        assert_eq!(rows.len(), 11, "fixture honesty: the content rows");
+        assert_eq!(rows.len(), 12, "fixture honesty: the content rows");
         assert_eq!(widest, 65, "fixture honesty: the widest row");
         let r = settings_rect(Rect::new(0, 0, 150, 42), &cfg);
         assert_eq!(
@@ -215,6 +226,30 @@ mod render_tests {
             r.width as usize,
             widest + 2,
             "the box fits the widest row, no clipped tail"
+        );
+    }
+
+    /// BACKLOG #58's honest word (variant в — the owner's queue): the
+    /// board's row speaks the engine-tick cadence and the `r` remedy,
+    /// riding WHOLE like every hint here. The value is the engine's ONE
+    /// constant — the same one the loop's `TICK` reads.
+    #[test]
+    fn the_board_row_speaks_the_tick_cadence_and_the_r_remedy() {
+        let cfg = UiConfig::default();
+        let rows = settings_rows(&cfg);
+        let board = rows
+            .iter()
+            .find(|r| r.spans.iter().any(|s| s.content.starts_with("board")))
+            .expect("the board cadence row exists");
+        let line: String = board.spans.iter().map(|s| s.content.as_ref()).collect();
+        let secs = drover_core::engine::BOARD_TICK_SECS;
+        assert!(
+            line.contains(&format!("{secs} s")),
+            "the value rides the engine's constant: {line}"
+        );
+        assert!(
+            line.contains("engine-tick cadence — r forces one now"),
+            "the honest word rides whole: {line}"
         );
     }
 
