@@ -7,8 +7,11 @@
 //!   readline twins ctrl+b/f), delete
 //!   forward/backward, ctrl+k kill-to-end / ctrl+y yank, ctrl+u kill line,
 //! - **replace-on-type** (a fresh field selects its content: typing replaces),
-//! - a **viewport** — when the text outgrows the field width the visible
-//!   window follows the cursor (`┌…mid…▏` style, like herdr's),
+//! - a **viewport** — when the text outgrows the field width a stable
+//!   window (`┌…mid…▏` style) paints the line: it STANDS while the caret
+//!   moves inside it and scrolls its minimum only when the caret exits
+//!   an edge (readline; the follow-the-caret port stays in the pure
+//!   `viewport_slice` for the line-local consumers),
 //! - **render** — text, cursor block, and (for multiline-likes) nothing more.
 //!
 //! Drover's modal forms (arm/send/pane/model/key) take `&mut String` today;
@@ -17,13 +20,35 @@
 
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct TextEditor {
     text: String,
     cursor: usize,
     replace_on_type: bool,
     killed: String,
+    /// The stable window's first painted column (cells) — the readline
+    /// scroll offset (#38's owner option): the window stands while the
+    /// caret moves inside it, scrolls its minimum when the caret exits
+    /// an edge. A DISPLAY cache, not content: it settles at paint time
+    /// (`viewport`), which is why it is a `Cell` — the render paths
+    /// hold `&TextEditor`.
+    window_col: std::cell::Cell<usize>,
 }
+
+impl PartialEq for TextEditor {
+    /// Content equality: two editors carrying the same text, cursor,
+    /// prefill mode and kill ring ARE the same editor no matter where
+    /// their painted windows stand — the scroll offset is a paint
+    /// artifact, never identity.
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.cursor == other.cursor
+            && self.replace_on_type == other.replace_on_type
+            && self.killed == other.killed
+    }
+}
+
+impl Eq for TextEditor {}
 
 impl std::ops::Deref for TextEditor {
     type Target = str;
@@ -442,9 +467,83 @@ impl TextEditor {
     }
 
     /// Visible window: (visible text, cursor offset within it) for `width`.
+    ///
+    /// The readline-STABLE window (BACKLOG #38's owner option): the
+    /// window's first column rides the editor (`window_col`) and a paint
+    /// scrolls it only when the caret has EXITED the painted span — small
+    /// caret steps move the block INSIDE a standing window (the 846 pain:
+    /// every mid-line backstep used to repaint the whole window around
+    /// the caret, hiding what the operator was reading). The scroll is
+    /// the MINIMUM that restores visibility; the end of the line pulls
+    /// the window back so the tail fills it. The column economics are
+    /// the port's (114/813): a cut head pays the leading `…` from the
+    /// budget, glyphs never split, widths are cells. The returned offset
+    /// stays a BYTE offset into the returned string (the consumers slice
+    /// `vis[..off]`). The stateless follow-the-caret port
+    /// (`viewport_slice`) stays for the line-local consumers.
     #[must_use]
     pub fn viewport(&self, width: u16) -> (String, u16) {
-        viewport_slice(&self.text, self.cursor, width)
+        let w = width.max(3) as usize;
+        // Defensive boundary snap first: every column below is measured
+        // from a char boundary (the render never panics, the 738 rule).
+        let mut caret = self.cursor.min(self.text.len());
+        while caret > 0 && !self.text.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        let total = str_cells(&self.text);
+        if total <= w {
+            self.window_col.set(0);
+            return (self.text.clone(), caret as u16);
+        }
+        // The stable column: carried from the last paint, clamped to the
+        // tail, then to the caret's edges (scroll its MINIMUM).
+        let caret_cells = str_cells(&self.text[..caret]);
+        let mut s = self.window_col.get().min(total - (w - 1));
+        if caret_cells < s {
+            s = caret_cells;
+        }
+        let max_vis = if s == 0 { w } else { s + (w - 1) };
+        if caret_cells > max_vis {
+            s = caret_cells - (w - 1);
+        }
+        self.window_col.set(s);
+        // The paint starts at the first glyph boundary at or after `s` —
+        // a wide glyph straddling the cut stays out WHOLE (herdr's rule).
+        // The clamp above (s ≤ total-(w-1) ≤ total-2) guarantees the walk
+        // finds one; the fallback keeps the 738 promise anyway.
+        let mut acc = 0usize;
+        let mut start_byte = self.text.len();
+        for (i, c) in self.text.char_indices() {
+            if acc >= s {
+                start_byte = i;
+                break;
+            }
+            acc += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        }
+        if start_byte == self.text.len() && !self.text.is_empty() {
+            start_byte = self.text.char_indices().next_back().map_or(0, |(i, _)| i);
+        }
+        // The first glyph always rides (the budget is ≥ 2, a glyph ≤ 2);
+        // the rest ride whole while they fit.
+        let budget = if s > 0 { w - 1 } else { w };
+        let mut end_byte = start_byte;
+        let mut painted = 0usize;
+        for (i, c) in self.text[start_byte..].char_indices() {
+            let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if painted > 0 && painted + cw > budget {
+                break;
+            }
+            painted += cw;
+            end_byte = start_byte + i + c.len_utf8();
+        }
+        let head = if s > 0 { '…'.len_utf8() } else { 0 };
+        let mut vis = String::new();
+        if s > 0 {
+            vis.push('…');
+        }
+        vis.push_str(&self.text[start_byte..end_byte.max(start_byte)]);
+        let off = (head + self.text[start_byte..caret].len()).min(vis.len()) as u16;
+        (vis, off)
     }
 }
 
@@ -914,14 +1013,113 @@ mod tests {
         assert!(vis.starts_with('x') && !vis.starts_with('…'));
         e.cursor = long.len();
         let (vis, off) = e.viewport(10);
-        // The #38 port (herdr's two passes): the backward pass keeps
-        // one budget column for the forward pass, so the caret rides
-        // its TRUE spot — byte 11 = …(3) + 8 x — one column short of
-        // the window's end because the caret IS the line's end (no
-        // tail exists to fill it; herdr paints the same width here).
-        // The old edge-nailing painted 9 x with the caret at byte 12.
-        assert_eq!(off, 11, "caret at its true spot: {vis}");
+        // The readline-stable window (#38): the caret EXITED the head
+        // window [0,10), so the scroll is the MINIMUM that restores it —
+        // 40 − (10−1) = 31. The painted window is `…` + 9 glyphs, and the
+        // caret rides its TRUE spot at the window's RIGHT edge (byte 12 =
+        // …(3) + 9 x). The old two-pass port kept one budget column for a
+        // forward fill and painted the caret one short (11) — there was
+        // no tail to fill it, so the edge was the honest spot all along.
+        assert_eq!(off, 12, "caret at the standing window's right edge: {vis}");
         assert!(vis.contains('…'));
+    }
+
+    /// THE #38 contract: the window STANDS while the caret walks inside
+    /// it — small backsteps move the block over the SAME painted text
+    /// instead of repainting the whole window around the caret (the 846
+    /// pain). The scroll wakes only when the caret exits an edge, and
+    /// then by its MINIMUM.
+    #[test]
+    fn the_window_stands_while_the_caret_walks_inside_it() {
+        let long: String = (0..40).map(|i| char::from(b'a' + (i % 26))).collect();
+        let mut e = TextEditor::from(long.as_str());
+        e.set_cursor(long.len());
+        let (vis, off) = e.viewport(10);
+        assert_eq!(vis, "…fghijklmn", "the tail window: {vis}");
+        assert_eq!(off, 12, "caret at the right edge");
+        // Five left steps land the caret at column 35 — INSIDE the
+        // standing window: the same glyphs, the block walked back.
+        for _ in 0..5 {
+            e.handle_key(&key(KeyCode::Left));
+        }
+        let (vis, off) = e.viewport(10);
+        assert_eq!(vis, "…fghijklmn", "the window stood still: {vis}");
+        assert_eq!(off, 7, "the caret walked 5 columns back INSIDE the window");
+        // Five more steps push the caret PAST the left edge (column 30):
+        // the scroll wakes at its minimum — one column — and the caret
+        // sits at the window's first painted glyph.
+        for _ in 0..5 {
+            e.handle_key(&key(KeyCode::Left));
+        }
+        let (vis, off) = e.viewport(10);
+        assert_eq!(vis, "…efghijklm", "the window scrolled its minimum: {vis}");
+        assert_eq!(off, 3, "the caret rides the window's head glyph");
+    }
+
+    /// Typing AT the window's right edge pushes the caret out one column
+    /// per char: the scroll wakes at its minimum each time and the caret
+    /// rides the edge again (readline's one-column creep).
+    #[test]
+    fn typing_at_the_right_edge_scrolls_one_column_per_char() {
+        let long = "x".repeat(38);
+        let mut e = TextEditor::from(long.as_str());
+        e.set_cursor(long.len());
+        let (_, off) = e.viewport(10);
+        assert_eq!(off, 12, "caret at the right edge");
+        e.handle_key(&key(KeyCode::Char('a')));
+        let (vis, off) = e.viewport(10);
+        assert_eq!(vis, "…xxxxxxxxa", "one column of scroll: {vis}");
+        assert_eq!(off, 12, "the caret back at the right edge");
+        e.handle_key(&key(KeyCode::Char('b')));
+        let (vis, off) = e.viewport(10);
+        assert_eq!(vis, "…xxxxxxxab", "another column: {vis}");
+        assert_eq!(off, 12);
+    }
+    /// A shrinking line pulls the window back so the TAIL fills it —
+    /// the window never hangs over blank columns past the line's end.
+    #[test]
+    fn a_shrinking_line_pulls_the_window_back_to_the_tail() {
+        let long: String = (0..40).map(|i| char::from(b'a' + (i % 26))).collect();
+        let mut e = TextEditor::from(long.as_str());
+        e.set_cursor(long.len());
+        let _ = e.viewport(10); // the tail window: "…fghijklmn"
+        for _ in 0..5 {
+            e.handle_key(&key(KeyCode::Backspace)); // delete backward ×5
+        }
+        assert_eq!(e.as_str().chars().count(), 35);
+        let (vis, off) = e.viewport(10);
+        assert_eq!(vis, "…abcdefghi", "the tail fills the window: {vis}");
+        assert_eq!(off, 12, "the caret rides the line's end at the right edge");
+    }
+
+    /// Wide glyphs never split: the standing window paints WHOLE glyphs
+    /// (a straddling cut skips it), the offset lands between glyphs.
+    #[test]
+    fn the_standing_window_never_splits_a_wide_glyph() {
+        let long = "日".repeat(30); // 30 glyphs = 60 cells = 180 bytes
+        let mut e = TextEditor::from(long.as_str());
+        e.set_cursor(60); // glyph 20's boundary (each 日 is 3 bytes / 2 cells)
+        let (vis, off) = e.viewport(10);
+        // The minimum scroll to show cell 40 is 31 — inside glyph 15's
+        // span, so the paint snaps forward to the first WHOLE glyph at
+        // or after the cut (glyph 16) and paints the whole glyphs that
+        // fit the 9-cell budget: four. The caret (glyph 20) sits right
+        // after the 4th painted glyph — between whole glyphs.
+        assert_eq!(vis, "…日日日日", "whole glyphs only: {vis}");
+        assert_eq!(off, 3 + 12, "the caret between whole glyphs");
+    }
+
+    /// Content equality ignores the window cache: two editors with the
+    /// same text and cursor are the same editor wherever their windows
+    /// stand (the scroll offset is a paint artifact, never identity).
+    #[test]
+    fn equal_content_is_equal_regardless_of_the_painted_window() {
+        let long = "x".repeat(40);
+        let a = TextEditor::from(long.as_str());
+        let b = a.clone();
+        let _ = a.viewport(10); // a's window walked to the tail
+        assert_eq!(a, b, "the window cache is display state, not content");
+        assert_eq!(b, a);
     }
 
     #[test]

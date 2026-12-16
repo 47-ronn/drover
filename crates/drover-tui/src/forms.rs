@@ -2726,13 +2726,14 @@ mod rows_tests {
         let s = "a".repeat(60);
         let long = secret_line("", &TextEditor::from(s.as_str()), true);
         let long_text = line_text(&long);
-        // The #38 port: the caret sits at the value's END, so no tail
-        // column exists to fill the budget — the window paints … + 32
-        // = 33 bullets (one short of 34, herdr paints the same width
-        // at a line-end caret); the old edge-nailing painted 34.
+        // The stable window (#38): the paint fills the WHOLE field —
+        // … + 33 = 34 columns at every cut head, no phantom reserve
+        // column kept for a tail that may not exist (the old two-pass
+        // port reserved one and painted 33 at a line-end caret). The
+        // mask folds the ellipsis into a bullet: no char ever renders.
         assert_eq!(
             long_text.matches('•').count(),
-            33,
+            34,
             "the viewport's width: {long_text}"
         );
         assert!(
