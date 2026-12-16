@@ -949,6 +949,16 @@ async fn step_approved<F: Fleet>(
     let now = crate::now_ms();
     let mut sources: Vec<(SourceRef, String, String)> = Vec::new();
     let mut pending: Vec<SourceRef> = Vec::new();
+    // The outage witness (BACKLOG #46): a probe that got NO answer (Err)
+    // is the wire's silence, not the world's change — the host may be
+    // mid-outage and answer on the next tick. Only an ANSWER can prove
+    // the world moved (Missing/Ambiguous/non-terminal): those keep the
+    // wave-879 re-park, never fire blind. A pure silence defers: the
+    // approval SURVIVES the outage and the row says what holds the next
+    // step (the run loop's tick-error carrier speaks it once per new
+    // reason and the fire erases it on recovery).
+    let mut proven_change = false;
+    let mut unreachable: Option<(String, String)> = None; // (agent, err)
     for src in &wf.sources {
         // The SAME lookup the armed wait rode (the short-token fix): an
         // approval of a short-id source must not re-park because the
@@ -961,17 +971,42 @@ async fn step_approved<F: Fleet>(
                 TaskStatus::Failed => {
                     sources.push((src.clone(), "failed".into(), t.error.unwrap_or_default()));
                 }
-                _ => pending.push(src.clone()),
+                // The host ANSWERED with a live task — a proven shape
+                // change (it was terminal at the park), not a silence.
+                _ => {
+                    pending.push(src.clone());
+                    proven_change = true;
+                }
             },
             // An ambiguous short id names several tasks — "changed shape"
             // is the honest family: unclear, never fire blind.
-            Ok(SrcHit::Missing) | Ok(SrcHit::Ambiguous(_)) => pending.push(src.clone()),
-            Err(_) => pending.push(src.clone()),
+            Ok(SrcHit::Missing) | Ok(SrcHit::Ambiguous(_)) => {
+                pending.push(src.clone());
+                proven_change = true;
+            }
+            Err(e) => {
+                pending.push(src.clone());
+                if unreachable.is_none() {
+                    unreachable = Some((src.agent.clone(), e));
+                }
+            }
         }
     }
     if !pending.is_empty() {
         let woken = wf.wake_at.is_some_and(|t| now >= t);
         if !woken {
+            // The wire's silence holds the next step, not the world:
+            // no proven change and at least one unanswered probe —
+            // defer WITHOUT annulling the approval. The old road rode
+            // every probe error into "sources changed" — an outage
+            // re-parked the gate and lied that the world moved (the
+            // operator re-approved a world that never changed, BACKLOG
+            // #46). The deadline stays the escape (below).
+            if !proven_change {
+                if let Some((agent, e)) = &unreachable {
+                    bail!("waiting for the wire — the room judges when it returns (src {agent} unreachable: {e})");
+                }
+            }
             // A source changed shape while we sat at the gate (task vanished,
             // host dropped). Don't fire blind — park back at the gate FOR
             // REAL: the state returns to needs_human and the approval is

@@ -1889,6 +1889,149 @@ async fn approved_with_pending_sources_fires_at_the_wake_deadline() {
     );
 }
 
+// === the outage defers the approval, not the world (BACKLOG #46) ==========
+
+#[tokio::test]
+async fn an_outage_defers_the_approval_the_approval_survives() {
+    // BACKLOG #46: the wire's silence is not the world's change. The old
+    // road rode a dead probe into "sources changed while gated" — an
+    // outage re-parked the gate, annulled the approval and claimed the
+    // world moved (the operator re-approved a world that never changed,
+    // and the board screamed a needs-you that held nothing). The
+    // deferral: the state STAYS approved, the row speaks the
+    // waiting-for-wire words, nothing fires.
+    let s = tmp_store("outage-defer");
+    let mut wf = wf_all(&[("a", "t1")]);
+    wf.require_gate = true;
+    wf.state = "needs_human:join met (1 source): approve to dispatch".into();
+    s.insert(&wf).unwrap();
+    let fleet = DeadProbeFleet; // every probe errs: the wire is down
+    assert!(s.approve("w1").unwrap()); // the human approves
+
+    let notes = tick(&s, &fleet, "drover").await;
+    assert!(
+        matches!(state(&s, "w1").await, WfState::Approved),
+        "the outage defers: the approval survives, never re-parks"
+    );
+    let row = s.get("w1").unwrap().expect("the row exists");
+    let note = row.note.unwrap_or_default();
+    assert!(
+        note.contains("waiting for the wire — the room judges when it returns"),
+        "the row says what holds the next step: {note}"
+    );
+    assert!(
+        note.contains("unreachable: not connected"),
+        "the witness names the dead probe: {note}"
+    );
+    assert_eq!(
+        notes.len(),
+        1,
+        "the deferral speaks once per new reason (the tick-error carrier): {notes:?}"
+    );
+
+    // The next silent tick does not re-speak (the dedup rides wf.note)
+    // and does not move the state.
+    let notes = tick(&s, &fleet, "drover").await;
+    assert!(notes.is_empty(), "no flood on the same reason: {notes:?}");
+    assert!(
+        matches!(state(&s, "w1").await, WfState::Approved),
+        "still approved, still deferred"
+    );
+}
+
+#[tokio::test]
+async fn the_wire_returns_and_the_original_approval_fires() {
+    // The other half of #46: when the wire comes back and the world is
+    // UNCHANGED, the ORIGINAL approval fires — no re-approve is asked,
+    // and the fire erases the outage note (a clean row again).
+    let s = tmp_store("outage-recover");
+    let mut wf = wf_all(&[("a", "t1")]);
+    wf.require_gate = true;
+    wf.state = "needs_human:join met (1 source): approve to dispatch".into();
+    s.insert(&wf).unwrap();
+    assert!(s.approve("w1").unwrap());
+
+    // Outage first: the deferral holds the row.
+    tick(&s, &DeadProbeFleet, "drover").await;
+    assert!(
+        matches!(state(&s, "w1").await, WfState::Approved),
+        "the outage deferred"
+    );
+
+    // The wire returns; the source is Done — the world never moved.
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src ok");
+    let notes = tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Fired,
+        "the original approval fires on recovery"
+    );
+    assert!(
+        notes.iter().any(|n| n.line.contains("fired")),
+        "the fire speaks: {notes:?}"
+    );
+    let row = s.get("w1").unwrap().unwrap();
+    assert!(
+        row.note.is_none(),
+        "the fire erases the outage note: {:?}",
+        row.note
+    );
+}
+
+#[tokio::test]
+async fn a_proven_change_still_re_parks_past_a_silence() {
+    // The 879 rule is NOT weakened by the deferral: one source PROVEN
+    // gone (the host ANSWERED: missing) re-parks even when a second
+    // probe is silent — the world moved, and the operator must re-check.
+    let s = tmp_store("outage-mixed");
+    let mut wf = wf_all(&[("gone", "t9"), ("dead", "t2")]);
+    wf.require_gate = true;
+    wf.state = "needs_human:join met (2 sources): approve to dispatch".into();
+    s.insert(&wf).unwrap();
+    assert!(s.approve("w1").unwrap());
+
+    struct MixedFleet;
+    impl Fleet for MixedFleet {
+        async fn task_get(&self, a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+            if a == "dead" {
+                Err(anyhow::anyhow!("not connected"))
+            } else {
+                Ok(None) // the host answered: proven missing
+            }
+        }
+        async fn task_list(&self, a: &str) -> Result<Vec<AutonomousTask>> {
+            if a == "dead" {
+                Err(anyhow::anyhow!("not connected"))
+            } else {
+                Ok(Vec::new()) // the short-token road: proven missing
+            }
+        }
+        async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+            Err(anyhow::anyhow!("nothing dispatches here"))
+        }
+        async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+            Err(anyhow::anyhow!("nothing runs here"))
+        }
+        async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+            Err(anyhow::anyhow!("nothing cancels here"))
+        }
+    }
+
+    tick(&s, &MixedFleet, "drover").await;
+    assert!(
+        matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }),
+        "a proven change re-parks past a silence: {:?}",
+        state(&s, "w1").await
+    );
+    let row = s.get("w1").unwrap().unwrap();
+    assert!(
+        row.state
+            .contains("sources changed while gated — re-check and re-approve"),
+        "the 879 words stand: {}",
+        row.state
+    );
+}
+
 #[tokio::test]
 async fn cancel_kills_from_gate_and_approved() {
     for tag in ["cancel-gate", "cancel-approved"] {
