@@ -2114,7 +2114,14 @@ impl UiRequest {
 /// Console-side actions wake the loop instantly (`ui.wake`), and the `r`
 /// key forces a tick now. ONE source of truth: the loop's `TICK` and the
 /// F4 settings row (BACKLOG #58's honest word) both read this.
-pub const BOARD_TICK_SECS: u64 = 5;
+pub const BOARD_TICK_SECS: u64 = 2;
+
+/// The headless live re-scan cadence, in ticks: the README promises
+/// ~10 s between fleet re-scans in `--no-tui` mode, and the promise is
+/// kept in TICKS so the scan cadence rides the tick constant — change
+/// one, the other retells itself (the pinned arithmetic in
+/// `engine/tests.rs` holds the product at the promise).
+pub const DECLARED_RESCAN_TICKS: u64 = 5;
 
 /// The long-running engine: connect → tick loop → reconnect, forever.
 /// Publishes a [`crate::board::Board`] snapshot after every tick; console
@@ -2129,11 +2136,11 @@ pub async fn run(
     declared_dir: Option<std::path::PathBuf>,
 ) {
     const TICK: Duration = Duration::from_secs(BOARD_TICK_SECS);
-    // The headless live re-scan cadence: the README promises ~10 s, the
-    // engine tick is 5 s — every second tick. `None` = the caller owns the
-    // scan (the console's tick, wave 199 — its toasts read their own
-    // result; the loop never double-scans).
-    const DECLARED_RESCAN_TICKS: u64 = 2;
+    // The headless live re-scan cadence: the README promises ~10 s, and
+    // `DECLARED_RESCAN_TICKS` (module level, pinned against the README
+    // promise) holds it in ticks as the tick moves. `None` = the caller
+    // owns the scan (the console's tick, wave 199 — its toasts read
+    // their own result; the loop never double-scans).
     let mut backoff = Duration::from_secs(1);
     const BACKOFF_MAX: Duration = Duration::from_secs(30);
     // How often a host's dialog index is refreshed (the first scan happens

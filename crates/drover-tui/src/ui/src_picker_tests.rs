@@ -2219,7 +2219,7 @@ fn inbox_x_withdraws_queued_and_refuses_terminal() {
         "the delivered row flipped — reply collection stops"
     );
     // BOTH withdraws are remembered as local truth (wave 743): the
-    // board is a 5-s snapshot, so the per-frame refresh must keep the
+    // board is a tick-cadence snapshot, so the per-frame refresh must keep the
     // ✗ on these rows until the board confirms — not clobber them
     // back onto the screen.
     assert!(
@@ -2233,7 +2233,7 @@ fn inbox_x_withdraws_queued_and_refuses_terminal() {
 #[test]
 fn inbox_refresh_keeps_the_withdrawn_rows_failed_until_the_board_agrees() {
     // The 743 shape at the refresh layer: after `x`, the next frames
-    // read a STALE board (5-s snapshot) — the row keeps the operator's
+    // read a STALE board (tick-cadence snapshot) — the row keeps the operator's
     // ✗, and the local id is spent once the board catches up.
     let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
     let env = ui.store.queue_envelope("local", "t743", "p", "me").unwrap();

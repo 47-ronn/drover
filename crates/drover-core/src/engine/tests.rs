@@ -29,6 +29,22 @@ struct FakeFleet {
 
 use std::collections::VecDeque;
 
+// === the tick cadence (BACKLOG #58) ====================================
+
+/// The README's headless promise holds in arithmetic: `~10 s` between
+/// fleet re-scans is DECLARED_RESCAN_TICKS × BOARD_TICK_SECS. The two
+/// constants decoupled (wave 1190 moved the tick 5→2) — this pin holds
+/// their PRODUCT at the promise, so a future cadence change retells the
+/// scan word or the test names the drift.
+#[test]
+fn the_headless_rescan_keeps_the_readme_promise() {
+    assert_eq!(
+        DECLARED_RESCAN_TICKS * BOARD_TICK_SECS,
+        10,
+        "the README promises ~10 s between headless fleet re-scans"
+    );
+}
+
 // === resume-task tracking (BACKLOG #29) ================================
 
 /// A fleet whose task_get ALWAYS errors — the unreachable host (link

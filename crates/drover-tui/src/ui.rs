@@ -1492,7 +1492,7 @@ pub(crate) struct Ui {
     pub(crate) wake: mpsc::Sender<()>,
     /// Envelope ids the operator JUST withdrew (`x` in the inbox): the row's
     /// ✗ is local truth until the engine's next publish confirms it. The
-    /// board is a 5-s-cadence snapshot and the live refresh used to clobber
+    /// board is a tick-cadence (`BOARD_TICK_SECS`) snapshot and the live refresh used to clobber
     /// the flip back onto the screen (wave 743 live find: press x, the toast
     /// says "withdrawn", the row kept `→ in the agent's context` for a full
     /// TICK). `inbox::refresh` keeps the flip and forgets the id once the
