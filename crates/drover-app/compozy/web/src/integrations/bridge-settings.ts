@@ -152,6 +152,30 @@ export function marketplaceSettingsSection(): Response {
   });
 }
 
+/**
+ * Their SettingsCmdPaletteResponse (GET /api/settings/cmd-palette): the
+ * door their ⌘K palette polls while open for ONE word —
+ * fallback_agent_enabled (use-cmd-palette-fallback-settings) — and the
+ * Settings → Palette page renders whole. The fleet runs no fallback
+ * agent behind the palette (an unmatched command stays unmatched —
+ * nothing calls an agent for it), keeps no usage store (the usage door
+ * drops at 204, the rank-signals read says none) so no personalization
+ * exists to enable, and keeps no alias store — the empty map is the
+ * truth (the 1058 law). One fleet under every scope label: the echo is
+ * their address (the 1062 law), as at the persona and mcp-servers
+ * doors.
+ */
+export function cmdPaletteSection(query: URLSearchParams): Response {
+  return json(200, {
+    section: "cmd-palette",
+    available_scopes: ["user", "profile", "workspace"],
+    fallback_agent_enabled: false,
+    personalization: false,
+    aliases: {},
+    ...scopeWords(query),
+  });
+}
+
 // ---- the resource rosters (1075, the sweep hunt): the OS chrome's
 // ---- roster doors beside their settings-section truths. The palette's
 // ---- Extension section reads /api/extensions on every palette open
@@ -367,6 +391,26 @@ export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
       json(503, {
         error:
           "drover: the fleet keeps no marketplace catalog to configure — the next read would still say none",
+      }),
+    );
+  }
+  // Their ⌘K palette's poll and the Settings → Palette page's section
+  // read (#26б — the door burned 503 on every open before this).
+  if (method === "GET" && path === "/api/settings/cmd-palette") {
+    report(key, "mapped");
+    return Promise.resolve(cmdPaletteSection(query));
+  }
+  // The palette page's save bar renders the failure's message verbatim
+  // (saveError → SettingsSaveBar) and reads the `error` word
+  // (defaultApiErrorMessage → apiErrorMessage). The GET next door
+  // answers off and the next read would not return the write (the
+  // PATCH rule) — the save refuses with the section's own word.
+  if (method === "PATCH" && path === "/api/settings/cmd-palette") {
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the fleet keeps no palette settings to save — a write would not survive the next read",
       }),
     );
   }

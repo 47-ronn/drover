@@ -517,5 +517,21 @@ export async function routePalette(ctx: RouteCtx): Promise<Response | null> {
     return Promise.resolve(new Response(null, { status: 204 }));
   }
 
+  // The Settings → Palette page's reset verb (their palette adapter's
+  // responseError reads the daemon's `message` word first). The fleet
+  // records no personalization — the usage door above drops at 204 and
+  // the rank-signals read stays consciously on the tail — so nothing
+  // was ever learned and the reset refuses with its own word.
+  if (method === "DELETE" && path === "/api/cmd-palette/personalization") {
+    report(key, "mapped");
+    return Promise.resolve(
+      paletteError(
+        503,
+        "personalization_unavailable",
+        "drover: the fleet records no palette personalization — nothing learned to reset",
+      ),
+    );
+  }
+
   return null;
 }

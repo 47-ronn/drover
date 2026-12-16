@@ -2532,6 +2532,72 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/settings/marketplace");
   });
 
+  it("speaks the palette settings with no agent behind it, and refuses its two writes in their readers' words", async () => {
+    // #26б: their ⌘K palette polls this door while open for ONE word —
+    // fallback_agent_enabled (use-cmd-palette-fallback-settings) — and
+    // the Settings → Palette page renders the whole section. The fleet
+    // runs no fallback agent (an unmatched command stays unmatched —
+    // nothing calls an agent for it), keeps no usage store (the usage
+    // door drops at 204, rank-signals says none) so no personalization
+    // exists to enable, and keeps no alias store — the empty map is the
+    // truth (the 1058 law). One fleet under every scope label: the
+    // address rides back untouched (the 1062 law).
+    for (const [label, query] of [
+      ["user", ""],
+      ["profile", "?scope=profile&profile=kkk"],
+      ["workspace", "?scope=workspace&workspace_id=drover"],
+    ] as const) {
+      const res = await api(`/api/settings/cmd-palette${query}`);
+      expect(res.status, label).toBe(200);
+      const body = (await res.json()) as {
+        section: string;
+        scope: string;
+        profile?: string;
+        workspace_id?: string;
+        available_scopes: string[];
+        fallback_agent_enabled: boolean;
+        personalization: boolean;
+        aliases: Record<string, string>;
+      };
+      expect(body.section, label).toBe("cmd-palette");
+      expect(body.scope, label).toBe(label);
+      if (label === "profile") expect(body.profile, label).toBe("kkk");
+      if (label === "workspace") expect(body.workspace_id, label).toBe("drover");
+      expect(body.available_scopes, label).toEqual(["user", "profile", "workspace"]);
+      expect(body.fallback_agent_enabled, label).toBe(false);
+      expect(body.personalization, label).toBe(false);
+      expect(body.aliases, label).toEqual({});
+    }
+    expect(tauri.state.reports).toContain("mapped GET /api/settings/cmd-palette");
+    // The toggles save through the PATCH door and the save bar renders
+    // the failure verbatim (saveError → SettingsSaveBar), reading the
+    // `error` word (defaultApiErrorMessage → apiErrorMessage). The GET
+    // next door answers off and the next read would not return the
+    // write (the PATCH rule).
+    const save = await api("/api/settings/cmd-palette", {
+      method: "PATCH",
+      body: JSON.stringify({ fallback_agent_enabled: true }),
+    });
+    expect(save.status).toBe(503);
+    expect(await save.json()).toEqual({
+      error:
+        "drover: the fleet keeps no palette settings to save — a write would not survive the next read",
+    });
+    expect(tauri.state.reports).toContain("mapped PATCH /api/settings/cmd-palette");
+    // The reset verb's reader (their palette adapter's responseError)
+    // takes the daemon's `message` word first. The fleet records no
+    // personalization — nothing was ever learned to reset.
+    const reset = await api("/api/cmd-palette/personalization?workspace=drover&profile=default", {
+      method: "DELETE",
+    });
+    expect(reset.status).toBe(503);
+    expect(await reset.json()).toEqual({
+      error: "personalization_unavailable",
+      message: "drover: the fleet records no palette personalization — nothing learned to reset",
+    });
+    expect(tauri.state.reports).toContain("mapped DELETE /api/cmd-palette/personalization");
+  });
+
   it("answers the mcp-servers and hooks collections with their empty words, and the runtime inventory off the boot stamp", async () => {
     for (const [door, word] of [
       ["/api/settings/mcp-servers", "mcp_servers"],
