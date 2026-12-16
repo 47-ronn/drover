@@ -121,12 +121,31 @@ pub enum Motion {
     Top,
     /// `G` — last line, first column (vim `G` keeps col; drover pins col 0).
     Bottom,
-    /// `w` — start of the next word (a word = a run of non-whitespace).
+    /// `w` — start of the next SMALL word (a run of one class: word chars
+    /// or separators — punctuation hops token by token).
     WordNext,
-    /// `b` — start of the current/previous word.
+    /// `b` — start of the current/previous SMALL word.
     WordPrev,
-    /// `e` — end of the current/next word.
+    /// `e` — end of the SMALL word forward of the cursor (at a word's end
+    /// the next word's end — the cursor always moves).
     WordEnd,
+    /// `W` — start of the next BIG word (a run of non-whitespace: paths,
+    /// flags and urls ride whole).
+    BigWordNext,
+    /// `B` — start of the current/previous BIG word.
+    BigWordPrev,
+    /// `E` — end of the BIG word forward of the cursor.
+    BigWordEnd,
+    /// `{` — the first row of the paragraph above (the cursor's own
+    /// paragraph when mid-paragraph, else the previous one).
+    ParaPrev,
+    /// `}` — the first row of the paragraph below (the current
+    /// paragraph's rows and the blank gap skip whole).
+    ParaNext,
+    /// `ctrl+u` — half a page up.
+    HalfPageUp,
+    /// `ctrl+d` — half a page down.
+    HalfPageDown,
     /// `0` — first column of the line.
     LineStart,
     /// `$` — the line's last VISIBLE column (the viewport ceiling; the
@@ -171,12 +190,26 @@ pub enum CopyKey {
 pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
     let shift = mods.contains(KeyModifiers::SHIFT);
     let ctrl = mods.contains(KeyModifiers::CONTROL);
-    // ctrl+q / ctrl+c quit globally BEFORE this is consulted; ignore here.
+    // ctrl+q / ctrl+c quit globally BEFORE this is consulted; the four
+    // page chords below (herdr's copy-mode grammar: ctrl+b/f page,
+    // ctrl+u/d half page) are the ONLY ctrl keys the mode owns — every
+    // other ctrl chord stays ignored here.
     if ctrl {
-        return CopyKey::Ignore;
+        return match code {
+            KeyCode::Char('b') => CopyKey::Move(Motion::PageUp),
+            KeyCode::Char('f') => CopyKey::Move(Motion::PageDown),
+            KeyCode::Char('u') => CopyKey::Move(Motion::HalfPageUp),
+            KeyCode::Char('d') => CopyKey::Move(Motion::HalfPageDown),
+            _ => CopyKey::Ignore,
+        };
     }
     match code {
         KeyCode::Esc => CopyKey::Exit,
+        // herdr's exit/copy twins: q leaves like esc, Enter yanks like y.
+        KeyCode::Char('q') => CopyKey::Exit,
+        KeyCode::Enter => CopyKey::Yank,
+        // herdr's anchor twin: v or Space start the selection.
+        KeyCode::Char(' ') => CopyKey::ToggleAnchor,
         KeyCode::Char('v') => CopyKey::ToggleAnchor,
         KeyCode::Char('V') => CopyKey::Linewise,
         KeyCode::Char('/') => CopyKey::SearchStart,
@@ -213,9 +246,17 @@ pub fn classify_copy_key(code: KeyCode, mods: KeyModifiers) -> CopyKey {
         }
         KeyCode::Char('g') => CopyKey::Move(Motion::Top),
         KeyCode::Char('G') => CopyKey::Move(Motion::Bottom),
+        // The word families: lowercase small (classes hop token by token),
+        // uppercase big (non-whitespace rides whole) — tmux/vim/herdr's
+        // shared law.
         KeyCode::Char('w') => CopyKey::Move(Motion::WordNext),
         KeyCode::Char('b') => CopyKey::Move(Motion::WordPrev),
         KeyCode::Char('e') => CopyKey::Move(Motion::WordEnd),
+        KeyCode::Char('W') => CopyKey::Move(Motion::BigWordNext),
+        KeyCode::Char('B') => CopyKey::Move(Motion::BigWordPrev),
+        KeyCode::Char('E') => CopyKey::Move(Motion::BigWordEnd),
+        KeyCode::Char('{') => CopyKey::Move(Motion::ParaPrev),
+        KeyCode::Char('}') => CopyKey::Move(Motion::ParaNext),
         KeyCode::Char('0') => CopyKey::Move(Motion::LineStart),
         KeyCode::Char('$') => CopyKey::Move(Motion::LineEnd),
         _ => CopyKey::Ignore,
@@ -290,60 +331,60 @@ fn is_word(ch: char) -> bool {
     !ch.is_whitespace()
 }
 
-/// `w`: char index of the first char of the next word on `row`, scanning from
-/// `col` (exclusive). Within-line only (no line crossing — rows are clamped by
-/// `clamp_to`). Returns `max_col` (line end) when there is no further word.
-fn next_word_start(lines: &[String], row: usize, col: usize) -> usize {
-    let Some(line) = lines.get(row) else {
-        return 0;
-    };
-    let chars: Vec<char> = line.chars().collect();
-    if chars.is_empty() {
-        return 0;
-    }
-    let len = chars.len();
-    for p in (col + 1)..len {
-        if is_word(chars[p]) && !is_word(chars[p - 1]) {
-            return p;
-        }
-    }
-    len - 1
+/// The copy-mode word classes (herdr's COPY_MODE_WORD_SEPARATORS law): a
+/// SMALL word (`w/b/e`) is a run of ONE class — word chars (letters,
+/// digits, underscore) or separators (ASCII punctuation; a punctuation
+/// run counts as a word, so `w` hops token by token through `foo/bar` and
+/// `https://x`). A BIG word (`W/B/E`) is a run of non-whitespace — paths,
+/// flags and urls ride whole. tmux/vim/herdr ship both families; the walk
+/// stays within its line (rows are clamped by clamp_to).
+const WORD_SEPARATORS: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~";
+
+/// The char class behind the small-word grammar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Whitespace,
+    Separator,
+    Word,
 }
 
-/// `b`: char index of the start of the current word, or of the word before the
-/// cursor when the cursor already sits on a word start. Within-line only.
-fn prev_word_start(lines: &[String], row: usize, col: usize) -> usize {
-    let Some(line) = lines.get(row) else {
-        return 0;
-    };
-    let chars: Vec<char> = line.chars().collect();
-    if chars.is_empty() {
-        return 0;
+fn word_class(ch: char) -> WordClass {
+    if ch.is_whitespace() {
+        WordClass::Whitespace
+    } else if ch.is_ascii() && WORD_SEPARATORS.contains(ch) {
+        WordClass::Separator
+    } else {
+        WordClass::Word
     }
-    let len = chars.len();
-    let col = col.min(len - 1);
-    // Highest word-start at or before the cursor.
-    let mut start = 0;
-    for p in (0..=col).rev() {
-        if is_word(chars[p]) && (p == 0 || !is_word(chars[p - 1])) {
-            start = p;
-            break;
-        }
-    }
-    if start < col {
-        return start;
-    }
-    // We are ON a word start — go to the previous one, else column 0.
-    for p in (0..col).rev() {
-        if is_word(chars[p]) && (p == 0 || !is_word(chars[p - 1])) {
-            return p;
-        }
-    }
-    0
 }
 
-/// `e`: char index of the last char of the current/next word at or after `col`.
-fn next_word_end(lines: &[String], row: usize, col: usize) -> usize {
+/// The motion's word family: SMALL stops at separators (`w/b/e`), BIG
+/// rides over them (`W/B/E`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordSize {
+    Small,
+    Big,
+}
+
+impl WordSize {
+    fn class(self, ch: char) -> WordClass {
+        match self {
+            WordSize::Small => word_class(ch),
+            WordSize::Big => {
+                if ch.is_whitespace() {
+                    WordClass::Whitespace
+                } else {
+                    WordClass::Word
+                }
+            }
+        }
+    }
+}
+
+/// `w/W`: the start of the next word on `row`, scanning from `col`. The
+/// run under (or right of) the cursor skips whole, then the gap; the
+/// line's last char when nothing follows (the clamp keeps it visible).
+fn next_word_start(lines: &[String], row: usize, col: usize, size: WordSize) -> usize {
     let Some(line) = lines.get(row) else {
         return 0;
     };
@@ -352,13 +393,127 @@ fn next_word_end(lines: &[String], row: usize, col: usize) -> usize {
         return 0;
     }
     let len = chars.len();
-    let col = col.min(len - 1);
-    for p in col..len {
-        if is_word(chars[p]) && (p + 1 >= len || !is_word(chars[p + 1])) {
-            return p;
+    let mut i = col.min(len - 1);
+    let cls = size.class(chars[i]);
+    if cls != WordClass::Whitespace {
+        while i < len && size.class(chars[i]) == cls {
+            i += 1;
         }
     }
-    col
+    while i < len && size.class(chars[i]) == WordClass::Whitespace {
+        i += 1;
+    }
+    if i >= len {
+        len - 1
+    } else {
+        i
+    }
+}
+
+/// `b/B`: the start of the current word (or of the word before the cursor
+/// when it already sits on a word start). Within-line.
+fn prev_word_start(lines: &[String], row: usize, col: usize, size: WordSize) -> usize {
+    let Some(line) = lines.get(row) else {
+        return 0;
+    };
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return 0;
+    }
+    let len = chars.len();
+    let mut i = col.min(len - 1);
+    i = i.saturating_sub(1); // the char left of the cursor decides the word
+    while i > 0 && size.class(chars[i]) == WordClass::Whitespace {
+        i -= 1;
+    }
+    if size.class(chars[i]) == WordClass::Whitespace {
+        return 0; // whitespace to the line's head
+    }
+    let cls = size.class(chars[i]);
+    while i > 0 && size.class(chars[i - 1]) == cls {
+        i -= 1;
+    }
+    i
+}
+
+/// `e/E`: the end of the word FORWARD of the cursor (the reference
+/// grammar's law: at a word's end the next word's end — the cursor always
+/// moves). Within-line; the line's last char when nothing follows.
+fn next_word_end(lines: &[String], row: usize, col: usize, size: WordSize) -> usize {
+    let Some(line) = lines.get(row) else {
+        return 0;
+    };
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return 0;
+    }
+    let len = chars.len();
+    let mut i = (col + 1).min(len - 1);
+    while i < len && size.class(chars[i]) == WordClass::Whitespace {
+        i += 1;
+    }
+    if i >= len {
+        return len - 1;
+    }
+    let cls = size.class(chars[i]);
+    while i + 1 < len && size.class(chars[i + 1]) == cls {
+        i += 1;
+    }
+    i
+}
+
+/// The row is blank: whitespace only (a paragraph's gap).
+fn blank_row(lines: &[String], row: usize) -> bool {
+    lines.get(row).map_or(true, |l| l.trim().is_empty())
+}
+
+/// `{`: the first row of the paragraph ABOVE — the cursor's own
+/// paragraph's top when it sits mid-paragraph (or on a blank row under
+/// one), the previous paragraph's top when it already rides a start.
+/// Col 0 — the paragraph ends' own convention.
+fn paragraph_above(lines: &[String], row: usize) -> usize {
+    let mut i = row;
+    // Walk to the top of the paragraph the cursor is in (or sits under).
+    while i > 0 && !blank_row(lines, i - 1) {
+        i -= 1;
+    }
+    if i == row {
+        // Already at a paragraph start (or on a blank row): one paragraph
+        // further up — skip the gap, then that paragraph to its top.
+        while i > 0 && blank_row(lines, i - 1) {
+            i -= 1;
+        }
+        while i > 0 && !blank_row(lines, i - 1) {
+            i -= 1;
+        }
+    }
+    i
+}
+
+/// `}`: the first row of the paragraph BELOW — the current paragraph's
+/// rows and the blank gap under it skip whole; a cursor on a blank row
+/// lands on the next paragraph's first row directly.
+fn paragraph_below(lines: &[String], row: usize, n_rows: usize) -> usize {
+    let mut i = row.min(n_rows.saturating_sub(1));
+    if blank_row(lines, i) {
+        // On the gap: the next non-blank row IS the paragraph's start.
+        while blank_row(lines, i) && i + 1 < n_rows {
+            i += 1;
+        }
+        return i;
+    }
+    // The paragraph's bottom, then the gap, then a step onto the next
+    // paragraph's first row (the gap walk stops on its last blank row).
+    while i + 1 < n_rows && !blank_row(lines, i + 1) {
+        i += 1;
+    }
+    while i + 1 < n_rows && blank_row(lines, i + 1) {
+        i += 1;
+    }
+    if i + 1 < n_rows && blank_row(lines, i) {
+        i += 1;
+    }
+    i
 }
 
 /// The word under the cell, as `(start_col, end_col)` — end INCLUSIVE, the
@@ -528,9 +683,22 @@ pub fn apply_motion(
                 col: 0,
             }
         }
-        Motion::WordNext => p.col = next_word_start(lines, p.row, p.col),
-        Motion::WordPrev => p.col = prev_word_start(lines, p.row, p.col),
-        Motion::WordEnd => p.col = next_word_end(lines, p.row, p.col),
+        Motion::WordNext => p.col = next_word_start(lines, p.row, p.col, WordSize::Small),
+        Motion::WordPrev => p.col = prev_word_start(lines, p.row, p.col, WordSize::Small),
+        Motion::WordEnd => p.col = next_word_end(lines, p.row, p.col, WordSize::Small),
+        Motion::BigWordNext => p.col = next_word_start(lines, p.row, p.col, WordSize::Big),
+        Motion::BigWordPrev => p.col = prev_word_start(lines, p.row, p.col, WordSize::Big),
+        Motion::BigWordEnd => p.col = next_word_end(lines, p.row, p.col, WordSize::Big),
+        Motion::ParaPrev => {
+            p.row = paragraph_above(lines, p.row);
+            p.col = 0;
+        }
+        Motion::ParaNext => {
+            p.row = paragraph_below(lines, p.row, n_rows);
+            p.col = 0;
+        }
+        Motion::HalfPageUp => p.row = p.row.saturating_sub((page / 2).max(1)),
+        Motion::HalfPageDown => p.row = (p.row + (page / 2).max(1)).min(n_rows - 1),
         Motion::LineStart => p.col = 0,
         Motion::LineEnd => p.col = row_window_end(line_at(lines, p.row), w),
     }
@@ -1571,7 +1739,57 @@ mod tests {
         assert_eq!(classify_copy_key(KeyCode::Char('o'), n), CopyKey::Open);
         assert_eq!(classify_copy_key(KeyCode::Esc, n), CopyKey::Exit);
         assert_eq!(classify_copy_key(KeyCode::Char('x'), n), CopyKey::Ignore);
-        assert_eq!(classify_copy_key(KeyCode::Enter, n), CopyKey::Ignore);
+        // herdr's twins: Enter yanks like y, q leaves like esc, Space
+        // anchors like v.
+        assert_eq!(classify_copy_key(KeyCode::Enter, n), CopyKey::Yank);
+        assert_eq!(classify_copy_key(KeyCode::Char('q'), n), CopyKey::Exit);
+        assert_eq!(
+            classify_copy_key(KeyCode::Char(' '), n),
+            CopyKey::ToggleAnchor
+        );
+        // The four page chords are the mode's own ctrl grammar.
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('b'), KeyModifiers::CONTROL),
+            CopyKey::Move(Motion::PageUp)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('f'), KeyModifiers::CONTROL),
+            CopyKey::Move(Motion::PageDown)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            CopyKey::Move(Motion::HalfPageUp)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            CopyKey::Move(Motion::HalfPageDown)
+        );
+        // Any other ctrl chord stays the mode's nobody.
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('x'), KeyModifiers::CONTROL),
+            CopyKey::Ignore
+        );
+        // The big-word and paragraph keys ride their motions.
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('W'), n),
+            CopyKey::Move(Motion::BigWordNext)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('B'), n),
+            CopyKey::Move(Motion::BigWordPrev)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('E'), n),
+            CopyKey::Move(Motion::BigWordEnd)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('{'), n),
+            CopyKey::Move(Motion::ParaPrev)
+        );
+        assert_eq!(
+            classify_copy_key(KeyCode::Char('}'), n),
+            CopyKey::Move(Motion::ParaNext)
+        );
     }
 
     #[test]
@@ -1870,12 +2088,23 @@ mod tests {
     }
 
     #[test]
-    fn word_motions_handle_punctuation_and_repeated_whitespace() {
-        // "foo/bar  baz.toml  x--y" → one word each side of double space;
-        // punctuation (`/`, `.`, `-`) is non-whitespace = part of the word.
+    fn small_words_hop_tokens_big_words_ride_paths_whole() {
+        // "foo/bar  baz.toml  x--y": SMALL words are class runs —
+        // "foo", "/", "bar", "baz", ".", "toml", "x", "--", "y" — so w
+        // hops token by token; BIG words are non-whitespace runs — the
+        // paths and the dashed token ride WHOLE (the old w/b/e law).
         let l = lines(&["foo/bar  baz.toml  x--y"]);
+        // w (small): 0 "foo" → 3 "/" → 4 "bar" → 9 "baz" → 12 "." …
         assert_eq!(
             apply_motion(&st(0, 0), &l, Motion::WordNext, 4, 150).cursor,
+            Pos { row: 0, col: 3 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 3), &l, Motion::WordNext, 4, 150).cursor,
+            Pos { row: 0, col: 4 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 4), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 9 }
         );
         // from the second of the two spaces → the next word start.
@@ -1883,27 +2112,56 @@ mod tests {
             apply_motion(&st(0, 8), &l, Motion::WordNext, 4, 150).cursor,
             Pos { row: 0, col: 9 }
         );
+        // W (big): the whole path is one step — the old w truth.
         assert_eq!(
-            apply_motion(&st(0, 10), &l, Motion::WordNext, 4, 150).cursor,
+            apply_motion(&st(0, 0), &l, Motion::BigWordNext, 4, 150).cursor,
+            Pos { row: 0, col: 9 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 9), &l, Motion::BigWordNext, 4, 150).cursor,
             Pos { row: 0, col: 19 }
         );
-        // e: end of "baz.toml" (col 16), end of last word "x--y" (col 22).
+        // e (small): the '.' token's end; E (big): "baz.toml"'s end.
         assert_eq!(
             apply_motion(&st(0, 10), &l, Motion::WordEnd, 4, 150).cursor,
-            Pos { row: 0, col: 16 }
+            Pos { row: 0, col: 11 }
         );
         assert_eq!(
+            apply_motion(&st(0, 10), &l, Motion::BigWordEnd, 4, 150).cursor,
+            Pos { row: 0, col: 16 }
+        );
+        // e always moves forward: on "x--y" the token ends hop x→--→y
+        // (the '--' separator run spans cols 20..21 — its end is 21).
+        assert_eq!(
             apply_motion(&st(0, 19), &l, Motion::WordEnd, 4, 150).cursor,
+            Pos { row: 0, col: 21 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 21), &l, Motion::WordEnd, 4, 150).cursor,
             Pos { row: 0, col: 22 }
         );
-        // 0 / $ and b over the trailing word.
+        // E rides the dashed token whole.
+        assert_eq!(
+            apply_motion(&st(0, 19), &l, Motion::BigWordEnd, 4, 150).cursor,
+            Pos { row: 0, col: 22 }
+        );
+        // 0 / $ unchanged; b (small) hops back token by token, B rides.
         assert_eq!(
             apply_motion(&st(0, 19), &l, Motion::LineEnd, 4, 150).cursor,
             Pos { row: 0, col: 22 }
         );
         assert_eq!(
             apply_motion(&st(0, 22), &l, Motion::WordPrev, 4, 150).cursor,
+            Pos { row: 0, col: 20 },
+            "b: the start of the token left of the cursor ('--' starts at 20)"
+        );
+        assert_eq!(
+            apply_motion(&st(0, 22), &l, Motion::BigWordPrev, 4, 150).cursor,
             Pos { row: 0, col: 19 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 19), &l, Motion::BigWordPrev, 4, 150).cursor,
+            Pos { row: 0, col: 9 }
         );
     }
 
@@ -1921,6 +2179,79 @@ mod tests {
         assert_eq!(
             apply_motion(&st(0, 0), &l, Motion::LineEnd, 4, 150).cursor,
             Pos { row: 0, col: 0 }
+        );
+    }
+
+    /// `{` walks to paragraph tops: mid-paragraph → its own top; at the
+    /// top → the previous paragraph's top; a blank-row cursor rides to
+    /// the nearest top. `}` lands on the next paragraph's first row.
+    #[test]
+    fn paragraph_motions_land_on_paragraph_starts() {
+        // rows: 0 "one", 1 "two", 2 "", 3 "", 4 "three", 5 "", 6 "four"
+        let l = lines(&["one", "two", "", "", "three", "", "four"]);
+        // Mid-paragraph: `{` rides to its own top.
+        assert_eq!(
+            apply_motion(&st(1, 1), &l, Motion::ParaPrev, 4, 150).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        // At a paragraph's top: the PREVIOUS paragraph's top.
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::ParaPrev, 4, 150).cursor,
+            Pos { row: 0, col: 0 },
+            "nothing above — the top holds"
+        );
+        assert_eq!(
+            apply_motion(&st(4, 2), &l, Motion::ParaPrev, 4, 150).cursor,
+            Pos { row: 0, col: 0 },
+            "row 4 is its paragraph's TOP (a blank rides above) — one more up"
+        );
+        // On a blank row: the nearest top above.
+        assert_eq!(
+            apply_motion(&st(3, 0), &l, Motion::ParaPrev, 4, 150).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        // `}`: mid-paragraph skips its rows and the gap → the next start.
+        assert_eq!(
+            apply_motion(&st(0, 1), &l, Motion::ParaNext, 4, 150).cursor,
+            Pos { row: 4, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(4, 1), &l, Motion::ParaNext, 4, 150).cursor,
+            Pos { row: 6, col: 0 }
+        );
+        // On a blank row: the next paragraph's first row directly.
+        assert_eq!(
+            apply_motion(&st(2, 0), &l, Motion::ParaNext, 4, 150).cursor,
+            Pos { row: 4, col: 0 }
+        );
+        // The last paragraph holds (the clamp is the floor's own peace).
+        assert_eq!(
+            apply_motion(&st(6, 0), &l, Motion::ParaNext, 4, 150).cursor,
+            Pos { row: 6, col: 0 }
+        );
+    }
+
+    /// ctrl+u / ctrl+d ride HALF a page (the compose's ctrl+u/d twins'
+    /// copy-mode cousins); a page of 6 means three rows per half.
+    #[test]
+    fn half_page_chords_move_half_the_page() {
+        let l = lines(&["", "", "", "", "", "", "", "", ""]);
+        assert_eq!(
+            apply_motion(&st(8, 0), &l, Motion::HalfPageUp, 6, 150).cursor,
+            Pos { row: 5, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(0, 0), &l, Motion::HalfPageDown, 6, 150).cursor,
+            Pos { row: 3, col: 0 }
+        );
+        // The page floor and the row ceiling hold.
+        assert_eq!(
+            apply_motion(&st(1, 0), &l, Motion::HalfPageUp, 6, 150).cursor,
+            Pos { row: 0, col: 0 }
+        );
+        assert_eq!(
+            apply_motion(&st(8, 0), &l, Motion::HalfPageDown, 6, 150).cursor,
+            Pos { row: 8, col: 0 }
         );
     }
 
@@ -2293,5 +2624,70 @@ mod tests {
     fn osc52_sequence_shape() {
         assert_eq!(osc52_sequence("hi"), "\x1b]52;c;aGk=\x07");
         assert_eq!(osc52_sequence(""), "\x1b]52;c;\x07");
+    }
+
+    // --- the reading grammar rides the REAL handler -----------------------
+
+    /// herdr's twins through the actual key route: W rides the path whole,
+    /// ctrl+d pages half, `}` lands on the next paragraph, Space anchors,
+    /// Enter yanks the selection, q leaves WITHOUT copying.
+    #[test]
+    fn the_reading_grammar_rides_the_real_handler() {
+        use crossterm::event::{KeyCode as K, KeyEvent as KE, KeyEventKind as KKind};
+        let press = |ui: &mut crate::ui::Ui, board: &drover_core::Board, code, mods| {
+            let mut k = KE::new(code, mods);
+            k.kind = KKind::Press;
+            crate::ui::handle_key(ui, board, k).unwrap();
+        };
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        ui.view = crate::ui::View::Screen;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        let board = ui.board.blocking_read().clone();
+        // rows: 0 "one token", 1 "", 2 "path/x --flag", 3 "", 4 "last"
+        // (before F2: the entry refuses an empty screen; the entry's read
+        // keeps this frame — the fake has no answer for ra:1.0)
+        ui.screen = "one token\n\npath/x --flag\n\nlast".into();
+        ui.screen_h = 3;
+        press(&mut ui, &board, K::F(2), KeyModifiers::NONE);
+        assert!(ui.copy.is_some(), "F2 enters copy mode");
+        // Copy mode opens on the LIVE BOTTOM row: g lifts the cursor to
+        // the top first.
+        press(&mut ui, &board, K::Char('g'), KeyModifiers::NONE);
+        // W: the big word forward — "token" (the small W twin walks the
+        // classes; the handler check rides the big family).
+        press(&mut ui, &board, K::Char('W'), KeyModifiers::NONE);
+        let mut cp = ui.copy.expect("copy mode alive");
+        assert_eq!(cp.cursor, Pos { row: 0, col: 4 });
+        // ctrl+d: half of the 3-row page = one row down.
+        press(&mut ui, &board, K::Char('d'), KeyModifiers::CONTROL);
+        cp = ui.copy.expect("copy mode alive");
+        assert_eq!(cp.cursor.row, 1, "half a page, not a page");
+        // }: the blank row's next paragraph = "path/x --flag".
+        press(&mut ui, &board, K::Char('}'), KeyModifiers::NONE);
+        cp = ui.copy.expect("copy mode alive");
+        assert_eq!(cp.cursor, Pos { row: 2, col: 0 });
+        // Space anchors; E rides the path to its end; Enter yanks it.
+        press(&mut ui, &board, K::Char(' '), KeyModifiers::NONE);
+        press(&mut ui, &board, K::Char('E'), KeyModifiers::NONE);
+        cp = ui.copy.expect("copy mode alive");
+        assert_eq!(cp.cursor, Pos { row: 2, col: 5 }, "the path rode whole");
+        press(&mut ui, &board, K::Enter, KeyModifiers::NONE);
+        assert!(ui.copy.is_none(), "Enter yanks and exits like y");
+        assert_eq!(
+            ui.clip, "path/x",
+            "the anchored span copied whole (the cursor's cell rides)"
+        );
+        // q leaves WITHOUT copying: the clip keeps the old span.
+        press(&mut ui, &board, K::F(2), KeyModifiers::NONE);
+        press(&mut ui, &board, K::Char('q'), KeyModifiers::NONE);
+        assert!(ui.copy.is_none(), "q leaves like esc");
+        assert_eq!(ui.clip, "path/x", "a q exit yanks nothing");
     }
 }

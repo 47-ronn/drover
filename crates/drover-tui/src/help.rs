@@ -91,20 +91,25 @@ drover — the console
                 super/meta/hyper chords send nothing (no junk, no
                 lying letter); a Russian layout's ctrl+letter arrives
                 as the physical Latin key (с is ctrl+c)
-              ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
-                ends · v select · V whole lines · shift+arrows extend ·
-                PgUp/PgDn · g/G · / ? search — a real editor (←/→ caret,
+              ctrl+y / F2 copy mode: hjkl move · w/b/e SMALL words (a
+                word is a run of one class — letters/digits or
+                punctuation — so foo/bar hops token by token) · W/B/E
+                BIG words (a run of non-whitespace — paths, flags and
+                urls ride whole) · {/} paragraph tops · 0/$ line
+                ends · v/Space select · V whole lines · shift+arrows
+                extend · PgUp/PgDn · ctrl+b/f page · ctrl+u/d half
+                page · g/G · / ? search — a real editor (←/→ caret,
                 ctrl+u/k/w/d mid-line; matches underline live, ⌕ n
                 counts
                 live; a lowercase query matches any case — smart-case,
                 one uppercase char is literal; ⏎ jumps (⌕? = up, toward
                 older output), n/N repeat the search's way, ⌕ i/n in
                 the footer) ·
-                y yank (OSC52) · o open the link under the cursor (a
-                pane-wrapped link opens WHOLE — the walk rides the
-                wrap seams; xdg-open) · esc exit — every yank holds
-                the text inside the console: ctrl+v in the compose line
-                pastes it (see the compose row)
+                y or ⏎ yank (OSC52) · o open the link under the
+                cursor (a pane-wrapped link opens WHOLE — the walk
+                rides the wrap seams; xdg-open) · esc or q exit —
+                every yank holds the text inside the console: ctrl+v
+                in the compose line pastes it (see the compose row)
 
 [2] workflows  the board (grouped NEEDS YOU / running / verifying /
               waiting / ended)
@@ -1374,6 +1379,38 @@ mod info_tests {
         assert!(
             help_flat.contains("the distance badge grows instead of the text moving"),
             "the badge is the honest witness, not a silent slide"
+        );
+    }
+
+    /// The copy mode's words follow the wave-1156 grammar: F1 sells the
+    /// word families (small hops classes, big rides paths whole), the
+    /// paragraphs, the page chords and the twins.
+    #[test]
+    fn help_sells_the_copy_mode_grammar() {
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("W/B/E BIG words"),
+            "F1 names the big family: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("w/b/e SMALL words"),
+            "F1 names the small family: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("{/} paragraph tops"),
+            "F1 sells the paragraph walk: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("ctrl+b/f page · ctrl+u/d half page"),
+            "F1 sells the page chords: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("y or ⏎ yank"),
+            "F1 sells the yank twin: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("esc or q exit"),
+            "F1 sells the exit twin: {help_flat}"
         );
     }
 }
