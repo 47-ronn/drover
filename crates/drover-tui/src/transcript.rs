@@ -981,6 +981,47 @@ mod render_smoke_tests {
         }
     }
 
+    /// The verify journal renders UNCHANGED under the narrowing (the 1143
+    /// contract, pinned by the 1144 live sweep: the verify legs ran
+    /// LLM-free via the echo runner and the journal rode every narrowed
+    /// frame — the WHY behind the verdict never filters away, the output
+    /// does).
+    #[test]
+    fn the_verify_journal_renders_unchanged_while_narrowed() {
+        let t = finder_task();
+        let verify = vec![
+            "── verify journal ──".into(),
+            "[00:03:39] $ echo verified-1144".into(),
+            "exit 0".into(),
+        ];
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let filter = crate::text_editor::TextEditor::new("alpha", false);
+        let frame = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wf-name",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+                "alpha",
+                Some(&filter),
+            );
+        });
+        assert!(
+            frame.contains("── verify journal ──") && frame.contains("exit 0"),
+            "the journal rides the narrowed frame untouched: {frame}"
+        );
+        assert!(
+            !frame.contains("beta two"),
+            "the output still narrows: {frame}"
+        );
+    }
+
     /// The paint: narrowed rows only + the counter + the line; a miss
     /// speaks its honest row (never a silently empty modal).
     #[test]
