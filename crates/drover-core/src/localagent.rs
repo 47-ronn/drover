@@ -523,10 +523,14 @@ fn respawn_failed_line(err: &str) -> String {
 /// the [`crate::board::merge_journal`] keeps existing rows on publish —
 /// the line survives every tick).
 async fn journal_line(board: &crate::board::SharedBoard, line: String) {
-    board.write().await.journal.insert(
+    let mut b = board.write().await;
+    // Same law as the peer's push (board::distinct_t): two companion lines
+    // in one millisecond are two rows, not one.
+    let t = crate::board::distinct_t(b.journal.iter(), Some("local"), &line, crate::now_ms());
+    b.journal.insert(
         0,
         crate::board::JournalLine {
-            t: crate::now_ms(),
+            t,
             agent: Some("local".into()),
             line,
         },

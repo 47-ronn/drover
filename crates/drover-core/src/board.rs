@@ -97,6 +97,33 @@ impl Board {
 
 pub type SharedBoard = Arc<RwLock<Board>>;
 
+/// A real event needs a free identity in the journal's dedup key
+/// `(t, agent, line)` (see [`merge_journal`]): one engine tick steps EVERY
+/// armed workflow, so two same-named gates park with the same `(agent,
+/// line)` inside one millisecond — and the old code stamped both with the
+/// same `now_ms()`, so the merge dropped the second: F3 spoke ONE park
+/// where the store held two, and the header's `!! 2 needs you` disagreed
+/// with the journal (live find, wave 1175 pass). The clock steps forward
+/// until the identity is free — the events did arrive in order, one
+/// millisecond of clock is finer than the arrival gap, and the age cell
+/// cannot see the difference. A re-delivered window still dedupes: the
+/// stepped stamp is baked into the object.
+pub fn distinct_t<'a>(
+    existing: impl IntoIterator<Item = &'a JournalLine>,
+    agent: Option<&str>,
+    line: &str,
+    mut t: u64,
+) -> u64 {
+    let existing: Vec<&JournalLine> = existing.into_iter().collect();
+    while existing
+        .iter()
+        .any(|e| e.t == t && e.agent.as_deref() == agent && e.line == line)
+    {
+        t += 1;
+    }
+    t
+}
+
 /// Merge the peer's fresh window into the board's accumulated journal:
 /// events already present (same time/agent/line) are skipped, new ones
 /// interleave newest-first, the tail beyond `cap` is dropped. This is what
@@ -224,6 +251,64 @@ mod tests {
         assert_eq!(merged2.len(), 400);
         assert_eq!(merged2[0].t, 499);
         assert_eq!(merged2[399].t, 100);
+    }
+
+    /// The push-side half of the identity law: `distinct_t` hands out free
+    /// identities in the `(t, agent, line)` key. A fresh key passes through
+    /// untouched, a clash steps one millisecond forward, consecutive clashes
+    /// keep stepping (N same-ms parks get N clocks), and a different agent
+    /// at the same stamp is already a different identity. The merge stays
+    /// key-equality — the PUSHES speak distinct identities (the peer pin
+    /// drives the real push end to end).
+    #[test]
+    fn distinct_t_hands_out_free_identities() {
+        let line = |t: u64, a: &str, l: &str| JournalLine {
+            t,
+            agent: Some(a.into()),
+            line: l.into(),
+        };
+        let win = [
+            line(5, "local", "workflow a parked at gate: r"),
+            line(9, "local", "workflow a parked at gate: r"),
+        ];
+        // A fresh key passes through untouched.
+        assert_eq!(distinct_t(win.iter(), Some("local"), "host joined", 5), 5);
+        // A clash steps one millisecond forward.
+        assert_eq!(
+            distinct_t(win.iter(), Some("local"), "workflow a parked at gate: r", 9),
+            10
+        );
+        // A different agent at the same stamp is already a free identity.
+        assert_eq!(
+            distinct_t(win.iter(), Some("kkk"), "workflow a parked at gate: r", 9),
+            9
+        );
+        // Consecutive clashes keep stepping: N parks get N clocks.
+        let mut stepped = vec![line(9, "local", "workflow a parked at gate: r")];
+        let mut t = distinct_t(
+            stepped.iter(),
+            Some("local"),
+            "workflow a parked at gate: r",
+            9,
+        );
+        for _ in 0..3 {
+            stepped.push(line(t, "local", "workflow a parked at gate: r"));
+            t = distinct_t(
+                stepped.iter(),
+                Some("local"),
+                "workflow a parked at gate: r",
+                t,
+            );
+        }
+        let stamps: Vec<u64> = stepped.iter().map(|e| e.t).collect();
+        assert_eq!(
+            stamps,
+            vec![9, 10, 11, 12],
+            "four same-ms parks hold four clocks (vec order, oldest first)"
+        );
+        // And the merged journal speaks every one of them.
+        let merged = merge_journal(&[], &stepped.iter().rev().cloned().collect::<Vec<_>>(), 400);
+        assert_eq!(merged.len(), 4, "no park collapses into its sibling");
     }
 
     /// The per-host maps speak the room's keyspace (wave 913): a key the

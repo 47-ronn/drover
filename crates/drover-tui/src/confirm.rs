@@ -114,15 +114,24 @@ fn do_action(ui: &mut Ui, action: Action) {
                     // own words, the console's own decision (agent `None`,
                     // the stall precedent): the toast is instant, the journal
                     // is durable, and both say the same thing.
-                    let row = crate::board::JournalLine {
-                        t: drover_core::now_ms(),
-                        agent: None,
-                        line: drover_core::engine::end_line(
-                            &name,
-                            drover_core::workflow::Ending::Cancelled.as_str(),
-                        ),
-                    };
                     let mut b = ui.board.blocking_write();
+                    // Same law as the peer's push (board::distinct_t): the
+                    // operator's end line gets a free identity against the
+                    // rows the journal already holds.
+                    let line_text = drover_core::engine::end_line(
+                        &name,
+                        drover_core::workflow::Ending::Cancelled.as_str(),
+                    );
+                    let row = crate::board::JournalLine {
+                        t: drover_core::board::distinct_t(
+                            b.journal.iter(),
+                            None,
+                            &line_text,
+                            drover_core::now_ms(),
+                        ),
+                        agent: None,
+                        line: line_text,
+                    };
                     b.journal = drover_core::board::merge_journal(
                         &b.journal,
                         &[row],

@@ -415,11 +415,11 @@ pub(crate) async fn push_event(
     line: String,
 ) {
     let mut ev = events.write().await;
-    ev.push_front(crate::board::JournalLine {
-        t: crate::now_ms(),
-        agent,
-        line,
-    });
+    // One tick can step several same-named workflows into the same
+    // millisecond — each real event gets a free identity (board::distinct_t),
+    // or the merge would speak one row where several happened.
+    let t = crate::board::distinct_t(ev.iter(), agent.as_deref(), &line, crate::now_ms());
+    ev.push_front(crate::board::JournalLine { t, agent, line });
     ev.truncate(JOURNAL_WINDOW);
 }
 
@@ -573,6 +573,42 @@ mod tests {
             "names the ambiguity: {e}"
         );
         assert!(!e.contains("uuid"), "no silent first-match id rides: {e}");
+    }
+
+    // === the journal's identity: real events never share a dedup key ======
+
+    /// One engine tick steps EVERY armed workflow: two same-named gates park
+    /// with the same `(agent, line)` inside one millisecond, and the journal's
+    /// dedup key is `(t, agent, line)` — the old code stamped both with the
+    /// same `now_ms()`, so the merge spoke ONE park where the store held two
+    /// (live find of the 1175 pass: the header said `!! 2 needs you`, F3 said
+    /// one). Each real event gets a free identity; the re-delivered window
+    /// still dedupes, because the stepped stamp is baked into the object.
+    #[tokio::test]
+    async fn two_real_events_in_one_millisecond_are_two_rows() {
+        let (_roster, events) = frame_ctx();
+        let line =
+            "workflow amb1175 parked at gate: no sources — the join is vacuously met: approve to dispatch";
+        // Tight loop: all pushes land inside one clock millisecond (the
+        // engine-tick shape), so the old same-stamp code collapsed them.
+        for _ in 0..8 {
+            push_event(&events, None, line.to_string()).await;
+        }
+        let win = events.read().await.clone();
+        let win_v: Vec<JournalLine> = win.iter().cloned().collect();
+        let merged = crate::board::merge_journal(&[], &win_v, 400);
+        assert_eq!(
+            merged.len(),
+            8,
+            "eight real parks are eight rows: {:?}",
+            win.iter().map(|e| e.t).collect::<Vec<_>>()
+        );
+        // Newest first, and NO two rows share an identity: the second park
+        // sorts after the first — the real order.
+        let ts: Vec<u64> = win.iter().map(|e| e.t).collect();
+        for pair in ts.windows(2) {
+            assert!(pair[0] > pair[1], "strictly newer: {ts:?}");
+        }
     }
 
     /// The journal speaks names (wave 811): the LEFT row resolves the
