@@ -152,9 +152,11 @@ token = "…"        # stays on the machine, never logged
 ```
 
 The compozy front builds standalone (`bun run build` in
-`crates/drover-app/compozy/web`; `cargo tauri build` regenerates it via
-`beforeBuildCommand`). Without the vendored workspace a bare `cargo
-build` embeds an honest stub page.
+`crates/drover-app/compozy/web`) — and by hand only: there is no
+`beforeBuildCommand`, because the tauri CLI validates `frontendDist`
+before `build.rs` could seed a stub. Without a built dist a bare
+`cargo build` embeds an honest stub page. The crate's own layout,
+Android recipe, and honesty ledger: `crates/drover-app/README.md`.
 
 ### Android (0.7, in progress)
 

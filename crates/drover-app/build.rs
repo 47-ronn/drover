@@ -7,8 +7,10 @@ fn main() {
     // which then writes the stub below if the front is gone.
     println!("cargo:rerun-if-changed=compozy/web/dist");
     // The front is compozy's web app, vendored whole (crates/drover-app/
-    // compozy/, BACKLOG 0.6); `beforeBuildCommand` regenerates its dist
-    // on `cargo tauri build`. A bare `cargo build` has no bun/vite run —
+    // compozy/, BACKLOG 0.6); there is NO beforeBuildCommand — the tauri
+    // CLI validates frontendDist before this script runs, so the dist is
+    // built by hand (bun run build) and CI's android job seeds this same
+    // stub itself. A bare `cargo build` has no bun/vite run —
     // tauri's context embeds whatever frontendDist holds, and a MISSING
     // dist would fail the compile. Write an honest stub page instead:
     // the window says the vendored front isn't built, nothing pretends
