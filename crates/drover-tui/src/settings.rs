@@ -101,8 +101,9 @@ pub(crate) fn settings_rows(cfg: &UiConfig) -> Vec<Line<'static>> {
 /// need (+ borders — NOT the help window's `INFO_VISIBLE + 5`, which
 /// left ten blank rows), the width fits the widest row (a clipped tail
 /// is a read lie). Centered, clamped to the area (`centered_abs` — a
-/// terminal genuinely narrower than the content clips honestly AT the
-/// border; the render never paints past it either way).
+/// terminal genuinely narrower than the content clips the rows AT the
+/// border, and [`render_settings`] NAMES that cut in the title; the
+/// render never paints past the border either way).
 pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig) -> Rect {
     let rows = settings_rows(cfg);
     let widest = rows.iter().map(Line::width).max().unwrap_or(0) as u16;
@@ -115,12 +116,26 @@ pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig) -> Rect {
 /// own single-line rect inside the border, and NEVER past it: a box
 /// clamped by a short terminal clips its tail at the border instead of
 /// overpainting the frame (the wave-86 spill class).
+///
+/// The cut is NAMED (the Info-family law, the wave-944 crop word): on a
+/// frame narrower than the content the rows SLICE at the border (no
+/// re-wrap), and an unstated cut hides the tails forever — the settings
+/// have no horizontal reader, so the 863 data lie returns silently (the
+/// poll hint reads `cadence (min ` for `min 250 ms`). When any row
+/// exceeds the inner width the title carries ` x{N}+`, where the Info
+/// family names it.
 pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
     let rows = settings_rows(cfg);
+    let inner_w = area.width.saturating_sub(2);
+    let title = if rows.iter().any(|row| row.width() > usize::from(inner_w)) {
+        format!(" ui settings x{inner_w}+ ")
+    } else {
+        " ui settings ".to_string()
+    };
     let block = Block::new()
         .borders(Borders::ALL)
         .border_style(Style::new().fg(PAL.accent))
-        .title(" ui settings ");
+        .title(title);
     let inner = block.inner(area);
     f.render_widget(Clear, area);
     f.render_widget(block, area);
@@ -232,6 +247,41 @@ mod render_tests {
         assert!(
             s.contains("override the file."),
             "the flags row rides whole: {s}"
+        );
+    }
+
+    /// The named cut (the Info-family law, the wave-944 crop word): a
+    /// frame narrower than the content slices the rows at the border —
+    /// the title must NAME the cut, never leave the mid-word hints
+    /// silently lying (the 863 data-lie class alive on narrow frames:
+    /// the poll hint reads `cadence (min ` for `min 250 ms`). Wide
+    /// frames fit the rows whole — no marker there (the 863 pin's
+    /// 150-column contract).
+    #[test]
+    fn a_clamped_settings_names_the_cut_in_the_title() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let cfg = UiConfig::default();
+        // 60 columns: the 67-wide box clamps to the frame, the inner
+        // width is 58, the widest row (65) exceeds it — the title names
+        // the cut where the rows actually slice.
+        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        let r = settings_rect(Rect::new(0, 0, 60, 16), &cfg);
+        term.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        let s = frame_string(&term);
+        assert!(
+            s.contains("ui settings x58+"),
+            "the title names the cut on a clamped frame: {s}"
+        );
+        // A frame that fits the box names no cut (the marker is the
+        // clamp's word, not a fixture of the title).
+        let mut wide = Terminal::new(TestBackend::new(150, 44)).unwrap();
+        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg);
+        wide.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        assert!(
+            !frame_string(&wide).contains("x58+"),
+            "a fitting frame names no cut"
         );
     }
 
