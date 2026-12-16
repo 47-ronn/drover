@@ -696,30 +696,62 @@ pub fn text_to_copy(state: &CopyState, lines: &[String]) -> String {
     }
 }
 
-/// The URL under the cursor (char indices match `Pos`), or `None`.
+/// The URL under the cursor, or `None`. Char indices match `Pos`.
 ///
-/// Detection is per ROW: a URL the pane wrapped across lines is not seen —
-/// `o` reads the frame the operator sees, not a re-joined buffer (the help
-/// says so; scroll until the link sits on one line). The scheme is explicit
-/// (`https://` / `http://`); the span runs to the first whitespace; prose
-/// punctuation that usually binds to the sentence (`. , ; : ! ? " ' »`) is
-/// trimmed off the tail, and a trailing `)` survives only when the URL
-/// itself opened a paren (Wikipedia-style titles). A bare scheme (nothing
-/// but `https://`) is not a link.
-pub fn link_at(lines: &[String], row: usize, col: usize) -> Option<String> {
+/// Detection walks the pane's WRAP seams (herdr #1282): a row at the
+/// pane's own width filled its line and the pane wrapped it — the text
+/// continues on the next row. The pane's width is OBSERVED, not asked:
+/// the wire carries no size, the longest row on the frame is the width
+/// the host wrapped at. The detector joins those full-width neighbors
+/// around the cursor's row and reads the span in the JOINED text: a URL
+/// the pane wrapped across rows opens WHOLE, whichever fragment the
+/// cursor sits on. A shorter row is a line the SOURCE ended — the walk
+/// stops there and the row's own truth stands. (A row padded to the
+/// width with trailing spaces cannot fabricate a seam: a span dies at
+/// the first whitespace, so nothing crosses into it.) The scheme is
+/// explicit (`https://` / `http://`); the span runs to the first
+/// whitespace; prose punctuation that usually binds to the sentence
+/// (`. , ; : ! ? " ' »`) is trimmed off the tail, and a trailing `)`
+/// survives only when the URL itself opened a paren (Wikipedia-style
+/// titles). A bare scheme (nothing but `https://`) is not a link.
+pub fn link_at(lines: &[String], row: usize, col: usize, width: usize) -> Option<String> {
     let line = lines.get(row)?;
-    let chars: Vec<char> = line.chars().collect();
+    let row_len = line.chars().count();
+    if col >= row_len {
+        return None; // nothing under the cursor on its own row
+    }
+    // The wrap seams around the cursor's row: the seam above `r` exists
+    // when `lines[r - 1]` filled the pane (it wrapped into `r`); the seam
+    // below when `lines[r]` did. Wide-glyph rows never reach the width in
+    // chars — the walk stops there, an honest miss over a re-joined lie.
+    let mut join_from = row;
+    while join_from > 0 && lines[join_from - 1].chars().count() >= width {
+        join_from -= 1;
+    }
+    let mut join_to = row + 1;
+    while join_to < lines.len() && lines[join_to - 1].chars().count() >= width {
+        join_to += 1;
+    }
+    let up_len: usize = lines[join_from..row]
+        .iter()
+        .map(|l| l.chars().count())
+        .sum();
+    let chars: Vec<char> = lines[join_from..join_to]
+        .iter()
+        .flat_map(|l| l.chars())
+        .collect();
+    let col = up_len + col;
     const SCHEMES: [&str; 2] = ["https://", "http://"];
     let mut spans: Vec<(usize, usize, usize)> = Vec::new(); // (start, end, scheme len)
-    for start in 0..chars.len() {
-        for s in SCHEMES {
-            let sl = s.chars().count();
-            if start + sl <= chars.len() && chars[start..start + sl].iter().copied().eq(s.chars()) {
-                let mut end = start + sl;
-                while end < chars.len() && !chars[end].is_whitespace() {
-                    end += 1;
+    for s in 0..chars.len() {
+        for sch in SCHEMES {
+            let sl = sch.chars().count();
+            if s + sl <= chars.len() && chars[s..s + sl].iter().copied().eq(sch.chars()) {
+                let mut e = s + sl;
+                while e < chars.len() && !chars[e].is_whitespace() {
+                    e += 1;
                 }
-                spans.push((start, end, sl));
+                spans.push((s, e, sl));
             }
         }
     }
@@ -978,10 +1010,33 @@ fn yank_copy(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
 /// open several links in a row, and the cursor is the reading place. A miss
 /// says so in words (the toast layer renders over everything).
 fn open_link(ui: &mut Ui, cp: &CopyState, lines: &[String]) {
-    match link_at(lines, cp.cursor.row, cp.cursor.col) {
+    // The wrap-seam evidence is the pane's OBSERVED width — the longest
+    // row on the frame (the wire carries no size; see [`link_at`]).
+    let pane_w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    match link_at(lines, cp.cursor.row, cp.cursor.col, pane_w) {
         Some(url) => open_url(ui, &url),
         None => toast(ui, "no link under the cursor".into(), true),
     }
+}
+
+/// The toast names the link BOUNDED: a pane-wrapped url runs past the
+/// toast box's 60 columns, and the paint lets one long word overflow the
+/// width — the tail row never paints (the wave-1154 live find: the box
+/// showed `open` + the url's first 60 cols, the `…/seamtail1154b` tail
+/// invisible). Head + … + tail reads WHICH link opened in one row; the
+/// delivery (xdg-open's argv) carries the whole url.
+const OPEN_URL_TOAST_MAX: usize = 48;
+
+pub(crate) fn bounded_url(url: &str) -> String {
+    let chars: Vec<char> = url.chars().collect();
+    if chars.len() <= OPEN_URL_TOAST_MAX {
+        return url.to_string();
+    }
+    format!(
+        "{}…{}",
+        chars[..36].iter().collect::<String>(),
+        chars[chars.len() - 12..].iter().collect::<String>()
+    )
 }
 
 /// Hand the URL to the platform opener and DO NOT WAIT: a browser lingers
@@ -997,7 +1052,7 @@ fn open_url(ui: &mut Ui, url: &str) {
         .stderr(Stdio::null())
         .spawn();
     match spawned {
-        Ok(_) => toast(ui, format!("open {url}"), false),
+        Ok(_) => toast(ui, format!("open {}", bounded_url(url)), false),
         Err(e) => toast(ui, format!("xdg-open failed: {e}"), true),
     }
 }
@@ -1208,23 +1263,31 @@ mod tests {
     fn link_at_hands_the_url_the_cursor_sits_on() {
         let ls = lines(&["see https://example.com/x for details"]);
         // "see " is 4 chars; the URL spans cols 4..24.
-        assert_eq!(link_at(&ls, 0, 3), None, "before the URL — honest miss");
         assert_eq!(
-            link_at(&ls, 0, 4),
+            link_at(&ls, 0, 3, 200),
+            None,
+            "before the URL — honest miss"
+        );
+        assert_eq!(
+            link_at(&ls, 0, 4, 200),
             Some("https://example.com/x".into()),
             "on the scheme's first char"
         );
         assert_eq!(
-            link_at(&ls, 0, 12),
+            link_at(&ls, 0, 12, 200),
             Some("https://example.com/x".into()),
             "mid-URL"
         );
         assert_eq!(
-            link_at(&ls, 0, 24),
+            link_at(&ls, 0, 24, 200),
             Some("https://example.com/x".into()),
             "on the last URL char"
         );
-        assert_eq!(link_at(&ls, 0, 25), None, "the space after is not the link");
+        assert_eq!(
+            link_at(&ls, 0, 25, 200),
+            None,
+            "the space after is not the link"
+        );
     }
 
     #[test]
@@ -1232,20 +1295,30 @@ mod tests {
         // The sentence's dot binds to prose; the URL ends at `/a`.
         // "docs at " is 8 chars: the URL spans cols 8..28, the dot sits at 29.
         let ls = lines(&["docs at https://example.com/a. Next"]);
-        assert_eq!(link_at(&ls, 0, 8), Some("https://example.com/a".into()));
         assert_eq!(
-            link_at(&ls, 0, 28),
+            link_at(&ls, 0, 8, 200),
+            Some("https://example.com/a".into())
+        );
+        assert_eq!(
+            link_at(&ls, 0, 28, 200),
             Some("https://example.com/a".into()),
             "the char before the dot"
         );
-        assert_eq!(link_at(&ls, 0, 29), None, "the trimmed dot is not the link");
+        assert_eq!(
+            link_at(&ls, 0, 29, 200),
+            None,
+            "the trimmed dot is not the link"
+        );
         // A wrapping `)` the URL never opened is prose.
         let ls = lines(&["(see https://example.com/a)"]);
-        assert_eq!(link_at(&ls, 0, 5), Some("https://example.com/a".into()));
+        assert_eq!(
+            link_at(&ls, 0, 5, 200),
+            Some("https://example.com/a".into())
+        );
         // A `)` the URL itself opened stays (Wikipedia-style titles).
         let ls = lines(&["wiki https://en.wikipedia.org/wiki/Rust_(lang) ok"]);
         assert_eq!(
-            link_at(&ls, 0, 5),
+            link_at(&ls, 0, 5, 200),
             Some("https://en.wikipedia.org/wiki/Rust_(lang)".into())
         );
     }
@@ -1253,9 +1326,9 @@ mod tests {
     #[test]
     fn link_at_picks_the_span_under_the_cursor_among_many() {
         let ls = lines(&["a http://a.io b https://b.io c"]);
-        assert_eq!(link_at(&ls, 0, 2), Some("http://a.io".into()));
-        assert_eq!(link_at(&ls, 0, 16), Some("https://b.io".into()));
-        assert_eq!(link_at(&ls, 0, 14), None, "between the two — no link");
+        assert_eq!(link_at(&ls, 0, 2, 200), Some("http://a.io".into()));
+        assert_eq!(link_at(&ls, 0, 16, 200), Some("https://b.io".into()));
+        assert_eq!(link_at(&ls, 0, 14, 200), None, "between the two — no link");
     }
 
     #[test]
@@ -1263,14 +1336,14 @@ mod tests {
         // 8 wide chars before the scheme: a byte-indexed slice would split
         // the multibyte text (panic or garbage) — cols are chars (Pos law).
         let ls = lines(&["проверь https://example.com/я"]);
-        assert_eq!(link_at(&ls, 0, 4), None, "inside the cyrillic word");
+        assert_eq!(link_at(&ls, 0, 4, 200), None, "inside the cyrillic word");
         assert_eq!(
-            link_at(&ls, 0, 8),
+            link_at(&ls, 0, 8, 200),
             Some("https://example.com/я".into()),
             "the scheme starts after the wide prefix"
         );
         assert_eq!(
-            link_at(&ls, 0, 28),
+            link_at(&ls, 0, 28, 200),
             Some("https://example.com/я".into()),
             "on the trailing wide char"
         );
@@ -1279,30 +1352,129 @@ mod tests {
     #[test]
     fn link_at_refuses_bare_schemes_and_beyond_the_frame() {
         assert_eq!(
-            link_at(&lines(&["link https:// stop"]), 0, 7),
+            link_at(&lines(&["link https:// stop"]), 0, 7, 200),
             None,
             "a bare scheme is not a link"
         );
         assert_eq!(
-            link_at(&lines(&["x https://. y"]), 0, 2),
+            link_at(&lines(&["x https://. y"]), 0, 2, 200),
             None,
             "scheme + punctuation only = still nothing"
         );
-        assert_eq!(link_at(&lines(&[""]), 0, 0), None, "empty row");
-        assert_eq!(link_at(&lines(&["no url here"]), 0, 0), None, "plain text");
-        assert_eq!(link_at(&lines(&["a"]), 9, 0), None, "past the last row");
+        assert_eq!(link_at(&lines(&[""]), 0, 0, 200), None, "empty row");
         assert_eq!(
-            link_at(&lines(&["see https://e.io"]), 0, 900),
+            link_at(&lines(&["no url here"]), 0, 0, 200),
+            None,
+            "plain text"
+        );
+        assert_eq!(
+            link_at(&lines(&["a"]), 9, 0, 200),
+            None,
+            "past the last row"
+        );
+        assert_eq!(
+            link_at(&lines(&["see https://e.io"]), 0, 900, 200),
             None,
             "a cursor far past the URL is an honest miss, not a panic"
         );
-        // A pane-wrapped URL lives on two rows: `o` reads the row it is on.
+        // A pane-wrapped URL lives on two rows: `o` hands the WHOLE link
+        // (the wave-1154 seam walk, herdr #1282) — whichever fragment the
+        // cursor sits on, the wrap evidence is the row's full width.
         let ls = lines(&["https://example.com/long", "url-continues"]);
+        assert_eq!(ls[0].chars().count(), 24, "the fixture is a full row");
         assert_eq!(
-            link_at(&ls, 0, 0),
-            Some("https://example.com/long".into()),
-            "the row's own part opens as-is"
+            link_at(&ls, 0, 0, 24),
+            Some("https://example.com/longurl-continues".into()),
+            "the start row's fragment opens the whole link"
         );
+        assert_eq!(
+            link_at(&ls, 1, 5, 24),
+            Some("https://example.com/longurl-continues".into()),
+            "the continuation row's fragment opens the whole link too"
+        );
+        // The same rows at a LARGER width: the row is not full — the source
+        // ended the line, the row's own part is the truth (no fabrication).
+        assert_eq!(
+            link_at(&ls, 0, 0, 200),
+            Some("https://example.com/long".into()),
+            "a short row is a line end: the walk stops, per-row truth stands"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_url_survives_the_prose_trim_on_its_joined_tail() {
+        // The seam walk reads the JOINED text: prose punctuation at the
+        // link's real end trims off the joined tail, not the row's end.
+        let ls = lines(&[
+            "https://example.com/very/long/path/that/wraps",
+            "across/the/seam.",
+        ]);
+        assert_eq!(ls[0].chars().count(), 45, "the fixture is a full row");
+        assert_eq!(
+            link_at(&ls, 1, 10, 45),
+            Some("https://example.com/very/long/path/that/wrapsacross/the/seam".into()),
+            "the sentence's dot is not the link's last char"
+        );
+    }
+
+    #[test]
+    fn a_three_row_url_still_opens_whole() {
+        let ls = lines(&[
+            "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "cccc/tail",
+        ]);
+        assert_eq!(ls[0].chars().count(), 48, "row 0 is full");
+        assert_eq!(ls[1].chars().count(), 48, "row 1 is full");
+        assert_eq!(
+            link_at(&ls, 1, 3, 48),
+            Some(
+                "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccc/tail"
+                    .into()
+            ),
+            "the walk rides both seams"
+        );
+    }
+
+    #[test]
+    fn a_cursor_far_past_its_own_row_is_still_an_honest_miss() {
+        // The joined text must never let a far-off col land in a LATER
+        // row's URL: the cursor lives on its row or finds nothing.
+        let ls = lines(&["short", "https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaa"]);
+        assert_eq!(link_at(&ls, 0, 3, 200), None, "no link on this row");
+        assert_eq!(link_at(&ls, 0, 900, 200), None, "not a panic either");
+    }
+
+    // --- the o-door's toast names the link bounded (wave 1154) ------------
+
+    #[test]
+    fn the_open_toast_shortens_a_long_url_head_dots_tail() {
+        let long = format!(
+            "https://example.com/t/{}{}",
+            "v".repeat(55),
+            "/seamtail1154b"
+        );
+        let shown = bounded_url(&long);
+        assert!(
+            shown.starts_with("https://example.com/t/"),
+            "the head is the url's own head: {shown}"
+        );
+        assert!(
+            shown.ends_with("eamtail1154b"),
+            "the tail is the url's own tail: {shown}"
+        );
+        assert_eq!(shown.chars().count(), 49, "36 head + … + 12 tail");
+        assert!(
+            format!("open {shown}").chars().count() <= 60,
+            "the toast paints ONE row in the 60-col box"
+        );
+    }
+
+    #[test]
+    fn a_short_url_rides_the_toast_whole() {
+        assert_eq!(bounded_url("https://short.io/x"), "https://short.io/x");
+        let at_limit = format!("https://{}", "a".repeat(35)); // 44 chars ≤ 48
+        assert_eq!(bounded_url(&at_limit), at_limit, "no bounds under the cap");
     }
 
     #[test]

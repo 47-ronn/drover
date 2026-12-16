@@ -94,8 +94,9 @@ drover — the console
                 one uppercase char is literal; ⏎ jumps (⌕? = up, toward
                 older output), n/N repeat the search's way, ⌕ i/n in
                 the footer) ·
-                y yank (OSC52) · o open the link under the cursor (the
-                row it sits on; xdg-open) · esc exit — every yank holds
+                y yank (OSC52) · o open the link under the cursor (a
+                pane-wrapped link opens WHOLE — the walk rides the
+                wrap seams; xdg-open) · esc exit — every yank holds
                 the text inside the console: ctrl+v in the compose line
                 pastes it (see the compose row)
 
@@ -1336,6 +1337,21 @@ mod info_tests {
         assert!(
             help_flat.contains("the unsent draft survive"),
             "the draft is part of the promise"
+        );
+    }
+
+    /// The o-door's words follow the wave-1154 seam walk: the wrapped
+    /// link opens WHOLE — the old "the row it sits on" workaround is gone.
+    #[test]
+    fn help_sells_the_whole_wrapped_link() {
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("a pane-wrapped link opens WHOLE"),
+            "F1 says the seam walk: {help_flat}"
+        );
+        assert!(
+            !help_flat.contains("the row it sits on"),
+            "the per-row workaround is dead words"
         );
     }
 }
