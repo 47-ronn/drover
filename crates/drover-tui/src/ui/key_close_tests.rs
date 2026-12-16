@@ -2129,6 +2129,8 @@ fn modals() -> Vec<(&'static str, Modal)> {
                 restore: None,
                 filter: None,
                 applied: String::new(),
+                history: Vec::new(),
+                hcur: 0,
             },
         ),
         (
@@ -2147,6 +2149,8 @@ fn modals() -> Vec<(&'static str, Modal)> {
                 restore: None,
                 filter: None,
                 applied: String::new(),
+                history: Vec::new(),
+                hcur: 0,
             },
         ),
         (
@@ -2858,6 +2862,8 @@ fn the_transcript_modal_paints_over_the_detail_overlay() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     let frame = form_frame(&mut ui);
     assert!(
@@ -3045,6 +3051,8 @@ fn esc_over_detail_transcript_walks_modal_then_detail() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     let b = board.blocking_read().clone();
     handle_key(&mut ui, &b, esc()).unwrap();
@@ -3859,6 +3867,8 @@ fn transcript_refresh_not_found_keeps_the_snapshot() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     ui.fill_task(7, Ok(None));
     match &ui.modal {
@@ -3903,6 +3913,8 @@ fn transcript_refresh_error_keeps_snapshot_initial_fill_still_closes() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     ui.fill_task(7, Err("wire down".into()));
     assert!(matches!(
@@ -3929,6 +3941,8 @@ fn transcript_refresh_error_keeps_snapshot_initial_fill_still_closes() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     ui.fill_task(9, Err("wire down".into()));
     assert!(ui.modal.is_none(), "the initial fill answers hard");
@@ -3982,6 +3996,8 @@ fn verify_journal_lands_in_the_open_transcript_when_the_board_moves() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     // ONE frame: the journal is read from the store and painted.
     let frame = form_frame_at(&mut ui, 92, 42);
@@ -4026,6 +4042,8 @@ fn verify_journal_lands_in_the_open_transcript_when_the_board_moves() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     let frame = form_frame_at(&mut ui, 92, 42);
     assert!(

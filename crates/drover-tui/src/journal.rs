@@ -1971,6 +1971,8 @@ mod tests {
             restore,
             filter: None,
             applied: String::new(),
+            history: Vec::new(),
+            hcur: 0,
         });
         let board = ui.board.blocking_read().clone();
         crate::ui::handle_key(

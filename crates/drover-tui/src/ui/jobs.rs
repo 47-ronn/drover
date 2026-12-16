@@ -1161,6 +1161,8 @@ impl Ui {
             restore,
             filter,
             applied,
+            history,
+            hcur,
         }) = self.modal.clone()
         else {
             return;
@@ -1187,6 +1189,8 @@ impl Ui {
                     // filter (the вчерашнее-состояние class).
                     filter,
                     applied,
+                    history,
+                    hcur,
                 });
             }
             Ok(None) => {
@@ -1210,6 +1214,8 @@ impl Ui {
                         restore,
                         filter,
                         applied,
+                        history,
+                        hcur,
                     });
                 } else {
                     self.modal = None;
@@ -1242,6 +1248,8 @@ impl Ui {
                         restore,
                         filter,
                         applied,
+                        history,
+                        hcur,
                     });
                 }
             }

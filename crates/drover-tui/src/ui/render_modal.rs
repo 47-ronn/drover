@@ -302,9 +302,12 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         scroll,
         hx,
         receipt,
+        history,
+        hcur,
         ..
     } = modal
     {
+        let hcur = *hcur;
         crate::transcript::render_task_transcript(
             f,
             popup,
@@ -317,6 +320,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             receipt.as_deref(),
             &tq,
             tf,
+            history,
+            hcur,
         );
         return;
     }

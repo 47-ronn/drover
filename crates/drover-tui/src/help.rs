@@ -103,6 +103,11 @@ drover — the console
                 transcript refetches itself every ~2 s: the
                 completion lands in the open modal, and the
                 verify journal follows the workflow live
+              p/n walk the workflow's ITERATIONS in the transcript:
+                every fired task of the loop (the 826 book) opens
+                by the same door — the head names iteration N of M,
+                the footer sells only the neighbours that exist,
+                and a search needle (/ then Enter) rides the walk
               J journal — the F3 journal narrowed to THIS workflow's
                 life: its parked/fired/ended lines under the cursor's
                 filter (the newest on top); a fired row keeps T one

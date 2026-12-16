@@ -129,6 +129,8 @@ fn loading_transcript(job: u64) -> Modal {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     }
 }
 
@@ -329,6 +331,8 @@ fn fill_task_delivers_the_task_and_keeps_the_scroll_position() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     ui.job_tx
         .send(JobDone::Task {
@@ -378,6 +382,8 @@ fn fill_task_keeps_a_receipt_modal_open_when_the_host_forgot_the_task() {
         restore: None,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
     ui.job_tx
         .send(JobDone::Task {

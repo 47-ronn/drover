@@ -771,6 +771,30 @@ impl Store {
         rows.next().transpose().map_err(Into::into)
     }
 
+    /// The workflow's whole fire book (the wave-826 table, 1146's reader):
+    /// every iteration's (task id, iteration number), oldest first — the
+    /// paper-trail the console's transcript walk rides. The CLI could
+    /// always resolve any iteration by handle (`drover log <id8>`); the
+    /// console's `t` landed on the CURRENT `fired_task` only, so a
+    /// verify-loop's earlier iterations were invisible in the UI — their
+    /// output survived only as a 500-char tail in the ended note. Unknown
+    /// id → empty; a single-dispatch workflow carries one entry.
+    pub fn fire_history(&self, workflow_id: &str) -> Result<Vec<(String, u32)>> {
+        let conn = self.db();
+        let mut stmt = conn.prepare(
+            "SELECT task_id, iteration FROM fired_tasks \
+             WHERE workflow_id = ?1 ORDER BY at ASC, iteration ASC",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![workflow_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u32))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     /// The letter a dispatched task belongs to: the delivery's
     /// `fleet.dispatch` task id rides `envelopes.task_id` only (letters
     /// are not dialog resumes and never enter `resume_tasks`), so this
@@ -3196,6 +3220,44 @@ mod tests {
             !fired.contains(task) && !redispatch.contains(task),
             "no full uuid in the journal lines"
         );
+    }
+
+    #[test]
+    fn fire_history_rides_the_whole_book_oldest_first() {
+        // The 826 book holds EVERY iteration's handle; the reader must
+        // hand back the workflow's paper-trail in firing order — the
+        // transcript walk's data. The CLI could always resolve a
+        // superseded iteration by handle; the console's `t` landed on the
+        // current column only (the 1145 live find), so this reader is the
+        // UI's door to the earlier iterations.
+        let s = tmp_store("fire-history");
+        let mut w = wf("loop-history");
+        w.state = "armed".into();
+        s.insert(&w).unwrap();
+        let t1 = "11111111-20d8-47ba-88d3-3cdee39d8020";
+        let t2 = "22222222-20d8-47ba-88d3-3cdee39d8020";
+        let t3 = "33333333-20d8-47ba-88d3-3cdee39d8020";
+        assert!(s.set_fired(&w.id, t1, 1).unwrap());
+        assert!(s.redispatch(&w.id, t2, 2).unwrap());
+        assert!(s.redispatch(&w.id, t3, 3).unwrap());
+        let hist = s.fire_history(&w.id).unwrap();
+        assert_eq!(
+            hist,
+            vec![
+                (t1.to_string(), 1),
+                (t2.to_string(), 2),
+                (t3.to_string(), 3)
+            ],
+            "every iteration, oldest first"
+        );
+        // A single-dispatch workflow carries one entry; an unknown
+        // workflow carries none — both honest.
+        let mut single = wf("single-shot");
+        single.state = "armed".into();
+        s.insert(&single).unwrap();
+        assert!(s.set_fired(&single.id, t1, 1).unwrap());
+        assert_eq!(s.fire_history(&single.id).unwrap().len(), 1);
+        assert!(s.fire_history("no-such-workflow").unwrap().is_empty());
     }
 
     #[test]

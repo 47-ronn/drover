@@ -8,7 +8,7 @@
 //! uses); scrolling is plain line math, unit-tested.
 
 use crate::text_editor::TextEditor;
-use crate::ui::{shorten, Modal, Ui, PAL};
+use crate::ui::{shorten, toast, JobDone, Modal, Ui, PAL};
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent};
 use drover_core::remote_agents_shared::{
@@ -199,8 +199,8 @@ pub fn verify_stale(board_wf: Option<&drover_core::Workflow>, verify_ts: u64) ->
 
 /// The transcript modal's keys: the vertical scroll (j/k, PgUp/PgDn,
 /// g/G with the render-side clamp), the horizontal scroll (←/→), the
-/// `/` filter (the 1142 family), and esc. Everything else is the pure
-/// `transcript` layer's data.
+/// `/` filter (the 1142 family), the iteration walk (p/n — wave 1146),
+/// and esc. Everything else is the pure `transcript` layer's data.
 #[allow(clippy::too_many_arguments)] // the modal's full state
 pub(crate) fn transcript_key(
     ui: &mut Ui,
@@ -217,6 +217,8 @@ pub(crate) fn transcript_key(
     restore: Option<Box<Modal>>,
     mut filter: Option<TextEditor>,
     mut applied: String,
+    history: Vec<(String, u32)>,
+    hcur: usize,
     key: &KeyEvent,
 ) -> Result<()> {
     let mut sc = scroll;
@@ -287,6 +289,59 @@ pub(crate) fn transcript_key(
         KeyCode::End | KeyCode::Char('G') => sc = usize::MAX,
         KeyCode::Left => hh = hh.saturating_sub(1),
         KeyCode::Right => hh = hh.saturating_add(1),
+        KeyCode::Char('p') if history.len() >= 2 => {
+            // The iteration walk (wave 1146): the paper-trail the 826
+            // book keeps. Boundary presses speak honestly and keep the
+            // reader on their row.
+            if hcur == 0 {
+                toast(
+                    ui,
+                    format!("iteration 1 of {} — nothing earlier", history.len()),
+                    false,
+                );
+            } else {
+                return walk_iteration(
+                    ui,
+                    wf_name,
+                    agent,
+                    verify,
+                    wf_id,
+                    verify_ts,
+                    receipt,
+                    restore,
+                    applied,
+                    history,
+                    hcur - 1,
+                );
+            }
+        }
+        KeyCode::Char('n') if history.len() >= 2 => {
+            if hcur + 1 >= history.len() {
+                toast(
+                    ui,
+                    format!(
+                        "iteration {} of {} — nothing later",
+                        hcur + 1,
+                        history.len()
+                    ),
+                    false,
+                );
+            } else {
+                return walk_iteration(
+                    ui,
+                    wf_name,
+                    agent,
+                    verify,
+                    wf_id,
+                    verify_ts,
+                    receipt,
+                    restore,
+                    applied,
+                    history,
+                    hcur + 1,
+                );
+            }
+        }
         _ => {}
     }
     ui.modal = Some(Modal::TaskTranscript {
@@ -303,6 +358,73 @@ pub(crate) fn transcript_key(
         restore,
         filter,
         applied,
+        history,
+        hcur,
+    });
+    Ok(())
+}
+
+/// One step of the iteration walk (wave 1146): the workflow's PREVIOUS or
+/// NEXT fired task from the 826 book, loaded the open's own way — a
+/// detached bounded `TaskGet` (BACKLOG #15; the console never waits on
+/// the wire). A walk is NEW content: the window restarts (scroll 0) —
+/// but it is the SAME reading surface: the verify journal stays (the
+/// workflow's evidence covers every iteration), the applied narrowing
+/// RIDES (a needle keeps applying — the 1143 law's extension: the walk
+/// must not silently lift the reader's narrowing), the filter line stays
+/// closed (the walk is only reachable with no line open), and the 843
+/// restore stays intact — esc still returns whatever the transcript
+/// replaced.
+#[allow(clippy::too_many_arguments)]
+fn walk_iteration(
+    ui: &mut Ui,
+    wf_name: String,
+    agent: String,
+    verify: Vec<String>,
+    wf_id: Option<String>,
+    verify_ts: u64,
+    receipt: Option<String>,
+    restore: Option<Box<Modal>>,
+    applied: String,
+    history: Vec<(String, u32)>,
+    target: usize,
+) -> Result<()> {
+    use drover_core::remote_agents_shared::Command;
+    let (task_id, _iteration) = history[target].clone();
+    let job = crate::ui::next_job_id();
+    let tx = ui.job_tx.clone();
+    let req = ui.req.clone();
+    let wire_agent = agent.clone();
+    std::thread::spawn(move || {
+        let res = drover_core::models::task_get_outcome(
+            drover_core::models::run_bounded(
+                &req,
+                &wire_agent,
+                Command::TaskGet {
+                    id: task_id.clone(),
+                },
+                drover_core::models::CMD_REPLY_TIMEOUT,
+            ),
+            &task_id,
+        );
+        let _ = tx.send(JobDone::Task { job, task: res });
+    });
+    ui.modal = Some(Modal::TaskTranscript {
+        wf_name,
+        agent,
+        task: None, // the honest loading row until the reply lands
+        scroll: 0,
+        hx: 0,
+        verify,
+        wf_id,
+        verify_ts,
+        receipt,
+        job: Some(job),
+        restore,
+        filter: None,
+        applied,
+        history,
+        hcur: target,
     });
     Ok(())
 }
@@ -459,12 +581,14 @@ pub(crate) fn view_rows(
 /// n/total`) only where the body overflows — `clamp_scroll` keeps the
 /// offset at 0 otherwise, so those keys are honest no-ops; `←/→ hscroll`
 /// (· `x{hx}+` once scrolled — the journal's words) only where a line is
-/// wider than the window (`clamp_h` refuses otherwise). A transcript
-/// that fits both ways reads just `esc close`. `esc` rides LAST — the
-/// reading family's word order (inbox `esc inbox`, detail `esc back`,
-/// the journal's footer) — and the line is WIDTH-fitted whole-segment
-/// (`verbs_line`, keep = 1): narrow geometry yields whole segments,
-/// never crops mid-word.
+/// wider than the window (`clamp_h` refuses otherwise); the iteration
+/// walk (`p prev` / `n next`, wave 1146) only where a NEIGHBOUR exists —
+/// at the first iteration `p` is not sold, at the last `n` is not. A
+/// transcript that fits both ways reads just `esc close`. `esc` rides
+/// LAST — the reading family's word order (inbox `esc inbox`, detail
+/// `esc back`, the journal's footer) — and the line is WIDTH-fitted
+/// whole-segment (`verbs_line`, keep = 1): narrow geometry yields whole
+/// segments, never crops mid-word.
 /// The footer's words + the narrowing counter (the 1142 family): the
 /// counter rides FIRST when a filter holds.
 #[allow(clippy::too_many_arguments)]
@@ -478,6 +602,8 @@ pub(crate) fn transcript_footer(
     narrowed: bool,
     shown: usize,
     body_total: usize,
+    hcur: usize,
+    hlen: usize,
 ) -> String {
     let mut segs: Vec<String> = Vec::new();
     let tall = total > body_h;
@@ -509,6 +635,16 @@ pub(crate) fn transcript_footer(
     if tall {
         segs.push(format!("{}/{}", scroll + 1, total.max(1)));
     }
+    if hlen >= 2 {
+        // The walk sells only its live verbs (the 773 rule): the
+        // boundary's absent neighbour is not advertised.
+        if hcur > 0 {
+            segs.push("p prev".into());
+        }
+        if hcur + 1 < hlen {
+            segs.push("n next".into());
+        }
+    }
     segs.push("esc close".into());
     // The width-yield (the journal's 741/884 rule — wave 944, live find at
     // 60×16): whole segments give way from the tail of the yieldable range,
@@ -532,7 +668,20 @@ pub(crate) fn render_task_transcript(
     receipt: Option<&str>,
     query: &str,
     filter: Option<&crate::text_editor::TextEditor>,
+    history: &[(String, u32)],
+    hcur: usize,
 ) {
+    // The iteration word (wave 1146): which of the workflow's fired tasks
+    // is on screen. `None` for a resume transcript — no book, no word.
+    let iter_word = if history.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "iteration {} of {}",
+            history[hcur].1,
+            history.len()
+        ))
+    };
     let Some(task) = task else {
         // The resume receipt (wave 771): the host no longer keeps the
         // task, the store's record IS the honest answer — not a loading
@@ -565,12 +714,14 @@ pub(crate) fn render_task_transcript(
             return;
         }
         // BACKLOG #15: the wire read runs on a detached worker — this frame
-        // is the honest "on its way", not a lie about the task.
+        // is the honest "on its way", not a lie about the task. The walk's
+        // loading frame names WHICH iteration is on its way (1146).
+        let loading = match &iter_word {
+            Some(w) => format!("loading {w} from {agent}…"),
+            None => format!("loading transcript from {agent}…"),
+        };
         let rows = vec![
-            Line::from(Span::styled(
-                format!("loading transcript from {agent}…"),
-                Style::new().fg(PAL.subtext),
-            )),
+            Line::from(Span::styled(loading, Style::new().fg(PAL.subtext))),
             Line::from(""),
             Line::from(Span::styled("esc cancel", Style::new().fg(PAL.subtext))),
         ];
@@ -612,10 +763,15 @@ pub(crate) fn render_task_transcript(
         .unwrap_or(0);
     *hx = crate::hscroll::clamp_h(*hx, widest, inner_w);
     let mut rows: Vec<Line> = Vec::with_capacity(body_h + 3);
-    let head = format!(
+    // The head line names the reader's place (1146): the host, the task
+    // handle, and — on a workflow with a fire book — WHICH iteration.
+    let mut head = format!(
         "agent {agent} · task {}",
         drover_core::engine::short_id(&task.id)
     );
+    if let Some(w) = &iter_word {
+        head.push_str(&format!(" · {w}"));
+    }
     rows.push(Line::from(Span::styled(head, Style::new().fg(PAL.subtext))));
     // An empty narrowed body speaks its honest row (the 153 rule —
     // never a silently empty modal).
@@ -658,6 +814,8 @@ pub(crate) fn render_task_transcript(
             narrowed,
             shown_body_len,
             body_total,
+            hcur,
+            history.len(),
         ),
         Style::new().fg(PAL.subtext),
     )));
@@ -762,6 +920,8 @@ mod render_smoke_tests {
             restore,
             filter,
             applied,
+            history,
+            hcur,
         }) = ui.modal.clone()
         else {
             panic!("press_on needs an open transcript");
@@ -781,6 +941,8 @@ mod render_smoke_tests {
             restore,
             filter,
             applied,
+            history,
+            hcur,
             &press_key(code),
         )
         .unwrap();
@@ -836,6 +998,8 @@ mod render_smoke_tests {
             restore,
             filter: None,
             applied: String::new(),
+            history: Vec::new(),
+            hcur: 0,
         });
     }
 
@@ -920,6 +1084,8 @@ mod render_smoke_tests {
             restore: Some(Box::new(journal)),
             filter: None,
             applied: String::new(),
+            history: Vec::new(),
+            hcur: 0,
         });
         press_on(&mut ui, KeyCode::Esc);
         assert!(
@@ -949,6 +1115,8 @@ mod render_smoke_tests {
             restore: None,
             filter: Some(crate::text_editor::TextEditor::new("alpha", false)),
             applied: String::new(),
+            history: Vec::new(),
+            hcur: 0,
         });
         let mut fresh = finder_task();
         fresh.result = Some("alpha One\nalpha Two\nbeta three".into());
@@ -1010,6 +1178,8 @@ mod render_smoke_tests {
                 None,
                 "alpha",
                 Some(&filter),
+                &[],
+                0,
             );
         });
         assert!(
@@ -1043,6 +1213,8 @@ mod render_smoke_tests {
                 None,
                 "alpha",
                 Some(&filter),
+                &[],
+                0,
             );
         });
         assert!(frame.contains("alpha One"), "the match renders: {frame}");
@@ -1072,6 +1244,8 @@ mod render_smoke_tests {
                 None,
                 "zeta",
                 Some(&crate::text_editor::TextEditor::new("zeta", false)),
+                &[],
+                0,
             );
         });
         assert!(
@@ -1114,6 +1288,8 @@ mod render_smoke_tests {
                 None,
                 "",
                 None,
+                &[],
+                0,
             );
         });
         assert!(s.contains(" task transcript — wf-name "), "title: {s}");
@@ -1147,6 +1323,8 @@ mod render_smoke_tests {
                 None,
                 "",
                 None,
+                &[],
+                0,
             );
         });
         assert!(
@@ -1185,6 +1363,8 @@ mod render_smoke_tests {
                 None,
                 "",
                 None,
+                &[],
+                0,
             );
         });
         assert!(s.contains("esc close"), "the footer still speaks: {s}");
@@ -1221,7 +1401,7 @@ mod render_smoke_tests {
         );
         let total = transcript_lines(&t, 1_061_000).len();
         assert_eq!(
-            transcript_footer(total, 16, 30, 78, 0, 0, false, 0, 0),
+            transcript_footer(total, 16, 30, 78, 0, 0, false, 0, 0, 0, 0),
             format!("↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · 1/{total} · esc close")
         );
         let mut scroll = 0usize;
@@ -1240,6 +1420,8 @@ mod render_smoke_tests {
                 None,
                 "",
                 None,
+                &[],
+                0,
             );
         });
         assert!(s.contains("↑↓/j/k scroll"), "tall earns scroll: {s}");
@@ -1265,7 +1447,7 @@ mod render_smoke_tests {
     fn the_footer_yields_whole_segments_and_keeps_esc_close() {
         // The exact 60×16 body arithmetic: tall (total 40 > body 8) and
         // wide (widest 60 > inner 53) — every vertical verb acts.
-        let f = transcript_footer(40, 8, 60, 53, 0, 0, false, 0, 0);
+        let f = transcript_footer(40, 8, 60, 53, 0, 0, false, 0, 0, 0, 0);
         assert_eq!(
             f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
             "whole segments, least-important first, esc kept:\n{f}"
@@ -1276,11 +1458,11 @@ mod render_smoke_tests {
         );
         // Even the scroll family yields before the way out: a tiny window
         // reads just `esc close` (keep = 1 is the floor, never empty).
-        let f = transcript_footer(40, 8, 60, 12, 0, 0, false, 0, 0);
+        let f = transcript_footer(40, 8, 60, 12, 0, 0, false, 0, 0, 0, 0);
         assert_eq!(f, "esc close", "the way out is the last to yield: {f}");
         // Scrolled once, the hscroll segment carries its marker — and
         // yields WHOLE when the width runs out (never `←/→ hs` half-word).
-        let f = transcript_footer(40, 8, 60, 53, 3, 5, false, 0, 0);
+        let f = transcript_footer(40, 8, 60, 53, 3, 5, false, 0, 0, 0, 0);
         assert_eq!(
             f, "↑↓/j/k scroll · PgUp/PgDn page · esc close",
             "the xN+ marker yields with its segment: {f}"
@@ -1291,7 +1473,7 @@ mod render_smoke_tests {
     /// the width-yield must not move the standard frame a character.
     #[test]
     fn the_footer_keeps_every_segment_at_the_standard_width() {
-        let f = transcript_footer(40, 8, 120, 90, 0, 0, false, 0, 0);
+        let f = transcript_footer(40, 8, 120, 90, 0, 0, false, 0, 0, 0, 0);
         assert_eq!(
             f,
             "↑↓/j/k scroll · PgUp/PgDn page · g/G top/end · ←/→ hscroll · 1/40 · esc close"
@@ -1325,6 +1507,8 @@ mod render_smoke_tests {
                 None,
                 "",
                 None,
+                &[],
+                0,
             );
         });
         assert!(
@@ -1347,12 +1531,12 @@ mod render_smoke_tests {
         t.error = None;
         t.result = Some("w".repeat(200));
         assert_eq!(
-            transcript_footer(9, 16, 200, 78, 0, 0, false, 0, 0),
+            transcript_footer(9, 16, 200, 78, 0, 0, false, 0, 0, 0, 0),
             "←/→ hscroll · esc close",
             "wide earns the hint, the marker waits for a real offset"
         );
         assert_eq!(
-            transcript_footer(9, 16, 200, 78, 0, 1, false, 0, 0),
+            transcript_footer(9, 16, 200, 78, 0, 1, false, 0, 0, 0, 0),
             "←/→ hscroll · x1+ · esc close",
             "one column scrolled — the marker speaks"
         );
@@ -1373,6 +1557,8 @@ mod render_smoke_tests {
                     None,
                     "",
                     None,
+                    &[],
+                    0,
                 );
             });
             assert!(
@@ -1409,6 +1595,8 @@ mod render_smoke_tests {
                 None,
                 "",
                 None,
+                &[],
+                0,
             );
         });
         assert!(
@@ -1437,6 +1625,8 @@ mod render_smoke_tests {
                 Some("resumed \"Echo w771\" on local — failed\ncancelled by user"),
                 "",
                 None,
+                &[],
+                0,
             );
         });
         assert!(
@@ -1445,6 +1635,277 @@ mod render_smoke_tests {
         );
         assert!(s.contains("cancelled by user"), "the receipt body: {s}");
         assert!(!s.contains("loading"), "no loading lie: {s}");
+    }
+
+    // === the iteration walk (wave 1146, the 826 book's reader) ===
+
+    /// The modal with a fire book: the operator is on the LAST iteration
+    /// (the `t` door lands there), scrolled and narrowed — the walk must
+    /// keep the reading surface and restart only the window.
+    fn open_walk(ui: &mut Ui, history: Vec<(String, u32)>, hcur: usize) {
+        ui.modal = Some(Modal::TaskTranscript {
+            wf_name: "wloop".into(),
+            agent: "local".into(),
+            task: Some(walked_task("t-3", "third body")),
+            scroll: 3,
+            hx: 1,
+            verify: vec!["── verify journal ──".into()],
+            wf_id: Some("wf-1".into()),
+            verify_ts: 42,
+            receipt: None,
+            job: None,
+            restore: None,
+            filter: None,
+            applied: "needle".into(),
+            history,
+            hcur,
+        });
+    }
+
+    fn walked_task(id: &str, body: &str) -> AutonomousTask {
+        AutonomousTask {
+            id: id.into(),
+            result: Some(body.into()),
+            ..render_task()
+        }
+    }
+
+    #[allow(clippy::type_complexity)] // the modal's full state, read back
+    fn walk_fields(
+        ui: &Ui,
+    ) -> (
+        Vec<(String, u32)>,
+        usize,
+        usize,
+        usize,
+        Option<u64>,
+        Option<AutonomousTask>,
+        String,
+        Vec<String>,
+        Option<Box<Modal>>,
+    ) {
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                history,
+                hcur,
+                scroll,
+                hx,
+                job,
+                task,
+                applied,
+                verify,
+                restore,
+                ..
+            }) => (
+                history.clone(),
+                *hcur,
+                *scroll,
+                *hx,
+                *job,
+                task.clone(),
+                applied.clone(),
+                verify.clone(),
+                restore.clone(),
+            ),
+            other => panic!("the walk must stay in the transcript: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn p_and_n_walk_the_iterations_and_the_narrowing_rides() {
+        let mut ui = crate::ui::job_tests::bare();
+        let hist = vec![
+            ("t-1".to_string(), 1),
+            ("t-2".to_string(), 2),
+            ("t-3".to_string(), 3),
+        ];
+        open_walk(&mut ui, hist.clone(), 2);
+        // p: the last iteration steps back — a NEW load (the honest
+        // loading row), a fresh window, the SAME reading surface.
+        press_on(&mut ui, KeyCode::Char('p'));
+        let (h, hc, sc, hx, job, task, applied, verify, restore) = walk_fields(&ui);
+        assert_eq!(hc, 1, "stepped to iteration 2");
+        assert_eq!(h, hist, "the book rides untouched");
+        assert!(
+            task.is_none() && job.is_some(),
+            "the walk reloads over the wire (the detached job)"
+        );
+        assert_eq!((sc, hx), (0, 0), "new content — the window restarts");
+        assert_eq!(
+            applied, "needle",
+            "the narrowing rides the walk (the 1143 law)"
+        );
+        assert_eq!(verify.len(), 1, "the verify journal stays (same workflow)");
+        assert!(restore.is_none(), "the way out stays the way it was");
+        // n walks forward again…
+        press_on(&mut ui, KeyCode::Char('n'));
+        let (_, hc, _, _, _, _, _, _, _) = walk_fields(&ui);
+        assert_eq!(hc, 2, "back to the last iteration");
+        // …and the boundary speaks honestly and keeps the reader.
+        let toasts_before = ui.toasts.len();
+        press_on(&mut ui, KeyCode::Char('n'));
+        let (_, hc, _, _, _, _, _, _, _) = walk_fields(&ui);
+        assert_eq!(hc, 2, "the last iteration holds");
+        assert!(
+            ui.toasts.len() > toasts_before
+                && ui.toasts.last().unwrap().text().contains("nothing later"),
+            "the boundary names itself: {:?}",
+            ui.toasts.last().map(|t| t.text())
+        );
+        press_on(&mut ui, KeyCode::Char('p'));
+        press_on(&mut ui, KeyCode::Char('p')); // hcur 1 -> 0
+        let (_, hc, _, _, _, _, _, _, _) = walk_fields(&ui);
+        assert_eq!(hc, 0, "stepped to the first iteration");
+        press_on(&mut ui, KeyCode::Char('p')); // the first boundary
+        let (_, hc, _, _, _, _, _, _, _) = walk_fields(&ui);
+        assert_eq!(hc, 0, "the first iteration holds");
+        assert!(
+            ui.toasts.last().unwrap().text().contains("nothing earlier"),
+            "the boundary names itself: {:?}",
+            ui.toasts.last().map(|t| t.text())
+        );
+    }
+
+    #[test]
+    fn the_walk_keeps_esc_working_from_the_loading_row() {
+        // The invisible-modal class: the walk re-stores the modal in its
+        // LOADING shape (task None, job Some) — esc must still close (or
+        // hand back the restore), never strand the reader.
+        let mut ui = crate::ui::job_tests::bare();
+        let hist = vec![("t-1".to_string(), 1), ("t-2".to_string(), 2)];
+        open_walk(&mut ui, hist, 1);
+        press_on(&mut ui, KeyCode::Char('p'));
+        let (_, _, _, _, job, task, _, _, _) = walk_fields(&ui);
+        assert!(task.is_none() && job.is_some(), "the walk is loading");
+        press_on(&mut ui, KeyCode::Esc);
+        assert!(ui.modal.is_none(), "esc closes the walked (loading) modal");
+    }
+
+    #[test]
+    fn p_and_n_are_inert_without_a_book() {
+        // A single-dispatch workflow (or a resume dialog, history empty):
+        // nothing is walkable, the footer sells nothing — the keys are
+        // honest no-ops, never a toast about a door that does not exist.
+        let mut ui = crate::ui::job_tests::bare();
+        open_t(&mut ui, Some(walked_task("t-1", "only")), None);
+        let toasts_before = ui.toasts.len();
+        press_on(&mut ui, KeyCode::Char('n'));
+        press_on(&mut ui, KeyCode::Char('p'));
+        assert!(
+            ui.toasts.len() == toasts_before,
+            "no book — no walk, no words"
+        );
+        match &ui.modal {
+            Some(Modal::TaskTranscript { task, job, .. }) => {
+                assert!(task.is_some() && job.is_none(), "the modal is untouched");
+            }
+            other => panic!("still the transcript: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_frame_sells_the_walk_where_a_neighbour_exists() {
+        let t = walked_task("t-2", "body line");
+        let hist = vec![("t-1".to_string(), 1), ("t-2".to_string(), 2)];
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let verify: Vec<String> = Vec::new();
+        // The LAST iteration: `p prev` sold, `n next` is not (the 773
+        // rule — the absent neighbour is not advertised).
+        let s = frame_string(80, 24, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wloop",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+                "",
+                None,
+                &hist,
+                1,
+            );
+        });
+        assert!(
+            s.contains("agent local · task t-2 · iteration 2 of 2"),
+            "the head names the reader's place: {s}"
+        );
+        assert!(s.contains("p prev"), "the back neighbour sold: {s}");
+        assert!(
+            !s.contains("n next"),
+            "no forward neighbour — not sold: {s}"
+        );
+        // The FIRST iteration: `n next` sold, `p prev` is not.
+        let s = frame_string(80, 24, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wloop",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+                "",
+                None,
+                &hist,
+                0,
+            );
+        });
+        assert!(s.contains("n next"), "the forward neighbour sold: {s}");
+        assert!(!s.contains("p prev"), "no back neighbour — not sold: {s}");
+        // A single-dispatch workflow: no walk words at all.
+        let s = frame_string(80, 24, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wloop",
+                "local",
+                Some(&t),
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+                "",
+                None,
+                &[("t-2".to_string(), 1)],
+                0,
+            );
+        });
+        assert!(
+            !s.contains("p prev") && !s.contains("n next"),
+            "nothing walkable — nothing sold: {s}"
+        );
+        assert!(
+            s.contains("iteration 1 of 1"),
+            "the single iteration still names itself: {s}"
+        );
+        // The walk's loading frame names WHICH iteration is on its way.
+        let s = frame_string(80, 24, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "wloop",
+                "local",
+                None,
+                &mut scroll,
+                &mut hx,
+                &verify,
+                None,
+                "",
+                None,
+                &hist,
+                0,
+            );
+        });
+        assert!(
+            s.contains("loading iteration 1 of 2 from local"),
+            "the loading row names the iteration: {s}"
+        );
     }
 }
 

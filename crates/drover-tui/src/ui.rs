@@ -623,6 +623,18 @@ pub(crate) enum Modal {
         /// silently lift the reader's narrowing (the вчерашнее-состояние
         /// class).
         applied: String,
+        /// The workflow's fired tasks (the wave-826 book, 1146's reader):
+        /// every iteration's (task id, iteration number), oldest first —
+        /// the paper-trail the `p`/`n` walk rides. The `t` door used to
+        /// land on the current `fired_task` only, so a verify-loop's
+        /// earlier iterations were invisible in the console (their output
+        /// survived as a 500-char tail in the ended note). Empty on the
+        /// resume path — a resumed dialog has no iterations to walk.
+        history: Vec<(String, u32)>,
+        /// Which history entry is on screen (an index into `history`).
+        /// Moves only by the walk; the open lands on the entry matching
+        /// the workflow's `fired_task` (its last iteration).
+        hcur: usize,
         /// The modal this transcript REPLACED (wave 843, the 800 family):
         /// the journal's `T` swaps the journal for the transcript, so esc
         /// must return the journal — a reading surface never closes itself
@@ -2894,6 +2906,14 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<B
     // WHY behind the verdict, below the task's own output. The core door
     // is the one detector both fronts share.
     let verify = drover_core::tasks::verify_journal(&ui.store, &wf.id);
+    // The iteration paper-trail (the 826 book): every fired task of this
+    // workflow, oldest first. The open lands on the CURRENT `fired_task`
+    // (its last iteration); `p`/`n` walk the rest (wave 1146).
+    let history = ui.store.fire_history(&wf.id).unwrap_or_default();
+    let hcur = history
+        .iter()
+        .position(|(id, _)| id == &task_id)
+        .unwrap_or(history.len().saturating_sub(1));
     let job = next_job_id();
     let tx = ui.job_tx.clone();
     let req = ui.req.clone();
@@ -2926,6 +2946,8 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<B
         restore,
         filter: None,
         applied: String::new(),
+        history,
+        hcur,
     });
 }
 
@@ -2993,6 +3015,8 @@ pub(crate) fn open_resume_transcript(
         restore,
         filter: None,
         applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
     });
 }
 
@@ -3919,9 +3943,11 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             restore,
             filter,
             applied,
+            history,
+            hcur,
         } => crate::transcript::transcript_key(
             ui, wf_name, agent, task, scroll, hx, verify, wf_id, verify_ts, receipt, job, restore,
-            filter, applied, key,
+            filter, applied, history, hcur, key,
         ),
 
         Modal::Info {
