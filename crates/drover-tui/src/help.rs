@@ -79,7 +79,8 @@ drover — the console
                 fold
                 into the same byte stay folded (ctrl+Enter = Enter);
                 super/meta/hyper chords send nothing (no junk, no
-                lying letter)
+                lying letter); a Russian layout's ctrl+letter arrives
+                as the physical Latin key (с is ctrl+c)
               ctrl+y / F2 copy mode: hjkl move · w/b/e words · 0/$ line
                 ends · v select · V whole lines · shift+arrows extend ·
                 PgUp/PgDn · g/G · / ? search — a real editor (←/→ caret,
@@ -339,7 +340,11 @@ forms: real text inputs — ctrl+u clears left, ctrl+k clears right,
              the line, / reopens it, esc clears the text, then the
              line, then closes (the transcript's narrowing survives
              its live refetch — reading a running task stays narrowed).
-ctrl+q quits from anywhere; esc backs out of anything.";
+ctrl+q quits from anywhere; esc backs out of anything. Control chords
+             answer the Russian ЙЦУКЕН layout by the physical key — с
+             is ctrl+c, л is ctrl+k — so the chords you know work
+             while you type Russian; the letters themselves are never
+             rewritten (typing stays Russian).";
 
 use crate::text_editor::TextEditor;
 

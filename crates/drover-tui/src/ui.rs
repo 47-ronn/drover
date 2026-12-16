@@ -2309,6 +2309,13 @@ fn app(
 // === key handling =========================================================
 
 pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()> {
+    // Non-Latin layouts (wave 1150, herdr #1079/#4961): a bare-CONTROL
+    // Cyrillic chord IS the physical Latin key — ctrl+с on ЙЦУКЕН is
+    // ctrl+c. The rewrite lands HERE, once: every chord arm below routes
+    // the key the layout reports, and the direct-mode translate receives
+    // the byte-carrying key (ctrl+с must SIGINT the pane like ctrl+c).
+    // Plain typing passes through untouched — Russian stays Russian.
+    let key = crate::layout::latinize_ctrl(key);
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 

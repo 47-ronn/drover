@@ -18,6 +18,8 @@ mod journal;
 mod jump_back;
 mod jump_back_tests;
 mod keys;
+mod layout;
+mod layout_tests;
 mod log_gap;
 mod modal_tests;
 mod model_picker;
