@@ -104,8 +104,8 @@ pub(super) fn footer_keys(
                 "esc screen",
             ),
             (View::Hosts, _) => (
-                "j/k move · PgUp/PgDn page · ←/→ fold · d re-scan   ⏎ open · / search · S fleet · m model · K key · g/G card",
-                "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan",
+                "j/k move · PgUp/PgDn page · ←/→ fold · d re-scan · D diag   ⏎ open · / search · S fleet · m model · K key · g/G card",
+                "j/k · ←/→ fold · ⏎ open · m model · K key · d re-scan · D diag",
                 "j/k · ⏎ open",
                 "esc screen",
             ),

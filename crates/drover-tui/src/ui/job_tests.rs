@@ -1053,3 +1053,64 @@ fn a_full_send_queue_refuses_and_says_so() {
     );
     assert!(!ui.direct, "a refused send leaves direct mode");
 }
+
+#[test]
+fn the_diag_answer_fills_the_open_modal_by_job_id_and_a_stranger_drops() {
+    // The `D` probe (wave 1157): the drain is identity-guarded — the OPEN
+    // modal whose job matches gets the report; a closed or re-aimed modal
+    // (a different job id, or no modal at all) drops it — never resurrects
+    // (the 822 contract, diag edition).
+    let mut ui = bare();
+    ui.modal = Some(Modal::HostDiag {
+        name: "kkk".into(),
+        job: 41,
+        res: None,
+    });
+    // A STRANGER's answer first: an older probe (different job) whose
+    // reply landed after the operator re-asked — it must be dropped, the
+    // modal keeps reading.
+    ui.job_tx
+        .send(JobDone::Diag {
+            job: 40,
+            res: Ok("stale probe".into()),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    match &ui.modal {
+        Some(Modal::HostDiag { res, .. }) => {
+            assert!(res.is_none(), "a stranger's job must not fill: {res:?}");
+        }
+        other => panic!("the modal must stay open, got {other:?}"),
+    }
+    // The matching job lands: the report rides verbatim.
+    ui.job_tx
+        .send(JobDone::Diag {
+            job: 41,
+            res: Ok("wire answered in 6 ms\n\nup 20:25".into()),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    match &ui.modal {
+        Some(Modal::HostDiag {
+            res: Some(Ok(report)),
+            ..
+        }) => {
+            assert_eq!(
+                report, "wire answered in 6 ms\n\nup 20:25",
+                "the matching job fills the modal"
+            );
+        }
+        other => panic!("the matching job must fill the modal with the report, got {other:?}"),
+    }
+    // A CLOSED modal is never resurrected: the answer arrives after esc —
+    // the drain finds no HostDiag and nothing reopens.
+    ui.modal = None;
+    ui.job_tx
+        .send(JobDone::Diag {
+            job: 42,
+            res: Err("late refusal".into()),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(ui.modal.is_none(), "a closed modal never resurrects");
+}

@@ -249,7 +249,7 @@ fn card_title(
     let verbs = if send_only {
         "send-only: it runs nothing".to_string()
     } else {
-        "⏎ dialogs · / search · S fleet · m model · K key · d re-scan".to_string()
+        "⏎ dialogs · / search · S fleet · m model · K key · d re-scan · D diag".to_string()
     };
     let mut pos = Vec::new();
     if overflow_v {
