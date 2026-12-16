@@ -365,9 +365,14 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         // prefix, the target, the caret and the window's floor keep their
         // columns first (the target is WHERE the line goes — it never
         // yields), the words drop from the tail (compose_hint, wave 939).
+        // The history word rides only where the walk ACTS (the 852 regime
+        // + the 838 ring): with an EMPTY line the arrows are the fleet's —
+        // ↑ switches the agent, and a `↑↓ history` here would contradict
+        // the view footer's `↑↓ agent` on the same frame (found live in
+        // the 1174 strip pass; the 773 rule — a hint only where it acts).
         let hint = compose_hint(
             ui.scroll,
-            !ui.hist.is_empty(),
+            !ui.hist.is_empty() && !ui.input.as_str().is_empty(),
             compose_avail(input_area.width, &to),
         );
         if ui.direct {
@@ -618,7 +623,11 @@ pub(crate) fn compose_avail(area_w: u16, to: &str) -> usize {
 /// (the row minus the prefix, the target and the caret); the standard
 /// frame rides the full list byte-for-byte, a narrow frame drops the least
 /// important words first — never a half. The leading three spaces are the
-/// hint's own gap and ride every level.
+/// hint's own gap and ride every level. `has_hist` is the walk ACTING on
+/// the shown line — the ring holds lines AND the line carries text: on an
+/// empty line the arrows are the fleet's (the 852 regime), so a history
+/// word there lies against the view footer's own `↑↓ agent` (the 773
+/// rule; found live in the 1174 strip pass).
 pub(crate) fn compose_hint(scroll: u16, has_hist: bool, avail: usize) -> String {
     let segments: Vec<String> = if scroll > 0 {
         vec![

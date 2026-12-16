@@ -23,6 +23,71 @@ fn board_of(ui: &Ui) -> drover_core::Board {
     ui.board.blocking_read().clone()
 }
 
+/// The frame's compose row as one string (render through the REAL screen).
+fn screen_frame(ui: &mut Ui) -> String {
+    let board = ui.board.blocking_read().clone();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 44)).unwrap();
+    let area = ratatui::layout::Rect::new(0, 0, 150, 44);
+    term.draw(|f| crate::screen::render_screen(f, &board, ui, area))
+        .unwrap();
+    let buf = term.backend().buffer();
+    (0..44)
+        .map(|y| (0..150).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The history word speaks only WHERE THE WALK ACTS (the 773 rule over the
+/// 852 regime, found live in the 1174 strip pass): with a ring and an
+/// EMPTY line the arrows are the fleet's — ↑ switches the agent — so the
+/// hint kept advertising `↑↓ history` against the view footer's own
+/// `↑↓ agent` on the same frame, and quietly dropped the honest `PgUp
+/// scroll`. The word returns the moment a draft sits in the line.
+#[test]
+fn the_history_word_speaks_only_where_the_walk_acts() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![direct_mode_tests::agent("local")];
+    }
+    ui.panes = vec![pane("ra:one.0", "0"), pane("ra:two.0", "2")];
+    ui.select_pane(1);
+    // A pane with history, an EMPTY line: no history word, the scroll
+    // verb keeps its word.
+    ui.hist
+        .extend(["echo one".to_string(), "echo two".to_string()]);
+    let s = screen_frame(&mut ui);
+    assert!(
+        !s.contains("↑↓ history"),
+        "the empty line's arrows are the fleet's — no walk word: {s}"
+    );
+    assert!(
+        s.contains("PgUp scroll"),
+        "the honest verb keeps its word on the empty line: {s}"
+    );
+    // A draft in the line: the walk acts (readline) — the word rides.
+    let board = board_of(&ui);
+    for ch in "dr".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    let s = screen_frame(&mut ui);
+    assert!(
+        s.contains("↑↓ history"),
+        "the walk acts on a draft — the word is honest: {s}"
+    );
+    // And the walk itself: ↑ recalls the newest sent line over the draft.
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(
+        ui.input.as_str(),
+        "echo two",
+        "the draft parked, the newest line recalled"
+    );
+    // ↓ past the newest hands the draft back (the 852 stash).
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Down)).unwrap();
+    assert_eq!(ui.input.as_str(), "dr", "the interrupted draft returns");
+}
+
 fn pane(target: &str, window: &str) -> drover_core::remote_agents_shared::PaneInfo {
     drover_core::remote_agents_shared::PaneInfo {
         target: target.into(),
