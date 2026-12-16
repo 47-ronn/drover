@@ -58,6 +58,7 @@ pub(crate) fn bare() -> Ui {
         wf_sel_id: String::new(),
         wf_filter: crate::wf_filter::WfFilter::default(),
         seen_wf: std::collections::HashMap::new(),
+        wf_boot_seeded: false,
         seen_env: std::collections::HashMap::new(),
         mail_boot_seeded: false,
         hit: Hit::default(),
@@ -810,9 +811,15 @@ fn the_emitter_quiets_the_withdraws_lifecycle_transition() {
 /// The workflow factory for the 962 pins: a live `armed` row, the
 /// shape the board carries (the 845 factory's fields).
 fn wf962(state: &str) -> drover_core::Workflow {
+    wf962_id("wf-962", "w962", state)
+}
+
+/// The same factory with an explicit identity (the 57-family pins need
+/// several rows in one board).
+fn wf962_id(id: &str, name: &str, state: &str) -> drover_core::Workflow {
     drover_core::Workflow {
-        id: "wf-962".into(),
-        name: "w962".into(),
+        id: id.into(),
+        name: name.into(),
         sources: Vec::new(),
         join: drover_core::workflow::Join::All,
         dst_agent: "local".into(),
@@ -913,6 +920,94 @@ fn the_confirm_quiets_the_cancels_board_catchup() {
             .iter()
             .any(|t| t.text.contains("w962w ended: cancelled")),
         "a cancel we did not cause stays loud: {:?}",
+        ui.toasts
+    );
+}
+
+/// The 1118 sweep's hole (BACKLOG #57): a workflow that armed and DIED
+/// before the board ever saw it alive (arm → fired → refused → failed
+/// inside one engine tick) arrived as a new-to-us row already
+/// `ended:failed` — the seed used to swallow it ("just an arm"), but
+/// the loop broke while the operator was elsewhere, the break family's
+/// own law. The seed truth table: needs-human speaks, a break-ending
+/// speaks its words (and rings the bell), done/cancelled stay silent.
+#[test]
+fn an_unseen_break_speaks_armed_and_died_while_done_stays_silent() {
+    let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+    // Seed the console with a live row so the next snapshot is a diff,
+    // not the boot seed (the boot seed stays history — the recipe's
+    // arm happens under a RUNNING console).
+    ui.store.insert(&wf962("armed")).unwrap();
+    let board = drover_core::board::shared();
+    {
+        board.blocking_write().workflows = vec![wf962("armed")];
+    }
+    ui.note_changes(&board.blocking_read());
+    assert!(
+        ui.toasts.is_empty(),
+        "the seed stays silent: {:?}",
+        ui.toasts
+    );
+    // The CLI hand arms two workflows and both die inside one tick:
+    // the console's first sight of them is already their endings.
+    let died = wf962_id("wf-1118", "w1118", "ended:failed");
+    let done = wf962_id("wf-1118d", "w1118d", "ended:done");
+    {
+        board.blocking_write().workflows = vec![wf962("armed"), died, done];
+    }
+    ui.note_changes(&board.blocking_read());
+    assert!(
+        ui.toasts.iter().any(|t| t
+            .text
+            .contains("w1118 ended: failed (armed and died before the board saw it)")),
+        "the unseen break speaks its words: {:?}",
+        ui.toasts
+    );
+    assert!(
+        !ui.toasts.iter().any(|t| t.text.contains("w1118d")),
+        "an unseen done stays silent (forward progress): {:?}",
+        ui.toasts
+    );
+    // The row is consumed: the next identical frame is quiet (once per
+    // sight — the map, not the arm, decides).
+    ui.note_changes(&board.blocking_read());
+    assert_eq!(
+        ui.toasts
+            .iter()
+            .filter(|t| t.text.contains("armed and died"))
+            .count(),
+        1,
+        "once per sight, not once per frame: {:?}",
+        ui.toasts
+    );
+}
+
+/// The live find of wave 1188 (the 983 law's workflows twin): a console
+/// that booted into an EMPTY room used to re-seed forever — the empty
+/// `seen_wf` map kept routing every arrival into the boot-seed branch,
+/// so the first workflow the console ever saw (its operator armed it
+/// from the CLI minutes later!) was swallowed as "boot history". The
+/// flag decides now; the arrival is judged by the seed truth table.
+#[test]
+fn an_empty_room_console_judges_its_first_arrival_not_boot_seeds_it() {
+    let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+    let board = drover_core::board::shared();
+    // Boot into an EMPTY room: the boot seed consumes the empty snapshot.
+    ui.note_changes(&board.blocking_read());
+    assert!(ui.wf_boot_seeded, "the boot seed ran once");
+    assert!(ui.toasts.is_empty(), "the empty boot stays silent");
+    // The operator arms from the CLI; the workflow dies within one tick:
+    // the console's first sight of it is already the verdict.
+    let died = wf962_id("wf-1188", "w1188", "ended:failed");
+    {
+        board.blocking_write().workflows = vec![died];
+    }
+    ui.note_changes(&board.blocking_read());
+    assert!(
+        ui.toasts.iter().any(|t| t
+            .text
+            .contains("w1188 ended: failed (armed and died before the board saw it)")),
+        "the first arrival is news, not boot history: {:?}",
         ui.toasts
     );
 }

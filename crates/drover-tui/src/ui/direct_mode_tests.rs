@@ -432,6 +432,7 @@ pub(crate) fn ui_with_engine() -> (
         wf_sel_id: String::new(),
         wf_filter: crate::wf_filter::WfFilter::default(),
         seen_wf: std::collections::HashMap::new(),
+        wf_boot_seeded: false,
         seen_env: std::collections::HashMap::new(),
         mail_boot_seeded: false,
         hit: Hit::default(),

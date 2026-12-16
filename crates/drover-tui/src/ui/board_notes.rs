@@ -43,19 +43,55 @@ impl Ui {
         }
         self.notif_prev = Some(now.clone());
 
-        if self.seen_wf.is_empty() {
-            // First snapshot: seed. History is not news.
+        if !self.wf_boot_seeded {
+            // First snapshot: seed. History is not news. The flag, not
+            // `seen_wf.is_empty()`, decides (the 983 law, the mail's
+            // twin): a console that booted into an EMPTY room must not
+            // re-seed forever — its first live arrival is news, judged
+            // by the seed truth table below, not swallowed as boot
+            // history (found live, wave 1188: the arm's row never
+            // toasted because the empty map kept routing it here).
+            self.wf_boot_seeded = true;
             self.seen_wf = now;
             return;
         }
         let mut events: Vec<(String, bool)> = Vec::new();
         for w in &b.workflows {
             let Some(prev) = self.seen_wf.get(&w.id) else {
-                // New to us. Usually that is just an arm (no news), but a
-                // workflow that is ALREADY parked on a human between two
-                // snapshots is news — say it.
+                // New to us. Usually that is just an arm (no news), but two
+                // shapes of "new" are news:
+                // - a workflow ALREADY parked on a human between two
+                //   snapshots is news — say it (the hand is required);
+                // - a workflow that armed and DIED before the board ever
+                //   saw it alive (arm → fired → refused → failed inside
+                //   one tick) used to seed silently too — but the loop
+                //   broke while the operator was elsewhere, which is the
+                //   break family's own law (the 973 grammar: the toast
+                //   fades, the pulse reaches them; R re-arm is the hand).
+                //   The 1118 sweep found the hole, the owner's queue
+                //   carries it as #57. done/cancelled stay silent:
+                //   forward progress, or a verdict a human already spoke.
                 if w.is_needs_human() {
                     events.push((drover_core::needs_you::needs_you_words(&w.name), true));
+                } else if let Some(WfState::Ended { ending }) = w.state_of() {
+                    if ending.is_break() {
+                        let words = format!(
+                            "{} ended: {} (armed and died before the board saw it)",
+                            w.name,
+                            ending.as_str()
+                        );
+                        events.push((words.clone(), true));
+                        // The same mouth the seen-transition break rings:
+                        // the pulse is the out-of-band carrier of "the
+                        // loop broke while you were elsewhere" — here the
+                        // operator may have never had the row on screen
+                        // at all (a CLI/script arm and a same-tick death).
+                        emit_terminal_notification(
+                            self.notify_mode,
+                            self.term_caps,
+                            &format!("drover: {words}"),
+                        );
+                    }
                 }
                 continue;
             };

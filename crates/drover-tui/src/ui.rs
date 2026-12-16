@@ -1653,6 +1653,15 @@ pub(crate) struct Ui {
     /// Last seen workflow states — the console turns transitions into
     /// toasts (a workflow that needs you or ends must not go unnoticed).
     pub(crate) seen_wf: std::collections::HashMap<String, String>,
+    /// The workflows' boot-seed pass has run (the 983 law, the mail's
+    /// twin): the FIRST note_changes call seeds silently — history is not
+    /// news — but a row that arrives AFTER that pass is judged by the
+    /// seed truth table (needs-human speaks; a break-ending speaks,
+    /// #57; done/cancelled stay silent). Unlike `seen_wf.is_empty()`,
+    /// this flag lifts the boot quiet even when the room carried no
+    /// workflows at boot — an empty map must not mean "still seeding",
+    /// or the first hour of arrivals would all be boot history.
+    pub(crate) wf_boot_seeded: bool,
     /// The envelope states already toasted (the mail lifecycle, once per
     /// transition — the needs-you pattern).
     pub(crate) seen_env: std::collections::HashMap<String, String>,
@@ -2052,6 +2061,7 @@ fn app(
         wf_sel_id: String::new(),
         wf_filter: crate::wf_filter::WfFilter::default(),
         seen_wf: std::collections::HashMap::new(),
+        wf_boot_seeded: false,
         seen_env: std::collections::HashMap::new(),
         mail_boot_seeded: false,
         hit: Hit::default(),
