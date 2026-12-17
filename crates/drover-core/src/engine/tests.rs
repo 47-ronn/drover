@@ -4460,9 +4460,15 @@ async fn a_send_only_target_refuses_before_the_wire() {
 /// A FROZEN dst cannot park the serial tick: the fire dispatch is
 /// bounded by the probe timeout — the tick completes, the workflow
 /// stays armed with the honest note, and the next tick retries.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_frozen_dst_cannot_park_the_fire() {
     use std::future::pending;
+    // start_paused: the dispatch below never resolves, so the runtime is
+    // idle while the fire waits out PROBE_TIMEOUT — tokio auto-advances the
+    // paused clock to the deadline and the bound passes in milliseconds.
+    // As a plain #[tokio::test] this test paid the 10 s for real on every
+    // gate run (the suite's wall time was exactly this test; found and
+    // fixed wave 1221).
     struct FrozenDst;
     impl Fleet for FrozenDst {
         async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {

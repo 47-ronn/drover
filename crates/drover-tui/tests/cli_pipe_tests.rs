@@ -20,8 +20,21 @@ use std::time::{Duration, Instant};
 use drover_core::workflow::{Join, Workflow};
 
 /// A fresh store path per test — sibling suites share /tmp's tempdir.
+/// The base is tmpfs (/dev/shm) when the machine has it: the seed below
+/// pays one commit per workflow through the real Store boundary, and on
+/// ext4 every commit is an fsync — the 600-row fixture alone cost the
+/// gate ~9 s (the wave-1220 class: bulk seeding hates per-commit
+/// fsyncs). tmpfs keeps every byte of the boundary real — the child
+/// binary still reads a true file — and drops only the disk round-trips.
+/// No /dev/shm (exotic container): falls back to temp_dir, just slower.
 fn seeded_store(tag: &str, rows: usize) -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
+    let shm = std::path::PathBuf::from("/dev/shm");
+    let base = if shm.is_dir() {
+        shm
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = base.join(format!(
         "drover-pipe-{}-{}-{}",
         std::process::id(),
         tag,
