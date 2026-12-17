@@ -1493,6 +1493,54 @@ async fn all_join_blocks_when_a_source_fails() {
     assert_eq!(events[0].line, "workflow test ended blocked");
 }
 
+/// §5: the join's barrier-break note rides the fired path's law — the
+/// host's raw stderr (a colored panic rides the wire unstripped) must
+/// never reach the board as ANSI garbage.
+#[tokio::test]
+async fn a_failed_source_note_carries_no_ansi_garbage() {
+    let s = tmp_store("blocked-ansi");
+    s.insert(&wf_all(&[("a", "t1"), ("b", "t2")])).unwrap();
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "ok");
+    let mut t = task("", TaskStatus::Failed);
+    t.error = Some("\x1b[91mError:\x1b[0m dead".into());
+    t.exit_code = Some(1);
+    fleet
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(("b".into(), "t2".into()), t);
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Ended {
+            ending: Ending::Blocked
+        }
+    );
+    let note = s.get("w1").unwrap().unwrap().note.unwrap();
+    assert_eq!(note, "source b#t2 failed: Error: dead");
+}
+
+/// §5: never a dangling "failed: " — the wire allows `error: null`, and
+/// the exit code speaks when the host delivered neither side.
+#[tokio::test]
+async fn a_failed_source_with_no_error_still_speaks_its_exit() {
+    let s = tmp_store("blocked-empty");
+    s.insert(&wf_all(&[("a", "t1"), ("b", "t2")])).unwrap();
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "ok");
+    let mut t = task("", TaskStatus::Failed);
+    t.result = Some(String::new());
+    t.error = None;
+    t.exit_code = Some(7);
+    fleet
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(("b".into(), "t2".into()), t);
+    tick(&s, &fleet, "drover").await;
+    let note = s.get("w1").unwrap().unwrap().note.unwrap();
+    assert_eq!(note, "source b#t2 failed: (no output; exit 7)");
+}
+
 #[tokio::test]
 async fn any_join_fires_on_first_terminal_with_race_context() {
     let s = tmp_store("anyjoin");

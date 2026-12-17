@@ -776,7 +776,13 @@ async fn step_armed<F: Fleet>(
                 }
                 TaskStatus::Failed => {
                     if failed.is_none() {
-                        failed = Some((src.clone(), t.error.unwrap_or_default()));
+                        // §5: the failed gist travels to the board note, the
+                        // journal and the follow-up context — it speaks the
+                        // fired path's law (task_output): no escape codes,
+                        // result/error precedence, and never a dangling
+                        // "failed: " (the exit code speaks when the host
+                        // delivered neither side).
+                        failed = Some((src.clone(), task_output(&t)));
                     }
                 }
                 _ => pending.push(src.clone()),
