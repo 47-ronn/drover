@@ -158,11 +158,15 @@ before `build.rs` could seed a stub. Without a built dist a bare
 `cargo build` embeds an honest stub page. The crate's own layout,
 Android recipe, and honesty ledger: `crates/drover-app/README.md`.
 
-### Android (0.7, in progress)
+### Android (0.7)
 
 The same library builds for Android (`crates/drover-app/gen/android`,
 committed; `cargo tauri android build --apk --target aarch64 --debug` —
-the NDK's clang rides `CC/AR_<triple>` env for the C deps). The phone
+the NDK's clang rides `CC/AR_<triple>` env for the C deps). **Release
+signing is opt-in** — a keystore by env locally, two repo secrets on CI;
+with them the release tag ships a signed `drover-app_aarch64.apk`, until
+then the honestly-named `_debug` (the recipe and the honesty ledger:
+`crates/drover-app/README.md`). The phone
 joins the room as a **peer and a view, never a pane host**: its config
 is a file pushed to the app's private dir — `files/drover.toml`:
 
