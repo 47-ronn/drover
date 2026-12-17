@@ -14,9 +14,32 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release signing is opt-in by env: DROVER_APP_SIGNING_PROPS points at a
+// properties file (storeFile/storePassword/keyAlias/keyPassword) that lives
+// OUTSIDE the repo (chmod 600 — see README "Android"). Set-but-missing is a
+// hard stop: a silently unsigned release apk would lie about what it is.
+// Without the env nothing changes — CI keeps shipping the honest debug apk.
+val signingProps = System.getenv("DROVER_APP_SIGNING_PROPS")?.let { path ->
+    val propsFile = File(path)
+    check(propsFile.isFile) {
+        "DROVER_APP_SIGNING_PROPS=$path does not point at a readable properties file"
+    }
+    Properties().apply { propsFile.inputStream().use { load(it) } }
+}
+
 android {
     compileSdk = 37
     namespace = "dev.drover.app"
+    signingConfigs {
+        if (signingProps != null) {
+            create("droverRelease") {
+                storeFile = File(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "dev.drover.app"
@@ -39,6 +62,9 @@ android {
             }
         }
         getByName("release") {
+            if (signingProps != null) {
+                signingConfig = signingConfigs.getByName("droverRelease")
+            }
             optimization {
                enable = true
             }

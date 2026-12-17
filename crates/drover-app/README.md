@@ -72,8 +72,23 @@ cargo tauri android build --apk --target aarch64 --debug
 - `versionName` comes from `gen/android/app/tauri.properties`, which the
   tauri CLI writes ONLY if `version` exists in `tauri.conf.json` — remove
   the key and gradle silently ships "1.0".
-- What ships today is the **debug-signed** apk, honestly named `_debug`;
-  a release keystore is the owner's pending call.
+- Release signing is **opt-in by env**. Point `DROVER_APP_SIGNING_PROPS`
+  at a properties file (`storeFile`/`storePassword`/`keyAlias`/
+  `keyPassword`) that lives OUTSIDE the repo (`chmod 600` — the room-token
+  rule applies to it too), then build without `--debug`:
+
+  ```bash
+  JAVA_HOME=~/Android/jdk ANDROID_HOME=~/Android/Sdk \
+  DROVER_APP_SIGNING_PROPS=~/.config/drover-app/release-signing.properties \
+  cargo tauri android build --apk --target aarch64
+  ```
+
+  Set-but-missing is a hard gradle stop: a silently unsigned release apk
+  would lie about what it is. Without the env nothing changes.
+- What ships from CI is still the **debug-signed** apk, honestly named
+  `_debug`: the repo holds no keystore and no passwords. A signed release
+  artifact on GitHub releases needs the owner's repo secrets first
+  (encoded keystore + properties), then a release.yml follow-up.
 
 ## Tests
 
