@@ -243,19 +243,6 @@ mod mouse_sel;
 mod screen;
 mod workflows;
 
-/// The console-mode log file: next to the store (drover.log), so `drover.log`
-/// diagnostics live where the data does.
-pub(crate) fn drover_log_path() -> std::path::PathBuf {
-    // Prefer the same dir as --db if given, else the data default.
-    let db = std::env::args()
-        .position(|a| a == "--db")
-        .and_then(|i| std::env::args().nth(i + 1))
-        .map(std::path::PathBuf::from);
-    let path = log_path_for(db.as_deref());
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
-    path
-}
-
 /// The log file is bounded like every store table (the wave-69 prune
 /// family): past [`LOG_CAP`] bytes the boot keeps only the newest
 /// [`LOG_KEEP`] bytes (line-snapped) under a cut marker. Append-forever
@@ -316,56 +303,6 @@ pub(crate) fn trim_log(path: &std::path::Path, cap: u64, keep: u64) -> bool {
     trimmed.is_ok()
 }
 
-/// Which surface this invocation routes to — decided from the raw args
-/// BEFORE clap parses, because the console branch carries boot side
-/// effects (the log file next to the store: `create_dir_all`, then
-/// `trim_log`, then open-for-append) and clap's meta exits must not pay
-/// them (the wave-1218 find, live: a bare `drover --help` created
-/// `<data>/drover/drover.log` on a fresh machine — a "print and exit"
-/// path that writes to disk).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Route {
-    /// A store-managing verb (`list`, `dump`, …) — the machine mouth; the
-    /// `Some(cmd)` arm manages it (exit codes, SIGPIPE) and tracing goes
-    /// to stderr.
-    Verb,
-    /// `--headless`: the engine daemon, no console.
-    Headless,
-    /// The interactive console — the only route that owns the log file.
-    Console,
-    /// clap's meta exits (`--help`/`-h`/`--version`/`-V`): print and get
-    /// out — side-effect-free by contract.
-    Meta,
-}
-
-/// Pure routing decision. Help/version win over everything (clap would
-/// print them regardless of what else is on the line). A verb word wins
-/// over `--headless` (both on one line is nonsense; clap would reject it
-/// — the verb's the safer guess for the log decision). `wait` is
-/// INTENTIONALLY not in the verb list: it routes like the console (its
-/// tracing rides the log file next to `--db`, keeping a script's stdout
-/// clean) while the `Some(cmd)` arm still manages it as a verb. Unknown
-/// flags (`--bogus`) also route console — the distinction is clap's to
-/// make at parse time; the routing decision can't know them beforehand.
-pub(crate) fn route_of(args: &[String]) -> Route {
-    const SUBCOMMANDS: [&str; 9] = [
-        "arm", "send", "list", "tasks", "approve", "cancel", "log", "inbox", "dump",
-    ];
-    if args
-        .iter()
-        .any(|a| matches!(a.as_str(), "--help" | "-h" | "--version" | "-V"))
-    {
-        return Route::Meta;
-    }
-    if args.iter().any(|a| SUBCOMMANDS.contains(&a.as_str())) {
-        return Route::Verb;
-    }
-    if args.iter().any(|a| a == "--headless") {
-        return Route::Headless;
-    }
-    Route::Console
-}
-
 #[tokio::main]
 
 async fn main() -> Result<()> {
@@ -375,16 +312,36 @@ async fn main() -> Result<()> {
     // auto-detection panics. ring is what remote-agents-mcp uses; match it.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    // Parse FIRST — nothing before it touches the disk, so clap's meta
+    // exits (--help/--version) and its usage refusals are side-effect-free
+    // BY CONSTRUCTION (the wave-1218 goal, made structural in 1219: the
+    // routing decision and the log path used to be guessed from raw argv,
+    // and the argv scan only knew `--db X` — `--db=X` sent the console's
+    // log to the data default while every surface promised the store's
+    // dir). Every routing decision below reads the PARSED args, and the
+    // log path reads the parsed store path.
+    let cli = Cli::parse();
+    let cfg = Config::resolve(
+        cli.relay.clone(),
+        cli.room.clone(),
+        cli.token.clone(),
+        cli.id.clone(),
+        cli.name.clone(),
+        cli.tags.clone(),
+        cli.encryption_key.clone(),
+        cli.db.clone(),
+    );
+
     // Console mode owns the terminal: engine logs would corrupt the TUI.
-    // Route them to a log file (drover.log next to the store) instead;
-    // RUST_LOG still controls the level. Subcommands & headless print as usual.
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let route = route_of(&args);
-    let is_console = matches!(route, Route::Console);
+    // Route them to a log file NEXT TO THE STORE — exactly where --db said,
+    // both spellings (log_path_for over cfg.db_path) — instead; RUST_LOG
+    // still controls the level. Verbs & headless print as usual (tracing
+    // to stderr; a script's stdout stays clean either way).
+    let is_console = cli.cmd.is_none() && !cli.headless;
+    let log_path = log_path_for(Some(&cfg.db_path));
     let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     if is_console {
-        let log_path = drover_log_path();
         trim_log(&log_path, LOG_CAP, LOG_KEEP);
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -426,17 +383,6 @@ async fn main() -> Result<()> {
         tracing::error!("drover panic: thread {name} at {loc}: {payload}");
     }));
 
-    let cli = Cli::parse();
-    let cfg = Config::resolve(
-        cli.relay.clone(),
-        cli.room.clone(),
-        cli.token.clone(),
-        cli.id.clone(),
-        cli.name.clone(),
-        cli.tags.clone(),
-        cli.encryption_key.clone(),
-        cli.db.clone(),
-    );
     let store = Arc::new(Store::load(cfg.db_path.clone()));
 
     // P3 #11: the CLI can override the [ui] config file per flag.
@@ -794,51 +740,5 @@ mod agents_md_parity {
             missing.is_empty(),
             "CLI verbs not named in AGENTS.md: {missing:?}"
         );
-    }
-}
-
-#[cfg(test)]
-mod route_tests {
-    use super::{route_of, Route};
-
-    fn a(args: &[&str]) -> Vec<String> {
-        args.iter().map(|s| s.to_string()).collect()
-    }
-
-    /// The routing truth table (the wave-1218 root: the decision moved out
-    /// of main's inline heuristic so the meta path could stop paying the
-    /// console branch's boot side effects).
-    #[test]
-    fn the_route_truth_table() {
-        // Bare invocation = the console.
-        assert_eq!(route_of(&a(&[])), Route::Console);
-        // Verb words route to the machine mouth, wherever they sit.
-        assert_eq!(route_of(&a(&["list"])), Route::Verb);
-        assert_eq!(route_of(&a(&["--db", "/tmp/x.db", "list"])), Route::Verb);
-        assert_eq!(route_of(&a(&["arm", "--name", "w"])), Route::Verb);
-        // Headless daemon.
-        assert_eq!(route_of(&a(&["--headless"])), Route::Headless);
-        assert_eq!(
-            route_of(&a(&["--headless", "--room", "dev"])),
-            Route::Headless
-        );
-        // Meta exits win over everything — clap would print them regardless.
-        for meta in ["--help", "-h", "--version", "-V"] {
-            assert_eq!(route_of(&a(&[meta])), Route::Meta, "{meta} alone");
-            assert_eq!(route_of(&a(&[meta, "list"])), Route::Meta, "{meta} + verb");
-            assert_eq!(
-                route_of(&a(&["--db", "x", meta])),
-                Route::Meta,
-                "verb + {meta}"
-            );
-        }
-        // `wait` INTENTIONALLY routes console (its tracing rides the log
-        // next to --db; the verb arm still manages it).
-        assert_eq!(
-            route_of(&a(&["wait", "w", "--until", "done"])),
-            Route::Console
-        );
-        // Unknown flags route console — clap decides at parse time.
-        assert_eq!(route_of(&a(&["--bogus"])), Route::Console);
     }
 }

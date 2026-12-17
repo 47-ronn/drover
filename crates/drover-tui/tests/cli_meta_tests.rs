@@ -1,12 +1,12 @@
 //! The meta surface is side-effect-free (the wave-1218 find, reproduced
-//! live before the fix): a bare `drover --help` routed through the console
-//! branch BEFORE clap parsed, and the console branch's boot work created
+//! live before the fix): `--help` used to route through the console
+//! branch BEFORE clap parsed, and that branch's boot work created
 //! `<data>/drover/` and `drover.log` — a "print and exit" path that wrote
-//! to the disk (and would trim the owner's real log past 1 MB). The route
-//! decision (`route_of`) now sends the meta exits around the log work;
-//! these tests hold the contract with the REAL binary against a scratch
-//! XDG world: help/version print their words, exit happy, and leave
-//! NOTHING behind.
+//! to the disk (and would trim the owner's real log past 1 MB). Since the
+//! wave-1219 reorder the PARSE happens first — nothing runs before clap —
+//! so the meta exits are side-effect-free BY CONSTRUCTION; these tests
+//! hold that contract with the REAL binary against a scratch XDG world:
+//! help/version print their words, exit happy, and leave NOTHING behind.
 
 use std::process::Command;
 

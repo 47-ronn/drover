@@ -1944,6 +1944,14 @@ impl Ui {
 
     /// Wave 197: apply a freshly loaded `[ui]` config live — notify mode,
     /// scrollback, poll cadence. The file edits apply without a restart.
+    /// The log file THIS console writes: next to the store's own path —
+    /// the same resolution the boot used when it opened the file (the
+    /// wave-1219 root: F4 must answer where the diagnostics ACTUALLY go,
+    /// resolved from the store, not an argv guess that missed `--db=X`).
+    pub(crate) fn log_path(&self) -> std::path::PathBuf {
+        crate::log_path_for(Some(self.store.path()))
+    }
+
     pub(crate) fn apply_ui_config(&mut self, cfg: &drover_core::config::UiConfig) {
         self.cfg = cfg.clone();
         self.scrollback = cfg.scrollback;

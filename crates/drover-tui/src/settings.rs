@@ -24,7 +24,10 @@ use ratatui::Frame;
 /// The rows the settings modal draws — the ONE source for the renderer
 /// and the geometry ([`settings_rect`] sizes the box from this; a row
 /// added here rides the box with no second place to update).
-pub(crate) fn settings_rows(cfg: &UiConfig) -> Vec<Line<'static>> {
+/// `log` is the file THIS console writes (resolved from the store's own
+/// path at boot) — the row must answer where the diagnostics actually go,
+/// not a guess re-derived from argv.
+pub(crate) fn settings_rows(cfg: &UiConfig, log: &std::path::Path) -> Vec<Line<'static>> {
     vec![
         Line::from(Span::styled(
             "effective [ui] settings · esc close",
@@ -46,10 +49,7 @@ pub(crate) fn settings_rows(cfg: &UiConfig) -> Vec<Line<'static>> {
         ]),
         Line::from(vec![
             Span::styled(format!("{:<14}", "log file"), Style::new().fg(PAL.subtext)),
-            Span::styled(
-                crate::drover_log_path().display().to_string(),
-                Style::new().fg(PAL.accent),
-            ),
+            Span::styled(log.display().to_string(), Style::new().fg(PAL.accent)),
         ]),
         Line::from(Span::styled(
             "              engine + console diagnostics (RUST_LOG)",
@@ -115,8 +115,8 @@ pub(crate) fn settings_rows(cfg: &UiConfig) -> Vec<Line<'static>> {
 /// terminal genuinely narrower than the content clips the rows AT the
 /// border, and [`render_settings`] NAMES that cut in the title; the
 /// render never paints past the border either way).
-pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig) -> Rect {
-    let rows = settings_rows(cfg);
+pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig, log: &std::path::Path) -> Rect {
+    let rows = settings_rows(cfg, log);
     let widest = rows.iter().map(Line::width).max().unwrap_or(0) as u16;
     let height = (rows.len() as u16).saturating_add(2);
     let width = widest.saturating_add(2);
@@ -135,8 +135,8 @@ pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig) -> Rect {
 /// poll hint reads `cadence (min ` for `min 250 ms`). When any row
 /// exceeds the inner width the title carries ` x{N}+`, where the Info
 /// family names it.
-pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig) {
-    let rows = settings_rows(cfg);
+pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig, log: &std::path::Path) {
+    let rows = settings_rows(cfg, log);
     let inner_w = area.width.saturating_sub(2);
     let widest = rows.iter().map(|row| row.width()).max().unwrap_or(0);
     let title = match crate::detail::cut_word(widest, usize::from(inner_w)) {
@@ -173,6 +173,13 @@ pub(crate) fn settings_key(ui: &mut Ui) -> Result<()> {
 #[cfg(test)]
 mod render_tests {
     use super::*;
+    use std::path::Path;
+
+    /// The log path rides the call since the wave-1219 root (F4 answers
+    /// where the diagnostics ACTUALLY go, resolved from the store's own
+    /// path) — the fixtures pass one canonical value; row geometry does
+    /// not depend on it.
+    const LOG_FIXTURE: &str = "/tmp/opencode/drover.log";
 
     fn frame_string(term: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
         let buf = term.backend().buffer();
@@ -197,7 +204,8 @@ mod render_tests {
         let backend = TestBackend::new(80, 20);
         let mut term = Terminal::new(backend).unwrap();
         let area = Rect::new(0, 0, 80, 20);
-        term.draw(|f| render_settings(f, area, &cfg)).unwrap();
+        term.draw(|f| render_settings(f, area, &cfg, Path::new(LOG_FIXTURE)))
+            .unwrap();
         let s = frame_string(&term);
         assert!(s.contains("ui settings"), "the title renders: {s}");
         // The rows never spill below the area: everything is inside 20 rows.
@@ -212,11 +220,11 @@ mod render_tests {
     #[test]
     fn settings_rect_is_what_its_rows_need_not_the_help_window() {
         let cfg = UiConfig::default();
-        let rows = settings_rows(&cfg);
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE));
         let widest = rows.iter().map(Line::width).max().unwrap_or(0);
         assert_eq!(rows.len(), 12, "fixture honesty: the content rows");
         assert_eq!(widest, 65, "fixture honesty: the widest row");
-        let r = settings_rect(Rect::new(0, 0, 150, 42), &cfg);
+        let r = settings_rect(Rect::new(0, 0, 150, 42), &cfg, Path::new(LOG_FIXTURE));
         assert_eq!(
             r.height as usize,
             rows.len() + 2,
@@ -236,7 +244,7 @@ mod render_tests {
     #[test]
     fn the_board_row_speaks_the_tick_cadence_and_the_r_remedy() {
         let cfg = UiConfig::default();
-        let rows = settings_rows(&cfg);
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE));
         let board = rows
             .iter()
             .find(|r| r.spans.iter().any(|s| s.content.starts_with("board")))
@@ -264,8 +272,9 @@ mod render_tests {
 
         let cfg = UiConfig::default();
         let mut term = Terminal::new(TestBackend::new(150, 44)).unwrap();
-        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg);
-        term.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg, Path::new(LOG_FIXTURE));
+        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+            .unwrap();
         let s = frame_string(&term);
         assert!(
             s.contains("cadence (min 250 ms)"),
@@ -302,8 +311,9 @@ mod render_tests {
         // width is 58, the widest row (65) exceeds it — the title names
         // the cut where the rows actually slice.
         let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
-        let r = settings_rect(Rect::new(0, 0, 60, 16), &cfg);
-        term.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        let r = settings_rect(Rect::new(0, 0, 60, 16), &cfg, Path::new(LOG_FIXTURE));
+        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+            .unwrap();
         let s = frame_string(&term);
         assert!(
             s.contains("ui settings x58+"),
@@ -312,8 +322,9 @@ mod render_tests {
         // A frame that fits the box names no cut (the marker is the
         // clamp's word, not a fixture of the title).
         let mut wide = Terminal::new(TestBackend::new(150, 44)).unwrap();
-        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg);
-        wide.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg, Path::new(LOG_FIXTURE));
+        wide.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+            .unwrap();
         assert!(
             !frame_string(&wide).contains("x58+"),
             "a fitting frame names no cut"
@@ -332,14 +343,15 @@ mod render_tests {
 
         let cfg = UiConfig::default();
         let area = Rect::new(0, 0, 46, 12);
-        let r = settings_rect(area, &cfg);
-        let rows = settings_rows(&cfg);
+        let r = settings_rect(area, &cfg, Path::new(LOG_FIXTURE));
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE));
         assert!(
             (r.height as usize) < rows.len() + 2,
             "fixture honesty: this terminal genuinely clamps the box"
         );
         let mut term = Terminal::new(TestBackend::new(46, 12)).unwrap();
-        term.draw(|f| render_settings(f, r, &cfg)).unwrap();
+        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+            .unwrap();
         let lines: Vec<String> = frame_string(&term).lines().map(String::from).collect();
         // Below the box: no content at all.
         for (y, line) in lines.iter().enumerate().skip(r.bottom() as usize) {

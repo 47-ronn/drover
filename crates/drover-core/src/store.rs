@@ -13,7 +13,7 @@ use crate::workflow::{state_rank, Ending, Join, SourceRef, VerifyStep, Workflow}
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 /// One recorded run event (the journal behind `drover log`).
@@ -123,6 +123,14 @@ pub struct ResumeTask {
 
 pub struct Store {
     db: Mutex<Connection>,
+    /// Where the store lives, exactly as `--db` spelled it. The log file
+    /// and every "next to the store" promise derive from HERE — one source
+    /// of truth, not a re-scan of raw argv (the wave-1219 root: the argv
+    /// scan only knew `--db X`, so `--db=X` sent the console's log to the
+    /// data default while F4 promised the store's dir). An in-memory
+    /// fallback still answers the requested path: that is the address the
+    /// operator gave.
+    path: PathBuf,
 }
 
 impl Store {
@@ -135,6 +143,11 @@ impl Store {
     /// OWN error instead of a poisoning one. Guard: `0.13` poison test.
     fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Where this store lives (the `--db` spelling, kept verbatim).
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Open (or create) the workflow store.
@@ -167,6 +180,7 @@ impl Store {
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
         Self {
             db: Mutex::new(conn),
+            path,
         }
     }
 
