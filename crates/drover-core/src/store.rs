@@ -2549,15 +2549,19 @@ mod tests {
         // NEWER rows land: its evidence falls outside the window and dies.
         s.set_envelope_failed(&env.id, "boom").unwrap();
         {
-            let conn = s.db();
+            // The same wave-1220 rule as the first seed: bulk is ONE
+            // transaction, not one fsync per row.
+            let mut conn = s.db();
+            let tx = conn.transaction().unwrap();
             for i in 0..super::EVENT_CAP {
-                conn.execute(
+                tx.execute(
                     "INSERT INTO events (at, kind, reference, detail)
                      VALUES (?1, 'note', 'fresh-run', 'history')",
                     [9_000_000_000_000i64 + i as i64],
                 )
                 .unwrap();
             }
+            tx.commit().unwrap();
         }
         // A transition on a SECOND envelope fires the prune again.
         let env2 = s.queue_envelope("local", "proof2", "body2", "me").unwrap();

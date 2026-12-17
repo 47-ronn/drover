@@ -350,9 +350,17 @@ mod tests {
         // second pass is a no-op (the idempotence the 10 s cadence leans
         // on), a broken file is skipped while the healthy one still arms,
         // and a missing directory is a quiet no-op.
-        let dir = std::env::temp_dir().join(format!("drover-rescan-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "drover-rescan-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::load(dir.join("store.db"));
+        // The store rides memory (the wave-1220 rule); the DIR is the
+        // loader's subject — the tomls it scans must be real files.
+        let store = Store::load(":memory:".into());
         std::fs::write(
             dir.join("gated.toml"),
             "name = \"hrescan\"\ndst = \"local\"\nprompt = \"declared\"\ngate = true\n",
@@ -539,7 +547,7 @@ task = "t2"
         ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.toml"), TOML_FULL).unwrap();
-        let store = crate::Store::load(dir.join("s.db"));
+        let store = crate::Store::load(":memory:".into());
 
         let (armed, skipped, broken) = load_declared(&store, &dir).unwrap();
         assert_eq!((armed, skipped), (1, 0));
@@ -573,7 +581,7 @@ mod loader_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         ));
-        let store = crate::Store::load(dir.join("w.db"));
+        let store = crate::Store::load(":memory:".into());
         let (armed, skipped, broken) =
             load_declared(&store, &dir.join("missing")).expect("no dir is not an error");
         assert_eq!((armed, skipped, broken.len()), (0, 0, 0));
@@ -602,8 +610,7 @@ mod loader_tests {
             "name = \"loader-broken\"\ndst = \"\"\nprompt = \"p\"\n",
         )
         .unwrap();
-        let db = dir.join("w.db");
-        let store = crate::store::Store::load(db);
+        let store = crate::store::Store::load(":memory:".into());
         let (armed, skipped, broken) = load_declared(&store, &dir).expect("the boot survives");
         assert_eq!(armed, 1, "the good file armed");
         assert_eq!(skipped, 1, "the empty-spine file skipped");
@@ -646,8 +653,7 @@ mod loader_tests {
             "name = \"loader-mzero\"\ndst = \"local\"\nprompt = \"p\"\nmax_iter = 0\n",
         )
         .unwrap();
-        let db = dir.join("w.db");
-        let store = crate::store::Store::load(db);
+        let store = crate::store::Store::load(":memory:".into());
         let (armed, _skipped, broken) = load_declared(&store, &dir).expect("the boot survives");
         assert_eq!(armed, 1, "the good file armed");
         assert_eq!(
@@ -690,8 +696,7 @@ mod loader_tests {
             "name = \"loader-vbroken\"\ndst = \"local\"\nprompt = \"p\"\nverify = \"\"\n",
         )
         .unwrap();
-        let db = dir.join("w.db");
-        let store = crate::store::Store::load(db);
+        let store = crate::store::Store::load(":memory:".into());
         let (armed, _skipped, broken) = load_declared(&store, &dir).expect("the boot survives");
         assert_eq!(armed, 1, "the good file armed");
         assert_eq!(

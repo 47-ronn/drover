@@ -326,14 +326,12 @@ mod tests {
     }
 
     fn store_with(workflows: &[Workflow]) -> Arc<Store> {
-        // Unique per call: the tests run in parallel threads in ONE process
-        // — a shared db file would bleed workflows across tests.
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static SEQ: AtomicUsize = AtomicUsize::new(0);
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("drover-apitest-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Arc::new(Store::load(dir.join("api.db")));
+        // Unique per call: every `:memory:` store is its own database, so
+        // the parallel threads cannot bleed workflows across tests — the
+        // unique-file dance kept that promise with a directory per test;
+        // memory keeps it with none (the wave-1220 class: test stores
+        // don't pay the disk).
+        let store = Arc::new(Store::load(":memory:".into()));
         for wf in workflows {
             store.insert(wf).unwrap();
         }
