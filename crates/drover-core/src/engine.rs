@@ -213,31 +213,28 @@ pub async fn tick<F: Fleet>(store: &Store, fleet: &F, initiator: &str) -> Vec<Wf
 
 /// [`tick`] with an injected clock and stall budget (tests; the board could
 /// call it with a synced clock too).
-pub(crate) async fn tick_at<F: Fleet>(
-    store: &Store,
-    fleet: &F,
-    initiator: &str,
-    now: u64,
-    stall_after: u64,
-    cooldown: &mut DeliveryCooldown,
-) -> Vec<WfNote> {
-    let active = match store.list_active() {
-        Ok(a) => a,
-        Err(e) => {
-            tracing::warn!("drover tick: load workflows: {e}");
-            return Vec::new();
-        }
-    };
+/// The stall sweep: a waiting state (armed/approved/fired/verifying) with
+/// no transition for `stall_after` ends `stalled` with the tick's own
+/// words. `needs_human` waits on a person, not on the fleet — never
+/// auto-stalls (the invariant, offline too). Pure store + clock: the
+/// online tick runs it before the step loop, and the run loop's OFFLINE
+/// branch runs it every pass (BACKLOG #46's remainder, the owner's
+/// «тик офлайн» word) — the deadline is a wall-clock fact, not a wire
+/// fact, so a stale row ends while the link is down instead of lying
+/// `armed` until the relay returns. The REST of the machine stays
+/// online-only: fires, polls and verify are the wire's judgment, and the
+/// wire-holds word (1193) keeps speaking for rows that wait on the link.
+pub(crate) fn sweep_stalled(store: &Store, now: u64, stall_after: u64) -> Vec<WfNote> {
     let mut events: Vec<WfNote> = Vec::new();
+    let Ok(active) = store.list_active() else {
+        return events;
+    };
     for wf in active {
-        // Corrupt state row: not actionable — park it with a note (one write).
+        // Unreadable rows are not stallable — the tick's own note speaks
+        // for them (this sweep never guesses at a state it cannot parse).
         let Some(state) = wf.state_of() else {
-            let _ = store.set_note(&wf.id, "state unreadable — ignored by the engine");
             continue;
         };
-
-        // Stalled: a waiting state with no transition for `stall_after`.
-        // `needs_human` waits on a person, not on the fleet — never auto-stalls.
         if matches!(
             state,
             WfState::Armed | WfState::Approved | WfState::Fired | WfState::Verifying
@@ -251,8 +248,76 @@ pub(crate) async fn tick_at<F: Fleet>(
                 line: stall_line(&wf.name),
             });
             tracing::warn!("drover: workflow {} stalled: {}", wf.id, note);
+        }
+    }
+    events
+}
+
+/// The offline park: a gated arm with NO sources is vacuously met — a
+/// store fact, not a wire fact — so the gate parks it while the link is
+/// down and the `!! 1 needs you` badge speaks without the network (the
+/// option-(б) slice of BACKLOG #46: the operator arms offline, the badge
+/// answers offline). The words are the online park's own. A join over
+/// sources does NOT park offline — its sources' verdicts are the room's
+/// words, and firing blind is exactly what the wire must judge; an
+/// UNGATED arm does not fire offline either (the fire is a dispatch, the
+/// dispatch is the wire — step_dispatch's ordering stands). `needs_human`
+/// never stalls and never re-parks here: this leg only turns a waiting
+/// gate into a parked one, once.
+pub(crate) fn park_vacuous_offline(store: &Store) -> Vec<WfNote> {
+    let mut events: Vec<WfNote> = Vec::new();
+    let Ok(active) = store.list_active() else {
+        return events;
+    };
+    for wf in active {
+        if !wf.require_gate || !wf.sources.is_empty() {
             continue;
         }
+        if wf.state_of() != Some(WfState::Armed) {
+            continue;
+        }
+        let reason = "no sources — the join is vacuously met: approve to dispatch".to_string();
+        if store.set_needs_human(&wf.id, &reason).unwrap_or(false) {
+            events.push(WfNote {
+                agent: None,
+                line: park_line(&wf.name, &reason),
+            });
+            tracing::info!(
+                "drover: workflow {} parked at gate (offline): {reason}",
+                wf.id
+            );
+        }
+    }
+    events
+}
+
+pub(crate) async fn tick_at<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    initiator: &str,
+    now: u64,
+    stall_after: u64,
+    cooldown: &mut DeliveryCooldown,
+) -> Vec<WfNote> {
+    // The stall sweep FIRST, as its own function — the same sweep the
+    // offline branch of the run loop calls (one implementation, two
+    // callers: online rows and offline rows end with the same words).
+    // The step loop re-loads: a swept row is ended and the list is
+    // shorter.
+    let mut events = sweep_stalled(store, now, stall_after);
+    let active = match store.list_active() {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!("drover tick: load workflows: {e}");
+            return events;
+        }
+    };
+    for wf in active {
+        // Corrupt state row: not actionable — park it with a note (one write).
+        let Some(state) = wf.state_of() else {
+            let _ = store.set_note(&wf.id, "state unreadable — ignored by the engine");
+            continue;
+        };
 
         let res = match state {
             WfState::Armed => step_armed(store, fleet, &wf, initiator, now, &mut events).await,
@@ -2210,6 +2275,39 @@ pub async fn run(
                     if now >= dial_at {
                         break;
                     }
+                    // The stall sweep ticks offline (BACKLOG #46's remainder,
+                    // the owner's «тик офлайн» word): the deadline is a
+                    // wall-clock fact, not a wire fact — a row past its budget
+                    // ends `stalled` while the link is down instead of lying
+                    // 'armed' until the relay returns; needs_human still never
+                    // stalls. Park/fire/verify STAY online-only (offline
+                    // probes would void approvals and re-judge verdicts on a
+                    // dead wire) — the wire-holds word keeps speaking for rows
+                    // that wait on the link. The verdict is a STORE word, so
+                    // the journal hears it here (the room's own words stay
+                    // frozen offline; the store's move).
+                    let mut stalls = sweep_stalled(&store, crate::now_ms(), STALL_AFTER_MS);
+                    // The store's other offline fact: a gated arm with no
+                    // sources is vacuously met — the gate parks it and the
+                    // `!! N needs you` badge speaks without the network.
+                    stalls.extend(park_vacuous_offline(&store));
+                    if !stalls.is_empty() {
+                        let t = crate::now_ms();
+                        let lines: Vec<crate::board::JournalLine> = stalls
+                            .into_iter()
+                            .map(|n| crate::board::JournalLine {
+                                t,
+                                agent: n.agent,
+                                line: n.line,
+                            })
+                            .collect();
+                        let mut b = board.write().await;
+                        b.journal = crate::board::merge_journal(
+                            &b.journal,
+                            &lines,
+                            crate::board::JOURNAL_BOARD_CAP,
+                        );
+                    }
                     refresh_store_sections(&board, &store).await;
                     tokio::time::sleep((dial_at - now).min(TICK)).await;
                 }
@@ -2698,9 +2796,11 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
 /// reached [2] and a queued letter never reached the inbox, while the arm
 /// toast promised what the board denied (`drover list` agreed with the
 /// store, the screen did not). Only the store-backed sections move: the
-/// roster and the journal are the room's words (offline they keep their
-/// last state) and `connected` stays false — the honest offline marker.
-/// The machine itself (park/fire/verify) stays online-only: offline
+/// roster is the room's word (offline it keeps its last state) and
+/// `connected` stays false — the honest offline marker. The caller's
+/// offline pass also runs the stall sweep (the store's own clock) and
+/// merges its verdicts into the journal — a store truth, not a room word.
+/// The machine's wire legs (park/fire/verify) stay online-only: offline
 /// probes would void approvals and re-judge verdicts on a dead wire
 /// (unreachable sources re-park at the gate — the wire stays the judge
 /// of everything else); a row armed offline sits `armed` until the link

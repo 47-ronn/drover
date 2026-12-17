@@ -2913,6 +2913,216 @@ async fn a_fired_task_running_on_a_dead_host_stalls() {
     );
 }
 
+// --- the offline stall sweep (BACKLOG #46's remainder) ---------------
+//
+// The run loop's offline branch calls `sweep_stalled` every pass: the
+// deadline is a wall-clock fact, not a wire fact, so a stale row ends
+// while the link is down instead of lying `armed` until the relay
+// returns. The online tick calls the SAME function (one implementation,
+// two callers — the fired-row test above still pins the tick's path).
+
+#[tokio::test]
+async fn the_offline_sweep_ends_a_stale_row_with_the_ticks_own_words() {
+    let hour = 60 * 60 * 1000;
+    let s = tmp_store("offline-sweep");
+    let mut wf = wf_all(&[]); // state_changed_at = now: fresh within the budget
+    wf.name = "swept".into();
+    s.insert(&wf).unwrap();
+    let now = crate::now_ms();
+
+    // Fresh within the budget: untouched, no journal line.
+    let notes = sweep_stalled(&s, now, 6 * hour);
+    assert!(notes.is_empty(), "nothing to sweep yet: {notes:?}");
+    assert_eq!(state(&s, "w1").await, WfState::Armed);
+
+    // Past the budget: ended with the tick's own words — the note on the
+    // row, the journal line `workflow w1 stalled`, no agent (the store's
+    // own verdict, not a host's).
+    let notes = sweep_stalled(&s, now + 7 * hour, 6 * hour);
+    assert_eq!(notes.len(), 1, "one stale row = one note: {notes:?}");
+    assert_eq!(notes[0].agent, None, "the store's verdict, not a host's");
+    assert_eq!(notes[0].line, stall_line("swept"));
+    let row = s.get("w1").unwrap().unwrap();
+    assert_eq!(
+        row.state_of(),
+        Some(WfState::Ended {
+            ending: Ending::Stalled
+        })
+    );
+    let note = row.note.unwrap_or_default();
+    assert!(
+        note.contains("no progress in 'armed'") && note.contains("— stalled"),
+        "the tick's own words: {note}"
+    );
+
+    // Idempotent: the row is ended — the sweep never re-speaks it.
+    let again = sweep_stalled(&s, now + 8 * hour, 6 * hour);
+    assert!(again.is_empty(), "history is not news: {again:?}");
+}
+
+#[tokio::test]
+async fn the_offline_sweep_never_stalls_a_human_or_a_row_it_cannot_parse() {
+    // The invariant, offline too: needs_human waits on a PERSON, not on
+    // the fleet — no age makes it stalled. And an unreadable state row
+    // is not stallable either — the tick's own note speaks for it, the
+    // sweep never guesses.
+    let hour = 60 * 60 * 1000;
+    let s = tmp_store("offline-sweep-human");
+    let mut human = wf_all(&[]);
+    human.id = "w-human".into();
+    human.name = "human".into();
+    human.state = "needs_human:join met (1 source): approve to dispatch".into();
+    human.state_changed_at = crate::now_ms() - 30 * hour;
+    s.insert(&human).unwrap();
+    let mut bogus = wf_all(&[]);
+    bogus.id = "w-bogus".into();
+    bogus.name = "bogus".into();
+    bogus.state = "unreadable-garbage".into();
+    bogus.state_changed_at = crate::now_ms() - 30 * hour;
+    s.insert(&bogus).unwrap();
+
+    let notes = sweep_stalled(&s, crate::now_ms() + hour, 6 * hour);
+    assert!(
+        notes.is_empty(),
+        "a human and garbage are never swept: {notes:?}"
+    );
+    assert!(
+        matches!(human.state_of().unwrap(), WfState::NeedsHuman { .. }),
+        "needs_human stands"
+    );
+    assert_eq!(
+        s.get("w-human").unwrap().unwrap().note,
+        None,
+        "the sweep wrote nothing"
+    );
+    assert_eq!(s.get("w-bogus").unwrap().unwrap().note, None);
+}
+
+#[tokio::test]
+async fn the_offline_sweep_speaks_in_the_journal_of_the_board() {
+    // The offline caller's journal merge: the verdict is a STORE word, so
+    // F3 hears it while the room is silent — same merge, same dedup key
+    // as the online path.
+    let hour = 60 * 60 * 1000;
+    let board = crate::board::Board::default();
+    let shared = std::sync::Arc::new(tokio::sync::RwLock::new(board));
+    let s = tmp_store("offline-sweep-journal");
+    let mut wf = wf_all(&[]);
+    wf.name = "w1228".into();
+    wf.state_changed_at = crate::now_ms() - 7 * hour;
+    s.insert(&wf).unwrap();
+
+    let stalls = sweep_stalled(&s, crate::now_ms() + hour, 6 * hour);
+    assert_eq!(stalls.len(), 1);
+    let t = crate::now_ms();
+    let lines: Vec<crate::board::JournalLine> = stalls
+        .into_iter()
+        .map(|n| crate::board::JournalLine {
+            t,
+            agent: n.agent,
+            line: n.line,
+        })
+        .collect();
+    {
+        let mut b = shared.write().await;
+        b.journal =
+            crate::board::merge_journal(&b.journal, &lines, crate::board::JOURNAL_BOARD_CAP);
+    }
+    let b = shared.read().await;
+    assert!(
+        b.journal.iter().any(|l| l.line == stall_line("w1228")),
+        "the stall speaks in F3: {:?}",
+        b.journal
+    );
+}
+
+// --- the offline park (BACKLOG #46, option б slice) ------------------
+//
+// A gated arm with NO sources is vacuously met — a store fact, not a
+// wire fact. The offline branch parks it with the online park's own
+// words: the `!! 1 needs you` badge speaks without the network.
+
+#[tokio::test]
+async fn the_offline_park_parks_a_vacuous_gate_with_the_online_words() {
+    let s = tmp_store("offline-park");
+    let mut wf = wf_all(&[]);
+    wf.name = "gated".into();
+    wf.require_gate = true;
+    wf.sources = Vec::new();
+    s.insert(&wf).unwrap();
+
+    let notes = park_vacuous_offline(&s);
+    assert_eq!(notes.len(), 1, "one vacuous gate parks: {notes:?}");
+    assert_eq!(notes[0].agent, None);
+    let reason = "no sources — the join is vacuously met: approve to dispatch";
+    assert_eq!(notes[0].line, park_line("gated", reason));
+    let row = s.get("w1").unwrap().unwrap();
+    assert_eq!(
+        row.state_of(),
+        Some(WfState::NeedsHuman {
+            reason: reason.into()
+        })
+    );
+    assert_eq!(row.note.as_deref(), Some(reason), "the park's own words");
+
+    // Idempotent: parked rows are never re-parked (needs_human skips).
+    let again = park_vacuous_offline(&s);
+    assert!(again.is_empty(), "the park speaks once: {again:?}");
+}
+
+#[tokio::test]
+async fn the_offline_park_never_touches_sourced_ungated_or_fired_rows() {
+    // The wire's judgments stay the wire's: a join over sources waits for
+    // the room's word on its sources, an ungated arm's FIRE is a
+    // dispatch, and a row past its gate (fired) is not re-judged here.
+    let s = tmp_store("offline-park-skip");
+    let mut sourced = wf_all(&[("a", "t1")]);
+    sourced.id = "w-src".into();
+    sourced.require_gate = true;
+    s.insert(&sourced).unwrap();
+    let mut ungated = wf_all(&[]);
+    ungated.id = "w-free".into();
+    ungated.name = "free".into();
+    ungated.require_gate = false;
+    s.insert(&ungated).unwrap();
+    let mut fired = wf_all(&[]);
+    fired.id = "w-fired".into();
+    fired.name = "gone".into();
+    fired.require_gate = true;
+    fired.state = "fired:x".into();
+    s.insert(&fired).unwrap();
+
+    let notes = park_vacuous_offline(&s);
+    assert!(notes.is_empty(), "nothing parks: {notes:?}");
+    assert_eq!(state(&s, "w-src").await, WfState::Armed);
+    assert_eq!(state(&s, "w-free").await, WfState::Armed);
+    assert_eq!(state(&s, "w-fired").await, WfState::Fired);
+}
+
+#[tokio::test]
+async fn the_offline_park_parks_a_wake_gated_row_the_gate_still_holds() {
+    // The §5 invariant, offline too: the deadline is a loophole for the
+    // JOIN, never for the HUMAN — a gated vacuous arm parks even with a
+    // wake deadline set (the online receipt already promised "parks now
+    // (no sources) — the deadline won't fire it").
+    let s = tmp_store("offline-park-wake");
+    let mut wf = wf_all(&[]);
+    wf.name = "wakegate".into();
+    wf.require_gate = true;
+    wf.wake_at = Some(crate::now_ms() + 60_000);
+    s.insert(&wf).unwrap();
+
+    let notes = park_vacuous_offline(&s);
+    assert_eq!(notes.len(), 1, "the gate parks: {notes:?}");
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::NeedsHuman {
+            reason: "no sources — the join is vacuously met: approve to dispatch".into()
+        },
+        "the deadline never fires a human's gate"
+    );
+}
+
 #[tokio::test]
 async fn a_fired_row_carries_the_hosts_word_for_the_task() {
     // The wave-735 live find: the companion SERIALIZES a host's
