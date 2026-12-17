@@ -401,6 +401,25 @@ async fn main() -> Result<()> {
 
     match &cli.cmd {
         Some(cmd) => {
+            // The machine mouth keeps the Unix pipe contract (#67): a verb
+            // piped into `head` / a reader that quits early used to die in a
+            // PANIC — Rust ignores SIGPIPE by default, so the first write
+            // into the dead pipe raised EPIPE and `println!` turned it into
+            // "failed printing to stdout" (rc 101, panic text plus a
+            // tracing-subscriber complaint on stderr) where every classic
+            // filter says goodbye quietly. Restore SIG_DFL for the CLI route
+            // only: the verb dies by the pipe (rc 141, silent) — the way
+            // cat/grep behave, and what a script's `|| alert` never needs to
+            // explain. The console keeps Rust's default ON PURPOSE: its
+            // writes go to the terminal, and a signal death mid-paint would
+            // skip the alt-screen/raw-mode teardown and leave the user's
+            // shell raw. Every verb that routes here is covered — including
+            // `wait`, whatever the log-routing heuristic above decided.
+            // (`drover --help | head` stays clap's own contract — the parse
+            // exits inside clap before this route.)
+            unsafe {
+                libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            }
             // The machine half of the verbs' honesty (the words speak to
             // the operator, the exit code to the script): a refused verb —
             // no such workflow, an ambiguous name, nothing parked to

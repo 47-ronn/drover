@@ -273,6 +273,9 @@ drover dump          # everything as JSON (for scripts) — each row carries
 # (with its id8 and the release command), cancel names the sibling still
 # open (with its id8 and the end command); an ambiguous short handle lists
 # each candidate with its state, so the parked one is visible at a glance.
+# A verb piped into a reader that quits early (`drover list | head`) dies the
+# classic quiet SIGPIPE (rc 141) — no panic text on stderr, like cat/grep;
+# a full write into a live pipe exits as documented above.
 
 # Or arm from the console: `a` on the [2] workflows board → the arm form.
 # The `src` row's `p` opens live tasks (`task_list`) — it starts on the dst
