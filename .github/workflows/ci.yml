@@ -40,6 +40,28 @@ jobs:
       # The old self-built front's node pins died with frontend/ (the
       # owner's call, commit 441b37d).
 
+  # The suite above runs in the dev profile — panics-on-overflow
+  # semantics that the shipped binary does not have (the release
+  # profile wraps arithmetic silently; [profile.release] keeps
+  # overflow-checks off ON PURPOSE — see Cargo.toml). This job runs the
+  # SAME suite in the production profile: the as-built codegen (LTO)
+  # and the wrap semantics are what actually ships, and a test that
+  # only passes in dev is a lie about the binary. First dated 2026-12-17
+  # (wave 1227): 1585/1585 green, zero divergence.
+  release-tests:
+    name: tests (release profile)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tauri linux prereqs
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libwebkit2gtk-4.1-dev libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: tests (the shipped semantics)
+        run: cargo test --release --workspace
+
   # BACKLOG 0.10: the bridge (the layer whose silence was "no button
   # works") gets its contract grid in the repo and a CI job that runs it
   # — a red test is a red push. The seam is their own design

@@ -52,5 +52,10 @@ crossterm = "0.28"
 remote-agents-shared = { git = "https://github.com/47-ronn/remote-agents-mcp.git", branch = "main" }
 
 [profile.release]
+# overflow-checks stay OFF (the wrap default), ON PURPOSE: the console is
+# a long-running peer, and wire-borne garbage (a buggy host's timestamps)
+# must not kill it - a silent wrap beats a loud crash on input the reader
+# did not write; the real paths are saturating-first, and the suite runs
+# green in BOTH profiles (CI's release-tests job keeps that true).
 lto = "thin"
 strip = true
