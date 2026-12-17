@@ -128,6 +128,7 @@ fn loading_transcript(job: u64) -> Modal {
         task: None,
         scroll: 0,
         hx: 0,
+        at_tail: false,
         receipt: None,
         job: Some(job),
         restore: None,
@@ -330,6 +331,7 @@ fn fill_task_delivers_the_task_and_keeps_the_scroll_position() {
         task: None,
         scroll: 5,
         hx: 1,
+        at_tail: false,
         receipt: None,
         job: Some(3),
         restore: None,
@@ -366,6 +368,152 @@ fn fill_task_delivers_the_task_and_keeps_the_scroll_position() {
     }
 }
 
+/// Wave 1225: a body of 45 numbered rows — the growth a live refetch
+/// delivers while the reader watches.
+fn grown_task() -> drover_core::remote_agents_shared::AutonomousTask {
+    let body: Vec<String> = (0..45).map(|i| format!("out-{i}")).collect();
+    drover_core::remote_agents_shared::AutonomousTask {
+        result: Some(body.join("\n")),
+        ..sample_task()
+    }
+}
+
+#[test]
+fn the_riding_reader_follows_the_grown_body_on_a_refetch() {
+    // Wave 1225, the 1155 family: a reader sitting on the tail rides the
+    // ~2s refetch — `usize::MAX` (the key handler's own "last page" word)
+    // and the paint's clamp land them on the NEW tail, not where the tail
+    // used to be.
+    let mut ui = bare();
+    ui.modal = Some(Modal::TaskTranscript {
+        verify: Vec::new(),
+        wf_id: None,
+        verify_ts: 0,
+        wf_name: "w".into(),
+        agent: "a1".into(),
+        task: Some(sample_task()),
+        scroll: 0,
+        hx: 0,
+        at_tail: true,
+        receipt: None,
+        job: Some(3),
+        restore: None,
+        filter: None,
+        applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
+    });
+    ui.job_tx
+        .send(JobDone::Task {
+            job: 3,
+            task: Ok(Some(grown_task())),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    match &ui.modal {
+        Some(Modal::TaskTranscript {
+            scroll, at_tail, ..
+        }) => {
+            assert_eq!(
+                *scroll,
+                usize::MAX,
+                "the ride is armed — the paint clamps onto the new tail"
+            );
+            assert!(*at_tail, "still riding");
+        }
+        other => panic!("got {other:?}"),
+    }
+}
+
+#[test]
+fn the_scrolled_reader_survives_the_refetch_in_place() {
+    // The contract's second leg: a reader scrolled into history keeps
+    // their place — the top-anchored scroll pins by construction, the
+    // refetch must not touch the offset.
+    let mut ui = bare();
+    ui.modal = Some(Modal::TaskTranscript {
+        verify: Vec::new(),
+        wf_id: None,
+        verify_ts: 0,
+        wf_name: "w".into(),
+        agent: "a1".into(),
+        task: Some(sample_task()),
+        scroll: 5,
+        hx: 0,
+        at_tail: false,
+        receipt: None,
+        job: Some(3),
+        restore: None,
+        filter: None,
+        applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
+    });
+    ui.job_tx
+        .send(JobDone::Task {
+            job: 3,
+            task: Ok(Some(grown_task())),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    match &ui.modal {
+        Some(Modal::TaskTranscript {
+            scroll, at_tail, ..
+        }) => {
+            assert_eq!(*scroll, 5, "the place survives the refetch");
+            assert!(!*at_tail, "the reader is not at the tail");
+        }
+        other => panic!("got {other:?}"),
+    }
+}
+
+#[test]
+fn the_end_jump_marks_the_reader_riding_and_k_unpins() {
+    // The key grammar of the ride: the end jumps mark the reader as
+    // riding, up-moves into history unpin — the paint re-derives the
+    // rest on every frame.
+    let mut ui = bare();
+    ui.modal = Some(Modal::TaskTranscript {
+        verify: Vec::new(),
+        wf_id: None,
+        verify_ts: 0,
+        wf_name: "w".into(),
+        agent: "a1".into(),
+        task: Some(sample_task()),
+        scroll: 0,
+        hx: 0,
+        at_tail: false,
+        receipt: None,
+        job: None,
+        restore: None,
+        filter: None,
+        applied: String::new(),
+        history: Vec::new(),
+        hcur: 0,
+    });
+    let board = drover_core::board::shared();
+    let b = board.blocking_read().clone();
+    let m = ui.modal.clone().unwrap();
+    modal_key(&mut ui, &b, m, &key(KeyCode::Char('G'), KeyModifiers::NONE)).unwrap();
+    match &ui.modal {
+        Some(Modal::TaskTranscript {
+            scroll, at_tail, ..
+        }) => {
+            assert_eq!(*scroll, usize::MAX, "G asks for the last page");
+            assert!(*at_tail, "G marks the reader as riding");
+        }
+        other => panic!("got {other:?}"),
+    }
+    let m = ui.modal.clone().unwrap();
+    modal_key(&mut ui, &b, m, &key(KeyCode::Char('k'), KeyModifiers::NONE)).unwrap();
+    match &ui.modal {
+        Some(Modal::TaskTranscript { at_tail, .. }) => {
+            assert!(!*at_tail, "k unpins — the reader walks into history");
+        }
+        other => panic!("got {other:?}"),
+    }
+}
+
 #[test]
 fn fill_task_keeps_a_receipt_modal_open_when_the_host_forgot_the_task() {
     // Wave 771: a resume transcript (receipt present) stays open and
@@ -381,6 +529,7 @@ fn fill_task_keeps_a_receipt_modal_open_when_the_host_forgot_the_task() {
         task: None,
         scroll: 0,
         hx: 0,
+        at_tail: false,
         receipt: Some("resumed \"Echo w771\" on a1 — done\nalive-again".into()),
         job: Some(3),
         restore: None,

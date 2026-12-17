@@ -138,8 +138,10 @@ drover — the console
               t transcript of the fired task (full output, scroll,
                 ←/→ hscroll long lines, esc) — a running task's
                 transcript refetches itself every ~2 s: the
-                completion lands in the open modal, and the
-                verify journal follows the workflow live
+                completion lands in the open modal, the tail
+                follows a reader who sits on it (scrolling up
+                pins the place), and the verify journal
+                follows the workflow live
               p/n walk the workflow's ITERATIONS in the transcript:
                 every fired task of the loop (the 826 book) opens
                 by the same door — the head names iteration N of M,
@@ -1480,6 +1482,22 @@ mod info_tests {
         assert!(
             help_flat.contains("the distance badge grows instead of the text moving"),
             "the badge is the honest witness, not a silent slide"
+        );
+    }
+
+    /// The transcript rides the tail (wave 1225, the 1155 family on the
+    /// reading surface that watches a live task): F1 sells the follow —
+    /// the tail follows a reader who sits on it, scrolling up pins.
+    #[test]
+    fn help_sells_the_transcripts_tail_ride() {
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("the tail follows a reader who sits on it"),
+            "F1 says the follow: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("scrolling up pins the place"),
+            "F1 says the pin: {help_flat}"
         );
     }
 

@@ -1186,6 +1186,7 @@ impl Ui {
             agent,
             scroll,
             hx,
+            at_tail,
             verify,
             wf_id,
             verify_ts,
@@ -1205,12 +1206,19 @@ impl Ui {
         }
         match task {
             Ok(Some(t)) => {
+                // The ride (wave 1225, the 1155 family): a reader sitting
+                // on the tail follows the grown body — `usize::MAX` and
+                // the paint's clamp land them on the NEW tail; a reader
+                // scrolled into history keeps their offset (the
+                // top-anchored scroll pins by construction).
+                let scroll = crate::transcript::follow_tail(at_tail, scroll);
                 self.modal = Some(Modal::TaskTranscript {
                     wf_name,
                     agent,
                     task: Some(t),
                     scroll,
                     hx,
+                    at_tail,
                     verify,
                     wf_id,
                     verify_ts,
@@ -1239,6 +1247,7 @@ impl Ui {
                         task: held,
                         scroll,
                         hx,
+                        at_tail,
                         verify,
                         wf_id,
                         verify_ts,
@@ -1273,6 +1282,7 @@ impl Ui {
                         task: held,
                         scroll,
                         hx,
+                        at_tail,
                         verify,
                         wf_id,
                         verify_ts,

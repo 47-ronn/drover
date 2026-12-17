@@ -146,6 +146,22 @@ pub fn clamp_scroll(scroll: usize, total: usize, visible: usize) -> usize {
     scroll.min(total.saturating_sub(visible))
 }
 
+/// Wave 1225: the transcript rides the tail — the `\[1]` contract (herdr's
+/// "output follows at the bottom, stays pinned when you navigate into
+/// history", ported to the screen in wave 1155) lands on the reading
+/// surface that watches a live task. A reader with the tail visible rides
+/// the ~2s refetch: `usize::MAX` is the key handler's own "last page"
+/// spelling — the render clamp lands it on the NEW tail. A reader scrolled
+/// into history keeps their place: the top-anchored scroll pins by
+/// construction, so the refetch must not touch their offset.
+pub fn follow_tail(at_tail: bool, old_scroll: usize) -> usize {
+    if at_tail {
+        usize::MAX
+    } else {
+        old_scroll
+    }
+}
+
 /// Wave 798: the transcript LIVES. The one-shot `TaskGet` (BACKLOG #15)
 /// froze the modal at the moment of its fill: opened on a task still in
 /// flight, it read `running / (no output)` forever — the completion you
@@ -209,6 +225,7 @@ pub(crate) fn transcript_key(
     task: Option<drover_core::remote_agents_shared::AutonomousTask>,
     scroll: usize,
     hx: usize,
+    at_tail: bool,
     verify: Vec<String>,
     wf_id: Option<String>,
     verify_ts: u64,
@@ -223,6 +240,10 @@ pub(crate) fn transcript_key(
 ) -> Result<()> {
     let mut sc = scroll;
     let mut hh = hx;
+    // The ride state (wave 1225): up-moves into history unpin, the end
+    // jumps mark the reader as riding; down-moves leave the verdict to
+    // the paint (it re-derives tail visibility on every frame).
+    let mut riding = at_tail;
     match key.code {
         KeyCode::Esc => {
             // The peel (the 1142 family): text clears, then the line
@@ -267,16 +288,28 @@ pub(crate) fn transcript_key(
             let empty_line = filter.as_ref().map_or(true, |f| f.as_str().is_empty());
             match key.code {
                 KeyCode::Down => sc = sc.saturating_add(1),
-                KeyCode::Up => sc = sc.saturating_sub(1),
+                KeyCode::Up => {
+                    sc = sc.saturating_sub(1);
+                    riding = false;
+                }
                 KeyCode::PageDown => {
                     sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
                 }
                 KeyCode::Char(' ') if empty_line => {
                     sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
                 }
-                KeyCode::PageUp => sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
-                KeyCode::Home => sc = 0,
-                KeyCode::End => sc = usize::MAX,
+                KeyCode::PageUp => {
+                    sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE);
+                    riding = false;
+                }
+                KeyCode::Home => {
+                    sc = 0;
+                    riding = false;
+                }
+                KeyCode::End => {
+                    sc = usize::MAX;
+                    riding = true;
+                }
                 _ => {
                     if let Some(f) = filter.as_mut() {
                         // TRUE = an edit — the window restarts; FALSE = a
@@ -289,14 +322,26 @@ pub(crate) fn transcript_key(
             }
         }
         KeyCode::Down | KeyCode::Char('j') => sc = sc.saturating_add(1),
-        KeyCode::Up | KeyCode::Char('k') => sc = sc.saturating_sub(1),
+        KeyCode::Up | KeyCode::Char('k') => {
+            sc = sc.saturating_sub(1);
+            riding = false;
+        }
         KeyCode::PageDown | KeyCode::Char(' ') => {
             sc = sc.saturating_add(crate::transcript::TRANSCRIPT_PAGE);
         }
-        KeyCode::PageUp => sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE),
-        KeyCode::Home | KeyCode::Char('g') => sc = 0,
+        KeyCode::PageUp => {
+            sc = sc.saturating_sub(crate::transcript::TRANSCRIPT_PAGE);
+            riding = false;
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            sc = 0;
+            riding = false;
+        }
         // Render clamps against the real total; usize::MAX lands on the last page.
-        KeyCode::End | KeyCode::Char('G') => sc = usize::MAX,
+        KeyCode::End | KeyCode::Char('G') => {
+            sc = usize::MAX;
+            riding = true;
+        }
         KeyCode::Left => hh = hh.saturating_sub(1),
         KeyCode::Right => hh = hh.saturating_add(1),
         KeyCode::Char('p') if history.len() >= 2 => {
@@ -360,6 +405,7 @@ pub(crate) fn transcript_key(
         task,
         scroll: sc,
         hx: hh,
+        at_tail: riding,
         verify,
         wf_id,
         verify_ts,
@@ -425,6 +471,7 @@ fn walk_iteration(
         task: None, // the honest loading row until the reply lands
         scroll: 0,
         hx: 0,
+        at_tail: false, // new content: the window restarts, paint re-derives
         verify,
         wf_id,
         verify_ts,
@@ -691,6 +738,7 @@ pub(crate) fn render_task_transcript(
     task: Option<&drover_core::remote_agents_shared::AutonomousTask>,
     scroll: &mut usize,
     hx: &mut usize,
+    at_tail: &mut bool,
     verify: &[String],
     receipt: Option<&str>,
     query: &str,
@@ -783,6 +831,11 @@ pub(crate) fn render_task_transcript(
         .max(1);
     let inner_w = area.width.saturating_sub(2) as usize;
     *scroll = crate::transcript::clamp_scroll(*scroll, total, body_h);
+    // The ride verdict (wave 1225): tail visible ⇔ follow. A short body
+    // is trivially at the tail (the reader sees all of it — new output
+    // lands below and they keep seeing it); one `k` unpins, the paint
+    // re-derives on every frame.
+    *at_tail = *scroll + body_h >= total;
     let widest = lines
         .iter()
         .map(|l| unicode_width::UnicodeWidthStr::width(l.as_str()))
@@ -941,6 +994,7 @@ mod render_smoke_tests {
             task,
             scroll,
             hx,
+            at_tail,
             verify,
             wf_id,
             verify_ts,
@@ -962,6 +1016,7 @@ mod render_smoke_tests {
             task,
             scroll,
             hx,
+            at_tail,
             verify,
             wf_id,
             verify_ts,
@@ -1019,6 +1074,7 @@ mod render_smoke_tests {
             task,
             scroll: 0,
             hx: 0,
+            at_tail: false,
             verify: Vec::new(),
             wf_id: None,
             verify_ts: 0,
@@ -1105,6 +1161,7 @@ mod render_smoke_tests {
             task: Some(t.clone()),
             scroll: 0,
             hx: 0,
+            at_tail: false,
             verify: Vec::new(),
             wf_id: None,
             verify_ts: 0,
@@ -1136,6 +1193,7 @@ mod render_smoke_tests {
             task: Some(finder_task()),
             scroll: 2,
             hx: 0,
+            at_tail: false,
             verify: Vec::new(),
             wf_id: None,
             verify_ts: 0,
@@ -1203,6 +1261,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "alpha",
@@ -1238,6 +1297,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &[],
                 None,
                 "alpha",
@@ -1269,6 +1329,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &[],
                 None,
                 "zeta",
@@ -1313,6 +1374,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1348,6 +1410,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1365,6 +1428,159 @@ mod render_smoke_tests {
             !s.contains("6ed42fbf-9c31"),
             "the full uuid painted nowhere: {s}"
         );
+    }
+
+    /// The paint derives the ride verdict from tail visibility on every
+    /// frame (wave 1225): a short body is trivially riding, the top of a
+    /// tall body is not, and arriving at the tail resumes the ride.
+    ///
+    /// A body of `n` numbered rows — the growth a live refetch delivers.
+    fn streamed_task(lines: usize) -> AutonomousTask {
+        let body: Vec<String> = (0..lines).map(|i| format!("out-{i}")).collect();
+        AutonomousTask {
+            status: TaskStatus::Running,
+            result: Some(body.join("\n")),
+            ..render_task()
+        }
+    }
+
+    #[test]
+    fn the_paint_derives_the_ride_verdict_from_tail_visibility() {
+        let short = streamed_task(4);
+        let mut scroll = 0usize;
+        let mut hx = 0usize;
+        let mut riding = false;
+        frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "w",
+                "local",
+                Some(&short),
+                &mut scroll,
+                &mut hx,
+                &mut riding,
+                &[],
+                None,
+                "",
+                None,
+                &[],
+                0,
+            );
+        });
+        assert!(riding, "a short body is trivially at the tail");
+        // The top of a tall body: the reader is in history — pinned.
+        let tall = streamed_task(40);
+        let mut riding = false;
+        frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "w",
+                "local",
+                Some(&tall),
+                &mut scroll,
+                &mut hx,
+                &mut riding,
+                &[],
+                None,
+                "",
+                None,
+                &[],
+                0,
+            );
+        });
+        assert!(!riding, "the top of a tall body is not the tail");
+        // Arriving at the tail (G lands as usize::MAX, the clamp settles
+        // onto the last page) resumes the ride.
+        scroll = usize::MAX;
+        let mut riding = false;
+        let s = frame_string(80, 20, |f, a| {
+            render_task_transcript(
+                f,
+                a,
+                "w",
+                "local",
+                Some(&tall),
+                &mut scroll,
+                &mut hx,
+                &mut riding,
+                &[],
+                None,
+                "",
+                None,
+                &[],
+                0,
+            );
+        });
+        assert!(riding, "the tail is visible — the ride is on");
+        assert!(s.contains("out-39"), "the last row is on screen: {s}");
+        assert!(!s.contains("out-0"), "the head of the body is not: {s}");
+    }
+
+    /// The pinned read keeps its rows while the task grows (the 1155
+    /// contract's second leg): the reader's place holds — the appended
+    /// tail slides UNDER the window, it does not drag the reader.
+    #[test]
+    fn the_pinned_read_keeps_its_rows_while_the_task_grows() {
+        let before = streamed_task(40);
+        let after = streamed_task(45);
+        let mut scroll = 5usize;
+        let mut hx = 0usize;
+        let mut riding = false;
+        let a = frame_string(80, 20, |f, aa| {
+            render_task_transcript(
+                f,
+                aa,
+                "w",
+                "local",
+                Some(&before),
+                &mut scroll,
+                &mut hx,
+                &mut riding,
+                &[],
+                None,
+                "",
+                None,
+                &[],
+                0,
+            );
+        });
+        // The refetch with a pinned reader keeps their offset — the same
+        // window over the grown body.
+        let mut scroll = 5usize;
+        let mut riding = false;
+        let b = frame_string(80, 20, |f, aa| {
+            render_task_transcript(
+                f,
+                aa,
+                "w",
+                "local",
+                Some(&after),
+                &mut scroll,
+                &mut hx,
+                &mut riding,
+                &[],
+                None,
+                "",
+                None,
+                &[],
+                0,
+            );
+        });
+        assert!(
+            a.contains("out-0") && b.contains("out-0"),
+            "the window's rows hold: {a}"
+        );
+        assert!(
+            !b.contains("out-13"),
+            "the row that slid in below the window is not shown: {b}"
+        );
+        assert!(
+            !b.contains("out-44"),
+            "the grown tail is under the window — pinned, not riding: {b}"
+        );
+        assert!(!riding, "the reader is not at the tail");
     }
 
     /// The footer sells only the verbs that can act (the 773 rule, the
@@ -1388,6 +1604,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1445,6 +1662,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1532,6 +1750,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1582,6 +1801,7 @@ mod render_smoke_tests {
                     Some(&t),
                     &mut scroll,
                     &mut h,
+                    &mut false,
                     &verify,
                     None,
                     "",
@@ -1620,6 +1840,7 @@ mod render_smoke_tests {
                 None,
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1650,6 +1871,7 @@ mod render_smoke_tests {
                 None,
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 Some("resumed \"Echo w771\" on local — failed\ncancelled by user"),
                 "",
@@ -1678,6 +1900,7 @@ mod render_smoke_tests {
             task: Some(walked_task("t-3", "third body")),
             scroll: 3,
             hx: 1,
+            at_tail: false,
             verify: vec!["── verify journal ──".into()],
             wf_id: Some("wf-1".into()),
             verify_ts: 42,
@@ -1850,6 +2073,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1877,6 +2101,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1897,6 +2122,7 @@ mod render_smoke_tests {
                 Some(&t),
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -1923,6 +2149,7 @@ mod render_smoke_tests {
                 None,
                 &mut scroll,
                 &mut hx,
+                &mut false,
                 &verify,
                 None,
                 "",
@@ -2065,6 +2292,27 @@ mod tests {
             "shorter than a page → no scroll"
         );
         assert_eq!(clamp_scroll(7, 0, 20), 0, "empty → no scroll");
+    }
+
+    // === the ride (wave 1225 — the 1155 family on the transcript) ===
+
+    #[test]
+    fn the_tail_rides_the_refetch_onto_the_new_last_page() {
+        // The ride's spelling is the key handler's own "last page" word —
+        // usize::MAX — and the paint's clamp lands it on the NEW tail: the
+        // reader keeps sitting on the end, not where the end used to be.
+        assert_eq!(follow_tail(true, 7), usize::MAX);
+        let grown = 45;
+        assert_eq!(
+            clamp_scroll(follow_tail(true, 7), grown, 10),
+            grown - 10,
+            "the ride lands on the new last page"
+        );
+    }
+
+    #[test]
+    fn the_scrolled_reader_keeps_their_place_on_a_refetch() {
+        assert_eq!(follow_tail(false, 7), 7, "the place survives untouched");
     }
 
     #[test]

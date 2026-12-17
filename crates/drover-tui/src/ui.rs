@@ -609,6 +609,14 @@ pub(crate) enum Modal {
         task: Option<drover_core::remote_agents_shared::AutonomousTask>,
         /// First visible body line (clamped at render).
         scroll: usize,
+        /// The ride verdict (wave 1225, the 1155 family): the reader's
+        /// tail is visible — the next live refetch advances to the NEW
+        /// tail (`follow_tail`), so a running task's output streams under
+        /// a reader who sits on it. Up-moves into history unpin (the
+        /// top-anchored scroll holds their place by construction); the
+        /// paint re-derives the verdict every frame (a short body is
+        /// trivially riding; arriving at the tail resumes the ride).
+        at_tail: bool,
         /// Horizontal offset (P1.4 dobór): long output lines scroll ←/→;
         /// clamped at render so a short transcript can't drift sidewise.
         hx: usize,
@@ -3178,6 +3186,7 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<B
         task: None,
         scroll: 0,
         hx: 0,
+        at_tail: false,
         verify,
         wf_id: Some(wf.id.clone()),
         verify_ts: wf.state_changed_at,
@@ -3247,6 +3256,7 @@ pub(crate) fn open_resume_transcript(
         task: None,
         scroll: 0,
         hx: 0,
+        at_tail: false,
         verify: Vec::new(),
         wf_id: None,
         verify_ts: 0,
@@ -4242,6 +4252,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             task,
             scroll,
             hx,
+            at_tail,
             verify,
             wf_id,
             verify_ts,
@@ -4253,8 +4264,8 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             history,
             hcur,
         } => crate::transcript::transcript_key(
-            ui, wf_name, agent, task, scroll, hx, verify, wf_id, verify_ts, receipt, job, restore,
-            filter, applied, history, hcur, key,
+            ui, wf_name, agent, task, scroll, hx, at_tail, verify, wf_id, verify_ts, receipt, job,
+            restore, filter, applied, history, hcur, key,
         ),
 
         Modal::Info {

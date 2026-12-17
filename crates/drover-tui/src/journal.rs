@@ -1939,6 +1939,7 @@ mod tests {
             task: None,
             scroll: 0,
             hx: 0,
+            at_tail: false,
             verify: Vec::new(),
             wf_id: None,
             verify_ts: 0,

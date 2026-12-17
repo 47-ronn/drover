@@ -287,6 +287,7 @@ fn sample_modal(name: &str) -> Modal {
             }),
             scroll: 0,
             hx: 0,
+            at_tail: false,
             job: None,
             restore: None,
             history: Vec::new(),
