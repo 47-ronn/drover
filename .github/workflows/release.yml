@@ -147,11 +147,15 @@ jobs:
   # ---------------------------------------------------------------------------
   # The app on Android (0.7): the same debug apk every push proves in CI —
   # this job's words ARE ci.yml's android-apk words (green in run 537082bd),
-  # plus the tag's version stamp and the release packaging. The release
-  # keystore is the owner's open decision (BACKLOG 0.7): until it lands the
-  # tag ships the debug-signed apk — installable today, honestly named
-  # `_debug` (it will not upgrade in place over a future signed release —
-  # signatures differ — so that day means uninstall/reinstall).
+  # plus the tag's version stamp and the release packaging. Release signing
+  # is wired but opt-in (wave 1235): the owner sets BOTH secrets —
+  # ANDROID_RELEASE_KEYSTORE_B64 (the keystore, base64) and
+  # ANDROID_RELEASE_PROPS_B64 (storePassword/keyAlias/keyPassword — CI
+  # rewrites storeFile to the decoded path) — and the tag ships the
+  # release-signed apk; absent secrets keep today's debug-signed apk,
+  # honestly named `_debug` (it will not upgrade in place over a future
+  # signed release — signatures differ — so that day means
+  # uninstall/reinstall).
   # ---------------------------------------------------------------------------
   android:
     name: drover-app apk (android, aarch64)
@@ -208,30 +212,71 @@ jobs:
             grep -m 12 -iE "^error|error\[|panicked" /tmp/rust-aarch64.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
-      - name: build the debug apk (debug-signed — the keystore decision above)
+      - name: "release keystore (opt-in by secrets) — both absent = today's
+          debug-signed apk, honestly named _debug; both present = the
+          gen/android signingConfig fires via DROVER_APP_SIGNING_PROPS
+          (set-but-missing is a hard gradle stop, wave 1234). The encoded
+          properties carry only storePassword/keyAlias/keyPassword — CI
+          rewrites storeFile to the decoded path itself."
+        env:
+          ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          ANDROID_RELEASE_PROPS_B64: ${{ secrets.ANDROID_RELEASE_PROPS_B64 }}
+        run: |
+          if [ -n "$ANDROID_RELEASE_KEYSTORE_B64" ] && [ -n "$ANDROID_RELEASE_PROPS_B64" ]; then
+            KS="$RUNNER_TEMP/drover-release.keystore"
+            PROPS="$RUNNER_TEMP/release-signing.properties"
+            echo "$ANDROID_RELEASE_KEYSTORE_B64" | base64 -d > "$KS"
+            echo "$ANDROID_RELEASE_PROPS_B64" | base64 -d > "$PROPS"
+            chmod 600 "$KS" "$PROPS"
+            if grep -q '^storeFile=' "$PROPS"; then
+              sed -i "s|^storeFile=.*|storeFile=$KS|" "$PROPS"
+            else
+              echo "storeFile=$KS" >> "$PROPS"
+            fi
+            echo "DROVER_APP_SIGNING_PROPS=$PROPS" >> "$GITHUB_ENV"
+            echo "release signing: keystore decoded (alias $(grep '^keyAlias=' "$PROPS" | cut -d= -f2))"
+          elif [ -n "$ANDROID_RELEASE_KEYSTORE_B64" ] || [ -n "$ANDROID_RELEASE_PROPS_B64" ]; then
+            echo "::error::only one of ANDROID_RELEASE_KEYSTORE_B64 / ANDROID_RELEASE_PROPS_B64 is set — set both or neither"
+            exit 1
+          else
+            echo "no signing secrets — the debug-signed apk ships (_debug)"
+          fi
+      - name: build the apk (debug-signed by default; release-signed when
+          the keystore step fired)
         working-directory: crates/drover-app
         run: |
           set -o pipefail
-          RUST_LOG=debug cargo tauri android build --apk --target aarch64 --debug --verbose 2>&1 | tee /tmp/apk-build.log || {
+          FLAVOR=--debug; OUT=universal/debug/app-universal-debug.apk
+          if [ -n "$DROVER_APP_SIGNING_PROPS" ]; then
+            FLAVOR=""; OUT=universal/release/app-universal-release.apk
+          fi
+          RUST_LOG=debug cargo tauri android build --apk --target aarch64 $FLAVOR --verbose 2>&1 | tee /tmp/apk-build.log || {
             echo "::error::ANDROID BUILD FAILED"
-            awk '/Task .app.rustBuildArm64Debug/{w=NR} {l[NR]=$0} END{if(w) for(i=w;i<=w+50&&i<=NR;i++) print l[i]}' /tmp/apk-build.log | while IFS= read -r line; do echo "::error::task| $line"; done
+            awk '/Task .app.rustBuildArm64(Debug|Release)/{w=NR} {l[NR]=$0} END{if(w) for(i=w;i<=w+50&&i<=NR;i++) print l[i]}' /tmp/apk-build.log | while IFS= read -r line; do echo "::error::task| $line"; done
             exit 1
           }
+          echo "APK_OUT=$OUT" >> "$GITHUB_ENV"
       - name: Package (hash)
         run: |
-          APK=crates/drover-app/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+          APK="crates/drover-app/gen/android/app/build/outputs/apk/$APK_OUT"
           test -f "$APK"
           test "$(stat -c%s "$APK")" -gt 1000000
           file "$APK" | grep -q "Android"
-          cp "$APK" drover-app_aarch64_debug.apk
-          sha256sum drover-app_aarch64_debug.apk > drover-app_aarch64_debug.apk.sha256
+          if [ -n "$DROVER_APP_SIGNING_PROPS" ]; then
+            NAME=drover-app_aarch64.apk
+          else
+            NAME=drover-app_aarch64_debug.apk
+          fi
+          cp "$APK" "$NAME"
+          sha256sum "$NAME" > "$NAME.sha256"
+          echo "APK_NAME=$NAME" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-drover-app-android
           path: |
-            drover-app_aarch64_debug.apk
-            drover-app_aarch64_debug.apk.sha256
+            ${{ env.APK_NAME }}
+            ${{ env.APK_NAME }}.sha256
 
   # ---------------------------------------------------------------------------
   # Attach all platform archives to the GitHub release.

@@ -85,10 +85,15 @@ cargo tauri android build --apk --target aarch64 --debug
 
   Set-but-missing is a hard gradle stop: a silently unsigned release apk
   would lie about what it is. Without the env nothing changes.
-- What ships from CI is still the **debug-signed** apk, honestly named
-  `_debug`: the repo holds no keystore and no passwords. A signed release
-  artifact on GitHub releases needs the owner's repo secrets first
-  (encoded keystore + properties), then a release.yml follow-up.
+- What ships from CI is the **debug-signed** apk, honestly named
+  `_debug`, until the owner sets BOTH repo secrets:
+  `ANDROID_RELEASE_KEYSTORE_B64` (the keystore, base64) and
+  `ANDROID_RELEASE_PROPS_B64` (`storePassword`/`keyAlias`/`keyPassword`
+  lines only — the release.yml keystore step rewrites `storeFile` to the
+  decoded path itself; one secret without the other is a hard error).
+  With both present the tag ships the **release-signed**
+  `drover-app_aarch64.apk` — gen/android reads
+  `DROVER_APP_SIGNING_PROPS` (the wave-1234 signingConfig).
 
 ## Tests
 
