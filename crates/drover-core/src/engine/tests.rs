@@ -827,15 +827,11 @@ fn task_output_strips_ansi_from_the_error_side_too() {
     assert_eq!(task_output(&t), "Error: dead");
 }
 
-fn tmp_store(tag: &str) -> Store {
-    let dir = std::env::temp_dir().join(format!(
-        "drover-engine-{tag}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    Store::load(dir.join("w.db"))
+fn tmp_store(_tag: &str) -> Store {
+    // In-memory (see store.rs tests, wave 1220): the same load path, no
+    // disk, no fsync-per-row on bulk seeds. The tests whose subject is the
+    // file build their own dirs below.
+    Store::load(":memory:".into())
 }
 
 /// BACKLOG #16: console requests are served by a serial task OFF the

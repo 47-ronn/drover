@@ -1713,15 +1713,16 @@ pub fn parse_sources(specs: &[String]) -> Result<Vec<SourceRef>> {
 mod tests {
     use super::*;
 
-    fn tmp_store(tag: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!(
-            "drover-store-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        Store::load(dir.join("w.db"))
+    fn tmp_store(_tag: &str) -> Store {
+        // Test stores live in memory: SQLite's ":memory:" filename rides the
+        // same Store::load path (schema, busy timeout, pragmas — the load
+        // error-fallback has run in-memory forever), pays no disk and leaves
+        // no /tmp litter. The tests whose SUBJECT is the file (re-open
+        // persistence, cross-process contention) build their own dirs below.
+        // Found live (wave 1220): file-backed test stores made the bulk
+        // prune seeds pay an fsync per row — the core suite ran 131 s and
+        // two gates per wave ate ~5 minutes of the 14-minute budget.
+        Store::load(":memory:".into())
     }
 
     #[test]
@@ -2480,11 +2481,15 @@ mod tests {
         g.state = "needs_human:gate".into();
         assert!(s.insert(&g).unwrap());
         // Months of history, seeded directly: EVENT_CAP + 100 rows on an
-        // ended run, then 3 OLD rows on the live one.
+        // ended run, then 3 OLD rows on the live one. The seed rides ONE
+        // transaction — a commit per row pays an fsync each on a file-backed
+        // store (the wave-1220 gate: 104 s for this test alone); bulk is
+        // one commit, not thousands.
         {
-            let conn = s.db();
+            let mut conn = s.db();
+            let tx = conn.transaction().unwrap();
             for i in 0..(super::EVENT_CAP as i64 + 100) {
-                conn.execute(
+                tx.execute(
                     "INSERT INTO events (at, kind, reference, detail)
                      VALUES (?1, 'note', 'old-run', 'history')",
                     [i],
@@ -2492,13 +2497,14 @@ mod tests {
                 .unwrap();
             }
             for i in 0..3 {
-                conn.execute(
+                tx.execute(
                     "INSERT INTO events (at, kind, reference, detail)
                      VALUES (?1, 'note', 'live-wf', 'gate evidence')",
                     [super::EVENT_CAP as i64 + 200 + i],
                 )
                 .unwrap();
             }
+            tx.commit().unwrap();
         }
         // One real envelope transition fires the prune (record_locked is
         // the single choke point of every event insert).
@@ -3009,17 +3015,21 @@ mod tests {
         s.track_resume_task("local", "the live one", "task-live")
             .unwrap();
         let live_id = s.live_resume_tasks().unwrap()[0].id;
-        // Months of ended history, seeded directly: cap + 100 rows.
+        // Months of ended history, seeded directly: cap + 100 rows — ONE
+        // transaction (the wave-1220 rule: bulk is one commit, not one
+        // fsync per row).
         {
-            let conn = s.db();
+            let mut conn = s.db();
+            let tx = conn.transaction().unwrap();
             for i in 0..(super::RESUME_TASK_CAP as i64 + 100) {
-                conn.execute(
+                tx.execute(
                     "INSERT INTO resume_tasks (agent, dialog, task_id, announced, status, created_at, ended_at)
                      VALUES ('local', 'old', ?1, 1, 'done', 1, 2)",
                     [format!("task-old-{i}")],
                 )
                 .unwrap();
             }
+            tx.commit().unwrap();
         }
         // One real insert fires the prune (track_resume_task is the single
         // choke point of every resume-task insert).
