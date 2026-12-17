@@ -3036,6 +3036,77 @@ async fn the_offline_sweep_speaks_in_the_journal_of_the_board() {
     );
 }
 
+#[tokio::test]
+async fn the_offline_stall_is_not_re_announced_when_the_link_returns() {
+    // The rejoin seam, lived at wave 1230: the offline branch speaks the
+    // stall into the journal (`workflow w stalled`) — and at rejoin the
+    // edge detector saw an unremembered end and spoke it AGAIN under the
+    // verdict grammar (`workflow w ended stalled`), against ONE store
+    // transition. The sweep's own verdict rides its own carrier, so the
+    // once-only law (983/1016) must cover it: remember the stall and the
+    // detector stays silent — across a rejoin AND in the online pass
+    // itself (same disease: the tick's events carry `stall_line`, the
+    // detector speaks `end_line`, the twin-guard compares words and
+    // misses).
+    let hour = 60 * 60 * 1000;
+    let s = tmp_store("stall-once");
+    let mut wf = wf_all(&[]);
+    wf.name = "once".into();
+    wf.state_changed_at = crate::now_ms() - 7 * hour;
+    s.insert(&wf).unwrap();
+
+    let mut ends_seen = EndsSeen::new();
+
+    // Offline leg: the sweep speaks (the carrier), then the offline
+    // branch remembers its own verdict.
+    let stalls = sweep_stalled(&s, crate::now_ms() + hour, 6 * hour);
+    assert_eq!(stalls.len(), 1, "the sweep speaks the stall: {stalls:?}");
+    remember_own_stalls(&s, &mut ends_seen);
+
+    // Rejoin leg: the edge detector's pass over the same store — the
+    // verdict is history now, not news.
+    let spoken = vec![stall_line("once")];
+    let rejoin = foreign_end_notes(&s, &mut ends_seen, &spoken);
+    assert!(
+        rejoin.is_empty(),
+        "a stall the sweep already spoke is not re-announced: {rejoin:?}"
+    );
+
+    // Online leg, same disease at the same root: the tick's events carry
+    // the stall line, then the pass remembers before the detector looks.
+    let mut wf2 = wf_all(&[]);
+    wf2.id = "w2".into();
+    wf2.name = "online-once".into();
+    wf2.state_changed_at = crate::now_ms() - 7 * hour;
+    s.insert(&wf2).unwrap();
+    let events = sweep_stalled(&s, crate::now_ms() + 2 * hour, 6 * hour);
+    assert_eq!(events.len(), 1, "the online sweep speaks too: {events:?}");
+    let mut spoken: Vec<String> = events.iter().map(|e| e.line.clone()).collect();
+    spoken.extend(std::iter::once(stall_line("once")));
+    remember_own_stalls(&s, &mut ends_seen);
+    let notes = foreign_end_notes(&s, &mut ends_seen, &spoken);
+    assert!(
+        notes.is_empty(),
+        "an online stall speaks once — through its own event: {notes:?}"
+    );
+
+    // The filter stays honest: a FOREIGN end (an operator's cancel while
+    // we were between passes) is not a stall — it still speaks (1016).
+    let mut wf3 = wf_all(&[]);
+    wf3.id = "w3".into();
+    wf3.name = "cancelled".into();
+    wf3.state = "ended:cancelled".into();
+    wf3.state_changed_at = crate::now_ms();
+    s.insert(&wf3).unwrap();
+    let foreign = foreign_end_notes(&s, &mut ends_seen, &spoken);
+    assert_eq!(foreign.len(), 1, "the foreign verdict speaks: {foreign:?}");
+    assert_eq!(
+        foreign[0].line,
+        end_line("cancelled", "cancelled"),
+        "the verdict grammar for ends this console did not cause"
+    );
+}
+
 // --- the offline park (BACKLOG #46, option б slice) ------------------
 //
 // A gated arm with NO sources is vacuously met — a store fact, not a

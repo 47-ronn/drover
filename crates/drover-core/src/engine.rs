@@ -1805,6 +1805,34 @@ pub(crate) fn foreign_end_notes(
     notes
 }
 
+/// The sweep's own verdicts are remembered, not re-spoken. Every stalled
+/// row in this store was ended by THIS engine's sweep (the only writer
+/// of `Ending::Stalled`), and its carrier already spoke — the online
+/// pass's own event line, or the offline branch's journal merge (1228:
+/// F3 hears offline). The once-only law (983/1016) leaked there:
+/// `foreign_end_notes` twin-guards by WORDS, and the sweep's line
+/// (`workflow w stalled`) is not the verdict grammar (`workflow w ended
+/// stalled`) — so every stall spoke twice, live at the rejoin seam
+/// (wave 1230: the offline line at 1m44s AND `ended stalled` at 1m0s,
+/// against ONE store transition). Recording the sweep's verdicts in the
+/// same memory the detector reads turns it silent about them — a stall
+/// speaks once, in the online pass itself and across a link flap.
+/// Foreign ends (a cancel between passes) never carry this word and
+/// keep speaking.
+pub(crate) fn remember_own_stalls(store: &Store, ends_seen: &mut EndsSeen) {
+    let Ok(rows) = store.list() else {
+        return;
+    };
+    for wf in rows {
+        if let Some(WfState::Ended {
+            ending: Ending::Stalled,
+        }) = wf.state_of()
+        {
+            ends_seen.insert(wf.id, Ending::Stalled.as_str().to_string());
+        }
+    }
+}
+
 /// Journal row for a stall (the orchestrator's own decision — no host).
 #[must_use]
 pub fn stall_line(name: &str) -> String {
@@ -2307,6 +2335,12 @@ pub async fn run(
                             &lines,
                             crate::board::JOURNAL_BOARD_CAP,
                         );
+                        // The verdict is spoken above — remember it so the
+                        // rejoin's edge detector does not announce it again
+                        // under the verdict grammar (the wave-1230 seam:
+                        // the same stall spoke twice against one store
+                        // transition).
+                        remember_own_stalls(&store, &mut ends_seen);
                     }
                     refresh_store_sections(&board, &store).await;
                     tokio::time::sleep((dial_at - now).min(TICK)).await;
@@ -2402,6 +2436,12 @@ pub async fn run(
                     .chain(b.journal.iter().map(|l| l.line.clone()))
                     .collect()
             };
+            // The sweep's own verdicts are already spoken (the tick's
+            // events carry the stall line; offline, the journal merge
+            // does): remember them so the edge detector never re-speaks
+            // a stall under the verdict grammar — once-only across
+            // grammars (see remember_own_stalls).
+            remember_own_stalls(&store, &mut ends_seen);
             for ev in foreign_end_notes(&store, &mut ends_seen, &spoken) {
                 peer.note(ev.agent, ev.line).await;
             }
