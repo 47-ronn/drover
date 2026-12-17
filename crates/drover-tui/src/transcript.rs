@@ -2033,6 +2033,108 @@ mod render_smoke_tests {
         assert!(ui.modal.is_none(), "esc closes the walked (loading) modal");
     }
 
+    // === the ride's corners (wave 1226 — the 1225 family's guards) ===
+
+    #[test]
+    fn the_walk_restarts_the_ride_unpinned() {
+        // A reader riding iteration 2's tail walks to iteration 1: new
+        // content, the window restarts, the verdict RESETS — the walk
+        // must not carry the ride onto fresh content.
+        let mut ui = crate::ui::job_tests::bare();
+        let hist = vec![("t-1".to_string(), 1), ("t-2".to_string(), 2)];
+        open_walk(&mut ui, hist, 1);
+        press_on(&mut ui, KeyCode::Char('G'));
+        press_on(&mut ui, KeyCode::Char('p'));
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                scroll,
+                at_tail,
+                job,
+                task,
+                ..
+            }) => {
+                assert_eq!(*scroll, 0, "new content — the window restarts");
+                assert!(!*at_tail, "the ride does not survive the walk");
+                assert!(task.is_none() && job.is_some(), "the walk is loading");
+            }
+            other => panic!("still the transcript: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_filter_line_rides_the_same_grammar() {
+        // The `/` line's scroll arms (the 1176 law — row navigation
+        // ALWAYS on the non-colliding keys) carry the same verdict: the
+        // end jump marks the reader riding, the up-move unpins, and a
+        // letter types without touching the verdict.
+        let mut ui = crate::ui::job_tests::bare();
+        open_t(&mut ui, Some(finder_task()), None);
+        press_on(&mut ui, KeyCode::Char('/'));
+        press_on(&mut ui, KeyCode::End);
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                scroll,
+                at_tail,
+                filter,
+                ..
+            }) => {
+                assert_eq!(*scroll, usize::MAX, "End asks for the last page");
+                assert!(*at_tail, "the empty line's End marks the ride");
+                assert!(filter.is_some(), "the line stays open");
+            }
+            other => panic!("still the transcript: {other:?}"),
+        }
+        press_on(&mut ui, KeyCode::Up);
+        match &ui.modal {
+            Some(Modal::TaskTranscript { at_tail, .. }) => {
+                assert!(!*at_tail, "Up unpins");
+            }
+            other => panic!("still the transcript: {other:?}"),
+        }
+        // With text the letters type (the 884 rule) and never flip the
+        // verdict; the row arms still speak.
+        press_on(&mut ui, KeyCode::Char('a'));
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                at_tail, filter, ..
+            }) => {
+                assert!(!*at_tail, "a letter is not a verdict change");
+                assert!(
+                    filter.as_ref().is_some_and(|f| f.as_str() == "a"),
+                    "the letter typed: {:?}",
+                    filter.as_ref().map(|f| f.as_str().to_string())
+                );
+            }
+            other => panic!("still the transcript: {other:?}"),
+        }
+        press_on(&mut ui, KeyCode::End);
+        match &ui.modal {
+            Some(Modal::TaskTranscript { at_tail, .. }) => {
+                assert!(*at_tail, "the text line's End marks the ride too");
+            }
+            other => panic!("still the transcript: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn space_on_the_tail_stays_riding() {
+        // The page twin cannot scroll past the clamp: riding stands until
+        // an up-move or the paint's re-derivation says otherwise.
+        let mut ui = crate::ui::job_tests::bare();
+        open_t(&mut ui, Some(finder_task()), None);
+        press_on(&mut ui, KeyCode::Char('G'));
+        press_on(&mut ui, KeyCode::Char(' '));
+        match &ui.modal {
+            Some(Modal::TaskTranscript {
+                scroll, at_tail, ..
+            }) => {
+                assert_eq!(*scroll, usize::MAX, "the clamp is the ceiling");
+                assert!(*at_tail, "still riding");
+            }
+            other => panic!("still the transcript: {other:?}"),
+        }
+    }
+
     #[test]
     fn p_and_n_are_inert_without_a_book() {
         // A single-dispatch workflow (or a resume dialog, history empty):
