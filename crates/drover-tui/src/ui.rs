@@ -1884,7 +1884,7 @@ pub(crate) struct FleetPending {
 }
 
 impl FleetPending {
-    fn ready(&self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
         self.answers.len() >= self.asked.len()
     }
 }

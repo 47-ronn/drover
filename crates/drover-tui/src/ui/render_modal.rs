@@ -164,7 +164,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             )
         }
         Modal::FleetSearchForm { query } => {
-            let (_, rows, _) = crate::forms::fleet_search_form_rows(query);
+            let (_, rows, _) =
+                crate::forms::fleet_search_form_rows(query, ui.fleet_search.as_ref());
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -641,7 +642,7 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             (t, l, Some(f))
         }
         Modal::FleetSearchForm { query } => {
-            let (t, l, f) = crate::forms::fleet_search_form_rows(query);
+            let (t, l, f) = crate::forms::fleet_search_form_rows(query, ui.fleet_search.as_ref());
             (t, l, Some(f))
         }
         // The hits: content-sized popups now (the wave-86 lesson reaching

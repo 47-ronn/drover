@@ -1563,22 +1563,43 @@ pub(crate) fn search_form_rows(
 /// query, every drivable host's index.
 pub(crate) fn fleet_search_form_rows(
     query: &TextEditor,
+    pending: Option<&crate::ui::FleetPending>,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
+    let mut rows = vec![
+        Line::from(Span::styled(
+            "one query, every drivable host's own BM25 index:",
+            Style::new().fg(PAL.subtext),
+        )),
+        Line::from(""),
+        form_line("query", query, true),
+    ];
+    // The 747 contract gets a voice (the live 1312 find): while the
+    // fan-out runs the form used to sit idle-looking — the operator read
+    // the silence as a lost keypress and pressed ⏎ again, re-firing the
+    // whole ask and throwing away the answers collected so far. The
+    // state says itself: ONE row, only while answers are outstanding
+    // (the clean geometry the conditional-word pins hold — settings'
+    // BROKEN/STORE law).
+    if let Some(p) = pending {
+        if !p.ready() {
+            rows.push(Line::from(Span::styled(
+                format!(
+                    "searching · {} of {} hosts answered · hits replace this form",
+                    p.answers.len(),
+                    p.asked.len()
+                ),
+                Style::new().fg(PAL.accent),
+            )));
+        }
+    }
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        "⏎ searches the fleet · esc cancel",
+        Style::new().fg(PAL.subtext),
+    )));
     (
         " search the whole fleet's history ",
-        vec![
-            Line::from(Span::styled(
-                "one query, every drivable host's own BM25 index:",
-                Style::new().fg(PAL.subtext),
-            )),
-            Line::from(""),
-            form_line("query", query, true),
-            Line::from(""),
-            Line::from(Span::styled(
-                "⏎ searches the fleet · esc cancel",
-                Style::new().fg(PAL.subtext),
-            )),
-        ],
+        rows,
         2, // the editor row
     )
 }
@@ -1605,6 +1626,27 @@ pub(crate) fn fleet_search_form_key(ui: &mut Ui, mut q: TextEditor, key: &KeyEve
             ui.modal = Some(Modal::FleetSearchForm { query: q });
         }
         KeyCode::Enter if !q.trim().is_empty() => {
+            // The fleet is already on it (the live 1312 find): a second
+            // ⏎ on the same query used to re-fire the whole fan-out and
+            // reset the pending — duplicate BM25 asks on every remote
+            // host while the form's silence looked like a lost key. The
+            // repeat speaks instead of re-asking; a CHANGED query is a
+            // new question and fires (the drain drops the old pieces).
+            if let Some(p) = ui.fleet_search.as_ref() {
+                if p.query == q.trim() && !p.ready() {
+                    toast(
+                        ui,
+                        format!(
+                            "already searching — {} of {} hosts answered; the hits land here",
+                            p.answers.len(),
+                            p.asked.len()
+                        ),
+                        true,
+                    );
+                    ui.modal = Some(Modal::FleetSearchForm { query: q });
+                    return Ok(());
+                }
+            }
             // One ask per DRIVABLE host, in roster order (the merge's
             // presentation order). A send-only peer keeps no index and is
             // skipped by the same accepts_commands truth every fleet verb

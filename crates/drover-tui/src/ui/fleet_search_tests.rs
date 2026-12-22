@@ -361,3 +361,122 @@ fn a_fleet_transcript_lands_and_esc_returns_to_the_hits_with_the_notes() {
     assert_eq!(back_notes.len(), 1);
     assert_eq!(*cursor, 0);
 }
+
+// ── the fan-out says what it's doing (wave 1312, the live find) ────────
+//
+// While the fan-out ran, the form sat idle-looking: the operator read
+// the silence as a lost keypress and pressed ⏎ again — which re-fired
+// the whole ask AND reset the pending (duplicate BM25 asks on every
+// remote host, answers collected so far thrown away). The state says
+// itself: a counting row rides the form, and a repeat speaks instead
+// of re-asking.
+
+fn pending_1_of_2(query: &str) -> FleetPending {
+    FleetPending {
+        query: query.to_string(),
+        asked: vec!["local".to_string(), "ra0".to_string()],
+        answers: vec![("local".to_string(), Ok(Vec::<SessionSearchHit>::new()))],
+    }
+}
+
+#[test]
+fn the_pending_form_counts_the_answered_hosts() {
+    // The conditional-word law (settings' BROKEN/STORE): the row rides
+    // ONLY while answers are outstanding — the healthy single-shot form
+    // keeps its clean geometry.
+    let q = crate::text_editor::TextEditor::new("wave", true);
+    let (_, rows, _) = crate::forms::fleet_search_form_rows(&q, None);
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("hosts answered"))),
+        "no pending row while nothing is pending"
+    );
+    let (_, rows, _) = crate::forms::fleet_search_form_rows(&q, Some(&pending_1_of_2("wave")));
+    let text: Vec<String> = rows
+        .iter()
+        .map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert!(
+        text.iter()
+            .any(|t| t.contains("searching · 1 of 2 hosts answered")),
+        "the count speaks: {text:?}"
+    );
+    assert!(
+        text.iter().any(|t| t.contains("hits replace this form")),
+        "the consequence rides the row: {text:?}"
+    );
+    // Every host answered: the drain is about to replace the form — the
+    // row goes quiet (the count would be a stale word).
+    let mut done = pending_1_of_2("wave");
+    done.answers
+        .push(("ra0".to_string(), Ok(Vec::<SessionSearchHit>::new())));
+    let (_, rows, _) = crate::forms::fleet_search_form_rows(&q, Some(&done));
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("hosts answered"))),
+        "a ready pending speaks no counting row"
+    );
+}
+
+#[test]
+fn a_repeat_enter_speaks_instead_of_re_firing_the_fan_out() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    fleet_roster(&mut ui);
+    let needle = "dup-flt-1312";
+    ui.modal = Some(fleet_form(needle));
+    ui.fleet_search = Some(pending_1_of_2(needle));
+    let before = FAKE_WIRE_ASKS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, k, q)| *k == "search" && q == needle)
+        .count();
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    let after = FAKE_WIRE_ASKS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, k, q)| *k == "search" && q == needle)
+        .count();
+    assert_eq!(before, after, "the repeat must not re-ask the fleet");
+    // The collected answer survives: a re-fire would have reset the
+    // pending to zero answers.
+    let p = ui.fleet_search.as_ref().expect("the pending stands");
+    assert_eq!(
+        p.answers.len(),
+        1,
+        "the collected answer was not thrown away"
+    );
+    let t = ui.toasts.last().expect("the repeat spoke").text.clone();
+    assert!(
+        t.starts_with("already searching"),
+        "the refusal names itself: {t}"
+    );
+    assert!(t.contains("1 of 2"), "the count rides the words: {t}");
+}
+
+#[test]
+fn a_changed_query_still_fires_a_fresh_ask() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    fleet_roster(&mut ui);
+    // The old ask is pending on "old-flt"; the operator edited the
+    // query to "new-flt-1312" — a new question, the ask is legal (the
+    // drain drops the old pieces).
+    ui.modal = Some(fleet_form("new-flt-1312"));
+    ui.fleet_search = Some(pending_1_of_2("old-flt"));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    let p = ui.fleet_search.as_ref().expect("the fresh ask is pending");
+    assert_eq!(
+        p.query, "new-flt-1312",
+        "the new question rides the pending"
+    );
+    assert_eq!(p.answers.len(), 0, "the fresh pending starts empty");
+    assert!(
+        matches!(ui.modal, Some(Modal::FleetSearchForm { ref query }) if query.as_str() == "new-flt-1312"),
+        "the form stays with the new query"
+    );
+}
