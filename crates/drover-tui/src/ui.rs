@@ -3146,7 +3146,7 @@ pub(crate) fn open_task_transcript(ui: &mut Ui, wf: &Workflow, restore: Option<B
     // Send-only guard first (local roster check, no wire): never spawn a job
     // for a peer that runs nothing.
     if let Err(e) = ui.send_only_check(&agent) {
-        toast(ui, format!("transcript: {e}"), true);
+        toast(ui, format!("transcript: {e:#}"), true);
         return;
     }
     // The verify journal rides at open time (store read, no wire): the
@@ -3215,7 +3215,7 @@ pub(crate) fn open_resume_transcript(
     // Send-only guard first (local roster check, no wire): never spawn a
     // job for a peer that runs nothing.
     if let Err(e) = ui.send_only_check(&agent) {
-        toast(ui, format!("transcript: {e}"), true);
+        toast(ui, format!("transcript: {e:#}"), true);
         return;
     }
     let receipt = ui.store.events(&rt.task_id).ok().and_then(|ev| {
@@ -3772,7 +3772,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         return Ok(());
                     };
                     if let Err(e) = ui.send_only_check(&r.agent) {
-                        toast(ui, format!("transcript: {e}"), true);
+                        toast(ui, format!("transcript: {e:#}"), true);
                         return Ok(());
                     }
                     let (session_id, seq) = (r.hit.session_id.clone(), r.hit.seq);
@@ -3896,7 +3896,7 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         return Ok(());
                     };
                     if let Err(e) = ui.send_only_check(&agent) {
-                        toast(ui, format!("transcript: {e}"), true);
+                        toast(ui, format!("transcript: {e:#}"), true);
                         return Ok(());
                     }
                     let (session_id, seq) = (h.session_id.clone(), h.seq);

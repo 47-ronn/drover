@@ -58,7 +58,7 @@ pub(crate) fn approve_words(res: &anyhow::Result<bool>, name: &str) -> String {
     match res {
         Ok(true) => format!("approved {name}"),
         Ok(false) => NOT_PARKED.into(),
-        Err(e) => format!("approve failed: {e}"),
+        Err(e) => format!("approve failed: {e:#}"),
     }
 }
 
@@ -157,7 +157,7 @@ fn do_action(ui: &mut Ui, action: Action) {
                         .unwrap_or_else(|| "ended".to_string());
                     toast(ui, verdict_words(&name, &verdict), true);
                 }
-                Err(e) => toast(ui, format!("cancel failed: {e}"), true),
+                Err(e) => toast(ui, format!("cancel failed: {e:#}"), true),
             }
         }
         Action::StopResumeTask { task, host } => {
@@ -674,6 +674,16 @@ mod behavior_tests {
         assert!(
             !words.contains("approved"),
             "an error never claims the release: {words}"
+        );
+        // The 1299 law at the verdict's mouth: a CHAINED store error
+        // (context over the sqlite word) rides whole — the outer word
+        // alone would leave the operator's WHY on the deeper level.
+        let chained: anyhow::Result<bool> =
+            Err(anyhow::anyhow!("file is not a database").context("approve workflow"));
+        let chained_words = approve_words(&chained, "w1300");
+        assert!(
+            chained_words.contains("approve workflow: file is not a database"),
+            "the whole chain rides the verdict: {chained_words}"
         );
     }
 }

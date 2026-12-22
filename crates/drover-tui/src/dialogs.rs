@@ -208,7 +208,7 @@ pub(crate) fn picker_key(
                     // The check here costs nothing and keeps the picker:
                     // the operator's place and cursor ride.
                     if let Err(e) = ui.resume_check(&agent) {
-                        toast(ui, format!("resume: {e}"), true);
+                        toast(ui, format!("resume: {e:#}"), true);
                     } else {
                         left = true;
                         ui.modal = Some(Modal::ResumeForm {

@@ -308,7 +308,7 @@ pub(crate) async fn tick_at<F: Fleet>(
     let active = match store.list_active() {
         Ok(a) => a,
         Err(e) => {
-            tracing::warn!("drover tick: load workflows: {e}");
+            tracing::warn!("drover tick: load workflows: {e:#}");
             return events;
         }
     };
@@ -472,7 +472,7 @@ pub(crate) async fn tick_at<F: Fleet>(
     // gets — the journal speaks the start (once) and the end (status + tail);
     // the stall ceiling rides the same clock and budget (wave 1022).
     if let Err(e) = step_resume_tasks(store, fleet, &mut events, now, stall_after).await {
-        tracing::warn!("drover: resume tasks: {e}");
+        tracing::warn!("drover: resume tasks: {e:#}");
     }
     events
 }
@@ -532,7 +532,7 @@ async fn deliver_envelopes<F: Fleet>(
     let queued = match store.queued_envelopes() {
         Ok(q) => q,
         Err(e) => {
-            tracing::warn!("drover: load envelopes: {e}");
+            tracing::warn!("drover: load envelopes: {e:#}");
             return;
         }
     };
@@ -590,7 +590,7 @@ async fn deliver_envelopes<F: Fleet>(
                             ),
                         );
                     }
-                    Err(e) => tracing::warn!("drover: envelope {}: mark delivered: {e}", env.id),
+                    Err(e) => tracing::warn!("drover: envelope {}: mark delivered: {e:#}", env.id),
                 }
             }
             Ok(Err(e)) => {
@@ -637,7 +637,7 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
     let delivered = match store.delivered_envelopes() {
         Ok(d) => d,
         Err(e) => {
-            tracing::warn!("drover: load delivered envelopes: {e}");
+            tracing::warn!("drover: load delivered envelopes: {e:#}");
             return;
         }
     };
@@ -651,7 +651,7 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
                 TaskStatus::Done => {
                     let reply = t.result.unwrap_or_default();
                     if let Err(e) = store.set_envelope_replied(&env.id, &reply) {
-                        tracing::warn!("drover: envelope {}: record reply: {e}", env.id);
+                        tracing::warn!("drover: envelope {}: record reply: {e:#}", env.id);
                     } else {
                         tracing::info!(
                             "drover: message {} replied: {}",
@@ -2309,7 +2309,7 @@ pub async fn run(
         let peer = match crate::peer::Peer::connect(&cfg).await {
             Ok(p) => p,
             Err(e) => {
-                tracing::warn!("drover: connect failed: {e}");
+                tracing::warn!("drover: connect failed: {e:#}");
                 board.write().await.connected = false;
                 // The board still reads the store while offline (see
                 // refresh_store_sections): the dial keeps its backoff, the
@@ -2394,7 +2394,7 @@ pub async fn run(
                     );
                 }
             }
-            Err(e) => tracing::warn!("drover: load cached sessions: {e}"),
+            Err(e) => tracing::warn!("drover: load cached sessions: {e:#}"),
         }
         // First snapshot + auto-scan kick off immediately, not after one tick.
         publish(&board, &peer, &store).await;
@@ -2637,7 +2637,7 @@ async fn scan_agent(
                 .write()
                 .await
                 .scan_err
-                .insert(agent.clone(), e.to_string());
+                .insert(agent.clone(), cmd_err_words(e));
             (0, 0)
         }
     };
@@ -2766,6 +2766,16 @@ fn scan_target(roster: &[remote_agents_shared::AgentInfo], agent: &str) -> Strin
     crate::peer::resolve_target(roster, agent).unwrap_or_else(|_| agent.to_string())
 }
 
+/// The wire reply's error words: the WHOLE chain, not the bare outer
+/// context (the 1299 law at the flatten). Every wire toast, verdict and
+/// note reads this String downstream — a chain lost here is lost
+/// everywhere ("relay writer is gone" without its io word tells the
+/// operator nothing). Pure (unit-tested).
+#[must_use]
+pub fn cmd_err_words(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
 async fn serve(
     peer: &crate::peer::Peer,
     board: &crate::board::SharedBoard,
@@ -2774,7 +2784,7 @@ async fn serve(
 ) {
     match req {
         UiRequest::Cmd { agent, cmd, reply } => {
-            let res = peer.command(&agent, cmd).await.map_err(|e| e.to_string());
+            let res = peer.command(&agent, cmd).await.map_err(cmd_err_words);
             let _ = reply.send(res);
         }
         UiRequest::Rescan { agent, reply } => {
@@ -2807,7 +2817,7 @@ async fn serve(
                 }
                 Err(e) => {
                     let _ = reply.send(Err(format!(
-                        "the probe never came back in {} ms: {e}",
+                        "the probe never came back in {} ms: {e:#}",
                         started.elapsed().as_millis()
                     )));
                 }

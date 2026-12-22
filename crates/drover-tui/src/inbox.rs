@@ -388,7 +388,7 @@ pub(crate) fn withdraw_envelope(ui: &mut Ui, e: &Envelope) -> WithdrawArm {
                     WithdrawArm::Queued
                 }
                 Err(err) => {
-                    toast(ui, format!("withdraw: {err}"), true);
+                    toast(ui, format!("withdraw: {err:#}"), true);
                     WithdrawArm::Refused
                 }
             }
@@ -441,7 +441,7 @@ pub(crate) fn withdraw_envelope(ui: &mut Ui, e: &Envelope) -> WithdrawArm {
                     WithdrawArm::Delivered
                 }
                 Err(err) => {
-                    toast(ui, format!("withdraw: {err}"), true);
+                    toast(ui, format!("withdraw: {err:#}"), true);
                     WithdrawArm::Refused
                 }
             }
@@ -812,9 +812,9 @@ pub(crate) fn withdraw_outcome(
             format!("task {short} cancelled on {host}"),
         ),
         Err(err) => (
-            format!("withdrawn — the cancel did not land ({err})"),
+            format!("withdrawn — the cancel did not land ({err:#})"),
             true,
-            format!("the cancel did not land on {host}: {err}"),
+            format!("the cancel did not land on {host}: {err:#}"),
         ),
     }
 }

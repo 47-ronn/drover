@@ -676,7 +676,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
             ) {
                 Ok(v) => v,
                 Err(e) => {
-                    toast(ui, format!("providers: {e}"), true);
+                    toast(ui, format!("providers: {e:#}"), true);
                     Vec::new()
                 }
             };

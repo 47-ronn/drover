@@ -175,7 +175,7 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
                 // instantly, spawns the job, and the drain speaks the
                 // verb's words (the 747 tail).
                 if let Err(e) = ui.send_only_check(&agent) {
-                    toast(ui, format!("models: {e}"), true);
+                    toast(ui, format!("models: {e:#}"), true);
                     return Ok(());
                 }
                 let (tx, req, aid, k, model) = (

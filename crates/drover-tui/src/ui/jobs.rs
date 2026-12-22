@@ -39,7 +39,7 @@ impl Ui {
         cmd: drover_core::remote_agents_shared::Command,
     ) {
         if let Err(e) = self.send_only_check(agent) {
-            self.send_failed(&kind, &e.to_string(), agent);
+            self.send_failed(&kind, &format!("{e:#}"), agent);
             return;
         }
         match self.send_tx.try_send(SendJob {

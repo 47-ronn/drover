@@ -277,7 +277,7 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
                 }
                 p.agent = next.clone();
                 if let Err(e) = ui.send_only_check(&next) {
-                    toast(ui, format!("{next}: {e}"), true);
+                    toast(ui, format!("{next}: {e:#}"), true);
                 } else {
                     let host = next.clone();
                     spawn_wire_job(ui, next.as_str(), Command::TaskList, move |outcome| {

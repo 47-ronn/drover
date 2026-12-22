@@ -299,7 +299,7 @@ pub(crate) fn send_form_key(
                     toast(ui, format!("message → {}", env.to_agent), false);
                     let _ = ui.wake.try_send(());
                 }
-                Err(e) => toast(ui, format!("send: {e}"), true),
+                Err(e) => toast(ui, format!("send: {e:#}"), true),
             }
             // The submit's tail returns the READER to their row (#39,
             // the mirror of the 838 arm): the verdict is on the toast,
@@ -606,7 +606,7 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                         let _ = ui.wake.try_send(());
                     }
                     Ok(false) => toast(ui, "workflow id exists".into(), true),
-                    Err(e) => toast(ui, format!("arm: {e}"), true),
+                    Err(e) => toast(ui, format!("arm: {e:#}"), true),
                 }
                 return Ok(());
             }
@@ -757,7 +757,7 @@ pub(crate) fn pane_form_key(
         // started pane is aimed at when a pane list lands it — the strip
         // learns off-thread (a detached PaneList for THAT host).
         if let Err(e) = ui.send_only_check(&agent_s) {
-            toast(ui, format!("start pane: {e}"), true);
+            toast(ui, format!("start pane: {e:#}"), true);
             return Ok(());
         }
         let cmd = drover_core::remote_agents_shared::Command::PaneStart {
@@ -826,7 +826,7 @@ pub(crate) fn model_form_key(
             // instantly, spawns the job, closes; the drain speaks the
             // verb's words (the 747 tail).
             if let Err(e) = ui.send_only_check(&agent) {
-                toast(ui, format!("models: {e}"), true);
+                toast(ui, format!("models: {e:#}"), true);
                 return Ok(());
             }
             ui.modal = None;
@@ -909,7 +909,7 @@ pub(crate) fn key_form_key(
             // leaves the worker (it rides neither the job payload nor any
             // surface).
             if let Err(e) = ui.send_only_check(&agent) {
-                toast(ui, format!("keys: {e}"), true);
+                toast(ui, format!("keys: {e:#}"), true);
                 return Ok(());
             }
             ui.modal = None;

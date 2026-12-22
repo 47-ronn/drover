@@ -499,6 +499,25 @@ async fn a_tick_error_speaks_once_per_new_reason() {
     assert_eq!(ev.len(), 1, "a new reason speaks: {ev:?}");
 }
 
+#[test]
+fn a_wire_reply_error_carries_the_whole_chain() {
+    // The flatten (`serve`'s `map_err`) is every wire toast's mouth —
+    // the String it builds is all the console ever hears (the 1299 law,
+    // third sweep: 1300 took the tick's notes, this takes the replies).
+    // A chained error ("relay writer is gone" over its io word) must
+    // arrive with BOTH words, not the bare outer context.
+    let err = anyhow::anyhow!("broken pipe").context("relay writer is gone");
+    let words = cmd_err_words(err);
+    assert!(
+        words.contains("relay writer is gone"),
+        "the outer context rides: {words}"
+    );
+    assert!(
+        words.contains("broken pipe"),
+        "the inner cause rides: {words}"
+    );
+}
+
 #[tokio::test]
 async fn a_tick_error_carries_the_whole_chain_not_the_bare_context() {
     let s = tmp_store("wf-tick-chain");
