@@ -49,6 +49,7 @@ fn bare_ui() -> Ui {
         fleet_search: None,
         search_pending: None,
         src_pending: None,
+        cited_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,

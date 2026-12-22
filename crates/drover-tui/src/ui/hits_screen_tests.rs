@@ -227,7 +227,7 @@ fn o_speaks_and_the_hits_stay_when_the_host_is_a_ghost() {
 /// chrome — a stale const is a clipped tail on a narrow terminal).
 #[test]
 fn the_hits_headers_advertise_the_bench_door_at_their_true_width() {
-    let (_, rows) = crate::transcript::hits_rows(&[hit(1)], 0, 1);
+    let (_, rows) = crate::transcript::hits_rows(&[hit(1)], "local", None, 0, 1);
     let header = rows[0]
         .spans
         .iter()
@@ -242,7 +242,7 @@ fn the_hits_headers_advertise_the_bench_door_at_their_true_width() {
         crate::transcript::HITS_HEADER_W,
         "the const IS the painted width: {header}"
     );
-    let (_, lines) = crate::fleet_search::fleet_hits_rows(&[], 0, &[], 0);
+    let (_, lines) = crate::fleet_search::fleet_hits_rows(&[], 0, &[], 0, None);
     let fleet_header = lines[0]
         .spans
         .iter()

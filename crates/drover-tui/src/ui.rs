@@ -1618,6 +1618,15 @@ pub(crate) struct Ui {
     /// task list, honest "old host?", or error — clears the wait wherever
     /// it lands.
     pub(crate) src_pending: Option<String>,
+    /// The cited-context jump's outstanding ask (wave 1315, the family's
+    /// last silent doors): (agent, session_id, seq) while a hit's
+    /// transcript is being fetched. BOTH hits doors share it — the
+    /// per-host list (SearchHits ⏎) and the fleet merge (FleetHits ⏎).
+    /// The view says it is fetching (a conditional row under the header),
+    /// a repeat ⏎ on the same row speaks instead of re-asking, esc
+    /// cancels the wait, and the answer — transcript, no-transcript, or
+    /// error — clears it wherever it lands.
+    pub(crate) cited_pending: Option<(String, String, u32)>,
     /// Last pane screen (from `pane_read`), rendered as-is.
     pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
@@ -2075,6 +2084,7 @@ fn app(
         fleet_search: None,
         search_pending: None,
         src_pending: None,
+        cited_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,
@@ -3830,6 +3840,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             let mut left = false;
             match key.code {
                 KeyCode::Esc => {
+                    // Closing the view cancels the WAIT (the 1313 law): a
+                    // re-open asks fresh, not a stale inherit (wave 1315).
+                    ui.cited_pending = None;
                     ui.modal = None;
                     ui.fleet_search = None;
                     left = true;
@@ -3883,11 +3896,30 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         ui.fleet_search = None;
                         return Ok(());
                     };
+                    // The repeat guard (wave 1315, the family law): the
+                    // fleet door of the same cited jump.
+                    if ui.cited_pending.as_ref()
+                        == Some(&(r.agent.clone(), r.hit.session_id.clone(), r.hit.seq))
+                    {
+                        toast(
+                            ui,
+                            "already fetching the transcript — the view lands here".into(),
+                            true,
+                        );
+                        ui.modal = Some(Modal::FleetHits {
+                            rows,
+                            cursor: c,
+                            notes,
+                            win,
+                        });
+                        return Ok(());
+                    }
                     if let Err(e) = ui.send_only_check(&r.agent) {
                         toast(ui, format!("transcript: {e:#}"), true);
                         return Ok(());
                     }
                     let (session_id, seq) = (r.hit.session_id.clone(), r.hit.seq);
+                    ui.cited_pending = Some((r.agent.clone(), session_id.clone(), seq));
                     let (agent, provider, id, around) = (
                         r.agent.clone(),
                         r.hit.provider.clone(),
@@ -3957,6 +3989,9 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
             let mut left = false;
             match key.code {
                 KeyCode::Esc => {
+                    // Closing the view cancels the WAIT (the 1313 law): a
+                    // re-open asks fresh, not a stale inherit (wave 1315).
+                    ui.cited_pending = None;
                     ui.modal = None;
                     left = true;
                 }
@@ -4007,11 +4042,33 @@ fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result
                         ui.modal = None;
                         return Ok(());
                     };
+                    // The repeat guard (wave 1315, the family law): a
+                    // second ⏎ on the same outstanding ask re-fired the
+                    // host's SessionGet — the view's silence read as a
+                    // lost key. The repeat speaks; another row is another
+                    // question and fires.
+                    if ui.cited_pending.as_ref()
+                        == Some(&(agent.clone(), h.session_id.clone(), h.seq))
+                    {
+                        toast(
+                            ui,
+                            "already fetching the transcript — the view lands here".into(),
+                            true,
+                        );
+                        ui.modal = Some(Modal::SearchHits {
+                            agent,
+                            hits,
+                            cursor: c,
+                            win,
+                        });
+                        return Ok(());
+                    }
                     if let Err(e) = ui.send_only_check(&agent) {
                         toast(ui, format!("transcript: {e:#}"), true);
                         return Ok(());
                     }
                     let (session_id, seq) = (h.session_id.clone(), h.seq);
+                    ui.cited_pending = Some((agent.clone(), session_id.clone(), seq));
                     let (agent2, provider, id, around) = (
                         agent.clone(),
                         h.provider.clone(),

@@ -608,6 +608,16 @@ impl Ui {
             String,
         >,
     ) {
+        // The answer ends the wait wherever it lands (wave 1315, the
+        // family law): transcript, honest no-transcript, or wire error —
+        // the ask is FINISHED, the view must not keep saying "fetching".
+        if self
+            .cited_pending
+            .as_ref()
+            .is_some_and(|(_, s, q)| *s == session_id && *q == seq)
+        {
+            self.cited_pending = None;
+        }
         let still = matches!(
             &self.modal,
             Some(Modal::FleetHits { rows, cursor, .. })
@@ -755,6 +765,16 @@ impl Ui {
             String,
         >,
     ) {
+        // The answer ends the wait wherever it lands (wave 1315, the
+        // family law): transcript, honest no-transcript, or wire error —
+        // the ask is FINISHED, the view must not keep saying "fetching".
+        if self
+            .cited_pending
+            .as_ref()
+            .is_some_and(|(a, s, q)| *a == agent && *s == session_id && *q == seq)
+        {
+            self.cited_pending = None;
+        }
         let still = matches!(
             &self.modal,
             Some(Modal::SearchHits { agent: a, hits, cursor, .. })

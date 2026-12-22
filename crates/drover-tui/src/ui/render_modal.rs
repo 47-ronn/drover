@@ -235,16 +235,33 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         // on a short terminal; the budget is the 868/869 contract and the
         // renderer publishes the painted window (the screen_h pattern).
         Modal::SearchHits {
-            hits, cursor, win, ..
+            agent,
+            hits,
+            cursor,
+            win,
+            ..
         } => {
+            let wait = ui.cited_pending.as_ref().is_some_and(|(a, s, q)| {
+                *a == *agent
+                    && hits
+                        .get(*cursor)
+                        .is_some_and(|h| h.session_id == *s && h.seq == *q)
+            });
             let budget = crate::transcript::hits_rows_budget(
                 area.height,
                 area.width,
                 hits.len(),
                 crate::transcript::HITS_VISIBLE,
+                wait,
             );
             *win = (budget.min(hits.len())) as u16;
-            let (_, rows) = crate::transcript::hits_rows(hits, *cursor, budget);
+            let (_, rows) = crate::transcript::hits_rows(
+                hits,
+                agent,
+                ui.cited_pending.as_ref(),
+                *cursor,
+                budget,
+            );
             picker_popup(area, &rows)
         }
         Modal::FleetHits {
@@ -252,19 +269,31 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             cursor,
             notes,
             win,
+            ..
         } => {
             // Same publication; the failed hosts' notes ride as extra
             // chrome below the list — the budget reserves their wrapped
-            // rows.
+            // rows — and the fetching word its own row (wave 1315).
+            let wait = ui.cited_pending.as_ref().is_some_and(|(a, s, q)| {
+                rows.get(*cursor)
+                    .is_some_and(|r| *a == r.agent && r.hit.session_id == *s && r.hit.seq == *q)
+            });
             let budget = crate::fleet_search::fleet_hits_budget(
                 area.height,
                 area.width,
                 rows.len(),
                 notes,
                 crate::fleet_search::FLEET_HITS_VISIBLE,
+                wait,
             );
             *win = (budget.min(rows.len())) as u16;
-            let (_, l) = crate::fleet_search::fleet_hits_rows(rows, *cursor, notes, budget);
+            let (_, l) = crate::fleet_search::fleet_hits_rows(
+                rows,
+                *cursor,
+                notes,
+                budget,
+                ui.cited_pending.as_ref(),
+            );
             picker_popup(area, &l)
         }
         _ => centered(area, 60, 50),
@@ -654,14 +683,32 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         // clamps on a short terminal; the budget is the 868/869 contract
         // (the geometry arm already published `win` — same area, same
         // frame).
-        Modal::SearchHits { hits, cursor, .. } => {
+        Modal::SearchHits {
+            agent,
+            hits,
+            cursor,
+            ..
+        } => {
+            let wait = ui.cited_pending.as_ref().is_some_and(|(a, s, q)| {
+                *a == *agent
+                    && hits
+                        .get(*cursor)
+                        .is_some_and(|h| h.session_id == *s && h.seq == *q)
+            });
             let budget = crate::transcript::hits_rows_budget(
                 area.height,
                 area.width,
                 hits.len(),
                 crate::transcript::HITS_VISIBLE,
+                wait,
             );
-            let (t, l) = crate::transcript::hits_rows(hits, *cursor, budget);
+            let (t, l) = crate::transcript::hits_rows(
+                hits,
+                agent,
+                ui.cited_pending.as_ref(),
+                *cursor,
+                budget,
+            );
             (t, l, None)
         }
         Modal::FleetHits {
@@ -671,15 +718,27 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             ..
         } => {
             // Same budget; the failed hosts' notes ride as extra chrome
-            // below the list — the budget reserves their wrapped rows.
+            // below the list — the budget reserves their wrapped rows —
+            // and the fetching word its own row (wave 1315).
+            let wait = ui.cited_pending.as_ref().is_some_and(|(a, s, q)| {
+                rows.get(*cursor)
+                    .is_some_and(|r| *a == r.agent && r.hit.session_id == *s && r.hit.seq == *q)
+            });
             let budget = crate::fleet_search::fleet_hits_budget(
                 area.height,
                 area.width,
                 rows.len(),
                 notes,
                 crate::fleet_search::FLEET_HITS_VISIBLE,
+                wait,
             );
-            let (t, l) = crate::fleet_search::fleet_hits_rows(rows, *cursor, notes, budget);
+            let (t, l) = crate::fleet_search::fleet_hits_rows(
+                rows,
+                *cursor,
+                notes,
+                budget,
+                ui.cited_pending.as_ref(),
+            );
             (t, l, None)
         }
         Modal::FleetTranscript {

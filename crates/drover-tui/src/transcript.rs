@@ -535,22 +535,56 @@ pub(crate) fn hits_core_budget(
 }
 
 /// The per-host hits budget (`hits_rows` windows around the cursor by
-/// this number; the page rides the published `win`).
-pub(crate) fn hits_rows_budget(area_h: u16, area_w: u16, total: usize, ceil: usize) -> usize {
-    hits_core_budget(area_h, area_w, total, HITS_HEADER_W, HITS_ROW_W, 0, ceil)
+/// this number; the page rides the published `win`). `wait` reserves the
+/// row of the fetching word (wave 1315) — the geometry arm and the paint
+/// pass the same flag, the 868/869 contract holds under either dispatch.
+pub(crate) fn hits_rows_budget(
+    area_h: u16,
+    area_w: u16,
+    total: usize,
+    ceil: usize,
+    wait: bool,
+) -> usize {
+    hits_core_budget(
+        area_h,
+        area_w,
+        total,
+        HITS_HEADER_W,
+        HITS_ROW_W,
+        usize::from(wait),
+        ceil,
+    )
 }
 
 pub(crate) fn hits_rows(
     hits: &[SessionSearchHit],
+    agent: &str,
+    cited: Option<&(String, String, u32)>,
     cursor: usize,
     window: usize,
 ) -> (&'static str, Vec<Line<'static>>) {
+    // The fetching word (wave 1315, the family law's last doors): while
+    // THIS view's cursor row's transcript is on the wire, the view says
+    // so — the silence used to read as a lost key and a repeat ⏎ re-fired
+    // the ask. One row, only for its own ask (the conditional-word law).
+    let waiting = cited.is_some_and(|(a, s, q)| {
+        *a == agent
+            && hits
+                .get(cursor)
+                .is_some_and(|h| h.session_id == *s && h.seq == *q)
+    });
     let height = window.min(hits.len());
     let start = cursor.saturating_sub(height / 2);
     let mut rows: Vec<Line> = vec![Line::from(Span::styled(
         " hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · o screen · esc close ",
         Style::new().fg(PAL.subtext),
     ))];
+    if waiting {
+        rows.push(Line::from(Span::styled(
+            "fetching the transcript · the view replaces this list",
+            Style::new().fg(PAL.accent),
+        )));
+    }
     for (i, h) in hits.iter().enumerate().skip(start).take(height) {
         let sel = i == cursor;
         let style = if sel {
@@ -934,7 +968,7 @@ mod render_smoke_tests {
         };
         let hits: Vec<SessionSearchHit> = (0..30).map(mk).collect();
         // Mid-list: the window covers 3..17.
-        let (_, rows) = hits_rows(&hits, 10, HITS_VISIBLE);
+        let (_, rows) = hits_rows(&hits, "", None, 10, HITS_VISIBLE);
         let tail = rows
             .last()
             .unwrap()
@@ -944,7 +978,7 @@ mod render_smoke_tests {
             .collect::<String>();
         assert!(tail.contains("… 16 of 30"), "the mid tail: {tail}");
         // The end: clamped, never past the list.
-        let (_, rows) = hits_rows(&hits, 29, HITS_VISIBLE);
+        let (_, rows) = hits_rows(&hits, "", None, 29, HITS_VISIBLE);
         let tail = rows
             .last()
             .unwrap()
@@ -954,7 +988,7 @@ mod render_smoke_tests {
             .collect::<String>();
         assert!(tail.contains("… 30 of 30"), "the end tail: {tail}");
         // A short list shows no tail at all.
-        let (_, rows) = hits_rows(&hits[..3], 0, HITS_VISIBLE);
+        let (_, rows) = hits_rows(&hits[..3], "", None, 0, HITS_VISIBLE);
         assert_eq!(rows.len(), 4, "header + 3 hits, no tail");
     }
 
@@ -2525,15 +2559,18 @@ mod window_fact_tests {
     fn a_roomy_terminal_keeps_the_const_and_a_short_one_shrinks_to_the_fact() {
         // 150×44: the popup is content-sized (89 wide), inner 88 — every
         // hit rides one row, the header fits one → the const 12.
-        assert_eq!(hits_rows_budget(44, 150, 40, HITS_VISIBLE), HITS_VISIBLE);
+        assert_eq!(
+            hits_rows_budget(44, 150, 40, HITS_VISIBLE, false),
+            HITS_VISIBLE
+        );
         // 60×16: inner 58 — each ~87-char hit row wraps into 2 display
         // rows, the header into 2 → 4 painted hits (not the const 12
         // that painted past the fold).
-        assert_eq!(hits_rows_budget(16, 60, 40, HITS_VISIBLE), 4);
+        assert_eq!(hits_rows_budget(16, 60, 40, HITS_VISIBLE, false), 4);
         // A whole-fitting list needs no clamp: N hits, N painted.
-        assert_eq!(hits_rows_budget(44, 150, 5, HITS_VISIBLE), 5);
+        assert_eq!(hits_rows_budget(44, 150, 5, HITS_VISIBLE, false), 5);
         // Absurdly small: one row is the floor — never an empty window.
-        assert_eq!(hits_rows_budget(8, 60, 40, HITS_VISIBLE), 1);
+        assert_eq!(hits_rows_budget(8, 60, 40, HITS_VISIBLE, false), 1);
     }
 
     #[test]

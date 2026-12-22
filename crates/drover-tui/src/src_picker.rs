@@ -289,6 +289,12 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
                 if let Err(e) = ui.send_only_check(&next) {
                     toast(ui, format!("{next}: {e:#}"), true);
                 } else {
+                    // The wait-state is SHARED across the picker's two
+                    // doors (wave 1315): the Tab ask rides the same
+                    // src_pending the form's `p` fires — a quick g→p on
+                    // the same host speaks "already fetching" instead of
+                    // double-firing the wire.
+                    ui.src_pending = Some(next.clone());
                     let host = next.clone();
                     spawn_wire_job(ui, next.as_str(), Command::TaskList, move |outcome| {
                         JobDone::HostTasks {

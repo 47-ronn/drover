@@ -1750,3 +1750,291 @@ fn a_changed_dst_fires_a_fresh_ask() {
         .count();
     assert_eq!(mine, 2, "both questions reached the wire: {asks:?}");
 }
+
+// === the cited-context jump's voice (wave 1315, the family's last
+// === silent doors) =======================================================
+// ⏎ on a hit fires a detached SessionGet for the transcript around it.
+// While it ran BOTH hits doors (the per-host list and the fleet merge)
+// sat silent — the operator read the silence as a lost key and a repeat
+// ⏎ re-fired the ask. The family law: the view says it is fetching (a
+// conditional row, its own budget row), a repeat speaks instead of
+// re-asking, esc cancels the wait, the answer clears it wherever it
+// lands. And the src picker's Tab ask rides the SAME wait-state as the
+// form's `p` — the cross-door double-fire dies too.
+
+#[test]
+fn the_hits_view_says_it_is_fetching_and_only_for_its_own_row() {
+    let hits = vec![hit(1), hit(2)];
+    // The outstanding ask rides the view as ONE conditional word.
+    let (_, rows) = crate::transcript::hits_rows(
+        &hits,
+        "local",
+        Some(&("local".into(), "s1".into(), 1)),
+        0,
+        8,
+    );
+    let text: Vec<String> = rows
+        .iter()
+        .map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert!(
+        text.iter()
+            .any(|t| { t.contains("fetching the transcript · the view replaces this list") }),
+        "the wait speaks: {text:?}"
+    );
+    // Another cursor row's ask is not this view's wait; idle is clean.
+    let (_, rows) = crate::transcript::hits_rows(
+        &hits,
+        "local",
+        Some(&("local".into(), "s1".into(), 1)),
+        1,
+        8,
+    );
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("fetching"))),
+        "the wait names ITS row only"
+    );
+    let (_, rows) = crate::transcript::hits_rows(&hits, "local", None, 0, 8);
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("fetching"))),
+        "an idle view stays clean"
+    );
+    // The budget speaks the same fact under both dispatches (the
+    // 868/869 contract): on a ROOMY terminal the content-sized popup
+    // grows by the word's row; on a SHORT one the word comes out of the
+    // hit rows — the clamp binds.
+    let idle =
+        crate::transcript::hits_rows_budget(44, 150, 40, crate::transcript::HITS_VISIBLE, false);
+    let waiting =
+        crate::transcript::hits_rows_budget(44, 150, 40, crate::transcript::HITS_VISIBLE, true);
+    assert_eq!(waiting, idle, "roomy: the popup grows, the hits stay");
+    let idle_short =
+        crate::transcript::hits_rows_budget(17, 60, 40, crate::transcript::HITS_VISIBLE, false);
+    let waiting_short =
+        crate::transcript::hits_rows_budget(17, 60, 40, crate::transcript::HITS_VISIBLE, true);
+    assert_eq!(
+        waiting_short,
+        idle_short - 1,
+        "short: the word's row comes out of the hits (the wrap math binds)"
+    );
+}
+
+#[test]
+fn a_repeat_enter_on_the_hit_speaks_instead_of_re_asking() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    ui.board.blocking_write().agents = vec![agent("t315c")];
+    ui.modal = Some(Modal::SearchHits {
+        agent: "t315c".into(),
+        hits: vec![hit(1)],
+        cursor: 0,
+        win: 0,
+    });
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        ui.cited_pending
+            .as_ref()
+            .map(|(a, s, q)| (a.as_str(), s.as_str(), *q)),
+        Some(("t315c", "s1", 1)),
+        "the ask rides the pending"
+    );
+    let count = || {
+        FAKE_WIRE_ASKS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, k, id)| *k == "get" && a == "t315c" && id == "s1")
+            .count()
+    };
+    let before = count();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(count(), before, "the repeat must not re-ask the host");
+    let t = ui.toasts.last().expect("the repeat spoke").text.clone();
+    assert!(
+        t.starts_with("already fetching the transcript"),
+        "the refusal names itself: {t}"
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::SearchHits { .. })),
+        "the view stays under the refusal"
+    );
+    // Esc closes the view AND cancels the wait: a re-open asks fresh.
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(ui.cited_pending.is_none(), "esc clears the wait");
+}
+
+#[test]
+fn the_cited_answer_clears_the_wait_wherever_it_lands() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    ui.modal = Some(Modal::SearchHits {
+        agent: "local".into(),
+        hits: vec![hit(1)],
+        cursor: 0,
+        win: 0,
+    });
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert!(ui.cited_pending.is_some(), "the ask is pending");
+    // A wire ERROR is still an answer: the wait clears, the words speak,
+    // the hits view stays (the 800 rule).
+    ui.job_tx
+        .send(JobDone::Cited {
+            agent: "local".into(),
+            session_id: "s1".into(),
+            seq: 1,
+            outcome: Err("the host is slow".into()),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(ui.cited_pending.is_none(), "the error ended the wait");
+    assert!(
+        ui.toasts
+            .last()
+            .is_some_and(|t| t.text.contains("the host is slow")),
+        "the error still speaks: {:?}",
+        ui.toasts.last().map(|t| t.text.clone())
+    );
+    assert!(matches!(ui.modal, Some(Modal::SearchHits { .. })));
+    // A stale answer (the view moved on since) clears ITS wait too —
+    // the ask finished, its result drops, the surface stays what it is.
+    ui.modal = Some(Modal::SearchHits {
+        agent: "local".into(),
+        hits: vec![hit(1)],
+        cursor: 0,
+        win: 0,
+    });
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert!(ui.cited_pending.is_some(), "fixture honesty: pending again");
+    ui.modal = Some(Modal::Settings);
+    ui.job_tx
+        .send(JobDone::Cited {
+            agent: "local".into(),
+            session_id: "s1".into(),
+            seq: 1,
+            outcome: Ok(Some(Vec::new())),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(
+        ui.cited_pending.is_none(),
+        "the stale ask's answer ends the wait"
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::Settings)),
+        "a closed surface is never resurrected (the 747 drop law)"
+    );
+}
+
+#[test]
+fn the_fleet_hits_door_speaks_the_same_law() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    ui.board.blocking_write().agents = vec![agent("t315f")];
+    ui.modal = Some(Modal::FleetHits {
+        rows: vec![crate::fleet_search::FleetRow {
+            agent: "t315f".into(),
+            hit: hit(1),
+        }],
+        cursor: 0,
+        notes: Vec::new(),
+        win: 0,
+    });
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        ui.cited_pending
+            .as_ref()
+            .map(|(a, s, q)| (a.as_str(), s.as_str(), *q)),
+        Some(("t315f", "s1", 1)),
+        "the fleet door rides the same pending"
+    );
+    // The word paints over the fleet rows too (the pure law).
+    let rows = vec![crate::fleet_search::FleetRow {
+        agent: "t315f".into(),
+        hit: hit(1),
+    }];
+    let (_, lines) = crate::fleet_search::fleet_hits_rows(
+        &rows,
+        0,
+        &[],
+        8,
+        Some(&("t315f".into(), "s1".into(), 1)),
+    );
+    let text: Vec<String> = lines
+        .iter()
+        .map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert!(
+        text.iter().any(|t| t.contains("fetching the transcript")),
+        "the fleet door speaks: {text:?}"
+    );
+    let count = || {
+        FAKE_WIRE_ASKS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, k, id)| *k == "get" && a == "t315f" && id == "s1")
+            .count()
+    };
+    let before = count();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(count(), before, "the fleet repeat must not re-ask");
+    let t = ui
+        .toasts
+        .last()
+        .expect("the fleet repeat spoke")
+        .text
+        .clone();
+    assert!(
+        t.starts_with("already fetching the transcript"),
+        "the fleet refusal names itself: {t}"
+    );
+}
+
+#[test]
+fn the_picker_tab_shares_the_src_wait_with_the_form() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.board.blocking_write().agents = vec![agent("t315a"), agent("t315b")];
+    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    let board = ui.board.blocking_read().clone();
+    // p opens the picker on the first host; the answer lands (the drain
+    // clears the wait), then Tab cycles to the second and fires ITS ask.
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
+    assert!(ui.src_pending.is_none(), "the first ask is finished");
+    handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
+    assert_eq!(
+        ui.src_pending.as_deref(),
+        Some("t315b"),
+        "the Tab ask rides the SHARED wait-state"
+    );
+    let count = || {
+        FAKE_WIRE_ASKS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, k, _)| *k == "tasks" && a == "t315b")
+            .count()
+    };
+    let before = count();
+    // g carries the picks back to the form; the form aims at the host
+    // whose list is STILL on the wire — the press speaks, no re-fire.
+    handle_key(&mut ui, &board, press(KeyCode::Char('g'))).unwrap();
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t315b", 8)));
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert_eq!(count(), before, "the cross-door repeat must not re-ask");
+    let t = ui
+        .toasts
+        .last()
+        .expect("the cross-door repeat spoke")
+        .text
+        .clone();
+    assert!(
+        t.starts_with("already fetching tasks on t315b"),
+        "the refusal names itself: {t}"
+    );
+}

@@ -435,6 +435,7 @@ pub(crate) fn ui_with_engine() -> (
         fleet_search: None,
         search_pending: None,
         src_pending: None,
+        cited_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 10,

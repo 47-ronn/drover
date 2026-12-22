@@ -66,6 +66,7 @@ pub(crate) fn fleet_hits_budget(
     total: usize,
     notes: &[String],
     ceil: usize,
+    wait: bool,
 ) -> usize {
     // The popup's inner width, the same math the shared core uses — the
     // notes wrap at it too.
@@ -77,7 +78,8 @@ pub(crate) fn fleet_hits_budget(
     let extra: usize = notes
         .iter()
         .map(|n| (unicode_width::UnicodeWidthStr::width(n.as_str()) + 3).div_ceil(iw))
-        .sum();
+        .sum::<usize>()
+        + usize::from(wait); // the fetching word's row (wave 1315)
     crate::transcript::hits_core_budget(area_h, area_w, total, header_w, FLEET_ROW_W, extra, ceil)
 }
 
@@ -92,13 +94,28 @@ pub(crate) fn fleet_hits_rows(
     cursor: usize,
     notes: &[String],
     window: usize,
+    cited: Option<&(String, String, u32)>,
 ) -> (&'static str, Vec<Line<'static>>) {
+    // The fetching word (wave 1315, the fleet door of the cited jump):
+    // only while THIS view's cursor row's transcript is on the wire.
+    let waiting = cited.is_some_and(|(a, s, q)| {
+        *a == rows.get(cursor).map(|r| r.agent.as_str()).unwrap_or("")
+            && rows
+                .get(cursor)
+                .is_some_and(|r| r.hit.session_id == *s && r.hit.seq == *q)
+    });
     let height = window.min(rows.len());
     let start = cursor.saturating_sub(height / 2);
     let mut lines: Vec<Line> = vec![Line::from(Span::styled(
         " fleet hits — j/k move · PgUp/PgDn page · g/G ends · ⏎ context · o screen · esc close ",
         Style::new().fg(PAL.subtext),
     ))];
+    if waiting {
+        lines.push(Line::from(Span::styled(
+            "fetching the transcript · the view replaces this list",
+            Style::new().fg(PAL.accent),
+        )));
+    }
     for (i, r) in rows.iter().enumerate().skip(start).take(height) {
         let sel = i == cursor;
         let style = if sel {
@@ -259,8 +276,8 @@ mod tests {
     fn a_wide_glyph_note_counts_its_display_rows() {
         let ascii = "n".repeat(80);
         let wide = "中".repeat(80); // same 80 chars, 160 columns
-        let a = fleet_hits_budget(24, 100, 30, &[ascii], 30);
-        let b = fleet_hits_budget(24, 100, 30, &[wide], 30);
+        let a = fleet_hits_budget(24, 100, 30, &[ascii], 30, false);
+        let b = fleet_hits_budget(24, 100, 30, &[wide], 30, false);
         assert!(b < a, "the wide note eats more rows: ascii={a} wide={b}");
     }
 
@@ -271,7 +288,7 @@ mod tests {
             ("z".to_string(), Err("the host is slow".to_string())),
         ];
         let (rows, notes) = fleet_merge(&pieces);
-        let (title, lines) = fleet_hits_rows(&rows, 0, &notes, FLEET_HITS_VISIBLE);
+        let (title, lines) = fleet_hits_rows(&rows, 0, &notes, FLEET_HITS_VISIBLE, None);
         assert_eq!(title, " fleet history search ");
         let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         assert!(
