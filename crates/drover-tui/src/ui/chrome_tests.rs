@@ -316,12 +316,100 @@ const ROUTED_CHORDS: &[(&str, &[&str])] = &[
     ("f5", &["KeyCode::F(n)"]),
 ];
 
+/// Chords the routing answers that no mouth teaches, each with the reason
+/// it stays silent (the deliberate-discoverability trade). Empty today:
+/// every routed ctrl-chord is named by HELP, a footer, a hint or the
+/// palette — the 997 class ("a verb nobody at the console could discover")
+/// closed in both directions.
+const DELIBERATE_SILENCE: &[(&str, &str)] = &[];
+
 fn routed_source() -> String {
     let mut s = String::new();
     s.push_str(include_str!("../ui.rs"));
     s.push_str(include_str!("../forms.rs"));
     s.push_str(include_str!("../keys.rs"));
     s
+}
+
+/// The ctrl-letters the routing answers, read out of the match arms of the
+/// routing source: `KeyCode::Char('x') if ctrl …` (with whatever extra
+/// guards) and the grouped `matches!(c, 'a' | 'e' | …)` arms. Arm-shaped
+/// sites only — a `code == KeyCode::Char('c')` comparison and the tests'
+/// `KeyEvent::new(...)` fixtures are not arms. keys.rs's generic `F(n)`
+/// forward is the direct mode's catch-all (every F-key is the agent's
+/// there), not a chord to teach.
+fn routed_ctrl_letters(src: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = src;
+    while let Some(pos) = rest.find("KeyCode::Char('") {
+        let after = &rest[pos + "KeyCode::Char('".len()..];
+        let mut it = after.chars();
+        if let (Some(c), Some('\'')) = (it.next(), it.next()) {
+            if c.is_ascii_alphanumeric() && after[2..].starts_with(") if ctrl") {
+                let key = format!("ctrl+{}", c.to_ascii_lowercase());
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+        }
+        rest = &rest[pos + 1..];
+    }
+    // The grouped arms: `matches!(c, 'a' | 'e' | …)` — collect the quoted
+    // letters inside the parens (the binding name `c` keeps unrelated
+    // matches!() calls out).
+    let mut rest = src;
+    while let Some(pos) = rest.find("matches!(c,") {
+        let after = &rest[pos + "matches!(c,".len()..];
+        if let Some(end) = after.find(')') {
+            let group = &after[..end];
+            let mut it = group.chars().peekable();
+            while let Some(c) = it.next() {
+                if c == '\'' {
+                    if let Some(l) = it.next() {
+                        if l.is_ascii_alphanumeric() {
+                            let key = format!("ctrl+{}", l.to_ascii_lowercase());
+                            if !out.contains(&key) {
+                                out.push(key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rest = &rest[pos + 1..];
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The registry's taught single-letter chords (the enter fold and the
+/// F-keys ride other legs).
+fn taught_ctrl_letters() -> Vec<String> {
+    let mut out: Vec<String> = ROUTED_CHORDS
+        .iter()
+        .filter_map(|(c, _)| {
+            c.strip_prefix("ctrl+")
+                .filter(|rest| {
+                    rest.len() == 1 && rest.chars().next().unwrap().is_ascii_alphabetic()
+                })
+                .map(|_| c.to_string())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The routed chords no mouth teaches (the 997 class): the routing's own
+/// arms minus the registry, minus the deliberate silences.
+fn untaught_chords(src: &str) -> Vec<String> {
+    routed_ctrl_letters(src)
+        .into_iter()
+        .filter(|c| {
+            !taught_ctrl_letters().contains(c) && !DELIBERATE_SILENCE.iter().any(|(s, _)| s == c)
+        })
+        .collect()
 }
 
 /// The chord tokens a surface names: `ctrl+<one ascii char>` (or the word
@@ -522,6 +610,70 @@ fn the_chord_sweep_bites_on_a_lie_and_spares_the_prose() {
         unrouted_chords("a Cyrillic word after ctrl+ клавиша stays prose", &src).is_empty(),
         "the boundary keeps Cyrillic WORDS out (only one-char chords tokenize)"
     );
+}
+
+/// Wave 1345 — the registry is sound in BOTH directions. The 1343 sweep
+/// holds mouths ⊆ routing; this leg holds routing ⊆ mouths (or ⊆ the
+/// deliberate silences): a chord the routing answers that no mouth names
+/// is the 997 class — `r` forced ticks for weeks while the README carried
+/// it and no console surface could discover it. A new routed chord turns
+/// this red and asks for a mouth (HELP, a footer, a hint, the palette) or
+/// a conscious entry in DELIBERATE_SILENCE.
+#[test]
+fn every_ctrl_chord_the_routing_answers_is_taught_or_deliberately_silent() {
+    let src = routed_source();
+    let untaught = untaught_chords(&src);
+    assert!(
+        untaught.is_empty(),
+        "the routing answers {untaught:?} and no console mouth names it — teach a surface or allowlist it (the 997 class)"
+    );
+    // The extractor reads both arm shapes on a synthetic source.
+    let synthetic = "match code {\n \
+        KeyCode::Char('z') if ctrl && extra => run(),\n \
+        KeyCode::Char('w') if ctrl => run(),\n \
+        KeyCode::Char(c) if ctrl && matches!(c, 'i' | 'x') => run(),\n \
+        let also = code == KeyCode::Char('c') && !direct; // not an arm\n \
+        KeyEvent::new(KeyCode::Char('q'), CONTROL) // a fixture, not an arm\n \
+    }";
+    let read = routed_ctrl_letters(synthetic);
+    assert!(read.contains(&"ctrl+z".to_string()), "{read:?}");
+    assert!(read.contains(&"ctrl+w".to_string()), "{read:?}");
+    assert!(read.contains(&"ctrl+i".to_string()), "{read:?}");
+    assert!(read.contains(&"ctrl+x".to_string()), "{read:?}");
+    assert!(
+        !read.contains(&"ctrl+c".to_string()),
+        "a `code ==` comparison is not a routing arm: {read:?}"
+    );
+    assert!(
+        !read.contains(&"ctrl+q".to_string()),
+        "a KeyEvent fixture is not a routing arm: {read:?}"
+    );
+    // The flagging leg bites: on a routing that answers ctrl+z/i/x (no
+    // mouth teaches those, no silence allows them) the untaught list names
+    // them — while ctrl+w stays out (the registry teaches it).
+    assert_eq!(
+        untaught_chords(synthetic),
+        vec!["ctrl+i".to_string(), "ctrl+x".to_string(), "ctrl+z".to_string()],
+        "routed-but-untaught chords are the 997 class — flagged with their names; taught chords stay out"
+    );
+}
+
+/// The palette's hint names ONE command's key: two commands advertising
+/// the same hint would make the row's word ambiguous — the 1344
+/// consistency, per-catalog uniqueness.
+#[test]
+fn every_palettes_hint_is_its_commands_alone() {
+    for cmds in [crate::palette::workflow_cmds(), crate::palette::host_cmds()] {
+        let mut seen: Vec<&str> = Vec::new();
+        for c in &cmds {
+            assert!(
+                !seen.contains(&c.hint),
+                "two commands share the hint `{}` — the row's word is ambiguous: {c:?}",
+                c.hint
+            );
+            seen.push(c.hint);
+        }
+    }
 }
 
 /// The DIRECT footer speaks direct mode's own verbs (the 946 law over the
