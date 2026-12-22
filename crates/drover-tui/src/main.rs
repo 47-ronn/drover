@@ -331,6 +331,13 @@ async fn main() -> Result<()> {
         cli.encryption_key.clone(),
         cli.db.clone(),
     );
+    // The identity's border (wave 1291): a dirty --id/--name/--tags would
+    // announce bytes to the whole room BEFORE any peer could refuse them —
+    // the boot is the last border our own words cross, so it speaks the
+    // spine's law here and exits before joining.
+    if let Some(why) = cfg.identity_error() {
+        anyhow::bail!("{why}");
+    }
 
     // Console mode owns the terminal: engine logs would corrupt the TUI.
     // Route them to a log file NEXT TO THE STORE — exactly where --db said,

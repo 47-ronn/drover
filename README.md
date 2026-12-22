@@ -236,7 +236,13 @@ drover --headless --room dev --token <secret>
 # `--id`/`--name` matter when two consoles share a room (each needs its
 # own identity), `--tags` ride the roster's presence,
 # `--encryption-key` overrides the E2E key derived from the token (the
-# local companion inherits it through its isolate config).
+# local companion inherits it through its isolate config). The identity
+# is operator text: `--id`/`--name` must be one clean line — control
+# bytes refuse the boot, because they ride every roster row in the room
+# and render as bytes on the other consoles — and `--tags` never speak
+# the engine's `drover:` prefix (it carries the room's needs-you board
+# words). A peer with a name from before the law renders clean on this
+# side: the wire intake cleans foreign names, it doesn't refuse them.
 #
 # The local companion's autonomous runner is yours to replace — any
 # command that takes the prompt as its arguments runs plain-script

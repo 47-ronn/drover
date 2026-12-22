@@ -92,22 +92,14 @@ pub const PARKED_TAGS_CAP: usize = 3;
 pub type ParkedWf = (String, String);
 
 /// The name as the tags carry it — one CLEAN line (the §5 ANSI law on the
-/// room's carrier, wave 1290): a store name predating the 1290 spine could
-/// hold control bytes, and a tag renders as a span on every peer console's
-/// board — bytes to the terminal, not text. ANSI sequences go whole (the
-/// `[31m` remainder is garbage, not a color), whitespace controls fold to a
-/// space, the rest of the C0/C1 family is dropped. The id8 and the count
-/// are foreign words and never pass through here.
+/// room's carrier, wave 1290; generalized to [`crate::workflow::clean_line`]
+/// in 1291 when the roster's identity joined the law): a store name
+/// predating the 1290 spine could hold control bytes, and a tag renders as
+/// a span on every peer console's board — bytes to the terminal, not text.
+/// The id8 and the count are foreign words and never pass through here.
 #[must_use]
 pub fn clean_tag_name(name: &str) -> String {
-    crate::workflow::strip_ansi(name)
-        .chars()
-        .map(|ch| match ch {
-            '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' => ' ',
-            other => other,
-        })
-        .filter(|ch| !ch.is_control())
-        .collect()
+    crate::workflow::clean_line(name)
 }
 
 /// The tags announcing this console's needs-you board: none when nothing

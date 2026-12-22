@@ -150,6 +150,47 @@ impl Config {
             connections: None,
         }
     }
+
+    /// The identity's border law (wave 1291, the §5 ANSI class reaching the
+    /// peer self-description): `id`/`name`/`tags` announce to the WHOLE room
+    /// and render as spans on every other console — sidebar rows, the hosts
+    /// tree, the foreign needs-you section and its header shout, the
+    /// journal's joined/left rows. The spine's split applies here too: our
+    /// own words REFUSE at the border (foreign truth is cleaned at the wire
+    /// intake instead — `peer::handle_frame`). A control byte in a rendered
+    /// span is bytes to the terminal; the tag vocabulary `drover:` is the
+    /// ENGINE's board words (`needs-you`, `parked`) — an operator tag that
+    /// seized it would cry a false NEEDS YOU on every peer console.
+    /// `None` = the identity is clean and rides.
+    #[must_use]
+    pub fn identity_error(&self) -> Option<String> {
+        let one_clean_line = |label: &str, text: &str| {
+            if text.chars().any(char::is_control) {
+                Some(format!(
+                    "identity {label} must be one clean line — control characters (escape/tab) ride every roster row in the room; pass operator text, not bytes"
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some(why) =
+            one_clean_line("id", &self.id).or_else(|| one_clean_line("name", &self.name))
+        {
+            return Some(why);
+        }
+        for tag in &self.tags {
+            if let Some(why) = one_clean_line("tag", tag) {
+                return Some(why);
+            }
+            if tag.starts_with(crate::needs_you::CONSOLE_TAG_PREFIX) {
+                return Some(format!(
+                    "tag {tag:?} rides the engine's vocabulary — the {prefix} prefix speaks the room's board words (needs-you/parked); operator tags choose another word",
+                    prefix = crate::needs_you::CONSOLE_TAG_PREFIX
+                ));
+            }
+        }
+        None
+    }
 }
 
 fn hostname_or(fallback: &str) -> String {
@@ -332,6 +373,67 @@ mod tests {
         assert_eq!(cfg.room, "gpu");
         assert_eq!(cfg.relay_url, "wss://relay.example/");
         assert!(cfg.db_path.ends_with("drover/workflows.db"));
+    }
+
+    // --- the identity's border law (1291): our words refuse at the boot -----
+
+    /// A dirty identity refuses the boot with the why (the spine's split:
+    /// our words refuse at the border, foreign truth is cleaned at the
+    /// wire intake). Control bytes — ESC/tab/C1/DEL, newline included —
+    /// would ride every roster row in the room and render as bytes on
+    /// every peer console; an operator tag that seized the engine's
+    /// `drover:` vocabulary would cry a false NEEDS YOU on the whole room.
+    #[test]
+    fn the_identity_border_refuses_bytes_and_engine_vocabulary() {
+        let mk = |id: &str, name: &str, tags: Vec<String>| {
+            Config::resolve(
+                Some("wss://relay.example/".into()),
+                Some("gpu".into()),
+                Some("secret-token".into()),
+                Some(id.into()),
+                Some(name.into()),
+                if tags.is_empty() { None } else { Some(tags) },
+                None,
+                None,
+            )
+        };
+        // Clean identity rides: the law costs nothing honest.
+        assert_eq!(mk("drover-a", "red console", vec![]).identity_error(), None);
+        assert_eq!(
+            mk("drover-a", "red console", vec!["ops".into()]).identity_error(),
+            None
+        );
+        // Control bytes in the id — ESC, tab, newline, C1-CSI, DEL.
+        for dirty in ["\u{1b}[31mred", "a\tb", "a\nb", "ev\u{9b}il", "a\u{7f}b"] {
+            let why = mk(dirty, "ok-name", vec![])
+                .identity_error()
+                .expect("id refuses");
+            assert!(
+                why.contains("id") && why.contains("clean line"),
+                "the why names the field: {why}"
+            );
+        }
+        // The same law on the name.
+        let why = mk("drover-a", "\u{1b}[31mred", vec![])
+            .identity_error()
+            .expect("name refuses");
+        assert!(
+            why.contains("name") && why.contains("clean line"),
+            "the why names the field: {why}"
+        );
+        // Engine vocabulary is not operator words: a tag seizing `drover:`
+        // would speak a false board word on every peer console.
+        let why = mk("drover-a", "ok", vec!["drover:needs-you=99".into()])
+            .identity_error()
+            .expect("engine vocabulary refuses");
+        assert!(
+            why.contains("engine's vocabulary") && why.contains("drover:"),
+            "the why names the seizure: {why}"
+        );
+        // And a dirty tag refuses too.
+        assert!(mk("drover-a", "ok", vec!["a\u{1b}b".into()])
+            .identity_error()
+            .is_some());
     }
 
     // --- the resolution law: flag > `DROVER_*` env > default, empty = absent ---

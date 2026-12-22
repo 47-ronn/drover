@@ -364,6 +364,29 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
+/// One CLEAN line — the §5 ANSI law's cleaner for the words a human
+/// reads (wave 1291, generalized from the tag codec's `clean_tag_name`):
+/// a wire- or operator-carried name renders as a span on someone's
+/// screen, so bytes are not welcome. ANSI sequences go WHOLE (the
+/// `[31m` remainder is garbage, not a colour — strip first, filter
+/// after), whitespace controls fold to a space (a tab in a pasted name
+/// was meant as a separator), the rest of the C0/C1 family drops. The
+/// law's two mouths choose their own border: OUR OWN words refuse the
+/// class at the source ([`validate_spine`], the boot's
+/// `Config::identity_error`); FOREIGN truth can't be refused, so the
+/// wire intake cleans it here.
+#[must_use]
+pub fn clean_line(s: &str) -> String {
+    strip_ansi(s)
+        .chars()
+        .map(|ch| match ch {
+            '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' => ' ',
+            other => other,
+        })
+        .filter(|ch| !ch.is_control())
+        .collect()
+}
+
 #[must_use]
 pub fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
@@ -567,6 +590,18 @@ pub fn holder(w: &Workflow, roster: &[crate::AgentInfo]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The generalized cleaner (wave 1291): ANSI sequences go WHOLE (no
+    /// `[31m` remainder — strip first, filter after), whitespace controls
+    /// fold to a space, the rest of the C0/C1 family drops, and a clean
+    /// line passes untouched — the law costs nothing honest.
+    #[test]
+    fn clean_line_is_one_clean_line() {
+        assert_eq!(clean_line("\u{1b}[31mred\u{1b}[0m\twf"), "red wf");
+        assert_eq!(clean_line("ev\u{9b}il\u{7}name"), "evilname");
+        assert_eq!(clean_line("a\u{b}b\u{c}c"), "a b c");
+        assert_eq!(clean_line("w1291 the gate"), "w1291 the gate");
+    }
 
     /// The holder derivation now lives in core (wave 1130) — core pins its
     /// own truth table: every lane's word, and the roster legs (`dst_word`)

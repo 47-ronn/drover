@@ -352,10 +352,25 @@ async fn handle_frame(
         } => {
             resolve(pending, &request_id, Err(error)).await;
         }
-        ServerMessage::AgentList { agents } => {
+        ServerMessage::AgentList { mut agents } => {
+            // The room's word is FOREIGN truth (the §5 law on the roster,
+            // wave 1291): clean, don't refuse — a name predating the
+            // identity law (or a hostile peer) must not ride bytes into
+            // the board's spans. Names only: the id is the matching
+            // identity everywhere (lookups key by id), so it passes
+            // untouched — and no drover peer can carry a dirty one (the
+            // boot refuses it at home).
+            for a in &mut agents {
+                a.name = crate::workflow::clean_line(&a.name);
+            }
             *roster.write().await = agents;
         }
-        ServerMessage::AgentJoined { agent } => {
+        ServerMessage::AgentJoined { mut agent } => {
+            // The same intake law (wave 1291) on the join frame — clean
+            // BEFORE the journal push and the roster insert, so every
+            // downstream mouth (the joined/left rows, the sidebar, the
+            // tree, the foreign needs-you section) reads the clean word.
+            agent.name = crate::workflow::clean_line(&agent.name);
             // Orchestrator fleets tell the operator "who is here": a host you
             // can drive, or another peer (send-only) that just watches. But
             // the relay re-announces a peer's WHOLE info on every UpdateAgent
@@ -852,6 +867,69 @@ mod tests {
             "leave+rejoin both speak: {got:?}"
         );
         assert_eq!(roster.read().await.len(), 1, "no duplicate entry");
+    }
+
+    // === the roster's identity border (1291): foreign truth is cleaned ====
+
+    /// The room's word is FOREIGN truth — clean, don't refuse (the spine's
+    /// split, wave 1291): a join frame carrying control bytes in the name
+    /// must not ride them into the roster (the sidebar/tree rows, the
+    /// foreign section, the header shout all render it) nor into the
+    /// journal's joined row. ANSI goes whole, whitespace controls fold,
+    /// the escape family drops — [`crate::workflow::clean_line`].
+    #[tokio::test]
+    async fn a_hostile_join_name_lands_clean_everywhere() {
+        let (roster, events) = frame_ctx();
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        handle_frame(
+            super::ServerMessage::AgentJoined {
+                agent: Box::new(console("uuid-b", "\u{1b}[31mred\u{1b}[0m\tpeer")),
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        assert_eq!(
+            roster.read().await[0].name,
+            "red peer",
+            "the roster row is clean"
+        );
+        assert_eq!(
+            rows(&events).await,
+            vec![(Some("red peer".into()), "peer joined".into())],
+            "the joined row reads the clean word"
+        );
+    }
+
+    /// The same law on the roster's OTHER intake: `AgentList` replaces the
+    /// whole table on bootstrap/reconnect, bypassing the join frame — a
+    /// dirty name riding the bootstrap would land raw otherwise.
+    #[tokio::test]
+    async fn the_bootstrap_roster_lands_clean() {
+        let (roster, events) = frame_ctx();
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        handle_frame(
+            super::ServerMessage::AgentList {
+                agents: vec![
+                    agent("uuid-a", "ok host"),
+                    console("uuid-b", "ev\u{9b}il\u{7}\tpeer"),
+                ],
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        let r = roster.read().await;
+        assert_eq!(r[0].name, "ok host", "a clean name passes untouched");
+        assert_eq!(r[1].name, "evil peer", "the bootstrap name is clean");
+        // Bootstrap is silent: no join rows rode either.
+        assert!(rows(&events).await.is_empty());
     }
 
     /// P2 #9 добор: the peer's journal window holds 200 events and keeps the
