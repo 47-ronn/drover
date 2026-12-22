@@ -152,18 +152,34 @@ impl Config {
     }
 
     /// The identity's border law (wave 1291, the §5 ANSI class reaching the
-    /// peer self-description): `id`/`name`/`tags` announce to the WHOLE room
-    /// and render as spans on every other console — sidebar rows, the hosts
-    /// tree, the foreign needs-you section and its header shout, the
-    /// journal's joined/left rows. The spine's split applies here too: our
-    /// own words REFUSE at the border (foreign truth is cleaned at the wire
-    /// intake instead — `peer::handle_frame`). A control byte in a rendered
-    /// span is bytes to the terminal; the tag vocabulary `drover:` is the
-    /// ENGINE's board words (`needs-you`, `parked`) — an operator tag that
-    /// seized it would cry a false NEEDS YOU on every peer console.
-    /// `None` = the identity is clean and rides.
+    /// peer self-description; the whole self-description in 1293):
+    /// `id`/`name`/`tags` announce to the WHOLE room and render as spans on
+    /// every other console — sidebar rows, the hosts tree, the foreign
+    /// needs-you section and its header shout, the journal's joined/left
+    /// rows — and the machine's host word (`hostname`) rides the agent
+    /// card's `host` line on the same road. The spine's split applies here
+    /// too: our own words REFUSE at the border (foreign truth is cleaned
+    /// at the wire intake instead — `peer::handle_frame`). A control byte
+    /// in a rendered span is bytes to the terminal; the tag vocabulary
+    /// `drover:` is the ENGINE's board words (`needs-you`, `parked`) — an
+    /// operator tag that seized it would cry a false NEEDS YOU on every
+    /// peer console. `None` = the identity is clean and rides.
     #[must_use]
     pub fn identity_error(&self) -> Option<String> {
+        Self::identity_error_with(&self.id, &self.name, &hostname_or("unknown"), &self.tags)
+    }
+
+    /// The law's pure core over an injected hostname — the same seam the
+    /// resolution law uses (`resolve_with`): the machine's host word reads
+    /// the process environment, which a parallel test suite must not
+    /// mutate, so the truth table runs over the injected word.
+    #[must_use]
+    fn identity_error_with(
+        id: &str,
+        name: &str,
+        hostname: &str,
+        tags: &[String],
+    ) -> Option<String> {
         let one_clean_line = |label: &str, text: &str| {
             if text.chars().any(char::is_control) {
                 Some(format!(
@@ -173,12 +189,19 @@ impl Config {
                 None
             }
         };
-        if let Some(why) =
-            one_clean_line("id", &self.id).or_else(|| one_clean_line("name", &self.name))
-        {
+        if let Some(why) = one_clean_line("id", id).or_else(|| one_clean_line("name", name)) {
             return Some(why);
         }
-        for tag in &self.tags {
+        // The host word is machine-derived, not a flag — the default id
+        // embeds it (so a hostile hostname usually fails the id check
+        // first), but an EXPLICIT clean --id leaves it riding alone. The
+        // refusal is the honest move: there is no flag to override it, the
+        // environment itself must be fixed.
+        if let Some(mut why) = one_clean_line("hostname", hostname) {
+            why.push_str(" — the host word rides the roster's cards; fix the HOSTNAME environment (or the machine's hostname) before joining");
+            return Some(why);
+        }
+        for tag in tags {
             if let Some(why) = one_clean_line("tag", tag) {
                 return Some(why);
             }
@@ -434,6 +457,20 @@ mod tests {
         assert!(mk("drover-a", "ok", vec!["a\u{1b}b".into()])
             .identity_error()
             .is_some());
+        // The host word rides the law too (1293): an explicit clean --id
+        // leaves a hostile HOSTNAME alone on the card — the boot refuses
+        // it with a why that names the fix (the env, not a flag).
+        let why = Config::identity_error_with("drover-a", "ok", "\u{1b}[31mred-h", &[])
+            .expect("hostname refuses");
+        assert!(
+            why.contains("hostname") && why.contains("HOSTNAME environment"),
+            "the why names the fix: {why}"
+        );
+        assert_eq!(
+            Config::identity_error_with("drover-a", "ok", "red-h", &[]),
+            None,
+            "an honest host word passes"
+        );
     }
 
     // --- the resolution law: flag > `DROVER_*` env > default, empty = absent ---

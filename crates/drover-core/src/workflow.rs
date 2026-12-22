@@ -498,18 +498,26 @@ pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
 pub fn row_name(name: &str, id: &str, roster: &[crate::AgentInfo]) -> String {
     let twins = roster.iter().filter(|a| a.name == name).count() > 1;
     if twins {
-        // The id8 is a DISPLAY word here (wave 1292, the §5 law total):
-        // the roster id is the matching identity and stays raw everywhere
-        // else, but this suffix renders as a span on the sidebar, the
-        // tree and dst rows — a non-drover peer's id passes no border of
-        // ours, so the display mouth cleans it itself. Clean BEFORE the
-        // cut (the codec's order): a cut through a split escape sequence
-        // would leave nothing or a remainder — strip whole, then slice.
-        let id8: String = crate::workflow::clean_line(id).chars().take(8).collect();
+        let id8: String = clean_id8(id);
         format!("{name} ({id8})")
     } else {
         name.to_string()
     }
+}
+
+/// The id8 as a DISPLAY word — one CLEAN line cut to eight (wave 1292 at
+/// [`row_name`], generalized in 1293 when the agent card joined the law):
+/// the roster id is the matching identity and stays raw everywhere else,
+/// but its short handle renders as a span, and a non-drover peer's id
+/// passes no border of ours — so the display handle cleans itself. Clean
+/// BEFORE the cut (the codec's order): a slice through a split escape
+/// sequence would leave a remainder or nothing — strip whole, then take
+/// the eight honest chars. NOT a replacement for `engine::short_id`:
+/// that handle feeds advice the operator types back, so it stays
+/// byte-faithful to the store it must match.
+#[must_use]
+pub fn clean_id8(id: &str) -> String {
+    clean_line(id).chars().take(8).collect()
 }
 
 /// The board's word for a workflow's dst host (wave 915, moved to core in

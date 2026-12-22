@@ -354,14 +354,16 @@ async fn handle_frame(
         }
         ServerMessage::AgentList { mut agents } => {
             // The room's word is FOREIGN truth (the §5 law on the roster,
-            // wave 1291): clean, don't refuse — a name predating the
-            // identity law (or a hostile peer) must not ride bytes into
-            // the board's spans. Names only: the id is the matching
-            // identity everywhere (lookups key by id), so it passes
-            // untouched — and no drover peer can carry a dirty one (the
-            // boot refuses it at home).
+            // wave 1291; the whole self-description in 1293): clean, don't
+            // refuse — a peer's free strings render as spans somewhere
+            // (the name on rows and foreign sections, hostname/os/arch/
+            // version on the agent card both frontends read), so every one
+            // of them passes the cleaner at this one border. The id is the
+            // matching identity everywhere (lookups key by id), so it
+            // passes untouched — its DISPLAY handles clean themselves at
+            // the mouths (`row_name`, the card's id8).
             for a in &mut agents {
-                a.name = crate::workflow::clean_line(&a.name);
+                normalize_identity(&mut *a);
             }
             *roster.write().await = agents;
         }
@@ -370,7 +372,7 @@ async fn handle_frame(
             // BEFORE the journal push and the roster insert, so every
             // downstream mouth (the joined/left rows, the sidebar, the
             // tree, the foreign needs-you section) reads the clean word.
-            agent.name = crate::workflow::clean_line(&agent.name);
+            normalize_identity(&mut agent);
             // Orchestrator fleets tell the operator "who is here": a host you
             // can drive, or another peer (send-only) that just watches. But
             // the relay re-announces a peer's WHOLE info on every UpdateAgent
@@ -542,6 +544,25 @@ fn ws_request(url: &str, token: &str) -> Result<tokio_tungstenite::tungstenite::
 
 fn short(s: &str) -> String {
     s.chars().take(8).collect()
+}
+
+/// The roster's whole self-description lands clean (wave 1293, the law
+/// over the whole card): every free string a peer announces renders as a
+/// span somewhere — the name on rows and foreign sections (1291), the
+/// hostname/os/arch/version on the agent card that both frontends read —
+/// so all of them pass [`crate::workflow::clean_line`] at this one wire
+/// border and every downstream mouth is safe. The id stays raw: it is
+/// the matching identity; its display handles clean themselves at their
+/// mouths ([`crate::workflow::row_name`], the card's id8). A drover peer
+/// can't announce a dirty one of these anymore (the boot refuses the
+/// identity), so for honest rooms this costs nothing — it is the hostile
+/// or legacy peer the border exists for.
+fn normalize_identity(a: &mut AgentInfo) {
+    a.name = crate::workflow::clean_line(&a.name);
+    a.hostname = crate::workflow::clean_line(&a.hostname);
+    a.os = crate::workflow::clean_line(&a.os);
+    a.arch = crate::workflow::clean_line(&a.arch);
+    a.version = crate::workflow::clean_line(&a.version);
 }
 
 /// Dial failures that distinguish "wrong token" from "transport trouble".
@@ -889,9 +910,16 @@ mod tests {
         let (roster, events) = frame_ctx();
         let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
         let pending = Arc::new(RwLock::new(HashMap::new()));
+        let mut hostile = console("uuid-b", "\u{1b}[31mred\u{1b}[0m\tpeer");
+        // The whole self-description rides the same law (1293): the card's
+        // host/os/arch/version lines render on every console too.
+        hostile.hostname = "\u{1b}[31mred-h\u{7}".into();
+        hostile.os = "lin\u{b}ux".into();
+        hostile.arch = "x86_64\u{1b}[0m".into();
+        hostile.version = "0.3.1\tdev".into();
         handle_frame(
             super::ServerMessage::AgentJoined {
-                agent: Box::new(console("uuid-b", "\u{1b}[31mred\u{1b}[0m\tpeer")),
+                agent: Box::new(hostile),
             },
             &cipher,
             &pending,
@@ -899,11 +927,18 @@ mod tests {
             &events,
         )
         .await;
+        let r = roster.read().await;
+        assert_eq!(r[0].name, "red peer", "the roster row is clean");
         assert_eq!(
-            roster.read().await[0].name,
-            "red peer",
-            "the roster row is clean"
+            r[0].hostname, "red-h",
+            "the host word is clean (BEL drops, not folds)"
         );
+        assert_eq!(r[0].os, "lin ux", "the os word is clean");
+        assert_eq!(
+            r[0].arch, "x86_64",
+            "the arch word is clean (ANSI goes whole)"
+        );
+        assert_eq!(r[0].version, "0.3.1 dev", "the version word is clean");
         assert_eq!(
             rows(&events).await,
             vec![(Some("red peer".into()), "peer joined".into())],

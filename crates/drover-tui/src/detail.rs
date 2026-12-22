@@ -340,8 +340,10 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
             // The peer id rides as the SHORT handle (id8) — the 811 rule on
             // the card the live probe caught: a full 36-char uuid in the
             // title is machinery, the handle is what the journal and relay
-            // words correlate with.
-            Span::raw(format!("  ({})", drover_core::engine::short_id(&a.id))),
+            // words correlate with. The roster id is a wire-carried word a
+            // non-drover peer passes no border of ours with, so the
+            // DISPLAY handle cleans itself (1293, the clean_id8 law).
+            Span::raw(format!("  ({})", drover_core::workflow::clean_id8(&a.id))),
         ]),
         Line::from(format!("mode    {:?}  v{}", a.mode, a.version)),
         Line::from(format!("host    {} · {} / {}", a.hostname, a.os, a.arch)),
@@ -1128,6 +1130,20 @@ mod detail_tests {
         assert!(
             !s.contains("057b6cd4-0ca6"),
             "the full uuid leaked into the card: {s}"
+        );
+        // Wave 1293, the clean_id8 law: the card's handle is a DISPLAY
+        // word — a non-drover peer's id passes no border of ours, so the
+        // mouth cleans it itself (ANSI goes whole, clean before the cut).
+        let mut hostile = a.clone();
+        hostile.id = "\u{1b}[31mred-host-99".into();
+        let s = agent_detail_lines(&hostile, &board.blocking_read())
+            .iter()
+            .map(|l| l.to_string())
+            .collect::<String>();
+        assert!(s.contains("(red-host)"), "the clean handle: {s}");
+        assert!(
+            !s.contains('\u{1b}'),
+            "no escape rides the card's handle: {s:?}"
         );
     }
 

@@ -241,8 +241,11 @@ drover --headless --room dev --token <secret>
 # bytes refuse the boot, because they ride every roster row in the room
 # and render as bytes on the other consoles — and `--tags` never speak
 # the engine's `drover:` prefix (it carries the room's needs-you board
-# words). A peer with a name from before the law renders clean on this
-# side: the wire intake cleans foreign names, it doesn't refuse them.
+# words). The machine's host word (`$HOSTNAME` or the machine's
+# hostname) rides the same law — it paints the agent card's `host` line
+# on every peer console. A peer with a name from before the law renders
+# clean on this side: the wire intake cleans foreign names, it doesn't
+# refuse them.
 #
 # The local companion's autonomous runner is yours to replace — any
 # command that takes the prompt as its arguments runs plain-script
