@@ -237,11 +237,7 @@ impl Ui {
                     query,
                     outcome,
                 } => self.drain_fleet_piece(agent, query, outcome),
-                JobDone::HostTasks {
-                    agent,
-                    form,
-                    outcome,
-                } => self.drain_host_tasks(agent, form, outcome),
+                JobDone::HostTasks { agent, outcome } => self.drain_host_tasks(agent, outcome),
                 JobDone::Cited {
                     agent,
                     session_id,
@@ -668,35 +664,34 @@ impl Ui {
     }
 
     /// The src picker's task list. Two landing spots: the OPEN picker for
-    /// that host (the Tab case) refills; the arm form still on screen (the
-    /// open path) gains the picker over its CURRENT fields — unless the
-    /// operator re-aimed dst meanwhile (the answer names another host).
+    /// that host (the Tab case) refills; the arm form the operator is IN
+    /// gains the picker over its CURRENT editors (wave 1316 — the clone
+    /// dispatch keeps them live; the landing is gated on the wait still
+    /// being THIS ask's, so a submitted/escaped form's late answer lands
+    /// nowhere).
     pub(super) fn drain_host_tasks(
         &mut self,
         agent: String,
-        form: Option<ArmFormData>,
         outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
     ) {
+        // The wait's liveness BEFORE the answer clears it (wave 1316):
+        // the landing may only speak for the form whose ask is still
+        // outstanding.
+        let wait_live = self.src_pending.as_deref() == Some(agent.as_str());
         // The answer ends the wait wherever it lands (wave 1314, the 1313
         // law): task list, honest "old host?", or wire error — the ask is
         // FINISHED, the form must not keep saying "fetching".
-        if self.src_pending.as_deref() == Some(agent.as_str()) {
+        if wait_live {
             self.src_pending = None;
         }
         let tasks = match outcome {
             Ok(drover_core::remote_agents_shared::CommandResult::TaskList { tasks }) => Some(tasks),
             Ok(_) => None, // the host answered without a list: "old host?" below
             Err(e) => {
+                // Words about the wire are honest wherever they land (the
+                // 800 rule keeps the live surface); the carried-form
+                // re-put died with the snapshot (wave 1316).
                 toast(self, format!("{agent}: {e}"), true);
-                // The open attempt died on the wire: the carried form
-                // comes back while the arm form is still what the
-                // operator sees — a closed/replaced surface is never
-                // resurrected (the 864 guard).
-                if matches!(&self.modal, Some(Modal::ArmForm(_))) {
-                    if let Some(f) = form {
-                        self.modal = Some(Modal::ArmForm(f));
-                    }
-                }
                 return;
             }
         };
@@ -706,7 +701,6 @@ impl Ui {
             &self.modal,
             Some(Modal::SrcPicker(p)) if p.agent == agent
         );
-        let in_form = matches!(&self.modal, Some(Modal::ArmForm(_)));
         if in_picker {
             let Some(Modal::SrcPicker(p)) = &mut self.modal else {
                 unreachable!("matched above");
@@ -725,30 +719,28 @@ impl Ui {
                 // the picker had (the Tab words, verbatim).
                 toast(self, format!("{agent}: no task list (old host?)"), true);
             }
-        } else if in_form {
-            // The open path lands only with the form it carried (the
-            // press emptied the modal's own editors), and only while an
-            // arm form is still what the operator sees.
-            let Some(form) = form else {
-                return;
-            };
-            let Some(tasks) = tasks else {
-                // The open path's own words for a listless answer.
-                toast(
-                    self,
-                    format!("{agent}: no task list (old host?) — arm via --src a:t"),
-                    true,
-                );
-                // The same landing rule (the 864 guard): the carried form
-                // comes back — this branch only runs while the arm form
-                // is what the operator sees, and `form` is already
-                // unwrapped above.
-                self.modal = Some(Modal::ArmForm(form));
-                return;
-            };
-            open_src_picker_with_tasks(self, form, &agent, tasks);
+            return;
         }
-        // else: closed/replaced — never resurrected.
+        // The open path lands the picker over the form the operator is IN:
+        // the CURRENT form's editors are the truth of what was typed, and
+        // the wait must still be THIS ask's (a form that submitted or
+        // escaped since ended its wait — its late answer lands nowhere).
+        if wait_live {
+            if let Some(Modal::ArmForm(f)) = &self.modal {
+                let form = f.clone();
+                match tasks {
+                    Some(tasks) => open_src_picker_with_tasks(self, form, &agent, tasks),
+                    None => {
+                        toast(
+                            self,
+                            format!("{agent}: no task list (old host?) — arm via --src a:t"),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+        // else: closed/replaced/wait spent — never resurrected.
     }
 
     /// The cited-context jump: the hits view must still be open, and the

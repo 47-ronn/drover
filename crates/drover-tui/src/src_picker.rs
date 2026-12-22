@@ -299,7 +299,6 @@ pub(crate) fn picker_key(ui: &mut Ui, mut p: SrcPickerState, key: &KeyEvent) -> 
                     spawn_wire_job(ui, next.as_str(), Command::TaskList, move |outcome| {
                         JobDone::HostTasks {
                             agent: host,
-                            form: None,
                             outcome,
                         }
                     });
@@ -1368,7 +1367,6 @@ mod tests {
         ui.job_tx
             .send(JobDone::HostTasks {
                 agent: "local".into(),
-                form: None,
                 outcome: Ok(CommandResult::TaskList {
                     tasks: three_tasks(),
                 }),
@@ -1385,11 +1383,18 @@ mod tests {
         );
     }
 
-    // --- wave 864: the drain refusals keep the form (the clone guard) ----
+    // --- wave 864 → 1316: the drain refusals keep the form --------------
+    // Wave 864 defended the form under the believed take-dispatch: the
+    // press "emptied the modal's own editors", so the job carried a
+    // snapshot and the refusals put it back. The dispatch is a CLONE
+    // (ui.rs swallow) — the modal's editors were never emptied, and the
+    // carried snapshot became a corpse that could resurrect text the
+    // operator had already out-typed (and a submitted form's corpse over
+    // a fresh one). Wave 1316: the drain reads the CURRENT form and the
+    // landing is gated on the wait still being THIS ask's.
 
-    /// The form the job CARRIES (the truth of what was typed at press) —
-    /// distinct from the husk the modal shows while the wire flies.
-    fn carried_form(name: &str) -> crate::ui::ArmFormData {
+    /// The live arm form while the wire flies.
+    fn live_form(name: &str) -> crate::ui::ArmFormData {
         crate::ui::ArmFormData {
             field: 8,
             name: crate::text_editor::TextEditor::new(name, true),
@@ -1406,32 +1411,31 @@ mod tests {
     }
 
     /// The open path's answer is an EMPTY task list: the drain speaks its
-    /// words AND puts the CARRIED form back whole. The press handed the
-    /// editors to the job's clone (the modal shows the husk while the
-    /// wire flies) — the carried form is the truth of what was typed, and
-    /// the refusal must not eat it.
+    /// words and keeps the LIVE form whole — the form the operator is in
+    /// is the truth of what was typed (wave 1316); there is nothing to
+    /// "put back" (the modal never left).
     #[test]
-    fn a_no_tasks_answer_puts_the_carried_form_back_whole() {
+    fn a_no_tasks_answer_speaks_and_keeps_the_live_form() {
         use drover_core::remote_agents_shared::CommandResult;
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        // The modal the operator SEES while the wire flies: the husk.
-        ui.modal = Some(Modal::ArmForm(carried_form("")));
+        ui.modal = Some(Modal::ArmForm(live_form("w1316live")));
+        ui.src_pending = Some("local".into());
         ui.job_tx
             .send(JobDone::HostTasks {
                 agent: "local".into(),
-                form: Some(carried_form("w864carry")),
                 outcome: Ok(CommandResult::TaskList { tasks: vec![] }),
             })
             .unwrap();
         ui.drain_until_toast("no tasks on local");
         let Some(Modal::ArmForm(f)) = &ui.modal else {
-            panic!("the form comes back, got {:?}", ui.modal)
+            panic!("the live form stays, got {:?}", ui.modal)
         };
         assert_eq!(
             f.name.trim(),
-            "w864carry",
-            "the carried form's data rides the refusal"
+            "w1316live",
+            "the LIVE form's own data survives the refusal"
         );
+        assert!(ui.src_pending.is_none(), "the answer ended the wait");
         assert!(
             ui.toasts
                 .iter()
@@ -1441,26 +1445,26 @@ mod tests {
         );
     }
 
-    /// A FAILED task list (the host erred) keeps the form too — but only
-    /// while the arm form is still what the operator sees: a surface the
-    /// operator closed or replaced is never resurrected (the drain's
-    /// landing rule).
+    /// A FAILED task list (the host erred) keeps the live form too — and
+    /// a surface the operator replaced is never resurrected: the words
+    /// speak, the Journal stays the Journal.
     #[test]
     fn a_failed_task_list_keeps_the_form_up_and_resurrects_nothing() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
-        ui.modal = Some(Modal::ArmForm(carried_form("")));
+        ui.modal = Some(Modal::ArmForm(live_form("w1316live")));
+        ui.src_pending = Some("local".into());
         ui.job_tx
             .send(JobDone::HostTasks {
                 agent: "local".into(),
-                form: Some(carried_form("w864carry")),
                 outcome: Err("host gone".into()),
             })
             .unwrap();
         ui.drain_until_toast("local: host gone");
         let Some(Modal::ArmForm(f)) = &ui.modal else {
-            panic!("the form comes back, got {:?}", ui.modal)
+            panic!("the live form stays, got {:?}", ui.modal)
         };
-        assert_eq!(f.name.trim(), "w864carry", "the carried form rides");
+        assert_eq!(f.name.trim(), "w1316live", "the LIVE form rides");
+        assert!(ui.src_pending.is_none(), "the error ended the wait");
         // The replaced surface: the same answer lands, nothing resurrects.
         ui.modal = Some(Modal::Journal {
             entries: Vec::new(),
@@ -1473,7 +1477,6 @@ mod tests {
         ui.job_tx
             .send(JobDone::HostTasks {
                 agent: "local".into(),
-                form: Some(carried_form("w864late")),
                 outcome: Err("host gone again".into()),
             })
             .unwrap();

@@ -563,6 +563,11 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
             } else {
                 // submit — the src buffer becomes Workflow.sources.
                 ui.modal = None;
+                // Submitting ends the form's context AND its wait (the
+                // 1313 law at submit, wave 1316): the in-flight task list
+                // is moot for this surface, and its late answer must
+                // never land on a FRESH form (a re-open asks fresh).
+                ui.src_pending = None;
                 let src_text = sr.to_string();
                 // P3 #10-dobor: don't drop malformed src tokens silently.
                 let skipped = crate::src_picker::skipped_tokens(&src_text);

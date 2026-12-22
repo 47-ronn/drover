@@ -1672,11 +1672,10 @@ fn the_task_answer_clears_the_wait_wherever_it_lands() {
     handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
     assert!(ui.src_pending.is_some(), "the ask is pending");
     // A wire ERROR is still an answer: the wait clears, the words speak,
-    // the carried form comes back (the 864 guard).
+    // the LIVE form stays (the modal never left — wave 1316).
     ui.job_tx
         .send(JobDone::HostTasks {
             agent: "t314e".into(),
-            form: Some(src_form_1314("", 8)),
             outcome: Err("the host is slow".into()),
         })
         .unwrap();
@@ -1691,7 +1690,7 @@ fn the_task_answer_clears_the_wait_wherever_it_lands() {
     );
     assert!(
         matches!(ui.modal, Some(Modal::ArmForm(_))),
-        "the carried form came back"
+        "the live form stays"
     );
     // A stale answer (the form went away since) clears ITS wait too —
     // the ask finished, its result drops, the surface stays what it is.
@@ -1702,7 +1701,6 @@ fn the_task_answer_clears_the_wait_wherever_it_lands() {
     ui.job_tx
         .send(JobDone::HostTasks {
             agent: "t314e".into(),
-            form: Some(src_form_1314("", 8)),
             outcome: Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
                 tasks: Vec::new(),
             }),
@@ -2036,5 +2034,75 @@ fn the_picker_tab_shares_the_src_wait_with_the_form() {
     assert!(
         t.starts_with("already fetching tasks on t315b"),
         "the refusal names itself: {t}"
+    );
+}
+
+// === the picker lands on the form the operator is IN (wave 1316) ========
+// The modal dispatch is a CLONE: the arm form's editors stay live in
+// ui.modal while the wire flies. The drain used to land the picker over
+// the job's CARRIED press-time snapshot — on a slow host that resurrects
+// text the operator had already out-typed (press p, keep typing, the
+// answer lands, g hands back the corpse), and a form submitted-then-
+// reopened gets replaced by a picker built over the corpse. The drain
+// now reads the CURRENT form and the landing is gated on the wait still
+// being THIS ask's; submit ends the wait like Esc does.
+
+#[test]
+fn the_picker_lands_on_the_editors_the_operator_is_typing() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.board.blocking_write().agents = vec![agent("t316a")];
+    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert!(ui.src_pending.is_some(), "the ask flies");
+    // The operator keeps typing while the wire flies: the src editor
+    // (field 8) takes the letters — the LIVE form drifts from the
+    // press-time snapshot.
+    handle_key(&mut ui, &board, press(KeyCode::Char('z'))).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Char('z'))).unwrap();
+    // The answer lands: the picker carries the LIVE editors.
+    ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
+    let Some(Modal::SrcPicker(p)) = &ui.modal else {
+        unreachable!("the drain opened the picker")
+    };
+    assert_eq!(
+        p.form.src.as_str(),
+        "zz",
+        "the picker rides the editors the operator is typing, not the press-time corpse"
+    );
+    assert_eq!(
+        p.agent, "t316a",
+        "the picker still names the host the ask went to"
+    );
+}
+
+#[test]
+fn a_submitted_form_ends_the_wait_for_good() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.board.blocking_write().agents = vec![agent("t316b")];
+    // A fillable contract: the fixture's name/dst/prompt submit as-is.
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t316b", 8)));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert!(ui.src_pending.is_some(), "the ask flies");
+    // Submit: the workflow arms, the form closes, the wait ends.
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert!(ui.src_pending.is_none(), "submit clears the wait");
+    assert!(ui.modal.is_none(), "the form closed at submit");
+    // A FRESH form opens; the old ask's answer comes home late.
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t316b", 8)));
+    ui.drain_jobs();
+    assert!(
+        matches!(ui.modal, Some(Modal::ArmForm(_))),
+        "the late answer lands nowhere: the fresh form survives, got {:?}",
+        ui.modal
+    );
+    // And the fresh form asks fresh — no inherited wait speaks.
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert!(ui.src_pending.is_some(), "the fresh ask rides the pending");
+    ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
+    assert!(
+        matches!(ui.modal, Some(Modal::SrcPicker(_))),
+        "the fresh ask lands its picker"
     );
 }

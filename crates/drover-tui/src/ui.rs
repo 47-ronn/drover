@@ -893,11 +893,13 @@ pub(crate) enum JobDone {
             std::result::Result<Vec<drover_core::remote_agents_shared::SessionSearchHit>, String>,
     },
     /// The src picker's task list (open path and Tab): fills the picker for
-    /// THAT host, or opens it over the form the press came from (carried —
-    /// the modal's own editors were emptied by the press).
+    /// THAT host, or opens it over the form the operator is in — the
+    /// CURRENT arm form's editors (wave 1316: the clone dispatch keeps
+    /// them live while the wire flies; the old carried press-time
+    /// snapshot resurrected text the operator had already out-typed, and
+    /// a submitted form's corpse over a fresh one).
     HostTasks {
         agent: String,
-        form: Option<ArmFormData>,
         outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
     },
     /// The cited-context jump from the hits view: opens the transcript only
@@ -3367,7 +3369,6 @@ pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
     spawn_wire_job(ui, start.as_str(), Command::TaskList, move |outcome| {
         JobDone::HostTasks {
             agent: host,
-            form: Some(form),
             outcome,
         }
     });
