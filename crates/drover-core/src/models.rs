@@ -612,17 +612,22 @@ pub fn inspect<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<ModelStatus
                 .get("model")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
-            let key = paths
-                .key_path
-                .as_deref()
-                .and_then(|p| read_json_opt(cmd, agent, p).ok())
-                .and_then(|doc| {
+            // The key mouth obeys the same law as the model mouth (1305 at
+            // the TOML mouth): a broken auth.json SPEAKS — its parse word
+            // rides the chain to the picker's err toast — never a silent
+            // none pretending the parse never failed while set_key refuses
+            // on the very same read. A MISSING auth.json stays the honest
+            // none (read_json_opt's empty doc).
+            let key = match paths.key_path.as_deref() {
+                Some(p) => {
+                    let doc = read_json_opt(cmd, agent, p)?;
                     doc.get(DEFAULT_KEY_PROVIDER)
                         .and_then(|v| v.get("key"))
                         .and_then(|v| v.as_str())
-                        .map(Masked::of)
-                })
-                .unwrap_or_else(Masked::none);
+                        .map_or_else(Masked::none, Masked::of)
+                }
+                None => Masked::none(),
+            };
             (model, key)
         }
         AgentKind::Codex => {
@@ -636,16 +641,17 @@ pub fn inspect<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<ModelStatus
                 .get("model")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
-            let key = paths
-                .key_path
-                .as_deref()
-                .and_then(|p| read_json_opt(cmd, agent, p).ok())
-                .and_then(|doc| {
+            // Same law as the opencode leg above: a broken codex auth.json
+            // speaks its parse word, a missing one is the honest none.
+            let key = match paths.key_path.as_deref() {
+                Some(p) => {
+                    let doc = read_json_opt(cmd, agent, p)?;
                     doc.get("OPENAI_API_KEY")
                         .and_then(|v| v.as_str())
-                        .map(Masked::of)
-                })
-                .unwrap_or_else(Masked::none);
+                        .map_or_else(Masked::none, Masked::of)
+                }
+                None => Masked::none(),
+            };
             (model, key)
         }
         AgentKind::Gemini | AgentKind::Qwen => (None, Masked::none()),
@@ -1678,6 +1684,60 @@ mod tests {
         };
         let st = inspect(&empty, "local", &d).unwrap();
         assert_eq!(st.model, None, "an empty file is not a broken file");
+    }
+
+    /// The key mouth (1308): `inspect`'s auth.json legs used to `.ok()` the
+    /// read — a broken auth.json collapsed into `Masked::none`, the picker
+    /// said "no key" about a file that cannot be read, and `set_key`
+    /// refused right after with the very word `inspect` had hidden. The
+    /// parse word rides the chain (the model mouth's 1305 law); a MISSING
+    /// auth.json stays the honest none. Red on the old form by
+    /// construction: the old form returned Ok with no key, never Err.
+    #[test]
+    fn a_broken_auth_json_speaks_in_inspect_and_missing_is_the_honest_none() {
+        // opencode: missing auth.json → Ok, no key — the fresh host.
+        let d = detected(AgentKind::Opencode);
+        let fresh = Fake {
+            detect_out: "home=/home/op\nhas=opencode\n".into(),
+            ..Default::default()
+        };
+        let st = inspect(&fresh, "local", &d).unwrap();
+        assert!(!st.key.present, "a missing auth.json IS the honest none");
+        // Broken auth.json → the whole word (parse + file + agent) rides.
+        let broken = Fake {
+            detect_out: "home=/home/op\nhas=opencode\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.local/share/opencode/auth.json".into(),
+                r#"{"openrouter": "#.into(),
+            )])),
+            ..Default::default()
+        };
+        let e = inspect(&broken, "local", &d).unwrap_err();
+        let word = format!("{e:#}");
+        assert!(
+            word.contains("parse JSON"),
+            "the parse word rides the chain: {word}"
+        );
+        assert!(word.contains("auth.json"), "names the file: {word}");
+        assert!(word.contains("local"), "names the agent: {word}");
+
+        // codex's auth side (1305 pinned its config.toml, not auth.json):
+        let d = detected(AgentKind::Codex);
+        let broken = Fake {
+            detect_out: "home=/home/op\nhas=codex\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.codex/auth.json".into(),
+                "not json at all".into(),
+            )])),
+            ..Default::default()
+        };
+        let e = inspect(&broken, "local", &d).unwrap_err();
+        let word = format!("{e:#}");
+        assert!(
+            word.contains("parse JSON"),
+            "the codex key mouth speaks too: {word}"
+        );
+        assert!(word.contains("auth.json"), "names the file: {word}");
     }
 
     #[test]
