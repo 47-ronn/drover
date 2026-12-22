@@ -3397,6 +3397,23 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_transition_target_cannot_overwrite_a_live_state() {
+        // The wave-1359 find (red on the head-only rank by construction):
+        // `ended:bogus` scored rank 6 — a known head over an unparseable
+        // ending — so the guard ACCEPTED the write and the row became
+        // unreadable to every reader (state_of None) forever. The whole
+        // target string must parse, not just its head.
+        let s = tmp_store("corrupt-target");
+        s.insert(&wf("w1")).unwrap();
+        assert!(s.set_fired("w1", "ft-1", 1).unwrap());
+        assert!(!s.transition("w1", "fired", "ended:bogus").unwrap());
+        assert_eq!(s.get("w1").unwrap().unwrap().state, "fired");
+        // A real ending still lands (the newest-wins law untouched).
+        assert!(s.transition("w1", "fired", "ended:failed").unwrap());
+        assert_eq!(s.get("w1").unwrap().unwrap().state, "ended:failed");
+    }
+
+    #[test]
     fn gate_park_approve_cancel() {
         let s = tmp_store("gate");
         s.insert(&wf("w1")).unwrap();

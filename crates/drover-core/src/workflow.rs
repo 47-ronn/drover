@@ -208,10 +208,17 @@ impl WfState {
 
 /// Monotone rank for store transitions: a stored state may only move to the
 /// SAME or a LATER rank; `ended:*` all share the top so one ending can replace
-/// another (both are final, the newest wins). Unknown/corrupt ranks lowest so
-/// it can never overwrite a live state.
+/// another (both are final, the newest wins). A string this state machine
+/// cannot parse ranks lowest so it can never overwrite a live state — the
+/// WHOLE string must parse, not just the head: `ended:bogus` looked like an
+/// ending (head `ended`, rank 6) while no reader could parse the row again
+/// (the wave-1359 find; the old rank keyed on the head only and broke the
+/// promise for exactly the half-known shape).
 #[must_use]
 pub fn state_rank(s: &str) -> i64 {
+    if WfState::parse(s).is_none() {
+        return i64::MIN;
+    }
     let (head, _) = match s.split_once(':') {
         Some((h, r)) => (h, r),
         None => (s, ""),
@@ -864,6 +871,14 @@ mod tests {
             assert!(state_rank(e) > state_rank("verifying"));
         }
         assert_eq!(state_rank("corrupt"), i64::MIN);
+        // The wave-1359 find: the promise covers the WHOLE string, not just
+        // the head — a known head over an unparseable rest is corrupt too.
+        assert_eq!(state_rank("ended:bogus"), i64::MIN);
+        assert_eq!(state_rank("ended"), i64::MIN);
+        // ...while every legal spelling keeps its rank: the gate's reason
+        // is free-form and must keep ranking as needs_human.
+        assert_eq!(state_rank("needs_human:wake passed — approve"), 2);
+        assert_eq!(state_rank("needs_human"), 2);
     }
 
     #[test]
