@@ -2920,3 +2920,207 @@ async fn a_resume_on_a_remote_host_is_not_the_reapers() {
     let rows = s.all_resume_tasks().unwrap();
     assert_eq!(rows[0].status, "live");
 }
+
+// === the reaper's fifth hand (wave 1352): the join's source ==============
+
+/// A source the row was ALREADY waiting on before the boot reap ran under
+/// the reaped orphan companion — its executor tree died with the group
+/// kill, the source can never finish, and an all-join holds on it forever
+/// (#74's registry lie). The engine ends the row honestly on the first
+/// tick instead of begging the corpse for the 6h ceiling; the note names
+/// the reaped pid and the re-arm.
+#[tokio::test]
+async fn a_source_predating_the_reap_ends_the_join_instead_of_begging_a_corpse() {
+    let s = tmp_store("reap-src-corpse");
+    let mut wf = wf_all(&[("local", "task-srcdead-1111-full-uuid")]);
+    wf.name = "corpsesrc".into();
+    s.insert(&wf).unwrap();
+    // The boot reaped an orphan companion AFTER the row entered the join.
+    let reap_at = crate::now_ms() + 5_000;
+    s.record_boot_reap(4242, reap_at).unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-srcdead-1111-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Ended {
+            ending: Ending::Failed
+        },
+        "the corpse source is not polled for the ceiling"
+    );
+    let stored = s.get(&wf.id).unwrap().unwrap();
+    let note = stored.note.expect("the honest end-note");
+    let short = short_id("task-srcdead-1111-full-uuid");
+    assert!(
+        note.contains(&format!(
+            "source task {short} died with the reaped orphan companion (pid 4242)"
+        )),
+        "the note names the reaped executor: {note}"
+    );
+    assert!(
+        note.contains("the join can never be met") && note.contains("re-arm with live sources"),
+        "the way on is named: {note}"
+    );
+    assert!(
+        !note.contains("task-srcdead-1111-full-uuid"),
+        "no full uuid: {note}"
+    );
+}
+
+/// A source the row started waiting on AFTER the reap is nobody's corpse
+/// — the fresh companion owns the executor; the plain witness wait
+/// continues (no false kill).
+#[tokio::test]
+async fn a_source_armed_after_the_reap_keeps_its_join_watch() {
+    let s = tmp_store("reap-src-young");
+    let mut wf = wf_all(&[("local", "task-srcyoung-2222-full-uuid")]);
+    wf.name = "youngsrc".into();
+    // The reap happened BEFORE the row entered the join.
+    s.record_boot_reap(4242, crate::now_ms()).unwrap();
+    wf.state_changed_at = crate::now_ms() + 5_000;
+    s.insert(&wf).unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-srcyoung-2222-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Armed,
+        "a live executor is waited for, not ended"
+    );
+    let note = s.get(&wf.id).unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        !note.contains("died with the reaped orphan companion"),
+        "no corpse word for a young source: {note}"
+    );
+}
+
+/// A source on a REMOTE host predating the reap never was the local
+/// companion's executor — the fifth hand does not reach it.
+#[tokio::test]
+async fn a_remote_source_predating_the_reap_is_not_the_reapers() {
+    let s = tmp_store("reap-src-remote");
+    let mut wf = wf_all(&[("faraway", "task-srcrem-3333-full-uuid")]);
+    wf.name = "remotesrc".into();
+    s.insert(&wf).unwrap();
+    let reap_at = crate::now_ms() + 5_000;
+    s.record_boot_reap(4242, reap_at).unwrap();
+    let fleet = FakeFleet::with_task(
+        "faraway",
+        "task-srcrem-3333-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Armed,
+        "a remote executor is the remote host's business"
+    );
+}
+
+/// A QUEUED pre-reap source is not corpse evidence: the fresh companion
+/// may still pick it up — no /proc-proven death (the 1349 law's shape:
+/// only a RUNNING task had an executor the reap killed).
+#[tokio::test]
+async fn a_queued_source_is_not_corpse_evidence() {
+    let s = tmp_store("reap-src-queued");
+    let mut wf = wf_all(&[("local", "task-srcqueue-4444-full-uuid")]);
+    wf.name = "queuedsrc".into();
+    s.insert(&wf).unwrap();
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-srcqueue-4444-full-uuid",
+        TaskStatus::Queued,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Armed,
+        "a queued task is not a proven corpse"
+    );
+    let note = s.get(&wf.id).unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        !note.contains("died with the reaped orphan companion"),
+        "no corpse word for a queued source: {note}"
+    );
+}
+
+/// An any-join holds only while EVERY pending source is a corpse: a live
+/// remote source may still win the race, so the row waits — but the
+/// witness names the corpse (words are cheap; the verdict was not).
+#[tokio::test]
+async fn an_any_join_waits_on_a_live_source_despite_a_local_corpse() {
+    let s = tmp_store("reap-src-any");
+    let mut wf = wf_all(&[
+        ("local", "task-srcanyd-5555-full-uuid"),
+        ("faraway", "task-srcanyl-6666-full-uuid"),
+    ]);
+    wf.name = "anysrc".into();
+    wf.join = Join::Any;
+    s.insert(&wf).unwrap();
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::default();
+    fleet.tasks.lock().unwrap().insert(
+        ("local".into(), "task-srcanyd-5555-full-uuid".into()),
+        task("", TaskStatus::Running),
+    );
+    fleet.tasks.lock().unwrap().insert(
+        ("faraway".into(), "task-srcanyl-6666-full-uuid".into()),
+        task("", TaskStatus::Running),
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Armed,
+        "a live racer keeps the join open"
+    );
+    let note = s.get(&wf.id).unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        note.contains("died with the reaped orphan companion"),
+        "the witness names the corpse: {note}"
+    );
+    assert!(
+        !note.contains("re-arm"),
+        "no verdict words in a witness note: {note}"
+    );
+}
+
+/// The wake deadline is the join's own escape: a row with a deadline
+/// fires at it with the corpse as an explicit timeout row — the fifth
+/// hand must not preempt the designed path (the 150 invariant).
+#[tokio::test]
+async fn a_wake_deadline_keeps_its_contract_over_a_corpse_source() {
+    let s = tmp_store("reap-src-wake");
+    let mut wf = wf_all(&[("local", "task-srcwake-7777-full-uuid")]);
+    wf.name = "wakesrc".into();
+    wf.wake_at = Some(crate::now_ms() + 60_000);
+    s.insert(&wf).unwrap();
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-srcwake-7777-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Armed,
+        "the deadline owns the row's fate, not the corpse"
+    );
+    let note = s.get(&wf.id).unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        note.contains("died with the reaped orphan companion") && note.contains("wake in"),
+        "the corpse is named as words while the deadline waits: {note}"
+    );
+}

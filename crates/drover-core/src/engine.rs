@@ -807,6 +807,15 @@ async fn step_armed<F: Fleet>(
                                                                // command-capable, and the wake deadline keeps its escape — pending
                                                                // sources ride as timeout rows), so this is words, not a verdict.
     let mut refused: Option<(String, String)> = None; // (agent, why)
+                                                      // The reaper's fifth hand (the 1349 law at the join): a source the
+                                                      // workflow was ALREADY waiting on before the boot reap ran under the
+                                                      // reaped orphan companion — its executor tree died with the group
+                                                      // kill (/proc-proven), the source can never finish, and the peer's
+                                                      // registry may still call the corpse `running` (#74). A source the
+                                                      // row started waiting on after the reap is nobody's corpse; a remote
+                                                      // source never was (its executor is the remote host's business).
+    let reap = store.last_boot_reap()?;
+    let mut corpses: Vec<SourceRef> = Vec::new();
     for src in &wf.sources {
         if let Some(why) = fleet.delivery_refusal(&src.agent).await {
             pending.push(src.clone());
@@ -831,7 +840,20 @@ async fn step_armed<F: Fleet>(
                         failed = Some((src.clone(), task_output(&t)));
                     }
                 }
-                _ => pending.push(src.clone()),
+                TaskStatus::Queued | TaskStatus::Running => {
+                    // Only RUNNING is corpse evidence: a queued task may
+                    // still be picked up by the fresh companion — no
+                    // /proc-proven death (the 1349 law's shape).
+                    if t.status == TaskStatus::Running
+                        && src.agent == "local"
+                        && reap
+                            .as_ref()
+                            .is_some_and(|(_, reap_at)| wf.state_changed_at < *reap_at)
+                    {
+                        corpses.push(src.clone());
+                    }
+                    pending.push(src.clone());
+                }
             },
             Ok(SrcHit::Missing) => {
                 pending.push(src.clone());
@@ -852,6 +874,38 @@ async fn step_armed<F: Fleet>(
                 }
             }
         }
+    }
+
+    // The fifth hand's verdict — only where the wait is proven FOREVER.
+    // An all-join holds on the corpse (one dead source is a barrier no
+    // live source can carry); an any-join only when EVERY pending source
+    // is a corpse (a live one may still win the race). The wake deadline
+    // keeps its contract — the deadline is the join's own escape (the
+    // 150 invariant): a row with one fires at it with the corpse as an
+    // explicit timeout row, so the verdict must not preempt it.
+    let never_met = !corpses.is_empty()
+        && wf.wake_at.is_none()
+        && match wf.join {
+            crate::workflow::Join::All => true,
+            crate::workflow::Join::Any => corpses.len() == pending.len(),
+        };
+    if let Some((reap_pid, _reap_at)) = reap.filter(|_| never_met) {
+        let short = short_id(&corpses[0].task);
+        let note = format!(
+            "source task {short} died with the reaped orphan companion (pid {reap_pid}): \
+             the console restarted uncleanly and the boot reaped its executor — \
+             the join can never be met; re-arm with live sources"
+        );
+        if store.set_ended(&wf.id, Ending::Failed, Some(&note))? {
+            // agent: None — the orchestrator's own word about a source,
+            // the blocked barrier's rule (wave 884).
+            events.push(WfNote {
+                agent: None,
+                line: end_line(&wf.name, Ending::Failed.as_str()),
+            });
+            tracing::info!("drover: workflow {} ended failed: {note}", wf.id);
+        }
+        return Ok(());
     }
 
     let join_fn = |all: bool| -> bool {
@@ -967,9 +1021,20 @@ async fn step_armed<F: Fleet>(
                 .filter(|t| *t > now)
                 .map(|t| format!(" or wake in {}", fmt_age(t - now)))
                 .unwrap_or_default();
-            let witness = refused
-                .as_ref()
-                .map(|(agent, e)| format!(" — src {agent} can never answer a probe: {e}"))
+            let witness = corpses
+                .first()
+                .map(|s| {
+                    format!(
+                        " — src {}#{} died with the reaped orphan companion — it can never finish",
+                        s.agent,
+                        short_id(&s.task)
+                    )
+                })
+                .or_else(|| {
+                    refused
+                        .as_ref()
+                        .map(|(agent, e)| format!(" — src {agent} can never answer a probe: {e}"))
+                })
                 .or_else(|| {
                     unreachable
                         .as_ref()
