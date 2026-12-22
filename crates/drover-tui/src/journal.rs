@@ -1,7 +1,9 @@
 //! Orchestrator event journal (P2 #9) — `F3` opens the tail of what the
 //! engine/peer observed: connection lifecycle, hosts joining/leaving, task
-//! transitions, auto-scans. Type to filter by host or text, `j/k`/arrows
-//! move, `PgUp/PgDn` page, `g/G` jump, `esc` close. `X` on a row that a
+//! transitions, auto-scans. Type to filter by host or text — the letters
+//! type from the first keystroke (the 1176 law; `j/k/g/G` are typeable,
+//! the footer and HELP speak the same), `↑↓`/`PgUp/PgDn` move the rows,
+//! `Home/End` jump the ends, `esc` close. `X` on a row that a
 //! LIVE resumed task speaks through stops that task on the host (wave 770
 //! — the hanging resumes of 767/769 died by kill -9 outside the product).
 //! `T` on a row a task speaks through — a resumed dialog's task (771) or a

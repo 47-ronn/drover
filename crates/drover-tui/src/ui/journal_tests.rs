@@ -445,3 +445,79 @@ fn journal_arrows_scroll_long_lines_and_esc_still_closes() {
     handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
     assert!(ui.modal.is_none(), "Esc closes the journal after hscroll");
 }
+
+// --- the T door's restore (wave 843): esc hands the journal back ----------
+//
+// The 1322 live hunt: T on the journal's fired row opened the task
+// transcript over the board — and TWO escs left the transcript standing
+// while the loop rendered (the clock moved) and ctrl+q still worked. The
+// pin drives the same round trip on the REAL handlers: T opens, esc
+// restores, the second esc closes — the reader is never held.
+
+fn seed_fired_wf(ui: &Ui) -> drover_core::workflow::Workflow {
+    let task_id = "11111111-2222-3333-4444-555555555555".to_string();
+    let wf = drover_core::workflow::Workflow {
+        id: "wf-t-door".into(),
+        name: "wjt".into(),
+        sources: Vec::new(),
+        join: drover_core::workflow::Join::All,
+        dst_agent: "local".into(),
+        prompt: "echo hi".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: false,
+        state: "ended:done".into(),
+        iterations: 1,
+        fired_task: Some(task_id),
+        note: None,
+        created_at: 1,
+        state_changed_at: 1,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    ui.store.insert(&wf).unwrap();
+    wf
+}
+
+fn journal_over_fired_row(ui: &mut Ui, wf: &drover_core::workflow::Workflow) {
+    let short = drover_core::engine::short_id(wf.fired_task.as_deref().unwrap());
+    {
+        let mut b = ui.board.blocking_write();
+        b.journal = vec![ev(
+            Some("local"),
+            &format!("workflow wjt fired · iter 1/1 → {short} on local"),
+        )];
+    }
+    ui.modal = Some(Modal::Journal {
+        entries: ui.board.blocking_read().journal.clone(),
+        query: crate::text_editor::TextEditor::default(),
+        cursor: 0,
+        can_stop: true,
+        can_read: true,
+        hx: 0,
+    });
+}
+
+#[test]
+fn the_journal_t_door_esc_hands_the_journal_back() {
+    let (mut ui, board) = board_with_journal();
+    let store = std::env::temp_dir().join(format!("drover-jt-door-{}.db", uuid::Uuid::new_v4()));
+    ui.store = std::sync::Arc::new(Store::load(store));
+    let wf = seed_fired_wf(&ui);
+    journal_over_fired_row(&mut ui, &wf);
+    // T opens the task transcript, the journal riding in the restore.
+    handle_key(&mut ui, &board, press(KeyCode::Char('T'))).unwrap();
+    assert!(
+        matches!(&ui.modal, Some(Modal::TaskTranscript { .. })),
+        "T opens the fired task's transcript"
+    );
+    // esc #1: no filter line was opened — the journal must come back.
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    assert!(
+        matches!(&ui.modal, Some(Modal::Journal { .. })),
+        "esc hands the journal back (the 843 restore) — the transcript never holds the reader"
+    );
+    // esc #2: the journal itself closes for real (no invisible residue).
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    assert!(ui.modal.is_none(), "the second esc closes the journal");
+}
