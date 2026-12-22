@@ -849,7 +849,7 @@ pub(crate) fn model_form_key(
                         data_root: String::new(),
                     });
                 let outcome =
-                    models::set_model(&cmd, &aid, &det, &model).map_err(|e| e.to_string());
+                    models::set_model(&cmd, &aid, &det, &model).map_err(|e| format!("{e:#}"));
                 let _ = tx.send(JobDone::ModelSet {
                     kind: k,
                     model,
@@ -934,7 +934,7 @@ pub(crate) fn key_form_key(
                     });
                 let masked = models::mask_key(&secret);
                 let outcome = models::set_key(&cmd, &aid, &det, &secret, &provider)
-                    .map_err(|e| e.to_string());
+                    .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(JobDone::KeySet {
                     kind: k,
                     provider,

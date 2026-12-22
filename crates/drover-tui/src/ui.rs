@@ -3617,8 +3617,11 @@ pub(crate) fn model_picker_for(ui: &mut Ui, agent: &drover_core::AgentInfo, det:
         let cur = models::inspect(&cmd, &aid, &det);
         let list = models::list_models(&cmd, &aid, &det).unwrap_or_default();
         let (current, err) = match cur {
+            // The chain, not the bare top context: the parse word ("…:
+            // parse TOML: …") must reach the toast, not die in the worker
+            // thread (the 1299 subclass the worker-strings hid).
             Ok(st) => (st.model, None),
-            Err(e) => (None, Some(e.to_string())),
+            Err(e) => (None, Some(format!("{e:#}"))),
         };
         let _ = tx.send(JobDone::Models {
             job,

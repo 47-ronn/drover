@@ -197,7 +197,7 @@ pub(crate) fn picker_key(ui: &mut Ui, p: ModelPickerState, key: &KeyEvent) -> Re
                             data_root: String::new(),
                         });
                     let outcome =
-                        models::set_model(&cmd, &aid, &det, &model).map_err(|e| e.to_string());
+                        models::set_model(&cmd, &aid, &det, &model).map_err(|e| format!("{e:#}"));
                     let _ = tx.send(JobDone::ModelSet {
                         kind: k,
                         model,

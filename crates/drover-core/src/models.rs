@@ -627,11 +627,15 @@ pub fn inspect<C: Cmd>(cmd: &C, agent: &str, d: &Detected) -> Result<ModelStatus
         }
         AgentKind::Codex => {
             // codex config is TOML; model is the top-level `model` string.
-            let text = read_text(cmd, agent, &paths.model_path).unwrap_or_default();
-            let model = toml::from_str::<toml::Value>(&text)
-                .ok()
-                .and_then(|v| v.get("model").cloned())
-                .and_then(|v| v.as_str().map(str::to_string));
+            // The 1304 law at the TOML mouth: a broken file SPEAKS (the
+            // parse word rides the chain to the picker's err toast), a
+            // missing one is the honest empty — never a silent "no model"
+            // pretending a parse never failed.
+            let doc = read_toml_opt(cmd, agent, &paths.model_path)?;
+            let model = doc
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let key = paths
                 .key_path
                 .as_deref()
@@ -673,9 +677,13 @@ pub fn set_model<C: Cmd>(cmd: &C, agent: &str, d: &Detected, model: &str) -> Res
             write_json(cmd, agent, &paths.model_path, &doc)
         }
         AgentKind::Codex => {
-            let text = read_text(cmd, agent, &paths.model_path).unwrap_or_default();
-            let mut val: toml::Value =
-                toml::from_str(&text).unwrap_or_else(|_| toml::Value::Table(Default::default()));
+            // The read REFUSES on a broken (or transport-failed) config:
+            // rebuilding from a synthetic empty table would replace the
+            // operator's whole config.toml with a single `model` line —
+            // a silent destruction dressed as success. A missing file is
+            // the fresh-host contract: callers create the config on write
+            // (the JSON legs behave exactly this way).
+            let mut val = read_toml_opt(cmd, agent, &paths.model_path)?;
             if let toml::Value::Table(t) = &mut val {
                 t.insert("model".into(), toml::Value::String(model.into()));
             }
@@ -802,6 +810,34 @@ fn read_json_opt<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<serde_json:
             .any(|c| c.to_string().contains("not found") || c.to_string().contains("No such file"));
         if missing {
             Ok(serde_json::json!({}))
+        } else {
+            Err(e)
+        }
+    })
+}
+
+/// `read_json`'s TOML twin: codex's config is a home dotdir TOML file, and
+/// the same honesty applies — empty text is an empty document, a parse
+/// failure carries the word (`{path} on {agent}: parse TOML`), a missing
+/// file is the fresh host's empty table.
+fn read_toml<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<toml::Value> {
+    let text = read_text(cmd, agent, path)?;
+    if text.trim().is_empty() {
+        return Ok(toml::Value::Table(Default::default()));
+    }
+    toml::from_str(&text).with_context(|| format!("{path} on {agent}: parse TOML"))
+}
+
+/// `read_toml`, but a missing file is an EMPTY table (codex may not have a
+/// config yet) — callers create the config on write. The "missing" check
+/// walks the whole anyhow chain, exactly like [`read_json_opt`].
+fn read_toml_opt<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<toml::Value> {
+    read_toml(cmd, agent, path).or_else(|e| {
+        let missing = e
+            .chain()
+            .any(|c| c.to_string().contains("not found") || c.to_string().contains("No such file"));
+        if missing {
+            Ok(toml::Value::Table(Default::default()))
         } else {
             Err(e)
         }
@@ -1547,6 +1583,101 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The 1304 law at the TOML mouth: a broken codex config.toml SPEAKS —
+    /// `inspect` carries the parse word (the picker's err mouth) instead of
+    /// a silent "no model" — and the model WRITE refuses instead of
+    /// rebuilding the file from a synthetic table (the old form replaced
+    /// the operator's whole config with a single `model` line, silently).
+    /// Red on the old form by construction: `.ok()`/`unwrap_or_else` never
+    /// produced an error word, and the old write "succeeded".
+    #[test]
+    fn a_broken_codex_config_speaks_and_the_write_refuses() {
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=codex\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.codex/config.toml".into(),
+                "model = [ broken\n".into(),
+            )])),
+            ..Default::default()
+        };
+        let d = detected(AgentKind::Codex);
+        let e = inspect(&f, "local", &d).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("parse TOML"),
+            "the parse word reaches the picker mouth, got {e:#}"
+        );
+
+        let e = set_model(&f, "local", &d, "o4-mini").unwrap_err();
+        assert!(
+            format!("{e:#}").contains("parse TOML"),
+            "the refusal names the breakage, got {e:#}"
+        );
+        // The refused write leaves the broken file byte-identical: no
+        // synthetic-table rebuild, not even a "repaired" one.
+        assert_eq!(
+            f.files.borrow()["/home/op/.codex/config.toml"],
+            "model = [ broken\n",
+            "a refused write touches nothing"
+        );
+    }
+
+    /// The worst old behavior: a TRANSPORT failure while reading the codex
+    /// config (engine busy / host silent) read as an empty document — the
+    /// write then "succeeded" by replacing the operator's config with a
+    /// single model line. A failed read must refuse the write, and the
+    /// transport word must survive unwrapped (the wave-24 contract).
+    #[test]
+    fn a_failed_codex_read_refuses_the_model_write() {
+        struct BusyRead;
+        impl Cmd for BusyRead {
+            fn run(&self, _agent: &str, cmd: Command) -> Result<CommandResult> {
+                match cmd {
+                    Command::ReadFile { .. } => {
+                        bail!("engine busy (queue full — stalled on a wire call), command dropped")
+                    }
+                    _ => bail!("unexpected command"),
+                }
+            }
+        }
+        let d = detected(AgentKind::Codex);
+        let e = set_model(&BusyRead, "local", &d, "o4-mini").unwrap_err();
+        assert!(
+            format!("{e}").starts_with("engine busy"),
+            "the transport text survives unwrapped, got {e}"
+        );
+    }
+
+    /// A fresh codex host has no config.toml (and an EMPTY file is not a
+    /// broken one): the read is the honest empty — never an error, never a
+    /// lie — and the model write CREATES the file, the JSON legs' "callers
+    /// create the config on write" contract, now also the TOML leg's.
+    #[test]
+    fn a_fresh_codex_host_reads_empty_and_creates_on_write() {
+        let d = detected(AgentKind::Codex);
+        let missing = Fake {
+            detect_out: "home=/home/op\nhas=codex\n".into(),
+            ..Default::default()
+        };
+        let st = inspect(&missing, "local", &d).unwrap();
+        assert_eq!(st.model, None, "a missing config is an honest no-model");
+        set_model(&missing, "local", &d, "o4-mini").unwrap();
+        let raw = missing.files.borrow()["/home/op/.codex/config.toml"].clone();
+        let val: toml::Value = toml::from_str(&raw).unwrap();
+        assert_eq!(val.get("model").and_then(|v| v.as_str()), Some("o4-mini"));
+
+        // A 0-byte file parses as the same honest empty.
+        let empty = Fake {
+            detect_out: "home=/home/op\nhas=codex\n".into(),
+            files: RefCell::new(HashMap::from([(
+                "/home/op/.codex/config.toml".into(),
+                String::new(),
+            )])),
+            ..Default::default()
+        };
+        let st = inspect(&empty, "local", &d).unwrap();
+        assert_eq!(st.model, None, "an empty file is not a broken file");
     }
 
     #[test]
