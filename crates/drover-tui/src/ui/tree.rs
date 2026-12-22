@@ -1,4 +1,4 @@
-//! The hosts tree model (the [3] view's spine): a host's CLIs nest under
+//! The hosts tree model (the view \[3\]'s spine): a host's CLIs nest under
 //! it, a CLI's live panes under that, all collapsed until asked. Pure
 //! builder → no console, no wire (tree_tests.rs pins the shape; the
 //! console passes its selection state in, tests pass their own). Lives

@@ -2872,3 +2872,26 @@ mod tests;
 
 #[cfg(test)]
 mod roster_tests;
+
+// The 0.12 law, engine edition continued (wave 1284): the test families
+// live in FILES beside the code they guard; the shared harness (FakeFleet,
+// the resume fleets, task/tmp_store/wf_all/state) stays in `tests` with
+// pub(crate) fixtures the siblings import. The module path of the old
+// inline mods does not change.
+#[cfg(test)]
+mod send_only_tests;
+
+#[cfg(test)]
+mod offline_tests;
+
+#[cfg(test)]
+mod mail_tests;
+
+#[cfg(test)]
+mod sources_tests;
+
+#[cfg(test)]
+mod stop_tests;
+
+#[cfg(test)]
+mod lifecycle_tests;
