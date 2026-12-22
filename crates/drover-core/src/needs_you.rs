@@ -115,6 +115,11 @@ pub fn needs_you_tags(parked: &[ParkedWf]) -> Vec<String> {
     }
     let mut tags = vec![format!("{CONSOLE_TAG_PREFIX}needs-you={}", parked.len())];
     tags.extend(parked.iter().take(PARKED_TAGS_CAP).map(|(id8, name)| {
+        // The id8 passes the cleaner too (1292, the law total): ids are
+        // engine-generated uuids today, so this costs nothing honest —
+        // but the carrier speaks only clean words BY CONSTRUCTION, not
+        // by the caller's good luck.
+        let id8: String = crate::workflow::clean_line(id8);
         let name: String = clean_tag_name(name);
         let name: String = name.chars().take(40).collect();
         format!("{CONSOLE_TAG_PREFIX}parked={id8} {name}")
@@ -123,10 +128,13 @@ pub fn needs_you_tags(parked: &[ParkedWf]) -> Vec<String> {
 }
 
 /// Parse a peer's tags into its needs-you word: `Some((count, parked))`
-/// when a `drover:needs-you=N` tag rides, `None` when the peer is quiet
+/// when a `drover:needs-you=` tag rides, `None` when the peer is quiet
 /// (no such tag — or a host's capability tags, which never parse as
 /// ours). The parked rows follow (≤ [`PARKED_TAGS_CAP`], best effort: a
-/// count tag alone still speaks).
+/// count tag alone still speaks). BOTH fields of a row pass the cleaner
+/// (wave 1292, the law made total): the name since 1290, the id8 too —
+/// a hostile peer may craft any bytes up to the first space, and the
+/// id8 renders in the header shout and the foreign section's rows.
 #[must_use]
 pub fn foreign_needs_from_tags(tags: &[String]) -> Option<(usize, Vec<ParkedWf>)> {
     let count_prefix = format!("{CONSOLE_TAG_PREFIX}needs-you=");
@@ -139,7 +147,7 @@ pub fn foreign_needs_from_tags(tags: &[String]) -> Option<(usize, Vec<ParkedWf>)
         .iter()
         .filter_map(|t| t.strip_prefix(parked_prefix.as_str()))
         .filter_map(|rest| rest.split_once(' '))
-        .map(|(id8, name)| (id8.to_string(), clean_tag_name(name)))
+        .map(|(id8, name)| (crate::workflow::clean_line(id8), clean_tag_name(name)))
         .collect();
     Some((count, parked))
 }
@@ -309,6 +317,31 @@ mod tests {
             foreign_needs_from_tags(&["drover:needs-you=3".to_string()]).expect("parses");
         assert_eq!(count, 3);
         assert!(parked.is_empty());
+    }
+
+    /// The id8 passes the cleaner too (1292, the law made total): a
+    /// hostile peer crafts any bytes up to the first space, and the id8
+    /// renders in the header shout and the foreign section's rows. The
+    /// honest id8 is a uuid slice — untouched by the same law.
+    #[test]
+    fn the_parked_id8_is_clean_on_both_sides_of_the_codec() {
+        // Parse side: a hostile id8 lands clean next to its clean name.
+        let (_, parked) = foreign_needs_from_tags(&[
+            "drover:needs-you=1".to_string(),
+            "drover:parked=\u{1b}[31mred12 nasty wf".to_string(),
+        ])
+        .expect("parses");
+        assert_eq!(
+            parked[0].0, "red12",
+            "no escape rides the id8: {:?}",
+            parked[0].0
+        );
+        assert_eq!(parked[0].1, "nasty wf");
+        // Announce side: the carrier emits clean ids by construction (an
+        // ESC alone with its next byte is a two-char escape — it goes
+        // whole, like every ANSI form).
+        let tags = needs_you_tags(&[("ab\u{1b}12cd34".into(), "wf".into())]);
+        assert_eq!(tags[1], "drover:parked=ab2cd34 wf", "{:?}", tags[1]);
     }
 
     /// The tag border carries one CLEAN line (1290, the §5 ANSI law): a

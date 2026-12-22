@@ -498,7 +498,14 @@ pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
 pub fn row_name(name: &str, id: &str, roster: &[crate::AgentInfo]) -> String {
     let twins = roster.iter().filter(|a| a.name == name).count() > 1;
     if twins {
-        let id8: String = id.chars().take(8).collect();
+        // The id8 is a DISPLAY word here (wave 1292, the §5 law total):
+        // the roster id is the matching identity and stays raw everywhere
+        // else, but this suffix renders as a span on the sidebar, the
+        // tree and dst rows — a non-drover peer's id passes no border of
+        // ours, so the display mouth cleans it itself. Clean BEFORE the
+        // cut (the codec's order): a cut through a split escape sequence
+        // would leave nothing or a remainder — strip whole, then slice.
+        let id8: String = crate::workflow::clean_line(id).chars().take(8).collect();
         format!("{name} ({id8})")
     } else {
         name.to_string()

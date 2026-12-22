@@ -874,6 +874,15 @@ mod render_tests {
             "local (твин-b)",
             "a multibyte id rides the chars-slice — no panic, whole word"
         );
+        // Wave 1292, the §5 law total: the twin's id8 is a DISPLAY word —
+        // a non-drover peer's id passes no border of ours, so the display
+        // mouth cleans it itself (ANSI goes whole, clean before the cut —
+        // the honest chars survive the slice).
+        assert_eq!(
+            row_name("local", "\u{1b}[31mred-12", &roster),
+            "local (red-12)",
+            "no escape rides the twin's id8: bytes to a span all the same"
+        );
     }
 
     /// Wave 650 (live find, NEEDS YOU under load) finished by wave 984:

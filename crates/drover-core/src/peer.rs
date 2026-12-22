@@ -416,21 +416,28 @@ async fn handle_frame(
                 .iter()
                 .find(|a| a.id == agent_id)
                 .map(|a| a.name.clone())
-                .unwrap_or_else(|| short(&agent_id));
+                .unwrap_or_else(|| short(&crate::workflow::clean_line(&agent_id)));
             push_event(events, Some(name), "left".into()).await;
             roster.write().await.retain(|a| a.id != agent_id);
         }
         ServerMessage::Event { agent_id, event } => {
             let AgentEvent::TaskCompleted { task_id, status } = event;
             // Journal rows read by humans: resolve the id to the host NAME
-            // the operator sees in the roster, not a uuid.
+            // the operator sees in the roster, not a uuid. The fallback
+            // rides the SHORT handle — the same currency as the leaver row
+            // (the 811/814 law, completed here in 1292: the task-event arm
+            // was its last raw gap) — and passes the cleaner, since a
+            // short slice of a hostile id is bytes to a span all the same.
             let name = roster
                 .read()
                 .await
                 .iter()
                 .find(|a| a.id == agent_id)
                 .map(|a| a.name.clone())
-                .unwrap_or(agent_id);
+                // Clean BEFORE the cut (the codec's order): a cut through a
+                // split escape sequence would leave its remainder — strip
+                // the bytes whole, then take the short handle.
+                .unwrap_or_else(|| short(&crate::workflow::clean_line(&agent_id)));
             push_event(
                 events,
                 Some(name),
@@ -930,6 +937,44 @@ mod tests {
         assert_eq!(r[1].name, "evil peer", "the bootstrap name is clean");
         // Bootstrap is silent: no join rows rode either.
         assert!(rows(&events).await.is_empty());
+    }
+
+    /// The task-event row's unknown-agent fallback rides the SHORT handle
+    /// (the 811/814 law's last raw gap, closed 1292): the leaver row said
+    /// `short`, this arm said the FULL id verbatim. The word is cleaned
+    /// BEFORE the cut (the codec's order — a cut through a split escape
+    /// would leave a remainder), so the slice carries no bytes. A KNOWN
+    /// agent keeps its roster name.
+    #[tokio::test]
+    async fn the_task_event_fallback_is_short_and_clean() {
+        let (roster, events) = frame_ctx();
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        for agent_id in ["ghost-uuid-1234", "\u{1b}[31mred-1234"] {
+            handle_frame(
+                super::ServerMessage::Event {
+                    agent_id: agent_id.into(),
+                    event: AgentEvent::TaskCompleted {
+                        task_id: "task-uuid".into(),
+                        status: TaskStatus::Done,
+                    },
+                },
+                &cipher,
+                &pending,
+                &roster,
+                &events,
+            )
+            .await;
+        }
+        let got = rows(&events).await;
+        assert_eq!(
+            got,
+            vec![
+                (Some("red-1234".into()), "task task-uui → Done".into()),
+                (Some("ghost-uu".into()), "task task-uui → Done".into()),
+            ],
+            "short handles only, no escape rides (newest first): {got:?}"
+        );
     }
 
     /// P2 #9 добор: the peer's journal window holds 200 events and keeps the
