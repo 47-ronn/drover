@@ -286,19 +286,22 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!("drover: skip {}: {e:#}", path.display());
-                broken.push(format!("{fname}: {e}"));
+                broken.push(format!("{fname}: {e:#}"));
                 continue;
             }
         };
         let wf = match Declared::from_toml(&text).and_then(Declared::into_workflow) {
             Ok(w) => w,
             Err(e) => {
-                // The CAUSE rides the log (`{e:#}`): a parse refusal that
-                // only says "workflow file" names the file but not the
+                // The CAUSE rides BOTH mouths in the chain form (`{e:#}`):
+                // the log's warn AND the operator's toast. A parse refusal
+                // that only says "workflow file" names the file but not the
                 // reason — the operator would re-drop the same broken file
-                // blind (the unknown key lives one chain level deeper).
+                // blind (the unknown key lives one chain level deeper; wave
+                // 1299 live find: the toast said the bare context while the
+                // log's chain carried "TOML parse error at line 4, column 1").
                 tracing::warn!("drover: skip {}: {e:#}", path.display());
-                broken.push(format!("{fname}: {e}"));
+                broken.push(format!("{fname}: {e:#}"));
                 continue;
             }
         };
@@ -312,7 +315,7 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
         // must not take the whole fleet console down.
         if let Err(e) = crate::workflow::validate_spine(&wf) {
             tracing::warn!("drover: skip {}: {e:#}", path.display());
-            broken.push(format!("{fname}: {e}"));
+            broken.push(format!("{fname}: {e:#}"));
             skipped += 1;
             continue;
         }
@@ -662,6 +665,58 @@ mod loader_tests {
         assert!(
             store.get("loader-broken").unwrap().is_none(),
             "the zombie never reached the store"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wave-1299 live find: a PARSE-broken file's operator-facing
+    /// reason said the bare outer context ("workflow file") while the
+    /// cause lived one chain level deeper — only the LOG's chain carried
+    /// it ("unknown field", "TOML parse error at line 4"). The operator's
+    /// mouth is the TOAST, not the log: the broken strings must speak the
+    /// full chain (`{e:#}`), the same honesty the warn line always had.
+    #[test]
+    fn a_parse_broken_files_reason_carries_the_cause_not_the_bare_context() {
+        let dir = std::env::temp_dir().join(format!(
+            "drover-declare-cause-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("key.toml"),
+            "name = \"k\"\ndst = \"local\"\nprompt = \"p\"\nenabled = false\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("syntax.toml"),
+            "name = \"s\"\ndst = \"local\"\nprompt = \"p\"\nthis is not toml [[[\n",
+        )
+        .unwrap();
+        let store = crate::store::Store::load(":memory:".into());
+        let (armed, _skipped, broken) = load_declared(&store, &dir).expect("the boot survives");
+        assert_eq!(armed, 0, "neither broken file armed");
+        let key = broken
+            .iter()
+            .find(|b| b.starts_with("key.toml:"))
+            .expect("the unknown-key file is broken");
+        let syntax = broken
+            .iter()
+            .find(|b| b.starts_with("syntax.toml:"))
+            .expect("the syntax-broken file is broken");
+        assert!(
+            key.contains("unknown field"),
+            "the toast's chain names the refusing key: {key}"
+        );
+        assert!(
+            syntax.contains("TOML parse error"),
+            "the toast's chain names the parse error: {syntax}"
+        );
+        assert!(
+            !key.trim_end().ends_with("workflow file"),
+            "the bare outer context alone is the blindness the fix removes: {key}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
