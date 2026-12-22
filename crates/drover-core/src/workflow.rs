@@ -483,6 +483,22 @@ pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
             anyhow::bail!("verify command is empty — say what to run or drop the verify step");
         }
     }
+    // A source names ONE task on ONE host: an empty word can never resolve.
+    // The empty task prefix-matches every task the host ever ran, so the
+    // engine's join would sit ambiguous forever — its honest tick-note even
+    // says so ("names N tasks — name the full id") while the row waits for
+    // the 6 h stall. The border refuses the absent word BEFORE the row
+    // exists (the spine class: an empty contract refuses at the border,
+    // waves 143/146/158; found live, wave 1295: `--src local:` armed).
+    for s in &wf.sources {
+        if s.agent.trim().is_empty() || s.task.trim().is_empty() {
+            anyhow::bail!(
+                "source {}:{} is incomplete — a source names one task on one host; an empty word resolves to nothing and the join would wait forever",
+                s.agent,
+                s.task
+            );
+        }
+    }
     Ok(())
 }
 
@@ -697,6 +713,53 @@ mod tests {
         let mut none = mk("x");
         none.verify = None;
         validate_spine(&none).expect("no verify step passes");
+    }
+
+    #[test]
+    fn an_empty_source_word_refuses_at_the_border() {
+        // A source names ONE task on ONE host. An empty task (or host) word
+        // can never resolve: the join prefix-matches every task the host
+        // ever ran and sits ambiguous until the 6 h stall — found live
+        // (wave 1295): `drover arm --src local:` accepted, then the row
+        // waited with "names 636 tasks — name the full id" every tick. The
+        // border refuses the absent word before the row exists.
+        let mk = |sources: Vec<SourceRef>| Workflow {
+            id: "w1".into(),
+            name: "join-checks".into(),
+            sources,
+            join: Join::All,
+            dst_agent: "web-1".into(),
+            prompt: "bump the version".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 42,
+            state_changed_at: 42,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let src = |agent: &str, task: &str| SourceRef {
+            agent: agent.into(),
+            task: task.into(),
+        };
+        for (agent, task) in [("local", ""), ("local", "   "), ("", "t1"), ("  ", "t1")] {
+            let err = validate_spine(&mk(vec![src(agent, task)]))
+                .expect_err("an empty source word refuses");
+            assert!(
+                err.to_string().contains("is incomplete"),
+                "the why travels: {err}"
+            );
+        }
+        validate_spine(&mk(vec![src("local", "t1")])).expect("a real source passes");
+        validate_spine(&mk(vec![src("web-1", "t1"), src("web-2", "t2")]))
+            .expect("real sources pass");
+        // No sources at all is the normal contract (the pure timer / the
+        // vacuously-met gate).
+        validate_spine(&mk(vec![])).expect("no sources passes");
     }
 
     #[test]
