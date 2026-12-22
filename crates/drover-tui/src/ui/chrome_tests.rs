@@ -361,18 +361,33 @@ fn chord_tokens(text: &str) -> Vec<String> {
 }
 
 /// One token after `ctrl+`: the word `enter` (any case, boundary after) or
-/// one ascii alphanumeric char with a non-alnum boundary behind it.
+/// one ascii alphanumeric char with a non-alnum boundary behind it. A
+/// Cyrillic char rides the PRODUCT's own latinizer (layout.rs) — the
+/// README's law examples (`ctrl+с` quits, `ctrl+л` opens the palette,
+/// `ctrl+п` navigates) must land on routed chords, and the guard and the
+/// console agree by construction: the same table maps the key when the
+/// operator types it.
 fn ctrl_token(rest: &[char]) -> Option<(usize, String)> {
     if rest.is_empty() {
         return None;
     }
     let word: String = rest.iter().take(5).collect::<String>().to_lowercase();
-    if word == "enter" && (rest.len() == 5 || !rest[5].is_ascii_alphanumeric()) {
+    if word == "enter" && (rest.len() == 5 || !rest[5].is_alphanumeric()) {
         return Some((5, "ctrl+enter".to_string()));
     }
     let c = rest[0];
-    if c.is_ascii_alphanumeric() && (rest.len() == 1 || !rest[1].is_ascii_alphanumeric()) {
+    let boundary = rest.len() == 1 || !rest[1].is_alphanumeric();
+    if c.is_ascii_alphanumeric() && boundary {
         return Some((1, format!("ctrl+{}", c.to_ascii_lowercase())));
+    }
+    if boundary {
+        let mapped =
+            crate::layout::latinize_ctrl(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        if let KeyCode::Char(base) = mapped.code {
+            if base != c {
+                return Some((1, format!("ctrl+{}", base.to_ascii_lowercase())));
+            }
+        }
     }
     None
 }
@@ -417,7 +432,29 @@ fn chord_surface_texts() -> Vec<String> {
     out.push(crate::screen::compose_hint(0, true, 200));
     out.push(crate::screen::compose_hint(40, false, 200));
     out.push(crate::screen::direct_hint(200));
+    // The palette's hints render on every row (1186) — they are mouths too.
+    for cmds in [crate::palette::workflow_cmds(), crate::palette::host_cmds()] {
+        for c in cmds {
+            out.push(c.hint.to_string());
+        }
+    }
     out
+}
+
+/// Wave 1344: the README is the mouth the operator reads BEFORE the console
+/// exists — its chord tokens (the key table, the direct-mode bytes, the
+/// Russian-layout law's examples) answer to the same routing. The Cyrillic
+/// chords ride the product's own latinizer, so a law example that named an
+/// unrouted key would be flagged exactly as an operator would feel it.
+#[test]
+fn every_chord_the_readme_names_is_routed() {
+    let src = routed_source();
+    let readme = include_str!("../../../../README.md");
+    let lies = unrouted_chords(readme, &src);
+    assert!(
+        lies.is_empty(),
+        "the README names {lies:?} and no routing arm answers it"
+    );
 }
 
 /// Wave 1343: every chord a console mouth names is a chord the routing
@@ -444,7 +481,10 @@ fn every_chord_a_console_mouth_names_is_routed() {
 
 /// The sweep bites: a chord nobody routes is flagged with its own name,
 /// while the layout law's prose ("ctrl+letter") and the tmux names inside
-/// a forwarded chord ("C-F5") stay out.
+/// a forwarded chord ("C-F5") stay out. The Cyrillic law rides the same
+/// table the console uses: the README's examples land on routed chords,
+/// and a Cyrillic chord mapping to an unrouted key (`ctrl+ы` → ctrl+s)
+/// is the lie the sweep flags.
 #[test]
 fn the_chord_sweep_bites_on_a_lie_and_spares_the_prose() {
     let src = routed_source();
@@ -464,6 +504,23 @@ fn the_chord_sweep_bites_on_a_lie_and_spares_the_prose() {
     assert!(
         unrouted_chords("C-F5 forwards — ctrl+Enter folds", &src).is_empty(),
         "forwarded and folded chords are routed"
+    );
+    assert!(
+        unrouted_chords(
+            "`ctrl+с` quits, `ctrl+л` opens the palette, `ctrl+п` navigates",
+            &src
+        )
+        .is_empty(),
+        "the law's examples land on routed chords through the latinizer"
+    );
+    assert_eq!(
+        unrouted_chords("`ctrl+ы` does the thing", &src),
+        vec!["ctrl+s".to_string()],
+        "a Cyrillic chord whose physical key routes nowhere is a lie"
+    );
+    assert!(
+        unrouted_chords("a Cyrillic word after ctrl+ клавиша stays prose", &src).is_empty(),
+        "the boundary keeps Cyrillic WORDS out (only one-char chords tokenize)"
     );
 }
 

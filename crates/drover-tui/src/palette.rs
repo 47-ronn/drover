@@ -930,6 +930,61 @@ mod render_smoke_tests {
 mod tests {
     use super::*;
 
+    /// Wave 1344 (the 1343 sweep's law one mouth earlier): a hint is the
+    /// palette's word about its own key — it parses to the very key the
+    /// command reroutes. The hint renders on every row (1186), so a drifted
+    /// hint lies on every row; the consistency is data-checked, and every
+    /// command must carry one.
+    fn hint_key(hint: &str) -> Option<KeyEvent> {
+        if hint == "enter" {
+            return Some(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        }
+        if let Some(c) = hint.strip_prefix("ctrl+") {
+            let mut cs = c.chars();
+            let (ch, rest) = (cs.next()?, cs.next());
+            if rest.is_none() && ch.is_ascii_alphanumeric() {
+                return Some(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL));
+            }
+            return None;
+        }
+        let mut cs = hint.chars();
+        let (ch, rest) = (cs.next()?, cs.next());
+        if rest.is_none() {
+            return Some(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        None
+    }
+
+    #[test]
+    fn every_palette_hint_names_its_own_key() {
+        for cmds in [workflow_cmds(), host_cmds()] {
+            assert!(!cmds.is_empty(), "a catalog never runs empty");
+            for c in &cmds {
+                assert!(!c.hint.is_empty(), "a command without a hint: {c:?}");
+                assert_eq!(
+                    hint_key(c.hint).as_ref(),
+                    Some(&c.key),
+                    "the hint lies about its key: {c:?}"
+                );
+            }
+        }
+    }
+
+    /// The check bites: a hint that drifted from its key is red with the
+    /// command's own label.
+    #[test]
+    fn the_hint_check_bites_on_a_drifted_hint() {
+        assert_eq!(
+            hint_key("ctrl+g").map(|k| k.code),
+            Some(KeyCode::Char('g')),
+            "the chord hint parses to its chord"
+        );
+        assert_eq!(hint_key("d").map(|k| k.code), Some(KeyCode::Char('d')));
+        assert_eq!(hint_key("enter").map(|k| k.code), Some(KeyCode::Enter));
+        assert_eq!(hint_key("ctrl+letter"), None, "prose parses to nothing");
+        assert_eq!(hint_key(""), None, "an empty hint parses to nothing");
+    }
+
     // --- the palette query is a REAL editor (wave 795, the 792/793/794
     // --- class): routing pins through the REAL handler --------------------
 
