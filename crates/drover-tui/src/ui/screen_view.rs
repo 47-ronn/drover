@@ -104,6 +104,17 @@ impl Ui {
     /// tick — the same step the wheel uses; `scroll_by` clamps and crosses
     /// the live boundary through the read worker like any scroll.
     pub(crate) fn step_drag_autoscroll(&mut self) {
+        // Copy mode owns the gesture while it is open (the press hands it
+        // over, mouse_sel is None) — its edge walk moves the CURSOR, the
+        // same step the wheel uses (the mode owns the screen; a
+        // viewport-only nudge strands the cursor off it, the wave-778
+        // law). Top edge (+1) = back in time = cursor up.
+        if self.copy.is_some() {
+            if let Some(d) = self.mouse_gest.drag_edge {
+                crate::copy_mode::wheel(self, d > 0);
+            }
+            return;
+        }
         if self.mouse_sel.is_none() {
             return; // no live gesture: the edge memory must not drive
         }

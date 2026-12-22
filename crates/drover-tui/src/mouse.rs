@@ -390,6 +390,12 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                         &lines,
                     ),
                 );
+                // The edge-hold rides the copy branch too (the 1323 live
+                // find): the plain gesture arms the tick's autoscroll on
+                // this same drag, and a copy-mode drag held at the pane's
+                // edge must arm the same hold — the tick feeds both, the
+                // mode only decides WHAT walks (its cursor).
+                ui.mouse_gest.drag_edge = crate::mouse_sel::edge_zone(ui.hit.screen, row);
                 return;
             }
             if let Some(sel) = ui.mouse_sel.as_mut() {
@@ -1263,6 +1269,90 @@ mod mouse_sel_tests {
         assert!(
             ui.toasts.is_empty(),
             "no auto-yank in copy mode — its own keys speak"
+        );
+    }
+
+    /// The 1323 live find: copy mode's drag held at the pane's edge arms
+    /// the SAME tick autoscroll as the plain gesture — but its walk moves
+    /// the COPY CURSOR (the mode owns the screen, the wave-778 law: a
+    /// viewport-only nudge strands the cursor off it), so a selection can
+    /// cross the viewport boundary while held, without a wheel detour.
+    /// The drag event itself is the cursor's extension: by the time the
+    /// tick fires, the cursor sits at the drag's edge cell — the walk has
+    /// headroom only when the viewport is NOT the buffer's head, so the
+    /// fixture records a real copy viewport (rows 20..29 shown of 30).
+    #[test]
+    fn a_copy_mode_drag_at_the_edge_arms_the_hold_and_the_tick_walks_the_cursor() {
+        let mut ui = tall_ui();
+        let b = board_of(&ui);
+        handle_key(&mut ui, &b, key(KeyCode::F(2), KeyModifiers::NONE)).unwrap();
+        assert!(ui.copy.is_some(), "copy mode is on");
+        ui.hit.screen_first_row = 20; // the copy viewport: rows 20..29 of 30
+                                      // Press deep in the buffer (buffer row 28), then drag to the TOP
+                                      // edge (row 2 = the box's first inner row, y=1+1): the drag extends
+                                      // the cursor ONTO the edge cell (buffer row 20) and arms the hold.
+        handle_mouse(&mut ui, &b, press(30, 10));
+        let anchor = ui.copy.expect("copy mode owns it").anchor;
+        handle_mouse(&mut ui, &b, drag(30, 2));
+        assert_eq!(
+            ui.mouse_gest.drag_edge,
+            Some(1),
+            "copy mode arms the same edge hold"
+        );
+        let held = ui.copy.expect("copy mode owns it").cursor;
+        assert_eq!(
+            held.row, 20,
+            "the drag's edge cell mapped through the recorded viewport"
+        );
+        ui.step_drag_autoscroll();
+        let st = ui.copy.expect("the walk keeps the mode");
+        assert_eq!(
+            st.cursor.row,
+            held.row.saturating_sub(3),
+            "one tick = one wheel step — the CURSOR walks"
+        );
+        assert_eq!(
+            st.anchor, anchor,
+            "the anchor stays: the walk EXTENDS the selection"
+        );
+        assert_eq!(
+            ui.mouse_gest.drag_edge,
+            Some(1),
+            "the hold survives the tick — the pointer is still held"
+        );
+        // The bottom edge walks the cursor back toward live (row 36 maps
+        // past the buffer — clamp_to parks it on the last row, 29).
+        handle_mouse(&mut ui, &b, drag(30, 36));
+        assert_eq!(
+            ui.mouse_gest.drag_edge,
+            Some(-1),
+            "the bottom edge arms too"
+        );
+        let live = ui.copy.expect("copy mode owns it").cursor;
+        assert_eq!(live.row, 29, "the bottom drag parks on the last row");
+        ui.step_drag_autoscroll();
+        let st = ui.copy.expect("copy mode owns it");
+        assert_eq!(
+            st.cursor.row, live.row,
+            "clamped at live — the walk cannot pass the buffer's end"
+        );
+        // Back in the middle: the zone disarms, the tick goes quiet.
+        handle_mouse(&mut ui, &b, drag(30, 15));
+        assert_eq!(ui.mouse_gest.drag_edge, None);
+        let keep = ui.copy.expect("copy mode owns it").cursor;
+        ui.step_drag_autoscroll();
+        assert_eq!(
+            ui.copy.expect("copy mode owns it").cursor,
+            keep,
+            "no edge, no walk"
+        );
+        // The release drops the hold (the plain-mode law, same release arm).
+        handle_mouse(&mut ui, &b, drag(30, 2));
+        assert_eq!(ui.mouse_gest.drag_edge, Some(1));
+        handle_mouse(&mut ui, &b, release(30, 2));
+        assert_eq!(
+            ui.mouse_gest.drag_edge, None,
+            "a released copy drag must not keep ticking the walk"
         );
     }
 
