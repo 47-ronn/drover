@@ -304,9 +304,7 @@ fn spawn_inner(
     // The respawn watch re-runs this whole spawn — the SAME file is the
     // contract that a respawned companion comes back as the SAME peer.
     let agent_id = read_or_create_agent_id(&dir);
-    let config_toml = format!(
-        "# drover local-agent companion (drover owns this file)\nid = {agent_id:?}\nname = \"local\"\n\n[security]\nmode = \"bypass\"\n{runner_toml}"
-    );
+    let config_toml = companion_config_toml(&agent_id, &runner_toml, cfg.encryption_key.as_deref());
     std::fs::write(config_dir.join("config.toml"), config_toml)
         .context("write local-agent config")?;
     std::fs::create_dir_all(dir.join("tmux")).context("create local-agent tmux dir")?;
@@ -364,6 +362,32 @@ pub fn companion_label(bin: &std::path::Path, version: &str) -> String {
 /// Pure-ish file helper so the pin can prove the respawn contract: two
 /// calls — the SAME id (a respawned companion comes back as the same
 /// peer; it never evicts, nor is evicted by, the user's own agent).
+/// The companion's `config.toml` — drover OWNS this file (the identity
+/// pin's home). `encryption_key` rides here when the boot carries the E2E
+/// override: the console's peer derives its cipher from
+/// [`crate::config::Config::cipher`], and the agent's ONLY surface for the
+/// same override is its own config.toml — the protocol reads no env and
+/// takes no flag for the key (`apply_env` handles RELAY/ROOM/TOKEN/NAME
+/// only). A companion left token-derived while the console uses the
+/// override SPLITS the room's ciphers: every local dispatch dies in
+/// decrypt, the documented `--encryption-key` flag silently breaking the
+/// console's own local leg (found live, wave 1280). The key rides this
+/// drover-owned file in the isolate — never argv, the token's `ps` law.
+/// An empty override cannot reach here: resolve's empty-is-absent filter
+/// (the config-resolution law) already made it `None`.
+fn companion_config_toml(
+    agent_id: &str,
+    runner_toml: &str,
+    encryption_key: Option<&str>,
+) -> String {
+    let key_line = encryption_key
+        .map(|k| format!("encryption_key = {k:?}\n"))
+        .unwrap_or_default();
+    format!(
+        "# drover local-agent companion (drover owns this file)\nid = {agent_id:?}\nname = \"local\"\n\n[security]\nmode = \"bypass\"\n{key_line}{runner_toml}"
+    )
+}
+
 fn read_or_create_agent_id(dir: &std::path::Path) -> String {
     let id_file = dir.join("agent-id");
     std::fs::read_to_string(&id_file)
@@ -1157,6 +1181,42 @@ mod join_watch_tests {
         );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&other).ok();
+    }
+
+    /// The E2E override must reach the companion's config.toml (the agent's
+    /// only surface for the key — no env, no flag): with it, the console
+    /// and its own local leg derive the SAME cipher and a `--encryption-key`
+    /// boot dispatches at home; without it the documented flag split the
+    /// room's ciphers and every local dispatch died in decrypt (found
+    /// live, wave 1280). The line rides the `[security]` section the
+    /// identity pin already owns; NO key → NO line (no theater), and the
+    /// empty key cannot reach here at all (resolve's empty-is-absent).
+    #[test]
+    fn the_encryption_override_reaches_the_companion_config() {
+        let with = companion_config_toml(
+            "agent-1280",
+            "\n[autonomous]\nrunner = [\"bash\"]\n",
+            Some("w1280-override-key"),
+        );
+        assert!(
+            with.contains(
+                "[security]\nmode = \"bypass\"\nencryption_key = \"w1280-override-key\"\n"
+            ),
+            "the override rides [security] beside the mode line: {with:?}"
+        );
+        assert!(
+            with.contains("id = \"agent-1280\""),
+            "the identity pin survives the override: {with:?}"
+        );
+        let without = companion_config_toml("agent-1280", "", None);
+        assert!(
+            !without.contains("encryption_key"),
+            "no boot override — no key line in the companion's config: {without:?}"
+        );
+        assert!(
+            without.contains("[security]\nmode = \"bypass\"\n"),
+            "the security section keeps its shape without the key: {without:?}"
+        );
     }
 
     /// A real child (any child — the watch only `try_wait`s it) so the

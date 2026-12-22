@@ -235,7 +235,8 @@ drover --headless --room dev --token <secret>
 # `DROVER_TAGS`, `DROVER_ENCRYPTION_KEY` keep the token out of `ps`.
 # `--id`/`--name` matter when two consoles share a room (each needs its
 # own identity), `--tags` ride the roster's presence,
-# `--encryption-key` overrides the E2E key derived from the token.
+# `--encryption-key` overrides the E2E key derived from the token (the
+# local companion inherits it through its isolate config).
 #
 # The local companion's autonomous runner is yours to replace — any
 # command that takes the prompt as its arguments runs plain-script
