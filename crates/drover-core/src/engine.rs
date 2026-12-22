@@ -333,17 +333,22 @@ pub(crate) async fn tick_at<F: Fleet>(
             WfState::Ended { .. } => Ok(()),      // filtered out, kept exhaustive
         };
         if let Err(e) = res {
-            tracing::warn!("drover: workflow {}: {e}", wf.id);
+            // The chain rides both mouths (the 1299 law: the cause must
+            // not live only on the deeper level): a store failure wraps
+            // its reason in context ("insert workflow" over the sqlite
+            // word) — `{e:#}` is the whole chain, `{e}` would say only
+            // "insert workflow" and leave the operator guessing.
+            tracing::warn!("drover: workflow {}: {e:#}", wf.id);
             // The reason travels: the journal hears the tick error ONCE
             // per new reason (the tick re-errors every pass — a line per
             // tick would flood the journal; a changed reason speaks
             // again, and a success erases the note so the next failure
             // speaks from scratch).
-            let note = format!("tick error: {e}");
+            let note = format!("tick error: {e:#}");
             if wf.note.as_deref() != Some(note.as_str()) {
                 events.push(WfNote {
                     agent: Some(wf.dst_agent.clone()),
-                    line: tick_error_line(&wf.name, &e.to_string()),
+                    line: tick_error_line(&wf.name, &format!("{e:#}")),
                 });
             }
             let _ = store.set_note(&wf.id, &note);
@@ -432,9 +437,12 @@ pub(crate) async fn tick_at<F: Fleet>(
                         let _ = store.record_new_only(
                             "task-cancel-failed",
                             &wf.id,
-                            &format!("the stop did not land on {}: {e} — retrying", wf.dst_agent),
+                            &format!(
+                                "the stop did not land on {}: {e:#} — retrying",
+                                wf.dst_agent
+                            ),
                         );
-                        tracing::warn!("drover: workflow {}: task cancel: {e}", wf.id);
+                        tracing::warn!("drover: workflow {}: task cancel: {e:#}", wf.id);
                     }
                 }
                 Err(_) => {
@@ -594,8 +602,11 @@ async fn deliver_envelopes<F: Fleet>(
                 // keeps; the live find in wave 898).
                 cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
                 if store.envelope_is_queued(&env.id).unwrap_or(false) {
-                    let _ =
-                        store.record_new_only("message", &env.id, &format!("delivery retry: {e}"));
+                    let _ = store.record_new_only(
+                        "message",
+                        &env.id,
+                        &format!("delivery retry: {e:#}"),
+                    );
                 }
                 tracing::debug!("drover: envelope {}: {e}", env.id);
             }
@@ -1213,7 +1224,7 @@ async fn stray_fire_cleanup<F: Fleet>(
             wf.dst_agent
         ),
         Ok(Err(e)) => format!(
-            "the {what} lost the verdict race — stray task {} on {} KEEPS RUNNING ({e})",
+            "the {what} lost the verdict race — stray task {} on {} KEEPS RUNNING ({e:#})",
             crate::engine::short_id(task_id),
             wf.dst_agent
         ),

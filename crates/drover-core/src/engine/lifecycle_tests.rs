@@ -1,7 +1,8 @@
 //! The tick's lifecycle lines: the fire/end words, delivery retries and
 //! their cooldown, a timed-out delivery leaves words, frozen hosts cannot
 //! park the fire, the cancelled task is killed once, the tick error speaks
-//! once per new reason.
+//! once per new reason, and the reason carries its whole chain (the 1299
+//! law at the tick's mouths).
 
 use super::*;
 use remote_agents_shared::AutonomousTask;
@@ -496,6 +497,44 @@ async fn a_tick_error_speaks_once_per_new_reason() {
     s.set_note(wf.id.as_str(), "waiting: 0/1 sources").unwrap();
     let ev = tick(&s, &fleet, "drover").await;
     assert_eq!(ev.len(), 1, "a new reason speaks: {ev:?}");
+}
+
+#[tokio::test]
+async fn a_tick_error_carries_the_whole_chain_not_the_bare_context() {
+    let s = tmp_store("wf-tick-chain");
+    let mut wf = wf_all(&[]); // no sources, no gate → dispatch at once
+    wf.name = "chained".into();
+    wf.dst_agent = "ghost".into();
+    s.insert(&wf).unwrap();
+    let fleet = ChainedDispatchFleet::new();
+
+    // The 1299 class at the tick's mouths: the failure arrives as a
+    // chain (outer context over the inner cause — how store errors
+    // wrap) — the board note and the journal line must say BOTH words.
+    // The bare `{e}` form said only "dispatch task to ghost" and left
+    // the actual cause (the operator's WHY) on the deeper level.
+    let ev = tick(&s, &fleet, "drover").await;
+    assert_eq!(ev.len(), 1, "the tick error speaks: {ev:?}");
+    let line = &ev[0].line;
+    assert!(
+        line.contains("tick error"),
+        "the mouth keeps its words: {line}"
+    );
+    assert!(
+        line.contains("dispatch task to ghost"),
+        "the outer context rides: {line}"
+    );
+    assert!(
+        line.contains("database is locked"),
+        "the inner cause rides: {line}"
+    );
+
+    let w = s.get(wf.id.as_str()).unwrap().unwrap();
+    let note = w.note.as_deref().unwrap_or("");
+    assert!(
+        note.contains("tick error: dispatch task to ghost: database is locked"),
+        "the row carries the whole chain: {note:?}"
+    );
 }
 
 #[tokio::test]

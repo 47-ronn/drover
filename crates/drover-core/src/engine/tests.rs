@@ -697,6 +697,32 @@ impl Fleet for DeadDstFleet {
     }
 }
 
+/// Dispatch fails with a CHAINED error (outer context over the inner
+/// cause) — the stand for the chain-carriage law (the 1299 class): a
+/// store failure wraps its reason in context, and the tick's mouths
+/// must carry the whole chain, not the bare outer word.
+pub(crate) struct ChainedDispatchFleet;
+impl ChainedDispatchFleet {
+    pub(crate) fn new() -> Self {
+        Self
+    }
+}
+impl Fleet for ChainedDispatchFleet {
+    async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+        Ok(None)
+    }
+    async fn dispatch(&self, agent: &str, _p: &str, _i: Option<String>) -> Result<String> {
+        Err(anyhow::anyhow!("database is locked").context(format!("dispatch task to {agent}")))
+    }
+    async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+        Err(anyhow::anyhow!("nothing runs on a dead host"))
+    }
+
+    async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+        Err(anyhow::anyhow!("a dead host takes no cancels"))
+    }
+}
+
 impl Fleet for FakeFleet {
     async fn task_get(&self, agent: &str, task_id: &str) -> Result<Option<AutonomousTask>> {
         Ok(self
