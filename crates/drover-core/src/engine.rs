@@ -787,6 +787,13 @@ async fn step_armed<F: Fleet>(
 
     let mut joined: Vec<(SourceRef, String, String)> = Vec::new();
     let mut failed: Option<(SourceRef, String)> = None;
+    // EVERY failed source counts toward "terminal" in the waiting note:
+    // the old count said `joined.len()` only, so a row with a failed
+    // source read "0/2 sources terminal" while one had already failed —
+    // and the wake fire then said "1/2 sources pending" about the SAME
+    // row (the words contradicted each other across time; the 153/154
+    // honesty class: the display never rounds the truth down).
+    let mut failed_n: usize = 0;
     let mut pending: Vec<SourceRef> = Vec::new();
     // The honesty witness (the wave-969 class, the armed carrier of the
     // 732/968 silence family): the progress note must not read as "the
@@ -830,6 +837,7 @@ async fn step_armed<F: Fleet>(
                     joined.push((src.clone(), "done".into(), t.result.unwrap_or_default()));
                 }
                 TaskStatus::Failed => {
+                    failed_n += 1;
                     if failed.is_none() {
                         // §5: the failed gist travels to the board note, the
                         // journal and the follow-up context — it speaks the
@@ -1037,6 +1045,20 @@ async fn step_armed<F: Fleet>(
                     )
                 })
                 .or_else(|| {
+                    // A failed source is the barrier's news too (wave 1356):
+                    // an ALL join will never be met without the deadline's
+                    // escape — the operator reads WHY while it waits, not
+                    // only at the fire. First failure speaks, briefly.
+                    failed.as_ref().map(|(src, err)| {
+                        format!(
+                            " — src {}#{} failed: {}",
+                            src.agent,
+                            short_id(&src.task),
+                            crate::workflow::truncate(err, 120)
+                        )
+                    })
+                })
+                .or_else(|| {
                     refused
                         .as_ref()
                         .map(|(agent, e)| format!(" — src {agent} can never answer a probe: {e}"))
@@ -1061,7 +1083,7 @@ async fn step_armed<F: Fleet>(
                 &wf.id,
                 &format!(
                     "waiting: {}/{} sources terminal{deadline}{witness}",
-                    joined.len(),
+                    joined.len() + failed_n,
                     wf.sources.len()
                 ),
             );

@@ -2384,6 +2384,102 @@ async fn wake_deadline_fires_with_pending_as_timeout_rows() {
 }
 
 #[tokio::test]
+async fn a_failed_source_is_counted_and_named_while_the_barrier_waits() {
+    // The wave-1356 live find (the 153/154 honesty class): the waiting
+    // note counted only DONE sources — a row with a failed source read
+    // "0/2 sources terminal" while one had already failed, and the wake
+    // fire then said "1/2 sources pending" about the SAME row. The
+    // count speaks every terminal source and the witness names the
+    // failure while the all-barrier waits (before the deadline it is
+    // the only place the failure is visible at all).
+    let s = tmp_store("waitfailed");
+    let mut wf = wf_all(&[("a", "t1"), ("ghost", "t9")]);
+    wf.wake_at = Some(crate::now_ms() + 60_000); // the deadline is not the subject here
+    s.insert(&wf).unwrap();
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Failed, "boom");
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        crate::now_ms(),
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(state(&s, "w1").await, WfState::Armed, "still waiting");
+    let note = s.get("w1").unwrap().unwrap().note.unwrap();
+    assert!(
+        note.starts_with("waiting: 1/2 sources terminal"),
+        "the failed source is counted as terminal: {note}"
+    );
+    assert!(
+        note.contains(" — src a#t1 failed: boom"),
+        "the witness names the failure over the ghost: {note}"
+    );
+}
+
+#[tokio::test]
+async fn the_wake_deadline_outranks_the_failed_barrier_and_both_rows_ride() {
+    // The deadline is the join's own escape (the 150 law, wave-1356
+    // live date): an unresolved ALL barrier with a failed source does
+    // not end blocked at the deadline — it FIRES, and the failure rides
+    // as an explicit context row next to the timeout row.
+    let s = tmp_store("wakefailed");
+    let mut wf = wf_all(&[("a", "t1"), ("ghost", "t9")]);
+    let now = crate::now_ms();
+    wf.wake_at = Some(now + 1000);
+    s.insert(&wf).unwrap();
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Failed, "boom");
+
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(state(&s, "w1").await, WfState::Armed);
+
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + 2000,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Fired,
+        "the deadline fires, not blocked"
+    );
+    let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+    assert!(prompt.contains("a#t1 finished: failed"), "{prompt}");
+    assert!(
+        prompt.contains("boom"),
+        "the failure's gist rides: {prompt}"
+    );
+    assert!(
+        prompt.contains("ghost#t9 finished: timeout"),
+        "the pending source rides as timeout: {prompt}"
+    );
+    assert!(prompt.contains("not terminal at wake"));
+    let kinds: Vec<String> = s
+        .events("w1")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind.clone())
+        .collect();
+    assert!(
+        kinds.iter().any(|k| k == "wake"),
+        "the escape is spoken: {kinds:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_pure_timer_waits_verbosely_and_speaks_the_wake_when_it_fires() {
     // Wave 830: an UNGATED arm with NO sources is a pure timer — the
     // wake IS the contract. While it waited the workflow sat silent
