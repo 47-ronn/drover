@@ -20,6 +20,7 @@ pub mod needs_you;
 pub mod panes;
 pub mod peer;
 pub mod pulse;
+pub mod reaper;
 pub mod signals;
 pub mod state;
 pub mod store;

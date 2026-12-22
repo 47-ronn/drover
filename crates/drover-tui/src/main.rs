@@ -487,7 +487,8 @@ async fn run_console(
     // peer"): drover standalone is a complete fleet — panes, autonomous
     // tasks, file ops on THIS machine through the same room.
     let companion =
-        drover_core::localagent::spawn(cfg, local_runner, no_local_agent)?.map(std::sync::Arc::new);
+        drover_core::localagent::spawn(cfg, local_runner, no_local_agent, Some(&store))?
+            .map(std::sync::Arc::new);
 
     let shared_board = board::shared();
     // The join-watch says what the spawn line can't: a stale binary can
@@ -515,6 +516,7 @@ async fn run_console(
             a.clone(),
             shared_board.clone(),
             respawn_stopped,
+            Some(store.clone()),
         );
         tokio::spawn(respawns);
         respawn_stop = Some(stop_tx);

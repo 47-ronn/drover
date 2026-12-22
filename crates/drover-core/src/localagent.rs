@@ -16,6 +16,7 @@
 
 use crate::board::SharedBoard;
 use crate::config::Config;
+use crate::store::Store;
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
 use std::process::{Child, Command as StdCommand, Stdio};
@@ -233,16 +234,25 @@ fn find_binary() -> Result<(PathBuf, String)> {
 
 /// Spawn the local agent companion. `Ok(None)` (with a warning logged) when
 /// the binary can't be found — drover continues without it.
-pub fn spawn(cfg: &Config, runner: Option<&str>, no_local: bool) -> Result<Option<LocalAgent>> {
-    spawn_inner(cfg, runner, false, no_local)
+pub fn spawn(
+    cfg: &Config,
+    runner: Option<&str>,
+    no_local: bool,
+    ledger: Option<&Store>,
+) -> Result<Option<LocalAgent>> {
+    spawn_inner(cfg, runner, false, no_local, ledger)
 }
 
 /// The respawn-watch's spawn: the same companion, the same identity —
 /// but QUIET. The boot `println!` owns pre-TUI stdout; a respawn happens
 /// mid-session, when the console owns the terminal — a raw print there
 /// would eat a frame.
-fn spawn_quiet(cfg: &Config, runner: Option<&str>) -> Result<Option<LocalAgent>> {
-    spawn_inner(cfg, runner, true, false)
+fn spawn_quiet(
+    cfg: &Config,
+    runner: Option<&str>,
+    ledger: Option<&Store>,
+) -> Result<Option<LocalAgent>> {
+    spawn_inner(cfg, runner, true, false, ledger)
 }
 
 fn spawn_inner(
@@ -250,7 +260,20 @@ fn spawn_inner(
     runner: Option<&str>,
     quiet: bool,
     no_local: bool,
+    ledger: Option<&Store>,
 ) -> Result<Option<LocalAgent>> {
+    // The reaper goes FIRST (BACKLOG #72, our half): the previous boot's
+    // orphan must not hold the pinned identity while the fresh companion
+    // joins — the relay's dedup would hide the twin and dispatches would
+    // land on the corpse (the live 1310 lesson). Every verdict speaks.
+    if let Some(store) = ledger {
+        for word in crate::reaper::reap_previous(store) {
+            if !quiet {
+                println!("local agent: {word}");
+            }
+            tracing::warn!("drover: local agent: {word}");
+        }
+    }
     if no_local {
         return Ok(None);
     }
@@ -334,6 +357,11 @@ fn spawn_inner(
     }
     let child = cmd.spawn().context("spawn local agent")?;
     let pid = child.id();
+    // The spawn ledger (BACKLOG #72, our half): the next boot's reaper
+    // reads this row — hygiene must never break a boot, failures warn.
+    if let Some(store) = ledger {
+        crate::reaper::record_spawn(store, crate::reaper::COMPANION, pid);
+    }
     // The honest identity line: which binary got picked (the version
     // FORMAT probe can pass a zombie — the join-watch owns the join
     // truth, this line owns the "what am I even running" truth).
@@ -582,6 +610,7 @@ pub async fn respawn_watch(
     agent: std::sync::Arc<LocalAgent>,
     board: crate::board::SharedBoard,
     stop: tokio::sync::watch::Receiver<bool>,
+    ledger: Option<std::sync::Arc<Store>>,
 ) {
     let mut fuse = RespawnFuse {
         crashes: std::collections::VecDeque::new(),
@@ -623,7 +652,7 @@ pub async fn respawn_watch(
             journal_line(&board, line).await;
             return;
         }
-        match spawn_quiet(&cfg, runner.as_deref()) {
+        match spawn_quiet(&cfg, runner.as_deref(), ledger.as_deref()) {
             Ok(Some(fresh)) => {
                 // The mid-teardown race: the stop may have fired while the
                 // fresh companion was spawning — a dying app must not gain
@@ -682,9 +711,15 @@ impl LocalAgent {
             let pid = child.id();
             #[cfg(unix)]
             {
+                // Own process group (process_group(0) at spawn): the group
+                // id == pid — the group TERM reaches the companion AND its
+                // spawns. NB: dash's kill builtin REJECTS `kill -TERM -- -pid`
+                // ("Illegal number: -") — the working spell is without `--`;
+                // the direct child.kill() below only ever covered the
+                // companion itself, the group hand covers its spawns too.
                 let _ = StdCommand::new("sh")
                     .arg("-c")
-                    .arg(format!("kill -TERM -- -{pid} 2>/dev/null"))
+                    .arg(format!("kill -TERM -{pid} 2>/dev/null"))
                     .status();
             }
             let _ = child.kill();
@@ -935,14 +970,14 @@ mod tests {
     #[test]
     fn spawn_without_token_is_none_not_error() {
         let cfg = Config::resolve(None, None, None, None, None, None, None, None);
-        let a = spawn(&cfg, None, false).unwrap();
+        let a = spawn(&cfg, None, false, None).unwrap();
         assert!(a.is_none(), "no token → disabled companion");
     }
 
     #[test]
     fn spawn_disabled_is_none() {
         let cfg = Config::resolve(None, None, Some("tok".into()), None, None, None, None, None);
-        assert!(spawn(&cfg, None, true).unwrap().is_none());
+        assert!(spawn(&cfg, None, true, None).unwrap().is_none());
     }
 
     #[test]
@@ -1255,6 +1290,7 @@ mod join_watch_tests {
             agent.clone(),
             crate::board::shared(),
             stopped,
+            None,
         ));
         stop.send(true).expect("the teardown raises the stop word");
         tokio::time::timeout(std::time::Duration::from_secs(1), watch)

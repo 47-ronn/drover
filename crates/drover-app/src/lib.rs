@@ -1558,6 +1558,7 @@ pub fn run() {
         &cfg,
         cli.local_runner.as_deref(),
         cli.no_local_agent || cfg!(mobile),
+        Some(&store),
     )
     .unwrap_or_else(|e| {
         eprintln!("local companion failed to start: {e:#}");
@@ -1589,6 +1590,7 @@ pub fn run() {
             a.clone(),
             board.clone(),
             companion_stopped,
+            store.clone(),
         )
     });
     let companion_slot = Arc::new(CompanionSlot {
@@ -1649,9 +1651,9 @@ pub fn run() {
             // journal sees the death and the return like the TUI's F3.
             // The core re-arms the join-watch itself on respawn (its
             // tokio::spawn rides this runtime from inside the task).
-            if let Some((cfg, runner, agent, board, stopped)) = respawner {
+            if let Some((cfg, runner, agent, board, stopped, ledger)) = respawner {
                 tauri::async_runtime::spawn(drover_core::localagent::respawn_watch(
-                    cfg, runner, agent, board, stopped,
+                    cfg, runner, agent, board, stopped, Some(ledger),
                 ));
             }
             // The key probe (708): armed by env, installed when the page is

@@ -1163,6 +1163,73 @@ impl Store {
         Ok(())
     }
 
+    /// The spawn ledger (BACKLOG #72, our half): remember a process this
+    /// console spawned, keyed (kind, boot-id) — one row per boot of THIS
+    /// store. The next boot's reaper reads the rows and cleans up after
+    /// consoles that died without their teardown.
+    pub fn record_spawn(&self, rec: &SpawnLedger) -> Result<()> {
+        self.db()
+            .execute(
+                "INSERT INTO spawn_ledger (kind, boot_id, pid, exe, proc_start_ticks, \
+                     console_pid, console_start_ticks, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT(kind, boot_id) DO UPDATE SET \
+                     pid = excluded.pid, exe = excluded.exe, \
+                     proc_start_ticks = excluded.proc_start_ticks, \
+                     console_pid = excluded.console_pid, \
+                     console_start_ticks = excluded.console_start_ticks, \
+                     created_at = excluded.created_at",
+                rusqlite::params![
+                    rec.kind,
+                    rec.boot_id,
+                    rec.pid,
+                    rec.exe,
+                    rec.proc_start_ticks as i64,
+                    rec.console_pid,
+                    rec.console_start_ticks as i64,
+                    rec.created_at as i64,
+                ],
+            )
+            .context("record spawn ledger")?;
+        Ok(())
+    }
+
+    /// Every ledger row of a kind — the reaper's reading list.
+    pub fn spawn_rows(&self, kind: &str) -> Result<Vec<SpawnLedger>> {
+        let conn = self.db();
+        let mut stmt = conn.prepare(
+            "SELECT kind, boot_id, pid, exe, proc_start_ticks, console_pid, \
+                     console_start_ticks, created_at \
+             FROM spawn_ledger WHERE kind = ?1 ORDER BY created_at",
+        )?;
+        let rows = stmt
+            .query_map(rusqlite::params![kind], |r| {
+                Ok(SpawnLedger {
+                    kind: r.get(0)?,
+                    boot_id: r.get(1)?,
+                    pid: r.get::<_, i64>(2)?.max(0) as u32,
+                    exe: r.get(3)?,
+                    proc_start_ticks: r.get::<_, i64>(4)?.max(0) as u64,
+                    console_pid: r.get::<_, i64>(5)?.max(0) as u32,
+                    console_start_ticks: r.get::<_, i64>(6)?.max(0) as u64,
+                    created_at: r.get::<_, i64>(7)?.max(0) as u64,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// One ledger row served its purpose (reaped, or proven stale) — gone.
+    pub fn forget_spawn(&self, kind: &str, boot_id: &str) -> Result<()> {
+        self.db()
+            .execute(
+                "DELETE FROM spawn_ledger WHERE kind = ?1 AND boot_id = ?2",
+                rusqlite::params![kind, boot_id],
+            )
+            .context("forget spawn ledger row")?;
+        Ok(())
+    }
+
     /// The cached dialog title for (agent, provider, session id) — the
     /// app's resume door labels the tracked row with the dialog's TITLE
     /// (what the operator picked), not the provider's opaque session id.
@@ -1888,6 +1955,28 @@ fn init_schema(conn: &Connection) -> Result<()> {
         )
         .context("backfill fired_tasks")?;
     }
+
+    // Spawn ledger (BACKLOG #72, our half): what THIS store's consoles
+    // spawned, one row per boot. The reaper reads it on the next boot and
+    // cleans up after consoles that died WITHOUT their teardown (SIGKILL,
+    // abort) — the windows Drop cannot cover. A companion whose recording
+    // console still lives is never touched (another console may share the
+    // db); a pid whose /proc identity drifted is never touched either.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS spawn_ledger (
+            kind                TEXT NOT NULL,
+            boot_id             TEXT NOT NULL,
+            pid                 INTEGER NOT NULL,
+            exe                 TEXT NOT NULL,
+            proc_start_ticks    INTEGER NOT NULL,
+            console_pid         INTEGER NOT NULL,
+            console_start_ticks INTEGER NOT NULL,
+            created_at          INTEGER NOT NULL,
+            PRIMARY KEY (kind, boot_id)
+        )",
+        [],
+    )
+    .context("create spawn_ledger schema")?;
     Ok(())
 }
 
@@ -1923,6 +2012,22 @@ pub fn parse_sources(specs: &[String]) -> Result<Vec<SourceRef>> {
         });
     }
     Ok(out)
+}
+
+/// One row of the spawn ledger: a process the console spawned, with the
+/// /proc identity that makes a later kill SAFE (pid reuse changes
+/// start_ticks; the exe link must match too), and the identity of the
+/// console that owns it (a LIVE console's child is never reaped).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnLedger {
+    pub kind: String,
+    pub boot_id: String,
+    pub pid: u32,
+    pub exe: String,
+    pub proc_start_ticks: u64,
+    pub console_pid: u32,
+    pub console_start_ticks: u64,
+    pub created_at: u64,
 }
 
 #[cfg(test)]
