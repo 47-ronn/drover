@@ -74,6 +74,20 @@ impl Ui {
             .unwrap_or_default();
     }
 
+    /// The KEYBOARD landing on the board (Tab into [2], the digit `2`)
+    /// aims the highlighted row as a real selection: the ▸ the operator
+    /// reads IS the aim, and rows re-sort on every publish — a workflow
+    /// arming above the cursor between the landing and the first movement
+    /// slid the bare index onto a stranger (the record_wf_sel law's own
+    /// words: `y` would approve it). The journal's ⏎-door (879), the
+    /// needs-you overflow door and every board click already record; the
+    /// two keyboard landings join them. Empty board: nothing to pin —
+    /// record_wf_sel stores the empty identity and retarget's bail stands.
+    pub(crate) fn land_workflows(&mut self, board: &Board) {
+        let n = crate::workflows::wf_rows(board, self).len();
+        self.record_wf_sel(board, self.wf_idx.min(n.saturating_sub(1)));
+    }
+
     /// The board re-aim (the tick, right after [`Self::retarget_agent`]):
     /// the cursor follows ITS workflow through a re-sort. The mapping runs
     /// through the SAME rows the cursors speak (wf_rows — the wave-780

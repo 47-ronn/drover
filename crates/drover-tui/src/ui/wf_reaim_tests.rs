@@ -65,6 +65,85 @@ fn the_board_cursor_follows_its_workflow_through_a_re_sort() {
     );
 }
 
+/// THE pin: the keyboard LANDING on the board aims the highlighted row
+/// as a real selection. Tab into [2] (the real router): the ▸ the
+/// operator reads is recorded; a workflow arming above before the first
+/// movement re-sorts the rows and the tick re-aims — the aim stays on
+/// the row that was read. The old world left wf_sel_id empty on
+/// landing: the bare index slid onto the stranger and `y` approved it.
+#[test]
+fn a_landing_on_the_board_aims_the_highlighted_row() {
+    let (mut ui, _cap) = ui_with_engine();
+    let first = board_two("needs_human", "needs_human");
+    ui.board.blocking_write().workflows = first.workflows.clone();
+    ui.view = View::Screen;
+    handle_key(&mut ui, &first, key(KeyCode::Tab)).unwrap();
+    assert_eq!(ui.view, View::Workflows, "the Tab lands on the board");
+    assert_eq!(ui.wf_idx, 0, "the landing highlights the head");
+    assert_eq!(ui.wf_sel_id, "a", "the highlight IS the recorded aim");
+    // A peer arms a new workflow while the operator reads: the publish
+    // sorts the newcomer above (NEEDS YOU, newest first).
+    let mk = |id: &str| drover_core::workflow::Workflow {
+        id: id.into(),
+        name: id.into(),
+        sources: Vec::new(),
+        join: drover_core::workflow::Join::All,
+        dst_agent: "local".into(),
+        prompt: "p".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: false,
+        state: "needs_human".into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at: 0,
+        state_changed_at: 0,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    let mut after = first.clone();
+    after.workflows.insert(0, mk("c"));
+    let rows = board_rows(&after);
+    assert_eq!(
+        rows.iter().map(|(w, _)| w.id.as_str()).collect::<Vec<_>>(),
+        ["c", "a", "b"],
+        "the newcomer landed above the read row"
+    );
+    ui.retarget_workflow(&after);
+    assert_eq!(ui.wf_idx, 1, "the cursor moved WITH a");
+    assert_eq!(
+        rows.get(ui.wf_idx).map(|(w, _)| w.id.as_str()),
+        Some("a"),
+        "y still names the row the operator read"
+    );
+}
+
+/// The digit jump lands the same law: `2` from [3] records the aim, and
+/// pressing `2` ON the board re-records the current aim (the pin stays
+/// fresh). An empty board lands bare: nothing to pin, no panic.
+#[test]
+fn the_digit_landing_records_and_an_empty_board_lands_bare() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_two("needs_human", "needs_human");
+    ui.board.blocking_write().workflows = board.workflows.clone();
+    ui.view = View::Hosts;
+    handle_key(&mut ui, &board, key(KeyCode::Char('2'))).unwrap();
+    assert_eq!(ui.view, View::Workflows);
+    assert_eq!(ui.wf_sel_id, "a", "the digit landing records the aim");
+    handle_key(&mut ui, &board, key(KeyCode::Char('j'))).unwrap();
+    handle_key(&mut ui, &board, key(KeyCode::Char('2'))).unwrap();
+    assert_eq!(ui.wf_idx, 1);
+    assert_eq!(ui.wf_sel_id, "b", "the re-landing refreshes the pin");
+    // Empty board: the landing stores the empty identity; the tick's
+    // retarget bails (the documented no-pin world).
+    let empty = Board::default();
+    handle_key(&mut ui, &empty, key(KeyCode::Char('2'))).unwrap();
+    assert!(ui.wf_sel_id.is_empty(), "nothing to pin on an empty board");
+    ui.retarget_workflow(&empty);
+    assert_eq!(ui.wf_idx, 0, "the bare cursor clamps to the empty board");
+}
+
 /// A workflow gone from the board unpins the cursor and clamps it in
 /// range; the second tick stays quiet (idempotent, no toast spam).
 #[test]

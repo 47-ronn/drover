@@ -2561,6 +2561,12 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             if ui.view == View::Screen {
                 ui.landing_refresh();
             }
+            // The landing aims the highlighted row (the record_wf_sel
+            // law): a row arming above before the first movement must
+            // not slide the aim onto a stranger.
+            if ui.view == View::Workflows {
+                ui.land_workflows(board);
+            }
             return Ok(());
         }
         KeyCode::Char('r') if ui.view != View::Screen && !ui.wf_filter.typing => {
@@ -2599,6 +2605,12 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             };
             if ui.view == View::Screen {
                 ui.landing_refresh();
+            }
+            // Same landing law as Tab: the digit jump aims the
+            // highlighted row (pressing `2` on [2] re-records the current
+            // aim — the pin stays fresh).
+            if ui.view == View::Workflows {
+                ui.land_workflows(board);
             }
             return Ok(());
         }
