@@ -131,6 +131,14 @@ pub struct Store {
     /// fallback still answers the requested path: that is the address the
     /// operator gave.
     path: PathBuf,
+    /// Why the store is in MEMORY instead of the file, when it is: the
+    /// open failure's own word. `None` = the file opened (or was created).
+    /// The memory fallback keeps the console alive on a broken path (the
+    /// 1116 law: defaults ride), but the word must travel: a CLI verb on a
+    /// memory store is a PLACEBO — the row it "arms" dies with the
+    /// process, so every verb refuses (the spine law at the store border),
+    /// and the console's F4 says so (the 1304 pattern at the store mouth).
+    memory_err: Option<String>,
 }
 
 impl Store {
@@ -155,12 +163,38 @@ impl Store {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
+        // The memory word travels WITH the store (see the `memory_err`
+        // field): the CLI verbs refuse on it, the console's F4 row speaks
+        // it — a silent fallback armed rows into a memory that dies with
+        // the process (found live: `arm` said "armed workflow …" rc 0 and
+        // the next process's `list` had never heard of it).
+        let mut open_err: Option<String> = None;
         let conn = match Connection::open(&path) {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("workflow store ({path:?}): {e}; using in-memory");
+                open_err = Some(format!("{e}"));
                 Connection::open_in_memory().expect("in-memory sqlite")
             }
+        };
+        // The law covers every way a store ends up without a persistent
+        // file: a refused path (the word carries the open failure's own
+        // cause), an explicit memory address (`:memory:`), and an empty
+        // address (SQLite's temp db — gone with the connection). The
+        // verbs' refusal contract is about WHERE the rows live, not about
+        // how it got there.
+        let memory = open_err.is_some()
+            || path.as_os_str().is_empty()
+            || path.as_os_str() == std::ffi::OsStr::new(":memory:");
+        let memory_err = if memory {
+            Some(match open_err {
+                Some(cause) => {
+                    format!("{path:?}: {cause} — in-memory: nothing persists this session")
+                }
+                None => format!("{path:?} is in-memory: nothing persists this session"),
+            })
+        } else {
+            None
         };
         // Cross-process robustness (audit): the CLI and the console SHARE
         // this file. The busy timeout is installed BEFORE the schema is
@@ -181,7 +215,19 @@ impl Store {
         Self {
             db: Mutex::new(conn),
             path,
+            memory_err,
         }
+    }
+
+    /// Why the store is in memory instead of the file — the open failure's
+    /// own word. `None` = the file opened. The console keeps running on
+    /// memory (the 1116 law: the session must not die on a broken path),
+    /// but the word rides every mouth: the CLI verbs REFUSE (a verb that
+    /// mutates a memory that dies with the process is a placebo), F4 says
+    /// so on the console.
+    #[must_use]
+    pub fn memory_reason(&self) -> Option<&str> {
+        self.memory_err.as_deref()
     }
 
     /// Insert a freshly-armed workflow. A duplicate id is a quiet no-op (the
@@ -1723,6 +1769,50 @@ mod tests {
         // prune seeds pay an fsync per row — the core suite ran 131 s and
         // two gates per wave ate ~5 minutes of the 14-minute budget.
         Store::load(":memory:".into())
+    }
+
+    #[test]
+    fn a_store_that_cannot_open_carries_its_word_and_a_file_store_none() {
+        // The live find (wave 1306): an unusable path fell back to memory
+        // with only a log warn — the CLI `arm` answered "armed workflow …"
+        // rc 0 and the next process's `list` had never heard of it. The
+        // word must travel WITH the store: the verbs refuse on it, F4
+        // speaks it. Red on the old form by construction: there was no
+        // word to carry.
+        let broken = Store::load(PathBuf::from("/nonexistent-drover-test-dir/x.db"));
+        let reason = broken
+            .memory_reason()
+            .expect("the refused path carries its word");
+        assert!(
+            reason.contains("in-memory"),
+            "names the consequence: {reason}"
+        );
+        assert!(
+            reason.contains("nothing persists"),
+            "names what is lost: {reason}"
+        );
+        assert!(
+            reason.contains("unable to open"),
+            "carries the open failure's own cause: {reason}"
+        );
+
+        // A file store that opened is not memory — no word, verbs work.
+        let dir = std::env::temp_dir().join(format!("drover-store-word-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let healthy = Store::load(dir.join("healthy.db"));
+        assert!(
+            healthy.memory_reason().is_none(),
+            "a file store that opened is not memory"
+        );
+
+        // Explicit memory-by-address rides the same law: the store IS
+        // memory, so the verbs' refusal contract applies to it too.
+        let explicit = tmp_store("word");
+        assert!(
+            explicit.memory_reason().is_some(),
+            "a :memory: store is memory no matter how it got there"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

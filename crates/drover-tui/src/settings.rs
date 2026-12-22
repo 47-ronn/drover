@@ -27,7 +27,11 @@ use ratatui::Frame;
 /// `log` is the file THIS console writes (resolved from the store's own
 /// path at boot) — the row must answer where the diagnostics actually go,
 /// not a guess re-derived from argv.
-pub(crate) fn settings_rows(cfg: &UiConfig, log: &std::path::Path) -> Vec<Line<'static>> {
+pub(crate) fn settings_rows(
+    cfg: &UiConfig,
+    log: &std::path::Path,
+    store_word: Option<&str>,
+) -> Vec<Line<'static>> {
     let mut rows: Vec<Line<'static>> = vec![
         Line::from(Span::styled(
             "effective [ui] settings · esc close",
@@ -106,23 +110,33 @@ pub(crate) fn settings_rows(cfg: &UiConfig, log: &std::path::Path) -> Vec<Line<'
             Style::new().fg(PAL.subtext),
         )),
     ];
-    // The broken-file word (the 1116 class at the config mouth):
-    // defaults RIDE a broken file, and the row must say so — a bare
-    // path with default values was a lie (the operator's edit died
-    // silently). ONE row, only when broken (the clean geometry the
-    // geometry pins hold stays exact); warnings colour — honest, not
-    // the loud alarm.
+    // The conditional words (each ONE row, only when its mouth has a word
+    // — the clean geometry the geometry pins hold stays exact on healthy
+    // setups); warnings colour — honest, not the loud alarm.
+    // - `BROKEN`: the 1116 class at the config mouth — defaults RIDE a
+    //   broken file, and the row must say so (a bare path with default
+    //   values was a lie; the operator's edit died silently).
+    // - `STORE`: the store mouth (wave 1306) — an in-memory session found
+    //   its file refused; the console keeps running, the row says what is
+    //   lost (the CLI verbs refuse the same word at their border).
+    let mut words: Vec<Line<'static>> = Vec::new();
     if let Some(word) = &cfg.broken {
-        rows.insert(
-            3,
-            Line::from(vec![
-                Span::styled(format!("{:<14}", ""), Style::new().fg(PAL.subtext)),
-                Span::styled(
-                    format!("BROKEN: {word} — defaults ride"),
-                    Style::new().fg(PAL.peach),
-                ),
-            ]),
-        );
+        words.push(Line::from(vec![
+            Span::styled(format!("{:<14}", ""), Style::new().fg(PAL.subtext)),
+            Span::styled(
+                format!("BROKEN: {word} — defaults ride"),
+                Style::new().fg(PAL.peach),
+            ),
+        ]));
+    }
+    if let Some(word) = store_word {
+        words.push(Line::from(vec![
+            Span::styled(format!("{:<14}", ""), Style::new().fg(PAL.subtext)),
+            Span::styled(format!("STORE: {word}"), Style::new().fg(PAL.peach)),
+        ]));
+    }
+    if !words.is_empty() {
+        rows.splice(3..3, words);
     }
     rows
 }
@@ -134,8 +148,13 @@ pub(crate) fn settings_rows(cfg: &UiConfig, log: &std::path::Path) -> Vec<Line<'
 /// terminal genuinely narrower than the content clips the rows AT the
 /// border, and [`render_settings`] NAMES that cut in the title; the
 /// render never paints past the border either way).
-pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig, log: &std::path::Path) -> Rect {
-    let rows = settings_rows(cfg, log);
+pub(crate) fn settings_rect(
+    area: Rect,
+    cfg: &UiConfig,
+    log: &std::path::Path,
+    store_word: Option<&str>,
+) -> Rect {
+    let rows = settings_rows(cfg, log, store_word);
     let widest = rows.iter().map(Line::width).max().unwrap_or(0) as u16;
     let height = (rows.len() as u16).saturating_add(2);
     let width = widest.saturating_add(2);
@@ -154,8 +173,14 @@ pub(crate) fn settings_rect(area: Rect, cfg: &UiConfig, log: &std::path::Path) -
 /// poll hint reads `cadence (min ` for `min 250 ms`). When any row
 /// exceeds the inner width the title carries ` x{N}+`, where the Info
 /// family names it.
-pub(crate) fn render_settings(f: &mut Frame, area: Rect, cfg: &UiConfig, log: &std::path::Path) {
-    let rows = settings_rows(cfg, log);
+pub(crate) fn render_settings(
+    f: &mut Frame,
+    area: Rect,
+    cfg: &UiConfig,
+    log: &std::path::Path,
+    store_word: Option<&str>,
+) {
+    let rows = settings_rows(cfg, log, store_word);
     let inner_w = area.width.saturating_sub(2);
     let widest = rows.iter().map(|row| row.width()).max().unwrap_or(0);
     let title = match crate::detail::cut_word(widest, usize::from(inner_w)) {
@@ -212,6 +237,54 @@ mod render_tests {
             .join("\n")
     }
 
+    /// The store mouth (wave 1306): an in-memory session's word rides F4 —
+    /// ONE row, only when the word exists (the geometry pins hold on
+    /// healthy setups), peach like the BROKEN word, and it coexists with
+    /// it (config word first, store word second — both conditional).
+    #[test]
+    fn the_memory_store_word_rides_f4_only_when_it_exists() {
+        let txt = |l: &Line<'static>| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        let cfg = UiConfig::default();
+        // Healthy: no store row at all (the clean geometry the pins hold).
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE), None);
+        assert!(
+            rows.iter().all(|r| !txt(r).contains("STORE:")),
+            "a healthy session says nothing about the store"
+        );
+        // The word rides: ONE row, named STORE, carrying the consequence.
+        let word = "/x.db: unable to open — in-memory: nothing persists this session";
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE), Some(word));
+        let store_rows: Vec<_> = rows.iter().filter(|r| txt(r).contains("STORE:")).collect();
+        assert_eq!(store_rows.len(), 1, "ONE row for the store word");
+        assert!(
+            txt(store_rows[0]).contains("nothing persists"),
+            "the consequence rides: {}",
+            txt(store_rows[0])
+        );
+
+        // Both mouths broken: BROKEN (config) first, STORE (store) second.
+        let broken = UiConfig {
+            broken: Some("TOML parse error at line 1".into()),
+            ..UiConfig::default()
+        };
+        let rows = settings_rows(&broken, Path::new(LOG_FIXTURE), Some("w"));
+        let texts: Vec<String> = rows.iter().map(txt).collect();
+        let b = texts
+            .iter()
+            .position(|t| t.contains("BROKEN:"))
+            .expect("the config word is on the board");
+        let s = texts
+            .iter()
+            .position(|t| t.contains("STORE:"))
+            .expect("the store word is on the board");
+        assert!(b < s, "the config word speaks before the store word");
+    }
+
     /// The wave-86 star gets its pin: the settings render INSIDE the
     /// given area (absolute geometry — rows never spill outside).
     #[test]
@@ -223,7 +296,7 @@ mod render_tests {
         let backend = TestBackend::new(80, 20);
         let mut term = Terminal::new(backend).unwrap();
         let area = Rect::new(0, 0, 80, 20);
-        term.draw(|f| render_settings(f, area, &cfg, Path::new(LOG_FIXTURE)))
+        term.draw(|f| render_settings(f, area, &cfg, Path::new(LOG_FIXTURE), None))
             .unwrap();
         let s = frame_string(&term);
         assert!(s.contains("ui settings"), "the title renders: {s}");
@@ -239,11 +312,11 @@ mod render_tests {
     #[test]
     fn settings_rect_is_what_its_rows_need_not_the_help_window() {
         let cfg = UiConfig::default();
-        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE));
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE), None);
         let widest = rows.iter().map(Line::width).max().unwrap_or(0);
         assert_eq!(rows.len(), 12, "fixture honesty: the content rows");
         assert_eq!(widest, 65, "fixture honesty: the widest row");
-        let r = settings_rect(Rect::new(0, 0, 150, 42), &cfg, Path::new(LOG_FIXTURE));
+        let r = settings_rect(Rect::new(0, 0, 150, 42), &cfg, Path::new(LOG_FIXTURE), None);
         assert_eq!(
             r.height as usize,
             rows.len() + 2,
@@ -263,7 +336,7 @@ mod render_tests {
     #[test]
     fn the_board_row_speaks_the_tick_cadence_and_the_r_remedy() {
         let cfg = UiConfig::default();
-        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE));
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE), None);
         let board = rows
             .iter()
             .find(|r| r.spans.iter().any(|s| s.content.starts_with("board")))
@@ -291,8 +364,8 @@ mod render_tests {
 
         let cfg = UiConfig::default();
         let mut term = Terminal::new(TestBackend::new(150, 44)).unwrap();
-        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg, Path::new(LOG_FIXTURE));
-        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg, Path::new(LOG_FIXTURE), None);
+        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE), None))
             .unwrap();
         let s = frame_string(&term);
         assert!(
@@ -330,8 +403,8 @@ mod render_tests {
         // width is 58, the widest row (65) exceeds it — the title names
         // the cut where the rows actually slice.
         let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
-        let r = settings_rect(Rect::new(0, 0, 60, 16), &cfg, Path::new(LOG_FIXTURE));
-        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+        let r = settings_rect(Rect::new(0, 0, 60, 16), &cfg, Path::new(LOG_FIXTURE), None);
+        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE), None))
             .unwrap();
         let s = frame_string(&term);
         assert!(
@@ -341,8 +414,8 @@ mod render_tests {
         // A frame that fits the box names no cut (the marker is the
         // clamp's word, not a fixture of the title).
         let mut wide = Terminal::new(TestBackend::new(150, 44)).unwrap();
-        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg, Path::new(LOG_FIXTURE));
-        wide.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+        let r = settings_rect(Rect::new(0, 0, 150, 44), &cfg, Path::new(LOG_FIXTURE), None);
+        wide.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE), None))
             .unwrap();
         assert!(
             !frame_string(&wide).contains("x58+"),
@@ -362,14 +435,14 @@ mod render_tests {
 
         let cfg = UiConfig::default();
         let area = Rect::new(0, 0, 46, 12);
-        let r = settings_rect(area, &cfg, Path::new(LOG_FIXTURE));
-        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE));
+        let r = settings_rect(area, &cfg, Path::new(LOG_FIXTURE), None);
+        let rows = settings_rows(&cfg, Path::new(LOG_FIXTURE), None);
         assert!(
             (r.height as usize) < rows.len() + 2,
             "fixture honesty: this terminal genuinely clamps the box"
         );
         let mut term = Terminal::new(TestBackend::new(46, 12)).unwrap();
-        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE)))
+        term.draw(|f| render_settings(f, r, &cfg, Path::new(LOG_FIXTURE), None))
             .unwrap();
         let lines: Vec<String> = frame_string(&term).lines().map(String::from).collect();
         // Below the box: no content at all.

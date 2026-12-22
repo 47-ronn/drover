@@ -600,6 +600,19 @@ pub(crate) async fn manage(
     cmd: &Cmd,
     _config_dir: Option<&std::path::Path>,
 ) -> Result<CliOutcome> {
+    // The store border (the wave-1306 law): a CLI verb on a MEMORY store
+    // is a placebo — the process dies at the end of the verb and takes the
+    // "armed" row with it (`arm` used to answer "armed workflow …" rc 0
+    // while the next process's `list` had never heard of it). Every verb
+    // refuses with the word; the console keeps the memory fallback (its
+    // session lives on) and speaks it in F4.
+    if let Some(reason) = store.memory_reason() {
+        eprintln!(
+            "store unusable — the verb refuses: {reason}\n  (nothing persists in a memory store; \
+             fix the path --db names, then retry)"
+        );
+        return Ok(CliOutcome::Refused);
+    }
     match cmd {
         Cmd::Arm {
             name,
@@ -1565,6 +1578,65 @@ mod cli_tests {
     /// class). The form refuses 0 and so does the file loader now; the
     /// CLI speaks the same contract. The orphan verify-on leg (its
     /// sibling) is pinned beside it — same family, same voice.
+    /// The store border (wave 1306): a CLI verb on a MEMORY store
+    /// refuses. The old fallback let `arm` answer "armed workflow …"
+    /// rc 0 into a memory that dies with the process — the next
+    /// process's `list` had never heard of it (found live). Every verb
+    /// gets the word; `Refused` rides rc 3 so a script's `||` sees it.
+    /// Red on the old form by construction: there was no gate.
+    #[test]
+    fn a_memory_store_refuses_the_verb_with_its_word() {
+        let cmd = Cmd::Arm {
+            name: Some("w1306-placebo".into()),
+            sources: Vec::new(),
+            join: None,
+            dst: Some("local".into()),
+            prompt: Some("p".into()),
+            verify_on: None,
+            verify: None,
+            max_iter: None,
+            gate: None,
+            wake_in: None,
+            from_file: None,
+        };
+        let broken = Store::load("/nonexistent-drover-cli-test/x.db".into());
+        let cfg = Config {
+            relay_url: "wss://x".into(),
+            room: "r".into(),
+            token: "t".into(),
+            id: "me".into(),
+            name: "me".into(),
+            tags: Vec::new(),
+            encryption_key: None,
+            db_path: "/nonexistent-drover-cli-test/x.db".into(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let res = rt
+            .block_on(manage(&cfg, &broken, &cmd, None))
+            .expect("the refusal is not an anyhow error — it is a spoken verdict");
+        assert!(
+            matches!(res, CliOutcome::Refused),
+            "a verb on a memory store rides Refused (rc 3), got {res:?}"
+        );
+        assert!(
+            broken.list().unwrap().is_empty(),
+            "the placebo cannot even reach the memory: nothing armed"
+        );
+        // The same gate for a read verb: `list` on a memory store would
+        // say "no workflows" — the honest empty of a store that SHOULD
+        // have rows; it refuses instead.
+        let res = rt
+            .block_on(manage(&cfg, &broken, &Cmd::List, None))
+            .unwrap();
+        assert!(
+            matches!(res, CliOutcome::Refused),
+            "even a read verb refuses: a fresh memory would lie by omission"
+        );
+    }
+
     #[test]
     fn the_arm_grammar_refuses_a_zero_budget_and_an_orphan_verify_on() {
         let dir = std::env::temp_dir().join(format!("drover-arm0-{}", std::process::id()));

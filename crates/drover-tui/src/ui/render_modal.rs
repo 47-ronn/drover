@@ -48,7 +48,9 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         // The settings size from their OWN rows now (863: the height was
         // the help window's `INFO_VISIBLE + 5` — 23 rows for 11 content
         // rows — and the 62-column box clipped three row tails).
-        Modal::Settings => crate::settings::settings_rect(area, &ui.cfg, &ui.log_path()),
+        Modal::Settings => {
+            crate::settings::settings_rect(area, &ui.cfg, &ui.log_path(), ui.store.memory_reason())
+        }
         // Host diag (wave 1157): fixed-content — the box is what its own
         // rows need (the settings contract).
         Modal::HostDiag { name, res, .. } => crate::diag::diag_rect(area, name, res.as_ref()),
@@ -370,7 +372,13 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
     // live reload (apply_ui_config) reaches an OPEN modal, the modal never
     // shows a stale open-time snapshot (the 1021 live find).
     if matches!(modal, Modal::Settings) {
-        crate::settings::render_settings(f, popup, &ui.cfg, &ui.log_path());
+        crate::settings::render_settings(
+            f,
+            popup,
+            &ui.cfg,
+            &ui.log_path(),
+            ui.store.memory_reason(),
+        );
         return;
     }
     // Host diag (wave 1157): its own renderer — the report's rows, the
