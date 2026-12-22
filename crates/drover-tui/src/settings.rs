@@ -28,7 +28,7 @@ use ratatui::Frame;
 /// path at boot) — the row must answer where the diagnostics actually go,
 /// not a guess re-derived from argv.
 pub(crate) fn settings_rows(cfg: &UiConfig, log: &std::path::Path) -> Vec<Line<'static>> {
-    vec![
+    let mut rows: Vec<Line<'static>> = vec![
         Line::from(Span::styled(
             "effective [ui] settings · esc close",
             Style::new().fg(PAL.subtext),
@@ -105,7 +105,26 @@ pub(crate) fn settings_rows(cfg: &UiConfig, log: &std::path::Path) -> Vec<Line<'
             "flags --scrollback-lines / --poll-ms override the file.",
             Style::new().fg(PAL.subtext),
         )),
-    ]
+    ];
+    // The broken-file word (the 1116 class at the config mouth):
+    // defaults RIDE a broken file, and the row must say so — a bare
+    // path with default values was a lie (the operator's edit died
+    // silently). ONE row, only when broken (the clean geometry the
+    // geometry pins hold stays exact); warnings colour — honest, not
+    // the loud alarm.
+    if let Some(word) = &cfg.broken {
+        rows.insert(
+            3,
+            Line::from(vec![
+                Span::styled(format!("{:<14}", ""), Style::new().fg(PAL.subtext)),
+                Span::styled(
+                    format!("BROKEN: {word} — defaults ride"),
+                    Style::new().fg(PAL.peach),
+                ),
+            ]),
+        );
+    }
+    rows
 }
 
 /// The modal's geometry from its OWN rows: the height is what the rows

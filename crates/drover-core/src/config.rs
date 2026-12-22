@@ -298,6 +298,15 @@ pub struct UiConfig {
     /// The loaded file, for the settings modal (`F4`). `None` = no file
     /// (every setting came from defaults/CLI).
     pub path: Option<std::path::PathBuf>,
+    /// The file EXISTS but does not parse — the word it broke with. The
+    /// honesty law (the 1116 class at the config mouth): defaults ride
+    /// (a broken file must not take the console down), but every mouth
+    /// (F4, the live-reload log, the toast) says so — silent defaults
+    /// made the operator's edit vanish without a word. `None` = absent,
+    /// empty, or parsed (per-key tolerance stays: unknown names and bad
+    /// types keep their defaults BY DESIGN — a newer drover reads an
+    /// older file).
+    pub broken: Option<String>,
 }
 
 impl Default for UiConfig {
@@ -307,6 +316,7 @@ impl Default for UiConfig {
             scrollback: DEFAULT_SCROLLBACK,
             poll_ms: DEFAULT_POLL_MS,
             path: None,
+            broken: None,
         }
     }
 }
@@ -317,8 +327,22 @@ impl UiConfig {
     /// tolerated so a newer drover can read an older file.
     pub fn from_toml(text: &str) -> UiConfig {
         let mut cfg = UiConfig::default();
-        let Ok(value) = toml::from_str::<toml::Value>(text) else {
-            return cfg;
+        let value = match toml::from_str::<toml::Value>(text) {
+            Ok(v) => v,
+            Err(e) => {
+                // A non-empty body that does not parse IS the operator's
+                // file dying — the word rides (`broken`) so the mouths can
+                // speak it. An empty body is a bare file, not a broken one.
+                if !text.trim().is_empty() {
+                    let word = format!("{e}");
+                    let mut cut: String = word.chars().take(160).collect();
+                    if word.chars().count() > 160 {
+                        cut.push('…');
+                    }
+                    cfg.broken = Some(cut);
+                }
+                return cfg;
+            }
         };
         let Some(ui) = value.get("ui") else {
             return cfg;
@@ -637,13 +661,57 @@ mod tests {
         assert_eq!(cfg.poll_ms, 500);
     }
 
+    /// The honesty law at the config mouth (the 1116 class): a file
+    /// that EXISTS but does not parse keeps the console on defaults AND
+    /// carries the word it broke with — the mouths (F4, the reload
+    /// log/toast) say so. Silent defaults made the operator's edit
+    /// vanish without a word. Empty text is a bare file, not a broken
+    /// one; per-key tolerance stays (bad types keep defaults BY DESIGN).
+    #[test]
+    fn a_broken_config_file_speaks_its_breakage() {
+        let broken = UiConfig::from_toml("not toml = = =");
+        let word = broken.broken.as_deref().expect("the breakage word rides");
+        assert!(
+            !word.is_empty(),
+            "the word names the TOML error, not a bare flag: {word}"
+        );
+
+        // Absent and bare files are not broken.
+        assert!(UiConfig::from_toml("").broken.is_none());
+        assert!(UiConfig::from_toml("[other]\nx = 1").broken.is_none());
+        // Per-key tolerance stays: a parsed file with a bad value is
+        // not a broken file.
+        assert!(UiConfig::from_toml("[ui]\nnotify = \"loud\"")
+            .broken
+            .is_none());
+
+        // load() carries the word through (the file path and the
+        // breakage ride together).
+        let dir = std::env::temp_dir().join("drover-broken-cfg-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), "not toml = = =").unwrap();
+        let loaded = UiConfig::load(&dir, None, None);
+        assert!(loaded.broken.is_some(), "the load carries the word");
+        assert!(loaded.path.is_some(), "the path rides beside the word");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn ui_config_missing_section_or_file_are_defaults() {
         assert_eq!(UiConfig::from_toml(""), UiConfig::default());
         assert_eq!(UiConfig::from_toml("[other]\nx = 1"), UiConfig::default());
-        assert_eq!(UiConfig::from_toml("not toml = = ="), UiConfig::default());
         let dir = std::env::temp_dir().join("drover-uicfg-nonexistent");
         assert_eq!(UiConfig::load(&dir, None, None), UiConfig::default());
+        // A broken file's VALUES are defaults too — but the word rides
+        // (`broken`), so this row keeps only the value contract; the
+        // breakage word has its own pin (`a_broken_config_file_speaks_
+        // its_breakage`). The old full-equality here pinned the silent
+        // fallback BY NAME — the wave-1014 class, a pin asserting the lie.
+        let broken = UiConfig::from_toml("not toml = = =");
+        assert_eq!(broken.notify, UiConfig::default().notify);
+        assert_eq!(broken.scrollback, UiConfig::default().scrollback);
+        assert_eq!(broken.poll_ms, UiConfig::default().poll_ms);
+        assert!(broken.broken.is_some());
     }
 
     #[test]

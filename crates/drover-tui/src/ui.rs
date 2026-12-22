@@ -2200,12 +2200,25 @@ fn app(
             if config_file_changed(dir, &mut last_cfg_mtime) {
                 let fresh = drover_core::config::UiConfig::load(dir, *sb_override, *poll_override);
                 ui.apply_ui_config(&fresh);
-                tracing::info!(
-                    "drover: config.toml reloaded live — notify {}, scrollback {}, poll {} ms",
-                    fresh.notify,
-                    fresh.scrollback,
-                    fresh.poll_ms
-                );
+                if let Some(word) = &fresh.broken {
+                    // The 1116 law at the live-reload mouth: the edit the
+                    // operator JUST made dies silently otherwise — the
+                    // defaults ride (the console stays up) and the words
+                    // go to the toast (the operator's mouth) and the log.
+                    tracing::warn!("drover: config.toml broken — defaults ride: {word}");
+                    toast(
+                        &mut ui,
+                        format!("config.toml broken — defaults ride: {word}"),
+                        true,
+                    );
+                } else {
+                    tracing::info!(
+                        "drover: config.toml reloaded live — notify {}, scrollback {}, poll {} ms",
+                        fresh.notify,
+                        fresh.scrollback,
+                        fresh.poll_ms
+                    );
+                }
             }
         }
         // Wave 199: workflows.d LIVE re-scan (~every 10 s) — a dropped

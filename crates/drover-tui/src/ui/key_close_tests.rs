@@ -2481,6 +2481,26 @@ fn the_open_settings_modal_reads_the_running_config_not_a_snapshot() {
         !s.contains("500 ms"),
         "no stale snapshot tail survives: {s}"
     );
+
+    // The broken-file word reaches the OPEN modal (the 1116 class at
+    // the config mouth): defaults ride and the row SAYS the file died.
+    let fresh = drover_core::config::UiConfig {
+        notify: "osc9".into(),
+        poll_ms: 1000,
+        path: Some("/tmp/opencode/e2e-cfg/config.toml".into()),
+        broken: Some("TOML parse error at line 1, column 5".into()),
+        ..drover_core::config::UiConfig::default()
+    };
+    ui.apply_ui_config(&fresh);
+    let s = draw_modal(&mut ui, 150, 44);
+    assert!(
+        s.contains("BROKEN: TOML parse error"),
+        "the breakage speaks in the settings: {s}"
+    );
+    assert!(
+        s.contains("defaults ride"),
+        "the row names the consequence: {s}"
+    );
 }
 
 /// Draws ONLY the open modal (the pin's subject) — the modal_window_fact
