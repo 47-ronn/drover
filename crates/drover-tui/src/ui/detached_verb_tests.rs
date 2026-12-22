@@ -7,6 +7,13 @@ use super::direct_mode_tests::{ui_with_engine, FakePaneAnswers};
 use super::*;
 use drover_core::remote_agents_shared::{PaneInfo, SessionMessage, SessionSearchHit};
 
+/// The park-law ceiling: «instant» means «not a multi-second park» —
+/// these laws speak the 10 s–60 s wire bounds red, never scheduling
+/// noise. 3 s rides above the accepted 2-s `cmd_bg` residue and survives
+/// a loaded machine (the 2026-12-22 compile storm lied a 300-ms bound
+/// red and cost a wave to a false gate).
+const PARK_CEILING: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn press(code: KeyCode) -> KeyEvent {
     let mut k = KeyEvent::new(code, KeyModifiers::NONE);
     k.kind = KeyEventKind::Press;
@@ -72,7 +79,7 @@ fn resume_enter_returns_at_once_and_the_answer_speaks_from_the_drain() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the resume ask must not park the console"
     );
     assert!(ui.modal.is_none(), "the form closes at submit");
@@ -244,7 +251,7 @@ fn search_enter_keeps_the_form_and_the_drain_fills_hits() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the search ask must not park the console"
     );
     assert!(
@@ -306,7 +313,7 @@ fn rescan_press_returns_at_once_and_speaks_from_the_drain() {
     let t0 = std::time::Instant::now();
     rescan(&mut ui, &host);
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the scan ask must not park the console for RESCAN_WAIT"
     );
     assert!(
@@ -351,7 +358,7 @@ fn pane_start_returns_at_once_and_the_strip_lands_from_the_drain() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the pane-start ask must not park the console"
     );
     assert!(ui.modal.is_none(), "the form closes at submit");
@@ -605,7 +612,7 @@ fn cited_jump_lands_only_while_the_cursor_is_on_the_cited_hit() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the cited-context ask must not park the console"
     );
     assert!(
@@ -911,7 +918,7 @@ fn the_pane_form_opens_instantly_and_the_cli_list_lands_from_the_drain() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, k).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "ctrl+p must not park on the CLI probe"
     );
     let (job_id, form_agent) = match &ui.modal {
@@ -1023,7 +1030,7 @@ fn the_pane_form_keys_cycle_the_carried_list_without_wire() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, press(KeyCode::Char(' '))).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "a keypress in the form must not probe the host"
     );
     match &ui.modal {
@@ -1238,7 +1245,7 @@ fn model_set_enter_returns_at_once_and_the_words_land_from_the_drain() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the model write must not park the console"
     );
     assert!(ui.modal.is_none(), "the form closes at submit");

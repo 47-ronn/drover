@@ -6,6 +6,14 @@
 
 use super::*;
 
+/// Capture patience (the storm law, freeze_tests wording): the waits
+/// ride in-process workers that answer in µs on an idle machine, but a
+/// loaded machine schedules everyone late — the deadline exists so a
+/// broken worker FAILS instead of hanging, and it must survive that
+/// storm (the 2026-12-22 compile storm blew the old 2 s red). 30 s
+/// still bounds the red.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Seed a letter the way the world does — through the STORE's own arc
 /// (the 963 rule's path: queue, then delivered, then the reply). The
 /// id comes back for identity assertions. A small pause keeps the
@@ -498,9 +506,9 @@ fn direct_mode_forwards_text_then_tab_to_the_pane() {
         "direct mode never touches the compose line"
     );
     handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
-    let first = cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let first = cap.recv_timeout(PATIENCE).unwrap();
     assert_eq!(first, ("ls ".to_string(), false, None), "text first");
-    let second = cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let second = cap.recv_timeout(PATIENCE).unwrap();
     assert_eq!(
         second,
         (String::new(), false, Some("Tab".into())),

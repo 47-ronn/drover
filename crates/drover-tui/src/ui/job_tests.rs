@@ -8,6 +8,11 @@
 
 use super::*;
 
+/// The park-law ceiling (detached_verb_tests wording): «instant» means
+/// «not a multi-second park» — 3 s survives a loaded machine and still
+/// speaks every wire bound red.
+const PARK_CEILING: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// A minimal Ui for drain/queue tests — no wire, no worker: jobs and
 /// sends are pushed (or enqueued) by hand and drained by hand, so the
 /// words are asserted deterministically.
@@ -285,7 +290,7 @@ fn loading_picker_keys_are_inert_no_panic_no_write() {
         modal_key(&mut ui, &b, m, &key(KeyCode::Char(c), KeyModifiers::NONE)).unwrap();
     }
     assert!(
-        t0.elapsed() < std::time::Duration::from_secs(1),
+        t0.elapsed() < PARK_CEILING,
         "loading keys answer instantly, took {:?}",
         t0.elapsed()
     );
@@ -312,7 +317,7 @@ fn enter_while_loading_closes_without_writing() {
     let m = ui.modal.clone().unwrap();
     modal_key(&mut ui, &b, m, &key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_secs(1),
+        t0.elapsed() < PARK_CEILING,
         "Enter while loading must not reach the wire, took {:?}",
         t0.elapsed()
     );

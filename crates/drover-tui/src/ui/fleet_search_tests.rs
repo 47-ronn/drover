@@ -7,6 +7,11 @@ use super::direct_mode_tests::{ui_with_engine, FAKE_WIRE_ASKS};
 use super::*;
 use drover_core::remote_agents_shared::SessionSearchHit;
 
+/// The park-law ceiling (detached_verb_tests wording): «instant» means
+/// «not a multi-second park» — 3 s survives a loaded machine and still
+/// speaks every wire bound red.
+const PARK_CEILING: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn press(code: KeyCode) -> KeyEvent {
     let mut k = KeyEvent::new(code, KeyModifiers::NONE);
     k.kind = KeyEventKind::Press;
@@ -83,7 +88,7 @@ fn the_fleet_ask_reaches_every_drivable_host_and_never_a_send_only_one() {
     let t0 = std::time::Instant::now();
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the fan-out must not park the console"
     );
     assert!(

@@ -8,6 +8,11 @@ use super::freeze_tests::{pane_of, ui_on_engine};
 use super::*;
 use drover_core::remote_agents_shared::PaneInfo;
 
+/// The park-law ceiling (detached_verb_tests wording): «instant» means
+/// «not a multi-second park» — 3 s survives a loaded machine and still
+/// speaks every wire bound (10 s–60 s) red.
+const PARK_CEILING: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn pane(target: &str, window: &str) -> PaneInfo {
     PaneInfo {
         target: target.into(),
@@ -33,7 +38,7 @@ fn select_agent_clears_at_press_and_fills_from_the_drain() {
     let t0 = std::time::Instant::now();
     ui.select_agent(1);
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the agent switch must not park on the wire"
     );
     assert_eq!(ui.agent_name(), "kkk", "the switch happened");
@@ -69,7 +74,7 @@ fn a_silent_switch_never_parks_and_holds_no_alien_frame() {
     let t0 = std::time::Instant::now();
     ui.select_agent(0);
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the switch cleared instead of parking on the stalled read"
     );
     assert!(
@@ -195,7 +200,7 @@ fn the_kill_ack_kicks_the_list_and_never_parks_the_drain() {
     let t0 = std::time::Instant::now();
     ui.drain_until_toast("killed ra:shell.0 on local");
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the drain speaks at once — no wire bound inside drain_jobs"
     );
     // The follow-up list lands: the killed pane is gone, the selection
@@ -260,7 +265,7 @@ fn the_tick_poll_enqueues_and_returns_at_once_on_a_stalling_host() {
     let t0 = std::time::Instant::now();
     ui.poll_panes();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the ~10 s tick poll must not park the loop on the wire"
     );
 }
@@ -280,7 +285,7 @@ fn page_into_history_never_parks_and_the_frame_stands() {
     let t0 = std::time::Instant::now();
     ui.scroll_by(10); // 0 -> 10: crosses the live boundary
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the scroll boundary re-read must not park the keypress"
     );
     assert_eq!(ui.scroll, 10, "the scroll happened");

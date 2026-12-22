@@ -1808,6 +1808,13 @@ mod direct_mouse_forward_tests {
     use ratatui::layout::Rect;
     use std::time::Duration;
 
+    /// Capture patience (the storm law, freeze_tests wording): these
+    /// waits ride in-process workers that answer in µs on an idle
+    /// machine, but a loaded machine schedules everyone late — the
+    /// deadline exists so a broken worker FAILS instead of hanging, and
+    /// it must survive that storm. 30 s still bounds the red.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
     /// The selection fixture, direct. The box at (26, 1) 118×36 — inner
     /// origin (27, 2); a click at (30, 5) is pane cell col 4, row 4.
     fn direct_ui() -> (
@@ -1874,7 +1881,7 @@ mod direct_mouse_forward_tests {
         );
         // The whole gesture rides one send (press+release coalesce behind
         // the release's flush): pane cell col 30-26=4, row 4 — 1-based.
-        let (text, enter, keys) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (text, enter, keys) = cap.recv_timeout(PATIENCE).unwrap();
         assert_eq!(
             text, "\x1b[<0;4;4M\x1b[<0;4;4m",
             "press M + release m, one send, the pane's own cells"
@@ -1922,7 +1929,7 @@ mod direct_mouse_forward_tests {
         let (mut ui, cap) = direct_ui();
         let b = board_of(&ui);
         handle_mouse(&mut ui, &b, mouse(MouseEventKind::ScrollUp, 30, 5));
-        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (text, _, _) = cap.recv_timeout(PATIENCE).unwrap();
         assert_eq!(text, "\x1b[<64;4;4M", "wheel up speaks 64, press-only");
         assert_eq!(
             ui.scroll, 0,
@@ -1937,7 +1944,7 @@ mod direct_mouse_forward_tests {
         for m in click(30, 5, KeyModifiers::CONTROL) {
             handle_mouse(&mut ui, &b, m);
         }
-        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (text, _, _) = cap.recv_timeout(PATIENCE).unwrap();
         assert_eq!(
             text, "\x1b[<16;4;4M\x1b[<16;4;4m",
             "ctrl rides +16 in the button byte"
@@ -1951,7 +1958,7 @@ mod direct_mouse_forward_tests {
         for m in click(30, 5, KeyModifiers::NONE) {
             handle_mouse(&mut ui, &b, m);
         }
-        let press_and_release = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        let press_and_release = cap.recv_timeout(PATIENCE).unwrap();
         assert_eq!(press_and_release.0, "\x1b[<0;4;4M\x1b[<0;4;4m");
         // A drag: motion coalesces — one send when the release flushes.
         handle_mouse(
@@ -1973,7 +1980,7 @@ mod direct_mouse_forward_tests {
             &b,
             mouse(MouseEventKind::Up(MouseButton::Left), 33, 6),
         );
-        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (text, _, _) = cap.recv_timeout(PATIENCE).unwrap();
         assert_eq!(
             text, "\x1b[<32;5;4M\x1b[<32;6;5M\x1b[<0;7;5m",
             "motion-motion-release, one stream, in order"
@@ -2039,7 +2046,7 @@ mod direct_mouse_forward_tests {
         let (mut ui, cap) = direct_ui();
         let b = board_of(&ui);
         handle_mouse(&mut ui, &b, mouse(MouseEventKind::ScrollUp, 30, 5));
-        let (wheel, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (wheel, _, _) = cap.recv_timeout(PATIENCE).unwrap();
         assert_eq!(
             wheel, "\x1b[<64;4;4M",
             "the wheel's flush carries no strays"
@@ -2054,7 +2061,7 @@ mod direct_mouse_forward_tests {
         for m in click(30, 5, KeyModifiers::NONE) {
             handle_mouse(&mut ui, &b, m);
         }
-        let (text, _, _) = cap.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (text, _, _) = cap.recv_timeout(PATIENCE).unwrap();
         assert_eq!(
             text, "x\x1b[<0;4;4M\x1b[<0;4;4m",
             "the stream order: typed char first, then the click"

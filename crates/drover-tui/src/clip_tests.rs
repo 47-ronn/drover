@@ -9,6 +9,13 @@
 use crate::ui::{handle_key, key_close_tests::bare_ui, View};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+/// Capture patience (the storm law, ui/freeze_tests wording): the wait
+/// rides an in-process worker that answers in µs on an idle machine,
+/// but a loaded machine schedules everyone late — the deadline exists
+/// so a broken worker FAILS instead of hanging, and it must survive
+/// that storm. 30 s still bounds the red.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
     let mut k = KeyEvent::new(code, mods);
     k.kind = KeyEventKind::Press;
@@ -151,7 +158,7 @@ fn direct_mode_keeps_ctrl_v_the_panes_byte() {
         key(KeyCode::Char('v'), KeyModifiers::CONTROL),
     )
     .unwrap();
-    let job = cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let job = cap.recv_timeout(PATIENCE).unwrap();
     assert_eq!(
         job,
         (String::new(), false, Some("C-v".into())),

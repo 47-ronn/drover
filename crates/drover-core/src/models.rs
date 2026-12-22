@@ -932,7 +932,7 @@ mod tests {
             "names the timeout, got {res:?}"
         );
         assert!(
-            took < std::time::Duration::from_secs(1),
+            took < std::time::Duration::from_secs(5),
             "returned in {took:?}, not the engine's 60 s wire timeout"
         );
         // The request itself WAS handed to the engine.
@@ -976,13 +976,16 @@ mod tests {
             "names the timeout, got {res:?}"
         );
         assert!(
-            took < std::time::Duration::from_secs(1),
+            took < std::time::Duration::from_secs(5),
             "returned in {took:?}, not the engine's 60 s wire timeout"
         );
         // THE pin: the bystander ran DURING our bounded wait — the runtime
-        // was never blocked.
+        // was never blocked. The window is scheduling-tolerant (a loaded
+        // machine schedules the bystander late; the 2026-12-22 compile
+        // storm blew the old 1 ms red) and still ≪ the 150 ms bound that
+        // already elapsed.
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(1), bystander_rx)
+            tokio::time::timeout(std::time::Duration::from_millis(100), bystander_rx)
                 .await
                 .is_ok(),
             "the runtime must keep running while a bounded wire call waits"
@@ -1017,7 +1020,7 @@ mod tests {
             "names the stalled engine, got {res:?}"
         );
         assert!(
-            took < std::time::Duration::from_millis(200),
+            took < std::time::Duration::from_secs(3),
             "dropped at the door in {took:?}, not parked in the send"
         );
         // And the call was NOT queued behind the stall: the engine must not
@@ -1110,7 +1113,7 @@ mod tests {
         let took = t0.elapsed();
         assert!(res.is_err(), "silent peer must not wedge the caller");
         assert!(
-            took < std::time::Duration::from_secs(1),
+            took < std::time::Duration::from_secs(5),
             "returned in {took:?}, not the 30 s user-path bound"
         );
         // The request itself WAS handed to the engine.

@@ -1040,10 +1040,13 @@ impl Ui {
 
     /// Drain jobs until `ready` holds (the detached user verbs land one
     /// frame after the keypress) — with a deadline so a broken worker fails
-    /// fast instead of hanging the test.
+    /// instead of hanging the test. The patience is storm-tolerant: a
+    /// loaded machine schedules the fake engine late, and the deadline
+    /// must survive that (the 2026-12-22 compile storm blew the old 5 s
+    /// red and cost a wave to a false gate). 30 s still bounds the red.
     #[cfg(test)]
     pub(crate) fn drain_until(&mut self, ready: &impl Fn(&Ui) -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             self.drain_jobs();
             if ready(self) {

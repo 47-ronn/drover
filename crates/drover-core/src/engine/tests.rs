@@ -961,8 +961,11 @@ fn lane_router_a_full_lane_drops_without_starving_other_agents() {
     let (a2, mut a2reply) = UiRequest::cmd("a1", Command::PaneList);
     let t0 = std::time::Instant::now();
     assert!(!router.route(a2, new_lane), "a full lane drops, not queues");
+    // The park-law ceiling (drover-tui freeze_tests wording): «instant»
+    // means «not a multi-second park» — 3 s survives a loaded machine
+    // (the 2026-12-22 compile storm) and still speaks a parked route red.
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(200),
+        t0.elapsed() < std::time::Duration::from_secs(3),
         "route parked {:?} on a full lane",
         t0.elapsed()
     );

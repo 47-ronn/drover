@@ -7,6 +7,13 @@
 use super::direct_mode_tests::ui_with_engine;
 use super::*;
 
+/// Capture patience (the storm law, ui/freeze_tests wording): the wait
+/// rides an in-process worker that answers in µs on an idle machine,
+/// but a loaded machine schedules everyone late — the deadline exists
+/// so a broken worker FAILS instead of hanging, and it must survive
+/// that storm. 30 s still bounds the red.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn press(code: KeyCode) -> KeyEvent {
     let mut k = KeyEvent::new(code, KeyModifiers::NONE);
     k.kind = KeyEventKind::Press;
@@ -117,7 +124,7 @@ fn the_line_edits_midline_and_sends_the_edited_text() {
     assert_eq!(ui.input.as_str(), "echo world");
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert_eq!(
-        cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        cap.recv_timeout(PATIENCE).unwrap(),
         ("echo world".to_string(), true, None),
         "the edited line went to the pane"
     );
@@ -269,7 +276,7 @@ fn the_send_feeds_the_history_and_an_empty_ring_leaves_the_draft_alone() {
     // ⏎ sends — the line enters the ring.
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert_eq!(
-        cap.recv_timeout(std::time::Duration::from_secs(2)).unwrap(),
+        cap.recv_timeout(PATIENCE).unwrap(),
         ("echo DRAFT-ONLY".to_string(), true, None),
         "the send went to the pane"
     );

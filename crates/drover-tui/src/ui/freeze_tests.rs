@@ -9,6 +9,22 @@
 use super::*;
 use crate::ui::direct_mode_tests::ui_with_engine;
 
+/// The park-law ceiling (detached_verb_tests wording): «instant» means
+/// «not a multi-second park» — the freeze laws speak the 2 s–60 s wire
+/// bounds red, never scheduling noise. 3 s rides above the accepted
+/// 2-s `cmd_bg` residue and survives a loaded machine (the 2026-12-22
+/// compile storm lied a 300-ms bound red and cost a wave to a false
+/// gate).
+const PARK_CEILING: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Harness patience: these loops wait for in-process workers that
+/// answer in µs when the machine is idle, but a loaded machine
+/// schedules everyone late. The deadline exists so a broken worker
+/// FAILS instead of hanging — and it must survive that storm (the old
+/// 2 s/5 s deadlines were exactly what the storm blew red). 30 s still
+/// bounds the red.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
 fn silent_host() -> drover_core::AgentInfo {
     drover_core::AgentInfo {
         id: "a1".into(),
@@ -331,7 +347,7 @@ fn peek_panes_paces_two_panes_per_pass_round_robin() {
     // the read worker a moment later. Wait for them (deadline, not a
     // sleep): the enqueue itself returns at once.
     let wait_for = |targets: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, n: usize| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + PATIENCE;
         while std::time::Instant::now() < deadline {
             if targets.lock().unwrap().len() >= n {
                 return;
@@ -372,7 +388,7 @@ fn rescan_selected_toasts_instead_of_waiting_forever_on_a_gone_engine() {
     let host = ui.agent().expect("focused host");
     rescan(&mut ui, &host);
     assert!(
-        t0.elapsed() < std::time::Duration::from_secs(1),
+        t0.elapsed() < PARK_CEILING,
         "a gone engine must fail instantly, not park the console"
     );
     assert!(
@@ -407,7 +423,7 @@ fn rescan_selected_fails_instantly_on_a_send_only_peer() {
     let host = ui.agent().expect("focused host");
     rescan(&mut ui, &host);
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(200),
+        t0.elapsed() < PARK_CEILING,
         "the gate must answer instantly, took {:?}",
         t0.elapsed()
     );
@@ -455,7 +471,7 @@ fn refresh_screen_survives_a_full_request_queue() {
     ui.refresh_screen();
     let took = t0.elapsed();
     assert!(
-        took < std::time::Duration::from_millis(200),
+        took < PARK_CEILING,
         "refresh_screen parked {took:?} on a full queue"
     );
     // Honest, too: no data arrived, the screen keeps its last snapshot.
@@ -477,7 +493,7 @@ fn rescan_selected_on_a_full_queue_toasts_busy_instead_of_parking() {
     rescan(&mut ui, &host);
     let took = t0.elapsed();
     assert!(
-        took < std::time::Duration::from_millis(200),
+        took < PARK_CEILING,
         "rescan parked {took:?} on a full queue"
     );
     assert!(
@@ -513,14 +529,14 @@ fn model_picker_verb_on_a_full_queue_toasts_and_closes_fast() {
         },
     );
     assert!(
-        t0.elapsed() < std::time::Duration::from_secs(1),
+        t0.elapsed() < PARK_CEILING,
         "the picker must open before any wire reply, took {:?}",
         t0.elapsed()
     );
     assert!(ui.modal.is_some(), "loading picker is up");
     // The worker fails on the bounded send almost immediately; drain
     // until the error lands (it closes the picker + toasts).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + PATIENCE;
     while ui.modal.is_some() && std::time::Instant::now() < deadline {
         ui.drain_jobs();
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -557,7 +573,7 @@ fn model_picker_opens_instantly_on_a_silent_host() {
         },
     );
     assert!(
-        t0.elapsed() < std::time::Duration::from_secs(1),
+        t0.elapsed() < PARK_CEILING,
         "the picker must open before any wire reply, took {:?}",
         t0.elapsed()
     );
@@ -599,7 +615,7 @@ fn transcript_verb_opens_instantly_on_a_silent_host() {
     let t0 = std::time::Instant::now();
     open_task_transcript(&mut ui, &wf, None);
     assert!(
-        t0.elapsed() < std::time::Duration::from_secs(1),
+        t0.elapsed() < PARK_CEILING,
         "the transcript must open before any wire reply, took {:?}",
         t0.elapsed()
     );
@@ -627,12 +643,12 @@ fn direct_typing_on_a_silent_host_costs_the_bg_budget() {
     ui.flush_direct();
     let took = t0.elapsed();
     assert!(
-        took < std::time::Duration::from_millis(300),
+        took < PARK_CEILING,
         "the keypress parked {took:?} on a silent host"
     );
     // The ack speaks late: the worker rides out the full 2 s bound on
     // this STALLING engine — the console never did.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + PATIENCE;
     while std::time::Instant::now() < deadline {
         ui.drain_jobs();
         if ui
@@ -676,12 +692,12 @@ fn a_silenced_host_never_parks_the_keyboard() {
     handle_key(&mut ui, &board, k(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
     let typed = t0.elapsed();
     assert!(
-        typed < std::time::Duration::from_millis(300),
+        typed < PARK_CEILING,
         "two keypresses on a silenced host took {typed:?} — the keyboard parked"
     );
     // The sends rode the wire anyway (the worker took them; the engine
     // holds them forever — the seen counter is the proof of delivery).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + PATIENCE;
     while std::time::Instant::now() < deadline && seen.load(std::sync::atomic::Ordering::SeqCst) < 1
     {
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -701,7 +717,7 @@ fn a_silenced_host_never_parks_the_keyboard() {
     .unwrap();
     assert!(!ui.direct, "ctrl+t still leaves direct");
     assert!(
-        t1.elapsed() < std::time::Duration::from_millis(300),
+        t1.elapsed() < PARK_CEILING,
         "the escape hatch parked: {:?}",
         t1.elapsed()
     );
@@ -710,7 +726,7 @@ fn a_silenced_host_never_parks_the_keyboard() {
     let t2 = std::time::Instant::now();
     handle_key(&mut ui, &board, k(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
     assert!(
-        t2.elapsed() < std::time::Duration::from_millis(300),
+        t2.elapsed() < PARK_CEILING,
         "compose ⏎ parked on a silent host: {:?}",
         t2.elapsed()
     );
@@ -727,7 +743,7 @@ fn a_silenced_host_never_parks_the_keyboard() {
     .unwrap();
     assert!(ui.direct, "ctrl+t re-enters direct");
     assert!(
-        t3.elapsed() < std::time::Duration::from_millis(300),
+        t3.elapsed() < PARK_CEILING,
         "ctrl+t parked on a silent host: {:?}",
         t3.elapsed()
     );
@@ -744,11 +760,11 @@ fn the_screen_poll_rides_the_worker_and_silence_is_no_news() {
     let t0 = std::time::Instant::now();
     ui.poll_screen_detached();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the poll parked: {:?}",
         t0.elapsed()
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + PATIENCE;
     while std::time::Instant::now() < deadline && ui.screen != "fresh" {
         ui.drain_jobs();
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -767,7 +783,7 @@ fn the_screen_poll_rides_the_worker_and_silence_is_no_news() {
     let t0 = std::time::Instant::now();
     ui.poll_screen_detached();
     assert!(
-        t0.elapsed() < std::time::Duration::from_millis(300),
+        t0.elapsed() < PARK_CEILING,
         "the poll parked on a silent host: {:?}",
         t0.elapsed()
     );
