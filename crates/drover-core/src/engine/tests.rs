@@ -2480,6 +2480,113 @@ async fn the_wake_deadline_outranks_the_failed_barrier_and_both_rows_ride() {
 }
 
 #[tokio::test]
+async fn an_all_terminal_barrier_at_the_deadline_fires_instead_of_blocking() {
+    // The last uncovered corner of the deadline truth table (the wave-
+    // 1358 sweep): every source went terminal in the same tick window
+    // that crossed the deadline — the first woken tick sees (All, true).
+    // The blocked verdict must NOT preempt: the deadline is the join's
+    // own escape (the 150 law), so the row FIRES and the failure rides
+    // as an explicit context row next to the done one. Without the
+    // deadline the same shape ends blocked (the 884 pin stays the law).
+    let s = tmp_store("waketerminate");
+    let mut wf = wf_all(&[("a", "t1"), ("b", "t2")]);
+    let now = crate::now_ms();
+    wf.wake_at = Some(now + 1000);
+    s.insert(&wf).unwrap();
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src-a ok");
+    let mut t = task("", TaskStatus::Failed);
+    t.error = Some("boom".into());
+    t.exit_code = Some(1);
+    fleet
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(("b".into(), "t2".into()), t);
+
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + 2000,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Fired,
+        "the deadline fires, not blocked"
+    );
+    let prompt = fleet.dispatched.lock().unwrap()[0].1.clone();
+    assert!(prompt.contains("a#t1 finished: done"), "{prompt}");
+    assert!(prompt.contains("b#t2 finished: failed"), "{prompt}");
+    assert!(
+        prompt.contains("boom"),
+        "the failure's gist rides: {prompt}"
+    );
+    assert!(
+        !prompt.contains("finished: timeout"),
+        "nothing is pending — no timeout rows: {prompt}"
+    );
+    let lines = s.events("w1").unwrap();
+    let wake = lines.iter().find(|e| e.kind == "wake").unwrap();
+    assert!(
+        wake.detail
+            .contains("deadline passed with 0/2 sources pending"),
+        "the count speaks the all-terminal shape: {}",
+        wake.detail
+    );
+}
+
+#[tokio::test]
+async fn the_gated_all_terminal_deadline_parks_for_the_human() {
+    // The human half of the same corner (the 150 invariant): a gated row
+    // whose all-terminal tick lands past the deadline PARKS at
+    // needs-human with the wake reason — the deadline never fires into
+    // a human's gate, the approval does.
+    let s = tmp_store("waketerminate-gate");
+    let mut wf = wf_all(&[("a", "t1"), ("b", "t2")]);
+    wf.require_gate = true;
+    let now = crate::now_ms();
+    wf.wake_at = Some(now + 1000);
+    s.insert(&wf).unwrap();
+    let fleet = FakeFleet::with_task("a", "t1", TaskStatus::Done, "src-a ok");
+    let mut t = task("", TaskStatus::Failed);
+    t.error = Some("boom".into());
+    fleet
+        .tasks
+        .lock()
+        .unwrap()
+        .insert(("b".into(), "t2".into()), t);
+
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + 2000,
+        6 * 60 * 60 * 1000,
+        &mut DeliveryCooldown::default(),
+    )
+    .await;
+    assert!(
+        matches!(state(&s, "w1").await, WfState::NeedsHuman { .. }),
+        "parked, not fired"
+    );
+    assert!(
+        fleet.dispatched.lock().unwrap().is_empty(),
+        "the deadline never dispatches through a gate"
+    );
+    let wf_row = s.get("w1").unwrap().unwrap();
+    assert!(
+        wf_row
+            .state
+            .contains("wake passed with 0/2 source(s) pending"),
+        "the park speaks the deadline reason: {}",
+        wf_row.state
+    );
+}
+
+#[tokio::test]
 async fn the_pure_timer_waits_verbosely_and_speaks_the_wake_when_it_fires() {
     // Wave 830: an UNGATED arm with NO sources is a pure timer — the
     // wake IS the contract. While it waited the workflow sat silent
