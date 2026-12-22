@@ -29,6 +29,10 @@ a warning lands in the log and the console boots without it.
 
 ## Schema
 
+The schema is closed: an unknown key refuses the whole file — it is skipped
+with a warning (the console's toast names it), so a stray `enabled = false`
+never half-arms a workflow.
+
 ```toml
 # ~/.config/drover/workflows.d/<anything>.toml
 name     = "release-checks"            # required, unique — the load key
@@ -40,7 +44,9 @@ join     = "all"                       # "all" (default): fire when EVERY source
 sources  = [{ agent = "web-1", task = "t1" }]  # or [[sources]] blocks (0+)
 gate     = false                       # park at NEEDS YOU until a human approves
 verify   = "cargo test --workspace"     # optional: shell command on dst (or
-verify_on = "web-1"                    #   verify_on); exit 0 ends the workflow
+verify_on = "web-1"                    #   verify_on — verify_on alone refuses
+                                       #   the file: add the verify command);
+                                       #   exit 0 ends the workflow
                                        #   done, a failure re-dispatches up to
                                        #   max_iter, then ends exhausted
 max_iter = 3                           # dispatch budget ≥ 1 (default 1)
@@ -115,7 +121,8 @@ drover send --to web-2 --topic patch --payload -   # `-` reads stdin (pipes welc
 ```
 
 The console (`drover --room … --token …`) shows the board: every host, every
-workflow, who holds the next step. NEEDS YOU is the only loud color.
+workflow, who holds the next step. NEEDS YOU is the loud red — and while the
+relay link is down, `○ offline` joins it in the header.
 
 ## Conductor recipe (parallel delivery)
 
@@ -278,7 +285,7 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
-                tracing::warn!("drover: skip {}: {e}", path.display());
+                tracing::warn!("drover: skip {}: {e:#}", path.display());
                 broken.push(format!("{fname}: {e}"));
                 continue;
             }
@@ -286,7 +293,11 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
         let wf = match Declared::from_toml(&text).and_then(Declared::into_workflow) {
             Ok(w) => w,
             Err(e) => {
-                tracing::warn!("drover: skip {}: {e}", path.display());
+                // The CAUSE rides the log (`{e:#}`): a parse refusal that
+                // only says "workflow file" names the file but not the
+                // reason — the operator would re-drop the same broken file
+                // blind (the unknown key lives one chain level deeper).
+                tracing::warn!("drover: skip {}: {e:#}", path.display());
                 broken.push(format!("{fname}: {e}"));
                 continue;
             }
@@ -300,7 +311,7 @@ pub fn load_declared(store: &Store, dir: &std::path::Path) -> Result<(usize, usi
         // is a skipped FILE with a warning, not a dead boot — one bad file
         // must not take the whole fleet console down.
         if let Err(e) = crate::workflow::validate_spine(&wf) {
-            tracing::warn!("drover: skip {}: {e}", path.display());
+            tracing::warn!("drover: skip {}: {e:#}", path.display());
             broken.push(format!("{fname}: {e}"));
             skipped += 1;
             continue;
@@ -530,9 +541,14 @@ task = "t2"
             Declared::from_toml("name = \"x\"\ndst = \"a\"\n").is_err(),
             "no prompt"
         );
+        let err = Declared::from_toml("name = \"x\"\ndst = \"a\"\nprompt = \"go\"\nbogus = 1\n")
+            .expect_err("deny_unknown_fields");
+        // The skip-warning's alternate chain carries the reason (`{e:#}` in
+        // the loader): the operator reads WHICH key refused, not just
+        // "workflow file".
         assert!(
-            Declared::from_toml("name = \"x\"\ndst = \"a\"\nprompt = \"go\"\nbogus = 1\n").is_err(),
-            "deny_unknown_fields"
+            format!("{err:#}").contains("unknown field"),
+            "the chain names the refusing key: {err:#}"
         );
     }
 
@@ -560,6 +576,30 @@ task = "t2"
             "the idempotent skip is not a broken file"
         );
         assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn verify_on_without_verify_refuses_with_the_words_the_contract_speaks() {
+        // AGENTS_MD promises this refusal in the schema comment — the pin
+        // holds the words so the contract and the loader cannot drift.
+        let err = Declared {
+            name: "wk".into(),
+            dst: "local".into(),
+            prompt: "go".into(),
+            join: None,
+            sources: Vec::new(),
+            gate: false,
+            max_iter: None,
+            verify: None,
+            verify_on: Some("web-1".into()),
+            wake_in: None,
+        }
+        .into_workflow()
+        .expect_err("verify_on alone is a broken file");
+        assert!(
+            err.to_string().contains("verify_on without verify"),
+            "the refusal names the row: {err}"
+        );
     }
 }
 
