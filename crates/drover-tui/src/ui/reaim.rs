@@ -85,7 +85,8 @@ impl Ui {
             .unwrap_or_default();
     }
 
-    /// The KEYBOARD landing on the board (Tab into [2], the digit `2`)
+    /// The KEYBOARD landing on the board (Tab into the `[2]` view, the
+    /// digit `2`)
     /// aims the highlighted row as a real selection: the ▸ the operator
     /// reads IS the aim, and rows re-sort on every publish — a workflow
     /// arming above the cursor between the landing and the first movement

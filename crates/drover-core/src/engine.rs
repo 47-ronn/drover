@@ -2262,7 +2262,7 @@ impl UiRequest {
 pub const BOARD_TICK_SECS: u64 = 2;
 
 /// The headless live re-scan cadence, in ticks: the README promises
-/// ~10 s between fleet re-scans in `--no-tui` mode, and the promise is
+/// ~10 s between fleet re-scans in `--headless` mode, and the promise is
 /// kept in TICKS so the scan cadence rides the tick constant — change
 /// one, the other retells itself (the pinned arithmetic in
 /// `engine/tests.rs` holds the product at the promise).
