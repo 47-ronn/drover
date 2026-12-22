@@ -1023,6 +1023,32 @@ async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
                 tracing::warn!(wf = %n.id, error = %e, "desktop notification failed");
             }
         }
+        // The break-ending pulse (wave 1347): the loop broke while the
+        // operator was elsewhere — the same family the console rings
+        // (the 974 law), the desktop as this front's channel. One
+        // detector, two fronts: the edges come from the core's
+        // `break_transitions` over the SAME prev/cur maps the needs-you
+        // walk rides, so the two fronts cannot drift apart on what is
+        // news (the seed, the unseen arm and the once-per-transition
+        // law live in the detector, not here).
+        for b in drover_core::pulse::break_transitions(notif_prev.as_ref(), &cur) {
+            let note = snap
+                .workflows
+                .iter()
+                .find(|w| w.id == b.id)
+                .and_then(|w| w.note.as_deref());
+            let body = break_body(&b.name, &b.ending, b.unseen, note);
+            tracing::info!(wf = %b.id, name = %b.name, ending = %b.ending, unseen = %b.unseen, body = %body, "workflow break — desktop notification");
+            if let Err(e) = handle
+                .notification()
+                .builder()
+                .title(format!("drover — {}", b.ending))
+                .body(&body)
+                .show()
+            {
+                tracing::warn!(wf = %b.id, error = %e, "desktop notification failed");
+            }
+        }
         notif_prev = Some(
             snap.workflows
                 .iter()
@@ -1044,6 +1070,26 @@ async fn push_loop(handle: tauri::AppHandle, fleet: Fleet, stop: StopFlag) {
 /// are trusted; the cut marks a long one.
 fn notification_body(name: &str, note: Option<&str>) -> String {
     let mut body = format!("drover: {name} needs you");
+    if let Some(line) = note
+        .and_then(|n| n.lines().next())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        body.push('\n');
+        body.push_str(&line.chars().take(120).collect::<String>());
+    }
+    body
+}
+
+/// The break pulse's body — the same grammar as the needs-you body
+/// (the verdict, then the WHY's first line), with the unseen arm
+/// speaking its own kind (the 1188 words).
+fn break_body(name: &str, ending: &str, unseen: bool, note: Option<&str>) -> String {
+    let mut body = if unseen {
+        format!("drover: {name} ended: {ending} (armed and died before the board saw it)")
+    } else {
+        format!("drover: {name} ended: {ending}")
+    };
     if let Some(line) = note
         .and_then(|n| n.lines().next())
         .map(str::trim)

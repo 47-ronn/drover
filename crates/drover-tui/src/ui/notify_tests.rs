@@ -492,3 +492,117 @@ fn forward_and_human_verdicts_never_ring_the_bell() {
         );
     }
 }
+
+/// The break pulse's one-detector law (wave 1347): the console's rings
+/// answer the core's `break_transitions` — the same detector the app's
+/// desktop notifications ride. The seed, the unseen arm, the
+/// once-per-transition law and the forward/human silence are decided
+/// ONCE, in core; a mouth that drifts from the detector fails here.
+/// The bytes are compared whole per beat: order, spelling and count all
+/// have to match what the detector returned for the same snapshots.
+#[test]
+fn the_break_rings_answer_the_shared_detector() {
+    let mut ui = crate::ui::key_close_tests::bare_ui();
+    ui.notify_mode = crate::notify::NotifyMode::Osc9;
+    ui.term_caps.osc9 = true;
+    let wf = |id: &str, name: &str, state: &str| drover_core::Workflow {
+        id: id.into(),
+        name: name.into(),
+        sources: Vec::new(),
+        join: drover_core::Join::All,
+        dst_agent: "local".into(),
+        prompt: "p".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: false,
+        state: state.into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at: 1,
+        state_changed_at: 1,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    // The story: a seed; an alive row and a done arrival (no rings); the
+    // alive row breaks and a broken stranger arrives (two rings — the
+    // transition arm and the unseen arm); a silent beat; a human verdict
+    // arriving silent, then re-ending loud (the race speaks again).
+    let seed = drover_core::Board::default();
+    let alive = |board: &drover_core::Board, state: &str| {
+        let mut b = board.clone();
+        for w in &mut b.workflows {
+            if w.id == "a" {
+                w.state = state.into();
+            }
+        }
+        b
+    };
+    let mut beat2 = alive(&seed, "fired");
+    beat2.workflows.push(wf("b", "w1347done", "ended:done"));
+    let mut beat3 = alive(&beat2, "ended:failed");
+    beat3
+        .workflows
+        .push(wf("c", "w1347lost", "ended:exhausted"));
+    let beat4 = beat3.clone();
+    let mut beat5 = beat4.clone();
+    beat5
+        .workflows
+        .push(wf("d", "w1347race", "ended:cancelled"));
+    let mut beat6 = beat5.clone();
+    if let Some(w) = beat6.workflows.iter_mut().find(|w| w.id == "d") {
+        w.state = "ended:failed".into();
+    }
+    let beats = [seed, beat2, beat3, beat4, beat5, beat6];
+
+    let mut prev: Option<drover_core::needs_you::SeenStates> = None;
+    for board in beats {
+        let snaps: Vec<drover_core::needs_you::WfSnapshot> = board
+            .workflows
+            .iter()
+            .map(|w| drover_core::needs_you::WfSnapshot {
+                id: &w.id,
+                name: &w.name,
+                state: &w.state,
+            })
+            .collect();
+        let want = drover_core::pulse::break_transitions(prev.as_ref(), &snaps);
+        let consumed = {
+            let sink = notify_sink().lock().expect("notify sink");
+            sink.len()
+        };
+        ui.note_changes(&board);
+        // The words the two arms speak, derived from the detector's
+        // verdicts alone — the console's rings must spell exactly these.
+        let mut want_bytes = Vec::new();
+        for b in &want {
+            let words = if b.unseen {
+                format!(
+                    "{} ended: {} (armed and died before the board saw it)",
+                    b.name, b.ending
+                )
+            } else {
+                format!("{} ended: {} — [2] then R to re-arm", b.name, b.ending)
+            };
+            want_bytes
+                .extend_from_slice(&crate::notify::osc9_sequence(&format!("drover: {words}")));
+        }
+        let got = {
+            let sink = notify_sink().lock().expect("notify sink");
+            sink[consumed..].to_vec()
+        };
+        assert_eq!(
+            got,
+            want_bytes,
+            "beat with {} rows: the console's break rings drifted from the shared detector",
+            board.workflows.len()
+        );
+        prev = Some(
+            board
+                .workflows
+                .iter()
+                .map(|w| (w.id.clone(), w.state.clone()))
+                .collect(),
+        );
+    }
+}
