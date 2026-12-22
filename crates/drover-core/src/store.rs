@@ -147,6 +147,14 @@ pub struct Store {
     /// workflows" about a store that HAS rows (the 1275 live lesson: one
     /// foreign row broke `list()` and the board lied wholesale).
     read_word: std::sync::Mutex<Option<(String, String)>>,
+    /// The LAST state-write's failure word (the 1310 twin of `read_word`):
+    /// `(what, word)` set when a state write fails, cleared only by THAT
+    /// mouth's own recovery. The tick re-derives from the store every
+    /// pass, so a failed transition self-heals on a later tick — but
+    /// during the window the board shows a row the engine has already
+    /// left, event-log writes are lost for good (history has no second
+    /// chance), and no mouth said why. The word is that mouth.
+    write_word: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl Store {
@@ -225,6 +233,7 @@ impl Store {
             path,
             memory_err,
             read_word: std::sync::Mutex::new(None),
+            write_word: std::sync::Mutex::new(None),
         }
     }
 
@@ -254,16 +263,36 @@ impl Store {
             .map(|(_, w)| w.clone())
     }
 
+    /// The state writes' failure word (the 1310 twin of
+    /// [`Self::read_reason`]): WHY the board may show a row the engine
+    /// has already left (a failed transition self-heals on a later tick,
+    /// but the window is a lie until it does) and why journal history
+    /// may carry gaps. Same recovery law: the failing mouth's own clean
+    /// write clears it — another mouth's success says nothing.
+    pub fn write_reason(&self) -> Option<String> {
+        self.write_word
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, w)| w.clone())
+    }
+
     /// The console's F4 mouth (the 1306 row): WHY the store is degraded
-    /// right now — the memory word first (1306), the read word second
-    /// (1309). In practice they never coexist (a memory store's reads
-    /// cannot fail differently — it is a fresh private db), so ONE row
+    /// right now — the memory word first (1306), the write word second
+    /// (1310), the read word third (1309). In practice they never
+    /// coexist (a store that cannot write usually cannot read either —
+    /// the write word names its mouth, F4 says enough), so ONE row
     /// speaks whichever exists; `None` = healthy, the row stays silent
     /// (the clean geometry the settings pins hold).
     #[must_use]
     pub fn store_word(&self) -> Option<String> {
         if let Some(word) = self.memory_reason() {
             return Some(word.to_string());
+        }
+        if let Some(word) = self.write_reason() {
+            return Some(format!(
+                "{word} — writes are failing: the board may show rows the engine has already left"
+            ));
         }
         self.read_reason()
             .map(|w| format!("{w} — rows cannot be listed: the board, journal and inbox show less than the store holds"))
@@ -273,17 +302,36 @@ impl Store {
     /// a failure carries its why (char-safe, the 1292 law), a success
     /// clears the word ONLY for the mouth that spoke it.
     fn note_read<T>(&self, what: &str, r: &Result<T>) {
-        let mut slot = self.read_word.lock().unwrap_or_else(|e| e.into_inner());
+        self.note_mouth("read", &self.read_word, what, r);
+    }
+
+    /// Record a state write's outcome (the 1310 twin) — same law, its own
+    /// slot: a failing write must not be erased by a passing read.
+    fn note_write<T>(&self, what: &str, r: &Result<T>) {
+        self.note_mouth("write", &self.write_word, what, r);
+    }
+
+    /// The shared edge: a failure carries its why (char-safe, the 1292
+    /// law) into ITS OWN slot; a success clears the slot only for the
+    /// mouth that spoke it.
+    fn note_mouth<T>(
+        &self,
+        kind: &str,
+        slot: &std::sync::Mutex<Option<(String, String)>>,
+        what: &str,
+        r: &Result<T>,
+    ) {
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
         match r {
             Ok(_) => {
                 if slot.as_ref().is_some_and(|(w, _)| w == what) {
-                    tracing::info!("workflow store read recovered: {what}");
+                    tracing::info!("workflow store {kind} recovered: {what}");
                     *slot = None;
                 }
             }
             Err(e) => {
                 let word = crate::workflow::truncate(&format!("{what}: {e:#}"), 200);
-                tracing::warn!("workflow store read failing: {word}");
+                tracing::warn!("workflow store {kind} failing: {word}");
                 *slot = Some((what.to_string(), word));
             }
         }
@@ -298,56 +346,63 @@ impl Store {
         // path — CLI flag, TOML file, console form — funnels here; the
         // form refuses earlier, the boundary refuses always).
         crate::workflow::validate_spine(wf)?;
-        let conn = self.db();
-        let n = conn
-            .execute(
-                "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, verify,
-                                       max_iterations, require_gate, state, iterations, fired_task, note, created_at,
-                                       state_changed_at, wake_at, fired_task_status)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
-                 ON CONFLICT(id) DO NOTHING",
-                rusqlite::params![
-                    wf.id,
-                    wf.name,
-                    serde_json::to_string(&wf.sources).context("serialize sources")?,
-                    wf.join.as_str(),
-                    wf.dst_agent,
-                    wf.prompt,
-                    wf.verify
-                        .as_ref()
-                        .map(serde_json::to_string)
-                        .transpose()
-                        .context("serialize verify")?,
-                    i64::from(wf.max_iterations),
-                    i64::from(wf.require_gate),
-                    wf.state,
-                    i64::from(wf.iterations),
-                    wf.fired_task,
-                    wf.note,
-                    wf.created_at as i64,
-                    wf.state_changed_at as i64,
-                    // u64 → i64: saturate at i64::MAX (year 292M) — u64::MAX would wrap
-                    // negative and read back as 0.
-                    wf.wake_at.map(|t| t.min(i64::MAX as u64) as i64),
-                    wf.fired_task_status,
-                ],
-            )
-            .context("insert workflow")?;
-        self.prune_ended_workflows_locked(&conn);
-        if n == 1 {
-            self.record_locked(
-                &conn,
-                "armed",
-                &wf.id,
-                &format!(
-                    "join {} over {} source(s) → dst {}",
-                    wf.join.as_str(),
-                    wf.sources.len(),
-                    wf.dst_agent
-                ),
-            )?;
-        }
-        Ok(n == 1)
+        let r = (|| -> Result<bool> {
+            let conn = self.db();
+            let n = conn
+                .execute(
+                    "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, verify,
+                                           max_iterations, require_gate, state, iterations, fired_task, note, created_at,
+                                           state_changed_at, wake_at, fired_task_status)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+                     ON CONFLICT(id) DO NOTHING",
+                    rusqlite::params![
+                        wf.id,
+                        wf.name,
+                        serde_json::to_string(&wf.sources).context("serialize sources")?,
+                        wf.join.as_str(),
+                        wf.dst_agent,
+                        wf.prompt,
+                        wf.verify
+                            .as_ref()
+                            .map(serde_json::to_string)
+                            .transpose()
+                            .context("serialize verify")?,
+                        i64::from(wf.max_iterations),
+                        i64::from(wf.require_gate),
+                        wf.state,
+                        i64::from(wf.iterations),
+                        wf.fired_task,
+                        wf.note,
+                        wf.created_at as i64,
+                        wf.state_changed_at as i64,
+                        // u64 → i64: saturate at i64::MAX (year 292M) — u64::MAX would wrap
+                        // negative and read back as 0.
+                        wf.wake_at.map(|t| t.min(i64::MAX as u64) as i64),
+                        wf.fired_task_status,
+                    ],
+                )
+                .context("insert workflow")?;
+            self.prune_ended_workflows_locked(&conn);
+            if n == 1 {
+                self.record_locked(
+                    &conn,
+                    "armed",
+                    &wf.id,
+                    &format!(
+                        "join {} over {} source(s) → dst {}",
+                        wf.join.as_str(),
+                        wf.sources.len(),
+                        wf.dst_agent
+                    ),
+                )?;
+            }
+            Ok(n == 1)
+        })();
+        // The write mouth (the 1310 law): an arm that never landed must
+        // say so — the armer's rc says it too, but the store's own word
+        // is what F4 shows while the window lasts.
+        self.note_write("workflows insert", &r);
+        r
     }
 
     /// All workflows, newest first.
@@ -594,41 +649,45 @@ impl Store {
     /// Record a dispatch: `approved|armed → fired`, bump `iterations`, and set
     /// `fired_task` — one guarded UPDATE, so a crash can never split the three.
     pub fn set_fired(&self, id: &str, fired_task: &str, iterations: u32) -> Result<bool> {
-        let conn = self.db();
-        // The note dies with the fire: a stale `tick error: …` must not
-        // ride a healthy fired row (audit: the note was never cleared).
-        let n = conn
-            .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL, fired_task_status = NULL
-                 WHERE id = ?1 AND state IN ('armed', 'approved')",
-                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
-            )
-            .context("set fired")?;
-        if n == 1 {
-            // The handle book (wave 826): the task id becomes a permanent
-            // key — the journal speaks it, `drover log <id8>` must open it,
-            // even after a redispatch overwrites the `fired_task` column.
-            conn.execute(
-                "INSERT INTO fired_tasks (workflow_id, task_id, iteration, at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
-            )
-            .context("record fired task handle")?;
-            self.record_locked(
-                &conn,
-                "fired",
-                id,
-                // The evidence trail speaks the handle currency (the 811
-                // class): the journal line names the task the short way —
-                // the id8 opens `drover log <id8>` (wave 815), the full
-                // uuid stays in fired_task (machine truth).
-                &format!(
-                    "iteration {iterations} → task {}",
-                    crate::engine::short_id(fired_task)
-                ),
-            )?;
-        }
-        Ok(n == 1)
+        let r = (|| -> Result<bool> {
+            let conn = self.db();
+            // The note dies with the fire: a stale `tick error: …` must not
+            // ride a healthy fired row (audit: the note was never cleared).
+            let n = conn
+                .execute(
+                    "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL, fired_task_status = NULL
+                     WHERE id = ?1 AND state IN ('armed', 'approved')",
+                    rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
+                )
+                .context("set fired")?;
+            if n == 1 {
+                // The handle book (wave 826): the task id becomes a permanent
+                // key — the journal speaks it, `drover log <id8>` must open it,
+                // even after a redispatch overwrites the `fired_task` column.
+                conn.execute(
+                    "INSERT INTO fired_tasks (workflow_id, task_id, iteration, at) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
+                )
+                .context("record fired task handle")?;
+                self.record_locked(
+                    &conn,
+                    "fired",
+                    id,
+                    // The evidence trail speaks the handle currency (the 811
+                    // class): the journal line names the task the short way —
+                    // the id8 opens `drover log <id8>` (wave 815), the full
+                    // uuid stays in fired_task (machine truth).
+                    &format!(
+                        "iteration {iterations} → task {}",
+                        crate::engine::short_id(fired_task)
+                    ),
+                )?;
+            }
+            Ok(n == 1)
+        })();
+        self.note_write("set fired", &r);
+        r
     }
 
     /// Re-dispatch a follow-up iteration: `fired|verifying → fired` with a new
@@ -638,36 +697,40 @@ impl Store {
     /// crash-recovery path for a `fired` row that lost its task id): the
     /// workflow is mid-flight, so only these two states may re-fire.
     pub fn redispatch(&self, id: &str, fired_task: &str, iterations: u32) -> Result<bool> {
-        let conn = self.db();
-        let n = conn
-            .execute(
-                "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL, fired_task_status = NULL
-                 WHERE id = ?1 AND state IN ('fired', 'verifying')",
-                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
-            )
-            .context("redispatch workflow")?;
-        if n == 1 {
-            // The re-fired task joins the handle book (wave 826): iteration
-            // 2's id must open the evidence as readily as iteration 1's.
-            conn.execute(
-                "INSERT INTO fired_tasks (workflow_id, task_id, iteration, at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
-            )
-            .context("record redispatched task handle")?;
-            self.record_locked(
-                &conn,
-                "redispatch",
-                id,
-                // Same handle currency as `set_fired` — the re-fire is the
-                // same verb family, the same reader.
-                &format!(
-                    "iteration {iterations} → task {}",
-                    crate::engine::short_id(fired_task)
-                ),
-            )?;
-        }
-        Ok(n == 1)
+        let r = (|| -> Result<bool> {
+            let conn = self.db();
+            let n = conn
+                .execute(
+                    "UPDATE workflows SET state = 'fired', fired_task = ?2, iterations = ?3, state_changed_at = ?4, note = NULL, fired_task_status = NULL
+                     WHERE id = ?1 AND state IN ('fired', 'verifying')",
+                    rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
+                )
+                .context("redispatch workflow")?;
+            if n == 1 {
+                // The re-fired task joins the handle book (wave 826): iteration
+                // 2's id must open the evidence as readily as iteration 1's.
+                conn.execute(
+                    "INSERT INTO fired_tasks (workflow_id, task_id, iteration, at) \
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![id, fired_task, i64::from(iterations), now_ms() as i64],
+                )
+                .context("record redispatched task handle")?;
+                self.record_locked(
+                    &conn,
+                    "redispatch",
+                    id,
+                    // Same handle currency as `set_fired` — the re-fire is the
+                    // same verb family, the same reader.
+                    &format!(
+                        "iteration {iterations} → task {}",
+                        crate::engine::short_id(fired_task)
+                    ),
+                )?;
+            }
+            Ok(n == 1)
+        })();
+        self.note_write("redispatch", &r);
+        r
     }
 
     /// The host's word for the fired task right now (`queued` / `running`),
@@ -675,71 +738,87 @@ impl Store {
     /// parked row keeps whatever it had, and no renderer reads it there.
     /// The engine writes on CHANGE only, so a parked host costs no writes.
     pub fn set_fired_task_status(&self, id: &str, word: &str) -> Result<()> {
-        let conn = self.db();
-        conn.execute(
-            "UPDATE workflows SET fired_task_status = ?2 WHERE id = ?1 AND state = 'fired'",
-            rusqlite::params![id, word],
-        )
-        .context("set fired task status")?;
-        Ok(())
+        let r = (|| -> Result<()> {
+            let conn = self.db();
+            conn.execute(
+                "UPDATE workflows SET fired_task_status = ?2 WHERE id = ?1 AND state = 'fired'",
+                rusqlite::params![id, word],
+            )
+            .context("set fired task status")?;
+            Ok(())
+        })();
+        self.note_write("fired status", &r);
+        r
     }
 
     /// Park at the gate: `armed → needs_human:<reason>`.
     pub fn set_needs_human(&self, id: &str, reason: &str) -> Result<bool> {
-        let conn = self.db();
-        let n = conn
-            .execute(
-                // Park from `armed` (the join met) AND from `approved` (the
-                // sources changed shape while gated — the re-park contract,
-                // wave 161: the approval is void when the world moved).
-                "UPDATE workflows SET state = ?2, note = ?3, state_changed_at = ?4 WHERE id = ?1 AND state IN ('armed', 'approved')",
-                rusqlite::params![id, format!("needs_human:{reason}"), reason, now_ms() as i64],
-            )
-            .context("set needs_human")?;
-        if n == 1 {
-            self.record_locked(&conn, "parked", id, reason)?;
-        }
-        Ok(n == 1)
+        let r = (|| -> Result<bool> {
+            let conn = self.db();
+            let n = conn
+                .execute(
+                    // Park from `armed` (the join met) AND from `approved` (the
+                    // sources changed shape while gated — the re-park contract,
+                    // wave 161: the approval is void when the world moved).
+                    "UPDATE workflows SET state = ?2, note = ?3, state_changed_at = ?4 WHERE id = ?1 AND state IN ('armed', 'approved')",
+                    rusqlite::params![id, format!("needs_human:{reason}"), reason, now_ms() as i64],
+                )
+                .context("set needs_human")?;
+            if n == 1 {
+                self.record_locked(&conn, "parked", id, reason)?;
+            }
+            Ok(n == 1)
+        })();
+        self.note_write("park", &r);
+        r
     }
 
     /// Human approved: `needs_human:* → approved` (any reason matches — the
     /// approver read the note).
     pub fn approve(&self, id: &str) -> Result<bool> {
-        let conn = self.db();
-        let n = conn
-            .execute(
-                "UPDATE workflows SET state = 'approved', state_changed_at = ?2
-                 WHERE id = ?1 AND state LIKE 'needs_human%'",
-                rusqlite::params![id, now_ms() as i64],
-            )
-            .context("approve workflow")?;
-        if n == 1 {
-            self.record_locked(&conn, "approved", id, "gate released by a human")?;
-        }
-        Ok(n == 1)
+        let r = (|| -> Result<bool> {
+            let conn = self.db();
+            let n = conn
+                .execute(
+                    "UPDATE workflows SET state = 'approved', state_changed_at = ?2
+                     WHERE id = ?1 AND state LIKE 'needs_human%'",
+                    rusqlite::params![id, now_ms() as i64],
+                )
+                .context("approve workflow")?;
+            if n == 1 {
+                self.record_locked(&conn, "approved", id, "gate released by a human")?;
+            }
+            Ok(n == 1)
+        })();
+        self.note_write("approve", &r);
+        r
     }
 
     /// Kill a workflow from ANY live state (or replace one ending with another).
     /// Idempotent per ending: already-`cancelled` → false.
     pub fn set_ended(&self, id: &str, ending: Ending, note: Option<&str>) -> Result<bool> {
-        let conn = self.db();
-        let to = format!("ended:{}", ending.as_str());
-        let n = conn
-            .execute(
-                "UPDATE workflows SET state = ?2, note = COALESCE(?3, note), state_changed_at = ?4
-                 WHERE id = ?1 AND state <> ?2",
-                rusqlite::params![id, to, note, now_ms() as i64],
-            )
-            .context("set ended")?;
-        if n == 1 {
-            self.record_locked(
-                &conn,
-                "ended",
-                id,
-                &format!("{} — {}", ending.as_str(), note.unwrap_or("(no note)")),
-            )?;
-        }
-        Ok(n == 1)
+        let r = (|| -> Result<bool> {
+            let conn = self.db();
+            let to = format!("ended:{}", ending.as_str());
+            let n = conn
+                .execute(
+                    "UPDATE workflows SET state = ?2, note = COALESCE(?3, note), state_changed_at = ?4
+                     WHERE id = ?1 AND state <> ?2",
+                    rusqlite::params![id, to, note, now_ms() as i64],
+                )
+                .context("set ended")?;
+            if n == 1 {
+                self.record_locked(
+                    &conn,
+                    "ended",
+                    id,
+                    &format!("{} — {}", ending.as_str(), note.unwrap_or("(no note)")),
+                )?;
+            }
+            Ok(n == 1)
+        })();
+        self.note_write("set ended", &r);
+        r
     }
 
     /// Cancel = end with `cancelled` (the console's `x`, the CLI's `cancel`).
@@ -783,21 +862,29 @@ impl Store {
     /// write silently refuses where a verdict stands (the note column is
     /// status, not an event — nothing journals a refusal).
     pub fn set_note(&self, id: &str, note: &str) -> Result<()> {
-        let conn = self.db();
-        conn.execute(
-            "UPDATE workflows SET note = ?2 WHERE id = ?1 AND state NOT LIKE 'ended%'",
-            rusqlite::params![id, note],
-        )
-        .context("set workflow note")?;
-        Ok(())
+        let r = (|| -> Result<()> {
+            let conn = self.db();
+            conn.execute(
+                "UPDATE workflows SET note = ?2 WHERE id = ?1 AND state NOT LIKE 'ended%'",
+                rusqlite::params![id, note],
+            )
+            .context("set workflow note")?;
+            Ok(())
+        })();
+        self.note_write("set note", &r);
+        r
     }
 
     /// Append one recorded event (the run journal — every fire, verify,
     /// ending, delivery; `drover log` prints it). `reference` is the workflow
     /// or envelope id it belongs to.
     pub fn record(&self, kind: &str, reference: &str, detail: &str) -> Result<()> {
-        let conn = self.db();
-        self.record_locked(&conn, kind, reference, detail)
+        let r = {
+            let conn = self.db();
+            self.record_locked(&conn, kind, reference, detail)
+        };
+        self.note_write("journal event", &r);
+        r
     }
 
     /// `record` for a caller that already holds the connection mutex
@@ -1242,6 +1329,7 @@ impl Store {
             )?;
             self.prune_envelopes_locked(&conn);
         }
+        self.note_write("envelope queue", &Ok(env.clone()));
         Ok(env)
     }
 
@@ -1497,28 +1585,32 @@ impl Store {
         // Same border as the replied path: the failure's output text is
         // task output too and rides the reply column.
         let why = crate::workflow::strip_ansi(why);
-        let conn = self.db();
-        // The withdraw border (§5 spine, the 884 rule's envelope twin):
-        // only a LIVE letter (queued / delivered) can be failed. A REPLIED
-        // letter already has its verdict — the answer rode home — and a
-        // press that read a 5-s-stale board snapshot must not rewrite it
-        // (the 963 root: the inbox `x` used to overwrite delivered→failed
-        // and skip the TaskCancel — the task kept running while the row
-        // claimed "withdrawn — the delivery stops"). The journal speaks
-        // only a write that HAPPENED: 0 rows matched = the refusal below,
-        // no "failed:" line about a row we did not touch.
-        let n = conn
-            .execute(
-                "UPDATE envelopes SET state = 'failed', reply = COALESCE(?2, reply)
-                 WHERE id = ?1 AND state IN ('queued', 'delivered')",
-                rusqlite::params![id, why],
-            )
-            .context("fail envelope")?;
-        if n == 0 {
-            anyhow::bail!("the letter is not live — only queued or delivered can be withdrawn");
-        }
-        self.record_locked(&conn, "message", id, &format!("failed: {why}"))?;
-        Ok(())
+        let r = (|| -> Result<()> {
+            let conn = self.db();
+            // The withdraw border (§5 spine, the 884 rule's envelope twin):
+            // only a LIVE letter (queued / delivered) can be failed. A REPLIED
+            // letter already has its verdict — the answer rode home — and a
+            // press that read a 5-s-stale board snapshot must not rewrite it
+            // (the 963 root: the inbox `x` used to overwrite delivered→failed
+            // and skip the TaskCancel — the task kept running while the row
+            // claimed "withdrawn — the delivery stops"). The journal speaks
+            // only a write that HAPPENED: 0 rows matched = the refusal below,
+            // no "failed:" line about a row we did not touch.
+            let n = conn
+                .execute(
+                    "UPDATE envelopes SET state = 'failed', reply = COALESCE(?2, reply)
+                     WHERE id = ?1 AND state IN ('queued', 'delivered')",
+                    rusqlite::params![id, why],
+                )
+                .context("fail envelope")?;
+            if n == 0 {
+                anyhow::bail!("the letter is not live — only queued or delivered can be withdrawn");
+            }
+            self.record_locked(&conn, "message", id, &format!("failed: {why}"))?;
+            Ok(())
+        })();
+        self.note_write("envelope fail", &r);
+        r
     }
 
     fn query_many<P: rusqlite::Params>(&self, sql: &str, params: P) -> Result<Vec<Workflow>> {
@@ -2001,6 +2093,62 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// The write mouth (wave 1310, the read mouth's twin): a failing
+    /// STATE write carries its why, another mouth's success does not
+    /// erase it, and the failing mouth's own recovery clears it. Red on
+    /// the old form by construction: there was no word — the tick's
+    /// re-derivation would retry the write silently while the board
+    /// showed a row the engine had already left.
+    #[test]
+    fn a_failing_write_carries_its_word_until_that_mouth_recovers() {
+        let dir = std::env::temp_dir().join(format!("drover-write-word-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("write-word.db"));
+        assert!(
+            store.write_reason().is_none(),
+            "a healthy store says nothing about its writes"
+        );
+        // Poison the WRITE mouth with precision: a trigger denies every
+        // UPDATE on workflows while reads (SELECT) stay honest — the same
+        // shape the live E2E drives (reversible, no permission games).
+        store
+            .db()
+            .execute(
+                "CREATE TRIGGER deny_wf_update_1310 BEFORE UPDATE ON workflows BEGIN \
+                 SELECT RAISE(ABORT, 'poison-1310: writes denied'); END",
+                [],
+            )
+            .unwrap();
+        // The trigger fires per-row: the write must MATCH a row to be denied.
+        store.insert(&wf("target-1310")).unwrap();
+        let r = store.set_note("target-1310", "note");
+        assert!(r.is_err(), "the denied write fails");
+        let word = store
+            .write_reason()
+            .expect("the failing write carries its word");
+        assert!(word.contains("set note"), "names the mouth: {word}");
+        assert!(word.contains("poison-1310"), "carries the cause: {word}");
+        // THE edge: a passing READ says nothing about the broken write
+        // mouth — the word stays.
+        store.list().unwrap();
+        assert!(
+            store.write_reason().is_some(),
+            "a read's success does not clear the write word"
+        );
+        // Recovery is the failing mouth's own: the trigger is gone, the
+        // same write lands — the word clears.
+        store
+            .db()
+            .execute("DROP TRIGGER deny_wf_update_1310", [])
+            .unwrap();
+        store.set_note("target-1310", "note").unwrap();
+        assert!(
+            store.write_reason().is_none(),
+            "the failing mouth's own recovery clears its word"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
