@@ -157,6 +157,13 @@ drover — the console
               note, ←/→ move the caret, ctrl+u/k/w/d edit mid-line,
               Enter
               keeps, esc clears) · N of M keeps its place in the header
+              other consoles' parks ride here too: a peer console that
+              parks announces its word and the board grows a red
+              `── needs you elsewhere ──` section under your rows —
+              display-only: the cursor and the mouse cannot aim them
+              (the y lives on that console), and n walks YOUR rows —
+              with parks on the board it says where they live instead
+              of a bare nothing-waits line
               a → arm form: ctrl+n jumps to the gate row
               (after R re-arm: one press lands on the gate)
               the prompt is multi-line: ctrl+j breaks a line
@@ -1112,6 +1119,34 @@ mod info_tests {
         assert!(
             HELP.contains("private tmux"),
             "the local companion's isolation is stated"
+        );
+    }
+
+    #[test]
+    fn help_speaks_the_foreign_park_section_and_its_law() {
+        // The 1287/1288 tail: the foreign word lives in README only —
+        // the console's own key doc never named the section or the law.
+        // A red section that appears on the board must be spoken where
+        // the operator reads (F1, `/`-findable).
+        assert!(
+            HELP.contains("── needs you elsewhere ──"),
+            "the section's exact glyph line is in HELP"
+        );
+        assert!(
+            HELP.contains("the cursor and the mouse cannot aim them"),
+            "the display-only law rides"
+        );
+        assert!(
+            HELP.contains("the y lives on that console"),
+            "where the y lives is the point of the section"
+        );
+        assert!(
+            HELP.contains("says where they live instead") || HELP.contains("says where they live"),
+            "the n-walk words point at foreign parks"
+        );
+        assert!(
+            !HELP.contains("approve another console"),
+            "no approval promise: the y lives there, not here"
         );
     }
 

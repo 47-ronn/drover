@@ -579,9 +579,34 @@ pub(crate) fn needs_you_walk_words(
         "the only needs-you row is under your cursor".into()
     } else if board_rows(board).iter().any(|(w, _)| w.is_needs_human()) {
         FILTER_HIDES_EVERY_ROW.into()
+    } else if !board.foreign_needs.is_empty() {
+        foreign_park_words(&board.foreign_needs)
     } else {
         "no needs-you rows — nothing waits on you".into()
     }
+}
+
+/// The words `n` speaks when nothing waits HERE but the board visibly
+/// carries other consoles' parks (the 1288 section): a bare "nothing
+/// waits on you" under parked rows reads as a lie — the words name the
+/// parks and the console that holds the y (the 1287 law: the y lives
+/// there). The count sums every peer's word (a count-only peer counts);
+/// up to two names ride — the header's cap, more peers make the toast a
+/// report — and `and more` hands the rest to the section below. The
+/// filter case keeps precedence: hidden local questions are the filter's
+/// own escape hatch, not the foreign story.
+pub(crate) fn foreign_park_words(foreign: &[drover_core::board::ForeignNeeds]) -> String {
+    let total: usize = foreign.iter().map(|f| f.count).sum();
+    let who = if foreign.len() > 2 {
+        format!("{} · {} and more", foreign[0].peer, foreign[1].peer)
+    } else {
+        foreign
+            .iter()
+            .map(|f| f.peer.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    format!("nothing waits on you — {total} parked on {who} · y lives there")
 }
 
 /// The words the board speaks and RENDERS when the filter hides every row —
@@ -1241,6 +1266,79 @@ mod tests {
         assert_eq!(
             needs_you_walk_words(&board, &shown, 0),
             FILTER_HIDES_EVERY_ROW
+        );
+    }
+
+    /// The parks the walk cannot cross still speak (the 1288 tail): with
+    /// foreign parks ON the board, bare "nothing waits on you" reads as a
+    /// lie — the words name the parks and the console holding the y. The
+    /// filter keeps precedence (hidden local questions are esc's job).
+    #[test]
+    fn the_walk_points_at_the_parks_it_cannot_walk_to() {
+        let quiet = vec![(test_wf("d"), "ended")];
+        // One peer: the count and the name ride, the law closes the line.
+        let board = Board {
+            workflows: quiet.iter().map(|(w, _)| w.clone()).collect(),
+            foreign_needs: vec![foreign("drover-a", 2, &[("f956b2c8", "w1289 gate")])],
+            ..Default::default()
+        };
+        assert_eq!(next_needs_you(&quiet, 0), None);
+        assert_eq!(
+            needs_you_walk_words(&board, &quiet, 0),
+            "nothing waits on you — 2 parked on drover-a · y lives there"
+        );
+        // A count-only peer (no parked detail rode) still counts.
+        let board = Board {
+            foreign_needs: vec![foreign("drover-b", 1, &[])],
+            ..Default::default()
+        };
+        assert_eq!(
+            needs_you_walk_words(&board, &[], 0),
+            "nothing waits on you — 1 parked on drover-b · y lives there"
+        );
+        // Two peers: both names ride.
+        let board = Board {
+            foreign_needs: vec![foreign("drover-a", 2, &[]), foreign("drover-b", 1, &[])],
+            ..Default::default()
+        };
+        assert_eq!(
+            needs_you_walk_words(&board, &[], 0),
+            "nothing waits on you — 3 parked on drover-a · drover-b · y lives there"
+        );
+        // Three peers: two names, `and more` — the toast is a shout, not a
+        // report (the header's cap); the section below holds the rest.
+        let board = Board {
+            foreign_needs: vec![
+                foreign("drover-a", 2, &[]),
+                foreign("drover-b", 1, &[]),
+                foreign("drover-c", 1, &[]),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            needs_you_walk_words(&board, &[], 0),
+            "nothing waits on you — 4 parked on drover-a · drover-b and more · y lives there"
+        );
+        // The filter keeps precedence: hidden local questions beat the
+        // foreign story — esc clears the filter, the walk resumes.
+        let board = Board {
+            workflows: vec![gated_wf("hidden"), test_wf("d")],
+            foreign_needs: vec![foreign("drover-a", 1, &[])],
+            ..Default::default()
+        };
+        assert_eq!(
+            needs_you_walk_words(&board, &[(test_wf("d"), "ended")], 0),
+            FILTER_HIDES_EVERY_ROW
+        );
+        // A quiet room keeps the old phrase — the foreign branch exists
+        // only when the board visibly carries parks.
+        let board = Board {
+            workflows: quiet.iter().map(|(w, _)| w.clone()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            needs_you_walk_words(&board, &quiet, 0),
+            "no needs-you rows — nothing waits on you"
         );
     }
 
