@@ -435,6 +435,20 @@ pub fn validate_spine(wf: &Workflow) -> anyhow::Result<()> {
                 "workflow {label} must be one line — it rides single-line surfaces (the board row, the list, toasts); the multi-line text belongs in the prompt"
             );
         }
+        // One CLEAN line, not just one line (the §5 ANSI law reaching the
+        // room's carrier, wave 1290): since the needs-you tags (1287) a
+        // workflow name rides to EVERY console's board in the room, and a
+        // control byte in a rendered span is bytes to the terminal — an
+        // ESC smuggles escapes onto the peer's screen, a tab breaks the
+        // columns. The mouths that re-render the name sanitize themselves
+        // (the OSC 9 pulse, the tab title); the border refuses the class
+        // at the source. C0+C1+DEL (`char::is_control`): the escape
+        // family, tab, CSI/ST single-byte C1 forms.
+        if text.chars().any(char::is_control) {
+            anyhow::bail!(
+                "workflow {label} must be one clean line — control characters (escape/tab) break the surfaces it rides; the name is operator text, not bytes"
+            );
+        }
     }
     // The verify step is optional, but a PRESENT one must carry a command:
     // an empty command runs an empty shell line — exit 0, "verified:

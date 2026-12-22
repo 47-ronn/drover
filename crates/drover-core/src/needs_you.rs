@@ -91,6 +91,25 @@ pub const PARKED_TAGS_CAP: usize = 3;
 /// One parked workflow as the tags carry it: (id8, name).
 pub type ParkedWf = (String, String);
 
+/// The name as the tags carry it — one CLEAN line (the §5 ANSI law on the
+/// room's carrier, wave 1290): a store name predating the 1290 spine could
+/// hold control bytes, and a tag renders as a span on every peer console's
+/// board — bytes to the terminal, not text. ANSI sequences go whole (the
+/// `[31m` remainder is garbage, not a color), whitespace controls fold to a
+/// space, the rest of the C0/C1 family is dropped. The id8 and the count
+/// are foreign words and never pass through here.
+#[must_use]
+pub fn clean_tag_name(name: &str) -> String {
+    crate::workflow::strip_ansi(name)
+        .chars()
+        .map(|ch| match ch {
+            '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' => ' ',
+            other => other,
+        })
+        .filter(|ch| !ch.is_control())
+        .collect()
+}
+
 /// The tags announcing this console's needs-you board: none when nothing
 /// parks (absence IS the zero — an announce with `[]` only ever fires to
 /// CLEAR a previous word), else the count tag plus up to
@@ -104,6 +123,7 @@ pub fn needs_you_tags(parked: &[ParkedWf]) -> Vec<String> {
     }
     let mut tags = vec![format!("{CONSOLE_TAG_PREFIX}needs-you={}", parked.len())];
     tags.extend(parked.iter().take(PARKED_TAGS_CAP).map(|(id8, name)| {
+        let name: String = clean_tag_name(name);
         let name: String = name.chars().take(40).collect();
         format!("{CONSOLE_TAG_PREFIX}parked={id8} {name}")
     }));
@@ -127,7 +147,7 @@ pub fn foreign_needs_from_tags(tags: &[String]) -> Option<(usize, Vec<ParkedWf>)
         .iter()
         .filter_map(|t| t.strip_prefix(parked_prefix.as_str()))
         .filter_map(|rest| rest.split_once(' '))
-        .map(|(id8, name)| (id8.to_string(), name.to_string()))
+        .map(|(id8, name)| (id8.to_string(), clean_tag_name(name)))
         .collect();
     Some((count, parked))
 }
@@ -297,5 +317,35 @@ mod tests {
             foreign_needs_from_tags(&["drover:needs-you=3".to_string()]).expect("parses");
         assert_eq!(count, 3);
         assert!(parked.is_empty());
+    }
+
+    /// The tag border carries one CLEAN line (1290, the §5 ANSI law): a
+    /// name predating the 1290 spine could hold control bytes, and a tag
+    /// renders as a span on every peer console's board — bytes to the
+    /// terminal. ANSI sequences go WHOLE (no `[31m` remainder), whitespace
+    /// controls fold to a space, the escape family drops; the count and
+    /// the id8 are foreign words and never pass through the cleaner.
+    #[test]
+    fn the_tag_border_carries_a_clean_line_both_directions() {
+        // Parse side (peer data): a hostile tag renders clean.
+        let (count, parked) = foreign_needs_from_tags(&[
+            "drover:needs-you=1".to_string(),
+            format!("drover:parked=ab12cd34 {}", "\u{1b}[31mred\u{1b}[0m\twf"),
+        ])
+        .expect("parses");
+        assert_eq!(count, 1);
+        assert_eq!(parked[0].0, "ab12cd34", "the id8 never passes the cleaner");
+        assert_eq!(
+            parked[0].1, "red wf",
+            "no escape, no remainder: {}",
+            parked[0].1
+        );
+        // Announce side (old store): the tags are built clean too.
+        let tags = needs_you_tags(&[("ab12cd34".into(), "ev\u{9b}il\u{7}name".into())]);
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[1], "drover:parked=ab12cd34 evilname", "{:?}", tags[1]);
+        // A clean name passes untouched — the law costs nothing honest.
+        let tags = needs_you_tags(&[("ab12cd34".into(), "w1290 the gate".into())]);
+        assert_eq!(tags[1], "drover:parked=ab12cd34 w1290 the gate");
     }
 }

@@ -1880,6 +1880,38 @@ mod tests {
     }
 
     #[test]
+    fn insert_refuses_a_control_byte_name_or_dst_and_a_control_prompt_rides() {
+        // One CLEAN line, not just one line (1290): since the needs-you
+        // tags (1287) a name rides to every console's board in the room —
+        // an ESC in a rendered span is bytes to the peer's terminal, the
+        // §5 ANSI class at a new border. The PROMPT stays free: content,
+        // rendered stripped everywhere.
+        let store = tmp_store("spine-controls");
+        let mut w = wf("spine-controls");
+        w.name = "\u{1b}[31mred".into();
+        let err = store.insert(&w).unwrap_err().to_string();
+        assert!(err.contains("name must be one clean line"), "{err}");
+        w.name = "tab\tname".into();
+        let err = store.insert(&w).unwrap_err().to_string();
+        assert!(err.contains("one clean line"), "{err}");
+        w.name = "ok".into();
+        w.dst_agent = "lo\u{9b}cal".into();
+        let err = store.insert(&w).unwrap_err().to_string();
+        assert!(err.contains("dst must be one clean line"), "{err}");
+        // The single-byte C1 CSI form and DEL are the same class.
+        w.dst_agent = "local".into();
+        w.name = "del\u{7f}x".into();
+        let err = store.insert(&w).unwrap_err().to_string();
+        assert!(err.contains("one clean line"), "{err}");
+        w.name = "ok".into();
+        w.prompt = "run \u{1b}[31mcolored\u{1b}[0m checks".into();
+        assert!(
+            store.insert(&w).is_ok(),
+            "the prompt is content — its render paths strip, the border does not gate it"
+        );
+    }
+
+    #[test]
     fn insert_refuses_a_multiline_name_or_dst_and_a_multiline_prompt_rides() {
         // The 715–720 display class at the border: name/dst ride single-line
         // surfaces (board row span, list column, toasts) — a pasted

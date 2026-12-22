@@ -274,6 +274,19 @@ pub fn validate_spine(to_agent: &str, topic: &str, payload: &str) -> anyhow::Res
             "envelope topic must be one line — it rides the message header and the inbox rows"
         );
     }
+    // One CLEAN line for both (the §5 ANSI law, wave 1290): the to and the
+    // topic render as spans on the inbox rows and ride the dispatched
+    // header — a control byte in a span is bytes to the terminal, the same
+    // escape-smuggling class the workflow name's spine refuses at its
+    // border. The PAYLOAD stays free: it is content, rendered stripped
+    // (the inbox detail strips at render).
+    for (label, text) in [("to", to_agent), ("topic", topic)] {
+        if text.chars().any(char::is_control) {
+            anyhow::bail!(
+                "envelope {label} must be one clean line — control characters (escape/tab) break the surfaces it rides"
+            );
+        }
+    }
     if payload.trim().is_empty() {
         anyhow::bail!("envelope payload is empty — nothing to send");
     }
@@ -300,6 +313,31 @@ mod spine_tests {
         );
         let err = validate_spine("", "review", "").unwrap_err().to_string();
         assert!(err.contains("to is empty"), "the to fires first: {err}");
+    }
+
+    #[test]
+    fn the_mail_spine_refuses_control_bytes_in_to_and_topic() {
+        // One CLEAN line (1290, the §5 ANSI law): to and topic render as
+        // spans on the inbox rows and ride the dispatched header — an ESC
+        // in a span is bytes to the terminal, the same class the workflow
+        // name's spine refuses. The payload is content: rendered stripped,
+        // the border does not gate it.
+        let err = validate_spine("\u{1b}[31mev", "review", "hi")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("to must be one clean line"), "{err}");
+        let err = validate_spine("local", "top\tic", "hi")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("topic must be one clean line"), "{err}");
+        let err = validate_spine("local", "top\u{9c}ic", "hi")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("topic must be one clean line"), "{err}");
+        assert!(
+            validate_spine("local", "review", "pay\u{1b}[31mload").is_ok(),
+            "the payload is a letter — its render strips"
+        );
     }
 
     #[test]
