@@ -438,4 +438,93 @@ async fn failed_reply_fails_the_envelope_not_the_engine() {
     assert_eq!(states, vec!["delivered".to_string(), "failed".to_string()]);
 }
 
+// === the reaper's third hand reaches the letters (wave 1350) =============
+
+/// A letter delivered to `local` BEFORE the boot reap ran under the reaped
+/// orphan companion — its executor tree died with the group kill, the
+/// answer can never come (#74: the registry still calls the corpse
+/// `running`). The collect poll flips the row ✗ with the reaper's word
+/// instead of holding the letter hostage until the operator guesses.
+#[tokio::test]
+async fn a_letter_predating_the_reap_dies_instead_of_hostage_waiting() {
+    let s = tmp_store("reap-letter");
+    let env = s
+        .queue_envelope("local", "handoff", "continue the work", "drover-test")
+        .unwrap();
+    // Delivered (stamped) BEFORE the reap; the fake task id is long so the
+    // id8 currency is real.
+    let task_id = "task-letter-1111-full-uuid";
+    assert!(s.set_envelope_delivered(&env.id, task_id).unwrap());
+    // The boot reaped an orphan companion AFTER the delivery.
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::with_task("local", task_id, TaskStatus::Running, "");
+    tick(&s, &fleet, "drover").await; // collect sees the corpse
+    let e = &s.envelopes().unwrap()[0];
+    assert_eq!(e.state, "failed", "the corpse's answer cannot come");
+    let why = e.reply.as_deref().expect("the honest why");
+    let short = short_id(task_id);
+    assert!(
+        why.contains(&format!(
+            "letter task {short} died with the reaped orphan companion (pid 4242)"
+        )),
+        "the why names the reaped executor: {why}"
+    );
+    assert!(!why.contains(task_id), "no full uuid: {why}");
+    // The trail speaks the verdict once: the failed record is the news.
+    let details: Vec<String> = s
+        .events(&s.envelopes().unwrap()[0].id)
+        .unwrap()
+        .into_iter()
+        .map(|ev| ev.detail)
+        .collect();
+    assert!(
+        details.iter().any(|d| d.contains("failed: letter task")),
+        "the journal carries the reaper's word: {details:?}"
+    );
+    // The row is off the poll list: the second tick asks the peer nothing.
+    assert!(s.delivered_envelopes().unwrap().is_empty());
+}
+
+/// A letter delivered AFTER the reap is nobody's corpse — the fresh
+/// companion owns the task and the plain wave-735 wait stands.
+#[tokio::test]
+async fn a_letter_delivered_after_the_reap_keeps_its_plain_wait() {
+    let s = tmp_store("reap-letter-young");
+    // The reap happened BEFORE the delivery.
+    s.record_boot_reap(4242, crate::now_ms()).unwrap();
+    s.queue_envelope("local", "handoff", "continue the work", "drover-test")
+        .unwrap();
+    let fleet = FakeFleet::default();
+    tick(&s, &fleet, "drover").await; // delivered now, after the reap
+    let task_id = s.envelopes().unwrap()[0].task_id.clone().unwrap();
+    let fleet = FakeFleet::with_task("local", &task_id, TaskStatus::Running, "");
+    tick(&s, &fleet, "drover").await;
+    let e = &s.envelopes().unwrap()[0];
+    assert_eq!(
+        e.state, "delivered",
+        "a live executor is waited for, not failed"
+    );
+    assert!(s.delivered_envelopes().unwrap().len() == 1);
+}
+
+/// A letter to a REMOTE host predating the reap never was the local
+/// companion's executor — the reaper's hand does not reach it.
+#[tokio::test]
+async fn a_letter_to_a_remote_host_is_not_the_reapers() {
+    let s = tmp_store("reap-letter-remote");
+    s.queue_envelope("faraway", "handoff", "continue the work", "drover-test")
+        .unwrap();
+    let fleet = FakeFleet::default();
+    tick(&s, &fleet, "drover").await; // delivered before the reap
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let task_id = s.envelopes().unwrap()[0].task_id.clone().unwrap();
+    let fleet = FakeFleet::with_task("faraway", &task_id, TaskStatus::Running, "");
+    tick(&s, &fleet, "drover").await;
+    let e = &s.envelopes().unwrap()[0];
+    assert_eq!(
+        e.state, "delivered",
+        "a remote executor is the remote host's business"
+    );
+}
+
 // === P2 #9 dobór: workflow lifecycle events in the console journal =====

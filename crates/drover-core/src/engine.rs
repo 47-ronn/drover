@@ -641,6 +641,9 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
             return;
         }
     };
+    // The reaper's knowledge for this tick: the boot reap is written once
+    // at startup, before any tick — one read here, not one per letter.
+    let boot_reap = store.last_boot_reap().ok().flatten();
     for env in delivered {
         let Some(task_id) = env.task_id.clone() else {
             let _ = store.set_envelope_failed(&env.id, "delivered without a task id");
@@ -666,7 +669,39 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
                         &t.error.unwrap_or_else(|| "task failed".into()),
                     );
                 }
-                _ => {} // queued / running — the host AI is still answering
+                // The reaper's third hand (the 1349 promise reaching the
+                // letters): a letter delivered to `local` BEFORE the boot
+                // reap ran under the reaped orphan companion — its executor
+                // tree died with the group kill (/proc-proven), the answer
+                // can never come, and the peer's registry may still call the
+                // corpse `running` (#74). The console knows the death it
+                // made: flip the row ✗ honestly now instead of holding the
+                // letter hostage until the operator guesses. The stamp is
+                // unknown (or missing) — nothing is proven, the plain wait
+                // stands; a remote destination never was the local
+                // companion's executor.
+                TaskStatus::Queued | TaskStatus::Running => {
+                    let reaped_executor =
+                        if t.status == TaskStatus::Running && env.to_agent == "local" {
+                            boot_reap.filter(|(_, reap_at)| {
+                                env.delivered_at.is_some_and(|at| at > 0 && at < *reap_at)
+                            })
+                        } else {
+                            None
+                        };
+                    if let Some((reap_pid, _reap_at)) = reaped_executor {
+                        let why = format!(
+                            "letter task {} died with the reaped orphan companion (pid {reap_pid}): the console restarted uncleanly and the boot reaped its executor — the answer cannot come",
+                            short_id(&task_id),
+                        );
+                        let _ = store.set_envelope_failed(&env.id, &why);
+                        tracing::info!(
+                            "drover: message {} died with the reaped executor: {why}",
+                            env.id
+                        );
+                        continue;
+                    }
+                }
             },
             Probe::Missing => {
                 let _ = store.set_envelope_failed(&env.id, "task vanished on the destination");
