@@ -229,6 +229,20 @@ drover --relay wss://relay.example:8080 --room dev --token <secret>
 # Headless (just the engine — daemon-style):
 drover --headless --room dev --token <secret>
 
+# The room resolves flag > `DROVER_*` env > default (the same law the
+# child agents speak). Scripts prefer the env form — `DROVER_RELAY`,
+# `DROVER_ROOM`, `DROVER_TOKEN`, `DROVER_ID`, `DROVER_NAME`,
+# `DROVER_TAGS`, `DROVER_ENCRYPTION_KEY` keep the token out of `ps`.
+# `--id`/`--name` matter when two consoles share a room (each needs its
+# own identity), `--tags` ride the roster's presence,
+# `--encryption-key` overrides the E2E key derived from the token.
+#
+# The local companion's autonomous runner is yours to replace — any
+# command that takes the prompt as its arguments runs plain-script
+# workflows over the fleet (`--local-runner 'bash run.sh'`); the
+# default auto-detects opencode/claude/codex, and `--no-local-agent`
+# runs drover alone (send-only, nothing dispatched at home).
+
 # Arm a workflow: when tasks t1 (on web-1) AND t2 (on web-2) finish,
 # dispatch a prompt to web-1, then verify with `cargo test`, up to 3 rounds,
 # but only after I approve:
