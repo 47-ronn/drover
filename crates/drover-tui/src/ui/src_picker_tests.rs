@@ -2264,6 +2264,7 @@ fn inbox_refresh_keeps_the_withdrawn_rows_failed_until_the_board_agrees() {
         &mut cursor,
         &query,
         &board.envelopes,
+        &board.envelopes,
         &mut ui.locally_failed_mail,
     );
     assert_eq!(mail[0].state, "failed", "the ✗ survives the stale board");
@@ -2284,6 +2285,7 @@ fn inbox_refresh_keeps_the_withdrawn_rows_failed_until_the_board_agrees() {
         &mut mail,
         &mut cursor,
         &query,
+        &board.envelopes,
         &board.envelopes,
         &mut ui.locally_failed_mail,
     );

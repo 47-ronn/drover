@@ -216,18 +216,41 @@ pub fn refresh(
     cursor: &mut usize,
     query: &str,
     live: &[Envelope],
+    board_mail: &[Envelope],
     locally_failed: &mut Vec<String>,
 ) {
     let selected = inbox_filtered(mail, query)
         .get(*cursor)
         .map(|e| e.id.clone());
     *mail = sorted_newest_first(live);
-    locally_failed.retain(|id| match mail.iter_mut().find(|e| &e.id == id) {
-        Some(e) if e.state != "failed" => {
-            e.state = "failed".into();
-            true
+    locally_failed.retain(|id| {
+        // The quiet set holds until the BOARD's row agrees — the same
+        // surface the lifecycle diff reads (note_envelopes runs on the
+        // tick's snapshot BEFORE this render's refresh in the loop
+        // order, so the drop can only happen after the diff consumed
+        // the transition silently). The STORE flips at the press;
+        // keying the drop on the store-merged mail reopened the 961
+        // ghost window (the live 1319 find: the operator's own withdraw
+        // rang `mail → … FAILED` AND the out-of-band pulse one engine
+        // tick later, because the store already said failed while the
+        // board still said queued). A letter the board has not shown
+        // yet holds its id — its first sighting must stay quiet too.
+        // A letter gone from BOTH the board and the store truth can
+        // never carry a transition again — its id spends (no leak).
+        let board_failed = board_mail
+            .iter()
+            .any(|e| e.id == *id && e.state == "failed");
+        let gone_everywhere =
+            !board_mail.iter().any(|e| e.id == *id) && !mail.iter().any(|e| e.id == *id);
+        // The verdict still SHOWS at once: the store truth paints the
+        // row (the patch covers the store-read-error fallback, whose
+        // rows came from the board mirror).
+        if let Some(row) = mail.iter_mut().find(|e| e.id == *id) {
+            if row.state != "failed" {
+                row.state = "failed".into();
+            }
         }
-        _ => false,
+        !(board_failed || gone_everywhere)
     });
     let visible = inbox_filtered(mail, query);
     // The selection rides its envelope's id; when that envelope is gone the
@@ -1240,7 +1263,14 @@ mod render_smoke_tests {
         let b = with_id(env(), "e2", 5_000, "queued", None);
         let mut mail = vec![a.clone()];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "", &[a, b], &mut Vec::new());
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            &[a.clone(), b.clone()],
+            &[a.clone(), b.clone()],
+            &mut Vec::new(),
+        );
         assert_eq!(mail.len(), 2, "the new envelope landed");
         assert_eq!(mail[0].id, "e2", "newest first");
         assert_eq!(mail[1].id, "e1");
@@ -1252,7 +1282,14 @@ mod render_smoke_tests {
         let replied = with_id(env(), "e1", 0, "replied", Some("pong"));
         let mut mail = vec![queued];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "", &[replied], &mut Vec::new());
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            std::slice::from_ref(&replied),
+            std::slice::from_ref(&replied),
+            &mut Vec::new(),
+        );
         assert_eq!(mail[0].state, "replied", "the mark flips without reopen");
         assert_eq!(mail[0].reply.as_deref(), Some("pong"));
     }
@@ -1265,7 +1302,14 @@ mod render_smoke_tests {
         let b = with_id(env(), "e2", 5_000, "queued", None);
         let mut mail = vec![a.clone()];
         let mut cursor = 0; // a is selected
-        refresh(&mut mail, &mut cursor, "", &[a, b], &mut Vec::new());
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            &[a.clone(), b.clone()],
+            &[a.clone(), b.clone()],
+            &mut Vec::new(),
+        );
         assert_eq!(mail[cursor].id, "e1", "the selection rode its id");
     }
 
@@ -1277,7 +1321,14 @@ mod render_smoke_tests {
         let mut cursor = 0;
         // a vanished from the board (e.g. withdrawn elsewhere): the cursor
         // stays at the same screen position, clamped.
-        refresh(&mut mail, &mut cursor, "", &[b], &mut Vec::new());
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            std::slice::from_ref(&b),
+            std::slice::from_ref(&b),
+            &mut Vec::new(),
+        );
         assert_eq!(cursor, 0, "no jump to the ends");
     }
 
@@ -1324,6 +1375,7 @@ mod render_smoke_tests {
             &mut cursor,
             "",
             std::slice::from_ref(&delivered),
+            std::slice::from_ref(&delivered),
             &mut local,
         );
         assert_eq!(
@@ -1334,7 +1386,14 @@ mod render_smoke_tests {
         // The board catches up: the row is failed FROM THE BOARD, and the
         // local knowledge is spent.
         let failed = with_id(env(), "e1", 0, "failed", None);
-        refresh(&mut mail, &mut cursor, "", &[failed], &mut local);
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            std::slice::from_ref(&failed),
+            std::slice::from_ref(&failed),
+            &mut local,
+        );
         assert_eq!(mail[0].state, "failed");
         assert!(
             local.is_empty(),
@@ -1348,7 +1407,14 @@ mod render_smoke_tests {
         let mut mail = vec![];
         let mut cursor = 0;
         let mut local = vec!["e-gone".to_string()];
-        refresh(&mut mail, &mut cursor, "", &[survivor], &mut local);
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            std::slice::from_ref(&survivor),
+            std::slice::from_ref(&survivor),
+            &mut local,
+        );
         assert!(local.is_empty(), "a vanished row spends the id (no leak)");
         assert_eq!(mail.len(), 1);
     }
@@ -1361,7 +1427,14 @@ mod render_smoke_tests {
         let b = with_id(env(), "e2", 5_000, "queued", None);
         let mut mail = vec![a.clone()];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "wave156", &[a, b], &mut Vec::new());
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "wave156",
+            &[a.clone(), b.clone()],
+            &[a.clone(), b.clone()],
+            &mut Vec::new(),
+        );
         assert_eq!(mail[cursor].id, "e1", "still on a inside the filter");
     }
 
@@ -1370,7 +1443,7 @@ mod render_smoke_tests {
         let a = env();
         let mut mail = vec![a];
         let mut cursor = 0;
-        refresh(&mut mail, &mut cursor, "", &[], &mut Vec::new());
+        refresh(&mut mail, &mut cursor, "", &[], &[], &mut Vec::new());
         assert!(mail.is_empty());
         assert_eq!(cursor, 0, "clamped, not underflowed");
     }
@@ -2394,6 +2467,7 @@ mod tests {
         // ghost must NOT speak.
         let mut failed = env("failed", None, 100);
         failed.id = id.clone();
+        let failed_board = failed.clone();
         let (events, seen) = crate::notify::envelope_transitions(
             &ui.seen_env,
             std::slice::from_ref(&failed),
@@ -2414,6 +2488,7 @@ mod tests {
             &mut cursor,
             "",
             &[failed],
+            std::slice::from_ref(&failed_board),
             &mut ui.locally_failed_mail,
         );
         assert!(
@@ -2444,6 +2519,98 @@ mod tests {
         );
         assert_eq!(events.len(), 1, "a failure we did not cause stays loud");
         assert!(events[0].1, "and loud means the error style");
+    }
+
+    /// THE STALE-WINDOW RACE (the live 1319 find, byte-proofed on the
+    /// stand): the STORE flips at the press, the BOARD flips on the
+    /// engine tick — and render's refresh runs BETWEEN them, every
+    /// frame. Keying the quiet-set drop on the store-merged mail spent
+    /// the id one frame after the press, so the board's queued → failed
+    /// catch-up a tick later read as NEWS: the ghost `mail → … FAILED`
+    /// toast AND the out-of-band pulse rang on the operator's own
+    /// withdraw (the 961 ghost the branch comments claim is covered).
+    /// The drop keys on the BOARD now: refresh in the stale window
+    /// holds the id, the diff consumes the transition silently, and
+    /// only the board-agreed frame spends it.
+    #[test]
+    fn refresh_in_the_stale_window_holds_the_quiet_id_until_the_board_agrees() {
+        let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+        let queued = ui
+            .store
+            .queue_envelope("nosuchhost", "race1319", "withdraw me", "me")
+            .unwrap();
+        // First sight seeds silently (boot history is not news).
+        let (_, seen) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&queued),
+            &[],
+            true,
+        );
+        ui.seen_env = seen;
+        // The press: the store flipped, the quiet set holds, the board
+        // has NOT caught up (the tick is still in flight).
+        ui.store
+            .set_envelope_failed(&queued.id, drover_core::envelope::WITHDRAWN_BY_OPERATOR)
+            .unwrap();
+        ui.locally_failed_mail = vec![queued.id.clone()];
+        // The BOARD still says queued (the stale window); the store
+        // truth is failed — the merged mail the render feeds refresh.
+        let mut board_view = queued.clone();
+        let mut store_view = queued.clone();
+        board_view.state = "queued".into();
+        store_view.state = "failed".into();
+        let mut mail = vec![board_view.clone()];
+        let mut cursor = 0usize;
+        let live = crate::inbox::store_mail(Ok(vec![store_view.clone()]), &[board_view.clone()]);
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            &live,
+            std::slice::from_ref(&board_view),
+            &mut ui.locally_failed_mail,
+        );
+        assert_eq!(
+            ui.locally_failed_mail.len(),
+            1,
+            "the stale window holds the id — the store flip alone spends nothing"
+        );
+        assert_eq!(
+            mail[0].state, "failed",
+            "the verdict still shows at once (the store truth paints the row)"
+        );
+        // The engine tick lands: the board publishes queued → failed.
+        // note_envelopes runs BEFORE this frame's refresh in the loop —
+        // the quiet set must still hold: no ghost, no pulse.
+        let (events, seen) = crate::notify::envelope_transitions(
+            &ui.seen_env,
+            std::slice::from_ref(&store_view),
+            &ui.locally_failed_mail,
+            false,
+        );
+        ui.seen_env = seen;
+        assert!(
+            events.is_empty(),
+            "our own withdraw is not news, even caught up late: {events:?}"
+        );
+        // Now the board-agreed frame: refresh spends the id.
+        let board_failed = store_view.clone();
+        let live = crate::inbox::store_mail(
+            Ok(vec![store_view.clone()]),
+            std::slice::from_ref(&board_failed),
+        );
+        refresh(
+            &mut mail,
+            &mut cursor,
+            "",
+            &live,
+            std::slice::from_ref(&board_failed),
+            &mut ui.locally_failed_mail,
+        );
+        assert!(
+            ui.locally_failed_mail.is_empty(),
+            "the board agreed — spent"
+        );
     }
 
     /// The delivered-branch twin: `x` on a delivered letter (the cancel

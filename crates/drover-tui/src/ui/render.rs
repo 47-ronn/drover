@@ -382,6 +382,7 @@ pub(super) fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
                 cursor,
                 query.as_str(),
                 &live,
+                &board.envelopes,
                 &mut ui.locally_failed_mail,
             );
         }
