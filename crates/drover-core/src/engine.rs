@@ -2305,12 +2305,35 @@ pub async fn run(
     // still news when the link returns.
     let mut ends_seen: EndsSeen = std::collections::HashMap::new();
     seed_seen_ends(&store, &mut ends_seen);
+    // The offline arc's memory (wave 1307): the LAST connect failure's
+    // word. The journal speaks it only when it CHANGES — a steady backoff
+    // retry must not flood F3 (one word per cause, not one per attempt),
+    // and the online leg says when the arc closed.
+    let mut last_offline_word: Option<String> = None;
     loop {
         let peer = match crate::peer::Peer::connect(&cfg).await {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!("drover: connect failed: {e:#}");
                 board.write().await.connected = false;
+                // The word rides the journal when it is NEWS (the edge
+                // fn): `offline: relay auth failed: …` vs
+                // `offline: connect relay: …` — the 652 debug loop died
+                // on exactly this ambiguity, and the log alone was not
+                // enough (the F3 journal is the in-product mouth).
+                if let Some(line) = offline_word_line(&mut last_offline_word, format!("{e:#}")) {
+                    let t = crate::now_ms();
+                    let mut b = board.write().await;
+                    b.journal = crate::board::merge_journal(
+                        &b.journal,
+                        &[crate::board::JournalLine {
+                            t,
+                            agent: None,
+                            line,
+                        }],
+                        crate::board::JOURNAL_BOARD_CAP,
+                    );
+                }
                 // The board still reads the store while offline (see
                 // refresh_store_sections): the dial keeps its backoff, the
                 // store view keeps the tick pace.
@@ -2377,6 +2400,24 @@ pub async fn run(
             // A new link is a new world: drop the previous session's scans.
             b.detected.clear();
             b.sessions.clear();
+            // The arc closed: an offline word was speaking, the link came
+            // back — say so once (the F3 story of a flapping link reads
+            // `offline: …` then `online: room … · session …`, no gap).
+            if last_offline_word.take().is_some() {
+                b.journal = crate::board::merge_journal(
+                    &b.journal,
+                    &[crate::board::JournalLine {
+                        t: crate::now_ms(),
+                        agent: None,
+                        line: format!(
+                            "online: room {} · session {}",
+                            cfg.room,
+                            short_id(peer.session())
+                        ),
+                    }],
+                    crate::board::JOURNAL_BOARD_CAP,
+                );
+            }
         }
         // Paint the LAST scan's dialogs immediately: the live one lands a
         // moment later (or not at all, if the host is offline/slow), and an
@@ -2866,6 +2907,22 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
     b.workflows = workflows;
     b.envelopes = envelopes;
     b.updated_at = crate::now_ms();
+}
+
+/// The offline word's journal edge (wave 1307): the connect failure's
+/// own word journals ONLY when it CHANGES — a steady backoff retry must
+/// not flood F3 (one word per cause, not one per attempt; the 30 s
+/// cadence × hours = noise), and a CHANGED word is news (auth refused →
+/// unreachable = the world moved; the 652 debug loop died on exactly
+/// this ambiguity). Char-safe truncation keeps a hostile io chain from
+/// carrying the board (the 1292 law). `None` = nothing to say.
+fn offline_word_line(last: &mut Option<String>, word: String) -> Option<String> {
+    let word = crate::workflow::truncate(&word, 200);
+    if last.as_deref() == Some(word.as_str()) {
+        return None;
+    }
+    *last = Some(word.clone());
+    Some(format!("offline: {word}"))
 }
 
 /// The tags announcing the store's needs-you board right now (the pure

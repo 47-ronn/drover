@@ -7,6 +7,37 @@ use super::*;
 
 use super::tests::*;
 
+/// The offline word's journal edge (wave 1307): the connect failure's
+/// own word journals ONCE per cause — a steady backoff retry must not
+/// flood F3, a CHANGED word is news, and a hostile io chain is truncated
+/// char-safe. Red on the old form by construction: there was no word in
+/// the journal at all (the log alone made auth-refused and relay-down
+/// indistinguishable — the wave-652 debug loop died on it).
+#[test]
+fn the_offline_word_journals_once_per_cause_and_not_per_retry() {
+    let auth = "relay auth failed: invalid token".to_string();
+    let mut last: Option<String> = None;
+    // The first failure speaks.
+    let line = offline_word_line(&mut last, auth.clone()).expect("the first word is news");
+    assert_eq!(line, "offline: relay auth failed: invalid token");
+    // The SAME word on every retry says nothing (the backoff flood dies).
+    assert!(offline_word_line(&mut last, auth).is_none());
+    assert!(offline_word_line(&mut last, "relay auth failed: invalid token".into()).is_none());
+    // A CHANGED word is news: auth refused → relay down = the world moved.
+    let line = offline_word_line(&mut last, "connect relay: connection refused".into())
+        .expect("the changed word is news");
+    assert!(line.contains("connect relay: connection refused"));
+    // A hostile io chain is truncated, char-safe (the 1292 law).
+    let hostile = "connect relay: ".to_string() + &"д".repeat(500);
+    let line = offline_word_line(&mut last, hostile).expect("the long word is news");
+    assert!(
+        line.chars().count() < 260,
+        "capped: {}",
+        line.chars().count()
+    );
+    assert!(line.contains("…(truncated)"), "the cut names itself");
+}
+
 #[tokio::test]
 async fn a_fired_task_running_on_a_dead_host_stalls() {
     // The commonest real-world death: fired, the dst host vanished,
