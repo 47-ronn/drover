@@ -4,7 +4,7 @@
 
 #![cfg(test)]
 
-use crate::ui::{build_tree, TreeKind};
+use crate::ui::tree::{build_tree, TreeKind, TreeRow};
 use drover_core::remote_agents_shared::{PaneInfo, SessionMeta};
 use drover_core::{AgentInfo, Board, HostSessions};
 use std::collections::{HashMap, HashSet};
@@ -309,7 +309,7 @@ fn at_the_cap_no_show_all_row_appears() {
 
 use crate::ui::{retarget_tree_idx, tree_key};
 
-fn two_pane_rows() -> (Vec<crate::ui::TreeRow>, Board) {
+fn two_pane_rows() -> (Vec<TreeRow>, Board) {
     let b = board_fixture();
     let panes = vec![pane("one", "opencode"), pane("two", "opencode")];
     let rows = build_tree(&b, 0, &panes, &open_opencode_cli());
