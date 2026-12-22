@@ -139,6 +139,14 @@ pub struct Store {
     /// process, so every verb refuses (the spine law at the store border),
     /// and the console's F4 says so (the 1304 pattern at the store mouth).
     memory_err: Option<String>,
+    /// The LAST listing read's failure word (the 1309 law at the read
+    /// mouths): `(what, word)` set when a listing read fails, cleared only
+    /// by THAT mouth's own recovery. The board, journal and inbox swallow
+    /// read failures into empty/stale views (the 1116 law: the session
+    /// must survive) — without the word the empty board would lie "no
+    /// workflows" about a store that HAS rows (the 1275 live lesson: one
+    /// foreign row broke `list()` and the board lied wholesale).
+    read_word: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl Store {
@@ -216,6 +224,7 @@ impl Store {
             db: Mutex::new(conn),
             path,
             memory_err,
+            read_word: std::sync::Mutex::new(None),
         }
     }
 
@@ -228,6 +237,56 @@ impl Store {
     #[must_use]
     pub fn memory_reason(&self) -> Option<&str> {
         self.memory_err.as_deref()
+    }
+
+    /// The listing reads' failure word (the 1309 law): WHY the board,
+    /// journal and inbox may show less than the store holds — the last
+    /// failing listing read's own why. `None` = reads are healthy (or the
+    /// failing mouth has not spoken yet). The word clears only when the
+    /// FAILING mouth reads cleanly again — another mouth's success says
+    /// nothing about the broken one (the inbox answering while the board
+    /// is empty must not erase the board's why).
+    pub fn read_reason(&self) -> Option<String> {
+        self.read_word
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, w)| w.clone())
+    }
+
+    /// The console's F4 mouth (the 1306 row): WHY the store is degraded
+    /// right now — the memory word first (1306), the read word second
+    /// (1309). In practice they never coexist (a memory store's reads
+    /// cannot fail differently — it is a fresh private db), so ONE row
+    /// speaks whichever exists; `None` = healthy, the row stays silent
+    /// (the clean geometry the settings pins hold).
+    #[must_use]
+    pub fn store_word(&self) -> Option<String> {
+        if let Some(word) = self.memory_reason() {
+            return Some(word.to_string());
+        }
+        self.read_reason()
+            .map(|w| format!("{w} — rows cannot be listed: the board, journal and inbox show less than the store holds"))
+    }
+
+    /// Record a listing read's outcome at the read mouths (the 1309 law):
+    /// a failure carries its why (char-safe, the 1292 law), a success
+    /// clears the word ONLY for the mouth that spoke it.
+    fn note_read<T>(&self, what: &str, r: &Result<T>) {
+        let mut slot = self.read_word.lock().unwrap_or_else(|e| e.into_inner());
+        match r {
+            Ok(_) => {
+                if slot.as_ref().is_some_and(|(w, _)| w == what) {
+                    tracing::info!("workflow store read recovered: {what}");
+                    *slot = None;
+                }
+            }
+            Err(e) => {
+                let word = crate::workflow::truncate(&format!("{what}: {e:#}"), 200);
+                tracing::warn!("workflow store read failing: {word}");
+                *slot = Some((what.to_string(), word));
+            }
+        }
     }
 
     /// Insert a freshly-armed workflow. A duplicate id is a quiet no-op (the
@@ -945,17 +1004,21 @@ impl Store {
 
     /// Every resume-task still awaiting its end (the engine's poll list).
     pub fn live_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
-        let conn = self.db();
-        let mut stmt = conn.prepare(
-            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word, status_word_at \
-               FROM resume_tasks WHERE status = 'live' ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], row_to_resume)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        let r = (|| -> Result<Vec<ResumeTask>> {
+            let conn = self.db();
+            let mut stmt = conn.prepare(
+                "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word, status_word_at \
+                   FROM resume_tasks WHERE status = 'live' ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], row_to_resume)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })();
+        self.note_read("resume tasks", &r);
+        r
     }
 
     /// Every resume-task row — live AND ended, newest first (a short-id
@@ -963,17 +1026,21 @@ impl Store {
     /// matches a row's 8-char id against these: an ENDED task's transcript
     /// stays reachable from the row that speaks it, not only from the CLI.
     pub fn all_resume_tasks(&self) -> Result<Vec<ResumeTask>> {
-        let conn = self.db();
-        let mut stmt = conn.prepare(
-            "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word, status_word_at \
-               FROM resume_tasks ORDER BY id DESC",
-        )?;
-        let rows = stmt.query_map([], row_to_resume)?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r?);
-        }
-        Ok(out)
+        let r = (|| -> Result<Vec<ResumeTask>> {
+            let conn = self.db();
+            let mut stmt = conn.prepare(
+                "SELECT id, agent, dialog, task_id, announced, status, created_at, ended_at, status_word, status_word_at \
+                   FROM resume_tasks ORDER BY id DESC",
+            )?;
+            let rows = stmt.query_map([], row_to_resume)?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        })();
+        self.note_read("resume tasks", &r);
+        r
     }
 
     /// The engine spoke the start line — never again (a boot must not
@@ -1231,22 +1298,26 @@ impl Store {
 
     /// All envelopes, newest first.
     pub fn envelopes(&self) -> Result<Vec<crate::envelope::Envelope>> {
-        let conn = self.db();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {ENV_COLS} FROM envelopes ORDER BY created_at DESC"
-        ))?;
-        let rows = stmt.query_map([], row_to_env)?;
-        let mut out = Vec::new();
-        for e in rows {
-            out.push(e?);
-        }
-        drop(stmt);
-        drop(conn);
-        // The why of a queued letter rides its NEWEST journal event (the
-        // delivery words the engine writes). Fill after the row read — the
-        // events query re-takes the connection mutex (never nest it).
-        self.fill_delivery_notes(&mut out);
-        Ok(out)
+        let r = (|| -> Result<Vec<crate::envelope::Envelope>> {
+            let conn = self.db();
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {ENV_COLS} FROM envelopes ORDER BY created_at DESC"
+            ))?;
+            let rows = stmt.query_map([], row_to_env)?;
+            let mut out = Vec::new();
+            for e in rows {
+                out.push(e?);
+            }
+            drop(stmt);
+            drop(conn);
+            // The why of a queued letter rides its NEWEST journal event (the
+            // delivery words the engine writes). Fill after the row read — the
+            // events query re-takes the connection mutex (never nest it).
+            self.fill_delivery_notes(&mut out);
+            Ok(out)
+        })();
+        self.note_read("envelopes", &r);
+        r
     }
 
     /// The why slot of the WAITING halves (the 742 read-model contract,
@@ -1451,14 +1522,21 @@ impl Store {
     }
 
     fn query_many<P: rusqlite::Params>(&self, sql: &str, params: P) -> Result<Vec<Workflow>> {
-        let conn = self.db();
-        let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map(params, row_to_wf)?;
-        let mut out = Vec::new();
-        for w in rows {
-            out.push(w?);
-        }
-        Ok(out)
+        let r = (|| -> Result<Vec<Workflow>> {
+            let conn = self.db();
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map(params, row_to_wf)?;
+            let mut out = Vec::new();
+            for w in rows {
+                out.push(w?);
+            }
+            Ok(out)
+        })();
+        // The read mouth (the 1309 law): every workflow listing records
+        // its outcome — the board/journal/inbox swallow this Err into an
+        // empty view, and the word is the only place the why survives.
+        self.note_read("workflows", &r);
+        r
     }
 }
 
@@ -1813,6 +1891,116 @@ mod tests {
             "a :memory: store is memory no matter how it got there"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The read mouth (wave 1309): a listing read that FAILS carries its
+    /// why, and the word stays until THAT mouth reads cleanly again —
+    /// another mouth's success says nothing about the broken one (the
+    /// inbox answering while the board is empty must not erase the
+    /// board's why). Red on the old form by construction: there was no
+    /// word at all — every consumer swallowed the Err into an empty view
+    /// and the board lied "no workflows" about a store that HAS rows.
+    #[test]
+    fn a_failing_listing_read_carries_its_word_until_that_mouth_recovers() {
+        let dir = std::env::temp_dir().join(format!("drover-read-word-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("read-word.db"));
+        // A healthy store with rows: no read word (the clean geometry).
+        store.insert(&wf("healthy-1309")).unwrap();
+        assert!(
+            store.read_reason().is_none(),
+            "a healthy store says nothing about its reads"
+        );
+        // Poison: a Text created_at (the 1275 live shape) breaks EVERY
+        // workflow listing — one foreign row poisons the whole scan.
+        store
+            .db()
+            .execute(
+                "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, \
+                 max_iterations, require_gate, state, iterations, created_at) \
+                 VALUES ('poison-1309', 'p1309', '[]', 'all', 'local', 'p', 1, 0, 'armed', \
+                 0, 'not-a-number')",
+                [],
+            )
+            .unwrap();
+        assert!(store.list().is_err(), "the poisoned row breaks the listing");
+        let word = store
+            .read_reason()
+            .expect("the failing read carries its word");
+        assert!(
+            word.contains("workflows"),
+            "names the mouth that failed: {word}"
+        );
+        assert!(
+            word.contains("Invalid column type") || word.contains("not-a-number"),
+            "carries the read failure's own cause: {word}"
+        );
+        // THE edge: a DIFFERENT mouth succeeding does not clear the word —
+        // the envelopes table is fine, the workflows listing is not.
+        store.envelopes().unwrap();
+        assert!(
+            store.read_reason().is_some(),
+            "another mouth's success says nothing about the broken one"
+        );
+        // Recovery is the failing mouth's own: the poison is gone, the
+        // same listing reads cleanly — the word clears (the world healed).
+        store
+            .db()
+            .execute("DELETE FROM workflows WHERE id = 'poison-1309'", [])
+            .unwrap();
+        store.list().unwrap();
+        assert!(
+            store.read_reason().is_none(),
+            "the failing mouth's own recovery clears its word"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The F4 row's source (the 1309 accessor): the memory word first
+    /// (1306), the read word second — with the consequence that tells the
+    /// operator what the empty board means. In practice they never
+    /// coexist (a memory store's reads cannot fail differently), so ONE
+    /// row speaks whichever exists.
+    #[test]
+    fn the_store_word_names_memory_first_then_reads() {
+        // Memory first: the in-memory word rides verbatim.
+        let mem = tmp_store("store-word");
+        let word = mem.store_word().expect("a memory store has a word");
+        assert!(word.contains("in-memory"), "the memory word rides: {word}");
+        // A poisoned file store: the read word + the consequence.
+        let dir = std::env::temp_dir().join(format!("drover-store-word-2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::load(dir.join("store-word.db"));
+        store
+            .db()
+            .execute(
+                "INSERT INTO workflows (id, name, sources, join_mode, dst_agent, prompt, \
+                 max_iterations, require_gate, state, iterations, created_at) \
+                 VALUES ('poison-1309', 'p1309', '[]', 'all', 'local', 'p', 1, 0, 'armed', \
+                 0, 'not-a-number')",
+                [],
+            )
+            .unwrap();
+        assert!(store.list().is_err());
+        let word = store.store_word().expect("a failing read has a word");
+        assert!(
+            word.contains("rows cannot be listed"),
+            "the consequence rides for the operator: {word}"
+        );
+        assert!(
+            word.contains("Invalid column type"),
+            "the why rides: {word}"
+        );
+        // Healthy: no word, the row stays silent (the clean geometry).
+        let dir2 = std::env::temp_dir().join(format!("drover-store-word-3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir2).unwrap();
+        let healthy = Store::load(dir2.join("healthy.db"));
+        assert!(
+            healthy.store_word().is_none(),
+            "a healthy store says nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     #[test]
