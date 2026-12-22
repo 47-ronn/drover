@@ -4115,6 +4115,8 @@ pub(crate) use tree::{hosts_tree, retarget_tree_idx, tree_key, TreeKind};
 #[cfg(test)]
 mod board_peek_tests;
 #[cfg(test)]
+mod chrome_tests;
+#[cfg(test)]
 mod compose_line_tests;
 #[cfg(test)]
 mod copy_cursor_paint_tests;
@@ -4161,6 +4163,10 @@ mod modal_window_fact_tests;
 #[cfg(test)]
 mod navigator_tests;
 #[cfg(test)]
+mod notify_tests;
+#[cfg(test)]
+mod pane_announce_tests;
+#[cfg(test)]
 mod pane_reaim_tests;
 #[cfg(test)]
 mod paste_tests;
@@ -4178,6 +4184,8 @@ mod shorten_column_tests;
 mod src_picker_tests;
 #[cfg(test)]
 mod stdin_death_tests;
+#[cfg(test)]
+mod transcript_tests;
 #[cfg(test)]
 mod tree_cursor_tests;
 #[cfg(test)]
