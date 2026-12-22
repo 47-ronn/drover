@@ -35,6 +35,11 @@ impl Config {
     /// Build a config from loose option fields (each `None` falls back to env,
     /// then to the default). `id`/`name`/`tags` come from the CLI; the store
     /// path from `--db`.
+    ///
+    /// An EMPTY value counts as absent, wherever it arrived from — flag or
+    /// env. clap hands `DROVER_*` env values through verbatim (a set-but-empty
+    /// `DROVER_ROOM` would otherwise ride past every default below and join
+    /// room ""), so the law's home normalizes both carriers here.
     #[allow(clippy::too_many_arguments)] // a resolver over the CLI's own fields
     pub fn resolve(
         relay_url: Option<String>,
@@ -46,26 +51,59 @@ impl Config {
         encryption_key: Option<String>,
         db_path: Option<std::path::PathBuf>,
     ) -> Self {
-        let env = |k: &str| {
-            std::env::var(format!("DROVER_{k}"))
-                .ok()
-                .filter(|v| !v.is_empty())
-        };
-        let relay_url = relay_url
+        Self::resolve_with(
+            |name| std::env::var(name).ok(),
+            relay_url,
+            room,
+            token,
+            id,
+            name,
+            tags,
+            encryption_key,
+            db_path,
+        )
+    }
+
+    /// `resolve` over an injected env reader — the seam that makes the
+    /// resolution law's truth table testable without mutating the process
+    /// environment (tests run in parallel; `std::env::set_var` is global).
+    #[allow(clippy::too_many_arguments)] // the same resolver, one reader wider
+    fn resolve_with(
+        env_var: impl Fn(&str) -> Option<String>,
+        relay_url: Option<String>,
+        room: Option<String>,
+        token: Option<String>,
+        id: Option<String>,
+        name: Option<String>,
+        tags: Option<Vec<String>>,
+        encryption_key: Option<String>,
+        db_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        let empty_is_absent = |v: Option<String>| v.filter(|v| !v.is_empty());
+        let env = |k: &str| env_var(&format!("DROVER_{k}")).filter(|v| !v.is_empty());
+        let relay_url = empty_is_absent(relay_url)
             .or_else(|| env("RELAY"))
             .unwrap_or_else(|| DEFAULT_RELAY.to_string());
-        let room = room
+        let room = empty_is_absent(room)
             .or_else(|| env("ROOM"))
             .unwrap_or_else(|| "default".to_string());
-        let token = token.or_else(|| env("TOKEN")).unwrap_or_default();
-        let id = id
+        let token = empty_is_absent(token)
+            .or_else(|| env("TOKEN"))
+            .unwrap_or_default();
+        let id = empty_is_absent(id)
             .or_else(|| env("ID"))
             .unwrap_or_else(|| format!("drover-{}", hostname_or("unknown")));
-        let name = name
+        let name = empty_is_absent(name)
             .or_else(|| env("NAME"))
             .unwrap_or_else(|| "drover".to_string());
-        let tags = tags.unwrap_or_else(|| vec!["orchestrator".to_string()]);
-        let encryption_key = encryption_key
+        let tags = tags.map(|t| {
+            let kept: Vec<String> = t.into_iter().filter(|s| !s.is_empty()).collect();
+            kept
+        });
+        let tags = tags
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| vec!["orchestrator".to_string()]);
+        let encryption_key = empty_is_absent(encryption_key)
             .or_else(|| env("ENCRYPTION_KEY"))
             .filter(|k| !k.is_empty());
         let db_path = db_path.unwrap_or_else(default_db_path);
@@ -294,6 +332,150 @@ mod tests {
         assert_eq!(cfg.room, "gpu");
         assert_eq!(cfg.relay_url, "wss://relay.example/");
         assert!(cfg.db_path.ends_with("drover/workflows.db"));
+    }
+
+    // --- the resolution law: flag > `DROVER_*` env > default, empty = absent ---
+
+    /// The reader every law test hands `resolve_with`: the keys it knows win,
+    /// everything else reads as unset.
+    fn law_env<'a>(keys: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name: &str| {
+            keys.iter()
+                .find(|(k, _)| format!("DROVER_{k}") == name)
+                .map(|(_, v)| (*v).to_string())
+        }
+    }
+
+    #[test]
+    fn a_flag_beats_the_env_for_every_room_key() {
+        let cfg = Config::resolve_with(
+            law_env(&[
+                ("RELAY", "wss://env.example/"),
+                ("ROOM", "env-room"),
+                ("TOKEN", "env-tok"),
+                ("ID", "env-id"),
+                ("NAME", "env-name"),
+                ("ENCRYPTION_KEY", "env-key"),
+            ]),
+            Some("wss://cli.example/".into()),
+            Some("cli-room".into()),
+            Some("cli-tok".into()),
+            Some("cli-id".into()),
+            Some("cli-name".into()),
+            Some(vec!["ops".into()]),
+            Some("cli-key".into()),
+            None,
+        );
+        assert_eq!(cfg.relay_url, "wss://cli.example/");
+        assert_eq!(cfg.room, "cli-room");
+        assert_eq!(cfg.token, "cli-tok");
+        assert_eq!(cfg.id, "cli-id");
+        assert_eq!(cfg.name, "cli-name");
+        assert_eq!(cfg.encryption_key.as_deref(), Some("cli-key"));
+        assert_eq!(cfg.tags, vec!["ops"]);
+    }
+
+    #[test]
+    fn the_env_fills_what_the_flag_leaves_unset() {
+        let cfg = Config::resolve_with(
+            law_env(&[
+                ("RELAY", "wss://env.example/"),
+                ("ROOM", "env-room"),
+                ("TOKEN", "env-tok"),
+                ("ID", "env-id"),
+                ("NAME", "env-name"),
+                ("ENCRYPTION_KEY", "env-key"),
+            ]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(cfg.relay_url, "wss://env.example/");
+        assert_eq!(cfg.room, "env-room");
+        assert_eq!(cfg.token, "env-tok");
+        assert_eq!(cfg.id, "env-id");
+        assert_eq!(cfg.name, "env-name");
+        assert_eq!(cfg.encryption_key.as_deref(), Some("env-key"));
+        assert_eq!(cfg.tags, vec!["orchestrator"]);
+    }
+
+    #[test]
+    fn an_empty_value_counts_as_absent_flag_or_env() {
+        // An explicit empty flag loses to the env, then to the default —
+        // clap hands `DROVER_ROOM=""` through verbatim, and room "" joined
+        // room "" live (the probe that caught this law's gap).
+        let cfg = Config::resolve_with(
+            law_env(&[("ROOM", ""), ("TOKEN", "")]),
+            Some("wss://cli.example/".into()),
+            Some(String::new()),
+            Some(String::new()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(cfg.room, "default");
+        assert_eq!(cfg.token, "");
+        let cfg = Config::resolve_with(
+            law_env(&[("ROOM", ""), ("RELAY", "")]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(cfg.relay_url, DEFAULT_RELAY);
+        assert_eq!(cfg.room, "default");
+    }
+
+    #[test]
+    fn an_empty_tag_entry_is_dropped_and_all_empty_tags_fall_to_the_default() {
+        let cfg = Config::resolve_with(
+            law_env(&[]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(vec!["ops".into(), String::new(), "ci".into()]),
+            None,
+            None,
+        );
+        assert_eq!(cfg.tags, vec!["ops", "ci"]);
+        let cfg = Config::resolve_with(
+            law_env(&[]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(vec![String::new()]),
+            None,
+            None,
+        );
+        assert_eq!(cfg.tags, vec!["orchestrator"]);
+    }
+
+    #[test]
+    fn defaults_hold_when_neither_flag_nor_env_speaks() {
+        let cfg =
+            Config::resolve_with(law_env(&[]), None, None, None, None, None, None, None, None);
+        assert_eq!(cfg.relay_url, DEFAULT_RELAY);
+        assert_eq!(cfg.room, "default");
+        assert_eq!(cfg.token, "");
+        assert_eq!(cfg.id, format!("drover-{}", hostname_or("unknown")));
+        assert_eq!(cfg.name, "drover");
+        assert_eq!(cfg.tags, vec!["orchestrator"]);
+        assert_eq!(cfg.encryption_key, None);
     }
 
     // --- P3 #11: the [ui] settings file ---
