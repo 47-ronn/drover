@@ -16,6 +16,17 @@ impl Ui {
         if moving {
             self.snap_prev_aim();
         }
+        // The LEAVING host keeps its pane aim (the 784/1324 family, pane
+        // edition): an agent round-trip restores the pane the operator
+        // aimed, instead of landing on index 0 — a stranger nobody
+        // called. Recorded under the id BEFORE it is reassigned; the pin
+        // itself still dies below (it belonged to this host's list).
+        let leaving_id = self.sel_id.clone();
+        if let Some(t) = self.pane_sel.take() {
+            if !leaving_id.is_empty() {
+                self.last_pane_sel.insert(leaving_id, t);
+            }
+        }
         // Direct mode is bound to the pane you aimed at: flush what was typed
         // into it, then leave the mode before the target changes.
         self.flush_direct();
@@ -127,7 +138,14 @@ impl Ui {
         }
         if self.strip_host.as_deref() != Some(id.as_str()) {
             // Alien strip: the wheel moved the selection under it. Clear,
-            // take ownership, and let the list land from the worker.
+            // take ownership, and let the list land from the worker. The
+            // leaving host keeps its pane aim (the 784/1324 family) —
+            // recorded under the strip's own owner before the drop.
+            if let Some(old) = self.strip_host.clone() {
+                if let Some(t) = self.pane_sel.take() {
+                    self.last_pane_sel.insert(old, t);
+                }
+            }
             self.panes.clear();
             self.screen.clear();
             self.pane_idx = 0;
@@ -302,6 +320,7 @@ impl Ui {
         self.direct = false;
         self.pane_idx = idx;
         self.pane_sel = self.panes.get(idx).map(|p| p.target.clone());
+        self.remember_pane_sel();
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.mouse_sel = None; // a drag belongs to the pane it was drawn on
         self.mouse_gest = Default::default();

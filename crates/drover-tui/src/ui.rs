@@ -1589,6 +1589,15 @@ pub(crate) struct Ui {
     /// screen and the typing stay with the pane the operator aimed at
     /// (the wave-746 roster lesson, pane edition).
     pub(crate) pane_sel: Option<String>,
+    /// The pane aim each host's operator LEFT behind (agent id → pane
+    /// target): an agent round-trip restores the aimed pane instead of
+    /// sliding onto index 0 — the same law the board rows (`wf_sel_id`,
+    /// wave 1324) and the tree rows (`tree_key`, wave 784) live by. The
+    /// pin itself (`pane_sel`) belongs to ONE host's list and dies on
+    /// every switch (the 746 hygiene); this memory is what makes the
+    /// RETURN aim true. An entry dies with its pane (the kill and unpin
+    /// paths) or when a landing finds it gone (the list is the judge).
+    pub(crate) last_pane_sel: std::collections::HashMap<String, String>,
     /// The pane start the operator just asked for (PaneForm ⏎): the moment
     /// the name shows up in `pane_list`, it becomes the selected pane —
     /// the input targets what you started, not the pane that happened to
@@ -2082,6 +2091,7 @@ fn app(
         panes: Vec::new(),
         pane_idx: 0,
         pane_sel: None,
+        last_pane_sel: Default::default(),
         pending_pane: None,
         fleet_search: None,
         search_pending: None,

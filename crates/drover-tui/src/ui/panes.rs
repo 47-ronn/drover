@@ -78,7 +78,24 @@ impl Ui {
                     self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1));
                 }
             },
-            None => self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1)),
+            None => {
+                // Consult the memory: the operator LEFT this host aiming
+                // a pane — the return aims it again instead of sliding
+                // onto index 0 (a phantom pane or a neighbor nobody
+                // called; the 784/1324 family, pane edition). The list is
+                // the judge: a remembered target that is gone (the pane
+                // died while away) drops the entry and the cursor clamps
+                // honestly at the head.
+                if let Some(host) = self.strip_host.clone() {
+                    if let Some(remembered) = self.last_pane_sel.remove(&host) {
+                        if let Some(i) = self.panes.iter().position(|p| p.target == remembered) {
+                            self.pane_idx = i;
+                            self.pane_sel = Some(remembered);
+                        }
+                    }
+                }
+                self.pane_idx = self.pane_idx.min(self.panes.len().saturating_sub(1));
+            }
         }
         // The verdict consumes the ask only on the pane's OWN host's list
         // (strip_host names the list self.panes holds). A pending for
@@ -154,6 +171,22 @@ impl Ui {
     pub(super) fn aim_pending_pane(&mut self, i: usize) {
         self.pane_idx = i;
         self.pane_sel = self.panes.get(i).map(|p| p.target.clone());
+        self.remember_pane_sel();
+    }
+
+    /// Record the aim under the CURRENT host: every `pane_sel` writer
+    /// goes through here, so an agent switch can hand the aim back on
+    /// the return ([`Self::last_pane_sel`]). Called where the strip
+    /// describes the aimed agent's own list — the only world where the
+    /// aim is an aim.
+    pub(crate) fn remember_pane_sel(&mut self) {
+        let id = self.agent_id();
+        if id.is_empty() {
+            return;
+        }
+        if let Some(t) = self.pane_sel.clone() {
+            self.last_pane_sel.insert(id, t);
+        }
     }
 
     /// Forget activity for panes that vanished; dead panes say so (P1.2).

@@ -431,6 +431,7 @@ pub(crate) fn ui_with_engine() -> (
         }],
         pane_idx: 0,
         pane_sel: None,
+        last_pane_sel: Default::default(),
         pending_pane: None,
         fleet_search: None,
         search_pending: None,

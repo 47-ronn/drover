@@ -266,6 +266,7 @@ pub(crate) fn bare_ui() -> Ui {
         panes: Vec::new(),
         pane_idx: 0,
         pane_sel: None,
+        last_pane_sel: Default::default(),
         pending_pane: None,
         fleet_search: None,
         search_pending: None,

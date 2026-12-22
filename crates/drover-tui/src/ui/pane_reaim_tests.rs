@@ -133,3 +133,106 @@ fn an_agent_switch_drops_the_pin() {
     ui.select_agent(1);
     assert!(ui.pane_sel.is_none(), "the pin died with the host's list");
 }
+
+/// An agent round-trip hands the aim BACK: the operator leaves kkk
+/// aiming ra:shell.0, wanders to local, comes home — the fresh strip
+/// lands on ra:shell.0, not on index 0 (a phantom pane or a neighbor
+/// nobody called — the typing follows the landing). The 784/1324 law
+/// family, pane edition across switches.
+#[test]
+fn an_agent_round_trip_restores_the_pane_the_operator_aimed() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![
+            crate::ui::direct_mode_tests::agent("kkk"),
+            crate::ui::direct_mode_tests::agent("local"),
+        ];
+    }
+    ui.select_agent(0);
+    ui.panes = vec![pane("ra:bash.0", "0"), pane("ra:shell.0", "1")];
+    ui.select_pane(1);
+    assert_eq!(ui.pane_sel.as_deref(), Some("ra:shell.0"));
+    assert_eq!(
+        ui.last_pane_sel.get("id-kkk").map(String::as_str),
+        Some("ra:shell.0"),
+        "the aim is remembered under its host"
+    );
+    ui.select_agent(1);
+    assert!(ui.pane_sel.is_none(), "the pin died with the host's list");
+    ui.select_agent(0);
+    assert!(ui.pane_sel.is_none(), "the return starts unpinned");
+    ui.apply_pane_list(vec![pane("ra:bash.0", "0"), pane("ra:shell.0", "1")]);
+    assert_eq!(
+        ui.panes.get(ui.pane_idx).map(|p| p.target.as_str()),
+        Some("ra:shell.0"),
+        "the landing restored the left aim, not index 0"
+    );
+    assert_eq!(ui.pane_sel.as_deref(), Some("ra:shell.0"));
+    assert!(
+        !ui.last_pane_sel.contains_key("id-kkk"),
+        "the pin took over from the memory"
+    );
+}
+
+/// The remembered pane died while away: the landing speaks the truth
+/// of the LIST — the entry drops, the cursor clamps at the head, no
+/// ghost resurrects.
+#[test]
+fn a_pane_dying_while_away_lands_honestly_at_the_head() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![
+            crate::ui::direct_mode_tests::agent("kkk"),
+            crate::ui::direct_mode_tests::agent("local"),
+        ];
+    }
+    ui.select_agent(0);
+    ui.panes = vec![pane("ra:bash.0", "0"), pane("ra:shell.0", "1")];
+    ui.select_pane(1);
+    ui.select_agent(1);
+    ui.select_agent(0);
+    ui.apply_pane_list(vec![pane("ra:bash.0", "0")]);
+    assert_eq!(
+        ui.panes.get(ui.pane_idx).map(|p| p.target.as_str()),
+        Some("ra:bash.0"),
+        "the dead aim clamps to the head"
+    );
+    assert!(ui.pane_sel.is_none(), "no pin without the pane");
+    assert!(
+        !ui.last_pane_sel.contains_key("id-kkk"),
+        "the dead memory dropped"
+    );
+}
+
+/// The memory never crosses hosts: kkk's remembered pane must not aim
+/// local's strip — a same-named target on another host is a DIFFERENT
+/// pane (the 746 hygiene at the memory's door).
+#[test]
+fn the_pane_memory_never_crosses_hosts() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![
+            crate::ui::direct_mode_tests::agent("kkk"),
+            crate::ui::direct_mode_tests::agent("local"),
+        ];
+    }
+    ui.select_agent(0);
+    ui.panes = vec![pane("ra:bash.0", "0"), pane("ra:shell.0", "1")];
+    ui.select_pane(1);
+    ui.select_agent(1);
+    // local's own pane coincidentally carries the same target string.
+    ui.apply_pane_list(vec![pane("ra:shell.0", "0")]);
+    assert_eq!(
+        ui.pane_sel.as_deref(),
+        None,
+        "local lands unpinned — kkk's memory is not consulted here"
+    );
+    assert_eq!(ui.pane_idx, 0);
+    assert!(
+        ui.last_pane_sel.contains_key("id-kkk"),
+        "kkk's memory survives the local visit"
+    );
+}
