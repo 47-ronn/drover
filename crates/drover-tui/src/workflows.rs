@@ -38,6 +38,7 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         board.connected,
         crate::ui::board_rows(board).is_empty(),
         &board.agents,
+        &board.foreign_needs,
     );
     let block = if ui.wf_filter.is_off() {
         simple_block(" workflows — the board ")
@@ -137,6 +138,7 @@ pub(crate) fn wf_items(
     connected: bool,
     board_empty: bool,
     roster: &[drover_core::AgentInfo],
+    foreign: &[drover_core::board::ForeignNeeds],
 ) -> (Vec<ListItem<'static>>, Vec<usize>) {
     if rows.is_empty() {
         // The empty line says WHICH list is empty (the 153/154 honesty
@@ -149,11 +151,12 @@ pub(crate) fn wf_items(
         } else {
             FILTER_HIDES_EVERY_ROW
         };
-        let item = ListItem::new(Line::from(Span::styled(
+        let mut items = vec![ListItem::new(Line::from(Span::styled(
             words,
             Style::new().fg(PAL.subtext),
-        )));
-        return (vec![item], Vec::new());
+        )))];
+        append_foreign_lines(&mut items, foreign, width);
+        return (items, Vec::new());
     }
     let mut items: Vec<ListItem> = Vec::new();
     let mut item_of: Vec<usize> = Vec::with_capacity(rows.len());
@@ -237,7 +240,65 @@ pub(crate) fn wf_items(
         item_of.push(items.len());
         items.push(ListItem::new(Line::from(spans)));
     }
+    append_foreign_lines(&mut items, foreign, width);
     (items, item_of)
+}
+
+/// Other consoles' parked workflows, DISPLAY-ONLY (wave 1288, the 1287
+/// remainder): the rows carry the pointer in their own words — `→ y on
+/// <peer>` — and never enter `item_of`, so neither the cursor (j/k walks
+/// the LOCAL rows) nor a mouse click (unmapped item → no-op) can aim
+/// them. The y lives where the store is; the board says so instead of
+/// pretending to hold the verb. Appended to NON-EMPTY items only (both
+/// wf_items paths push at least the empty-words row), so the blank
+/// separator is always legal.
+fn append_foreign_lines(
+    items: &mut Vec<ListItem>,
+    foreign: &[drover_core::board::ForeignNeeds],
+    width: usize,
+) {
+    items.extend(foreign_lines(foreign, width).into_iter().map(ListItem::new));
+}
+
+/// The foreign section's lines, pure — the grammar pin points here.
+#[must_use]
+fn foreign_lines(foreign: &[drover_core::board::ForeignNeeds], width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = Vec::new();
+    if foreign.is_empty() {
+        return lines;
+    }
+    lines.push(Line::from(Span::raw("")));
+    lines.push(Line::from(Span::styled(
+        "── needs you elsewhere ──",
+        Style::new().fg(PAL.red),
+    )));
+    for f in foreign {
+        let peer: String = f.peer.chars().take(24).collect();
+        if f.parked.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {} parked", f.count), Style::new().fg(PAL.text)),
+                Span::styled(format!(" → y on {peer}"), Style::new().fg(PAL.red)),
+            ]));
+            continue;
+        }
+        for (id8, name) in &f.parked {
+            let pointer = format!(" → y on {peer}");
+            let pointer_w = Span::raw(pointer.as_str()).width();
+            let budget = width.saturating_sub(pointer_w + 4 + id8.len() + 2).min(120);
+            let name_clip: String = if Span::raw(name.as_str()).width() > budget {
+                let take = budget.saturating_sub(1);
+                format!("{}…", name.chars().take(take).collect::<String>())
+            } else {
+                name.clone()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(format!("  {name_clip}"), Style::new().fg(PAL.text)),
+                Span::styled(format!(" {id8}"), Style::new().fg(PAL.subtext)),
+                Span::styled(pointer, Style::new().fg(PAL.red)),
+            ]));
+        }
+    }
+    lines
 }
 
 // --- models view ---------------------------------------------------------
@@ -693,6 +754,126 @@ pub(crate) fn aim_screen_at(ui: &mut Ui, board: &Board, name: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn foreign(
+        peer: &str,
+        count: usize,
+        parked: &[(&str, &str)],
+    ) -> drover_core::board::ForeignNeeds {
+        drover_core::board::ForeignNeeds {
+            peer: peer.to_string(),
+            count,
+            parked: parked
+                .iter()
+                .map(|(i, n)| ((*i).to_string(), (*n).to_string()))
+                .collect(),
+        }
+    }
+
+    fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.to_string()).collect())
+            .collect()
+    }
+
+    fn needs_wf(name: &str) -> (Workflow, &'static str) {
+        let mut w = test_wf(name);
+        w.state = "needs_human".into();
+        (w, "NEEDS YOU")
+    }
+
+    /// The 1288 section grammar: header, then name + handle + pointer on
+    /// one row. The row's words say where the y lives — the pointer IS
+    /// the row's payload.
+    #[test]
+    fn the_foreign_section_points_where_the_y_lives() {
+        let lines = foreign_lines(
+            &[foreign("drover-a", 1, &[("f956b2c8", "w1287 the gate")])],
+            150,
+        );
+        let texts = line_texts(&lines);
+        assert_eq!(texts.len(), 3, "blank + header + row: {texts:?}");
+        assert!(
+            texts[1].contains("needs you elsewhere"),
+            "header: {texts:?}"
+        );
+        assert!(
+            texts[2].contains("w1287 the gate")
+                && texts[2].contains("f956b2c8")
+                && texts[2].contains("→ y on drover-a"),
+            "name, handle and pointer on one row: {:?}",
+            texts[2]
+        );
+    }
+
+    /// A peer whose tags carried only the count (no parked detail rode)
+    /// still speaks — the count and the pointer, never a silent row.
+    #[test]
+    fn a_count_only_peer_speaks_the_count_and_the_pointer() {
+        let texts = line_texts(foreign_lines(&[foreign("drover-b", 3, &[])], 150).as_slice());
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("3 parked") && t.contains("→ y on drover-b")),
+            "count + pointer: {texts:?}"
+        );
+    }
+
+    /// The clip law for the foreign row: a long name may lose its tail,
+    /// the pointer may NEVER fall off the row — the last mile is WHERE
+    /// the y lives.
+    #[test]
+    fn a_long_foreign_name_never_hides_the_pointer() {
+        let long = "ш".repeat(200);
+        let texts = line_texts(
+            foreign_lines(&[foreign("drover-a", 1, &[("f956b2c8", &long)])], 40).as_slice(),
+        );
+        let row = texts
+            .iter()
+            .find(|t| t.contains("→ y on drover-a"))
+            .expect("the pointer survives any width");
+        let row_w = Span::raw(row.as_str()).width();
+        assert!(row_w <= 40, "the row fits the pane: {row_w} — {row:?}");
+        assert!(row.contains('…'), "the clip is visible: {row:?}");
+    }
+
+    /// A quiet room paints no foreign section (regression: the board's
+    /// grammar is unchanged when `foreign_needs` is empty).
+    #[test]
+    fn a_quiet_room_paints_no_foreign_section() {
+        assert!(foreign_lines(&[], 150).is_empty());
+        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &[]);
+        assert_eq!(item_of.len(), 1, "the local map is untouched");
+        assert_eq!(
+            items.len(),
+            2,
+            "group header + the row — no section items: {}",
+            items.len()
+        );
+    }
+
+    /// The wf_items integration: the foreign section never enters
+    /// `item_of` (the map stays exactly local-sized) — neither the cursor
+    /// nor a click can aim what this store cannot approve; an EMPTY local
+    /// board still carries the section under its honest empty-words.
+    #[test]
+    fn the_section_is_display_only_the_map_stays_local() {
+        let f = vec![foreign("drover-a", 2, &[("a1b2c3d4", "w9 other")])];
+        let local = foreign_lines(&f, 150).len();
+        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &f);
+        assert_eq!(item_of.len(), 1, "foreign rows are not aims: {item_of:?}");
+        assert_eq!(
+            items.len(),
+            2 + local,
+            "local items + the section: {}",
+            items.len()
+        );
+        // An empty local board: the words + the section, nothing aimable.
+        let (items, item_of) = wf_items(&[], 0, 150, true, true, &[], &f);
+        assert!(item_of.is_empty(), "nothing local is aimable");
+        assert_eq!(items.len(), 1 + local, "the words + the section");
+    }
 
     /// The screen door's contract, pinned once for its FIVE callers (the
     /// board's `o`, the detail's `o`, the inbox row and detail `o`, the
