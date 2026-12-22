@@ -424,6 +424,7 @@ pub(crate) fn ui_with_engine() -> (
         pane_sel: None,
         pending_pane: None,
         fleet_search: None,
+        search_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 10,

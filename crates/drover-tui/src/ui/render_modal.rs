@@ -155,7 +155,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             )
         }
         Modal::SearchForm { agent, query } => {
-            let (_, rows, _) = crate::forms::search_form_rows(agent, query);
+            let (_, rows, _) =
+                crate::forms::search_form_rows(agent, query, ui.search_pending.as_ref());
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -638,7 +639,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             (t, l, Some(f))
         }
         Modal::SearchForm { agent, query } => {
-            let (t, l, f) = crate::forms::search_form_rows(agent, query);
+            let (t, l, f) =
+                crate::forms::search_form_rows(agent, query, ui.search_pending.as_ref());
             (t, l, Some(f))
         }
         Modal::FleetSearchForm { query } => {

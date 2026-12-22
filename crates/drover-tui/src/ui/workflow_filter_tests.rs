@@ -47,6 +47,7 @@ fn bare_ui() -> Ui {
         pane_sel: None,
         pending_pane: None,
         fleet_search: None,
+        search_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,

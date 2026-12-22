@@ -1605,6 +1605,12 @@ pub(crate) struct Ui {
     /// dropped (the drain_searched contract, fleet edition). A closed or
     /// replaced form makes every piece inert: the drain requires the form.
     pub(crate) fleet_search: Option<FleetPending>,
+    /// The SINGLE-host history search's outstanding ask (wave 1313, the
+    /// 1312 sibling): (agent, query) while the host's BM25 is still
+    /// working. The form says it is waiting (a counting row), a repeat
+    /// ⏎ speaks instead of re-asking, and the answer — hit list, honest
+    /// empty, or error — clears the wait wherever it lands.
+    pub(crate) search_pending: Option<(String, String)>,
     /// Last pane screen (from `pane_read`), rendered as-is.
     pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
@@ -2060,6 +2066,7 @@ fn app(
         pane_sel: None,
         pending_pane: None,
         fleet_search: None,
+        search_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,

@@ -104,7 +104,14 @@ pub(crate) fn search_form_key(
     key: &KeyEvent,
 ) -> Result<()> {
     match key.code {
-        KeyCode::Esc => ui.modal = None,
+        KeyCode::Esc => {
+            // Canceling the form cancels the WAIT: the ask is spent for
+            // this surface (its answer lands in the drain and is dropped
+            // — the form is gone), so a same-query re-open must ask
+            // fresh, not inherit a stale wait (wave 1313).
+            ui.search_pending = None;
+            ui.modal = None;
+        }
         KeyCode::Enter if q.trim().is_empty() => {
             // The family's empty-submit refusal (see the fleet twin below):
             // the advertised ⏎ speaks and keeps the form — silence was the
@@ -117,6 +124,23 @@ pub(crate) fn search_form_key(
             ui.modal = Some(Modal::SearchForm { agent, query: q });
         }
         KeyCode::Enter if !q.trim().is_empty() => {
+            // The fleet-search refusal (the live 1312 find, its 1313
+            // sibling): a second ⏎ on the same ask re-fired the host's
+            // BM25 — the form's silence read as a lost key. The repeat
+            // speaks; a CHANGED query is a new question and fires.
+            if ui
+                .search_pending
+                .as_ref()
+                .is_some_and(|(a, pq)| *a == agent && *pq == q.trim())
+            {
+                toast(
+                    ui,
+                    format!("already searching {agent} — the hits land here"),
+                    true,
+                );
+                ui.modal = Some(Modal::SearchForm { agent, query: q });
+                return Ok(());
+            }
             // The host's own BM25 index answers — ranked, snippeted.
             // Detached (wave 747): the form STAYS with the query on
             // screen; the hits replace it in the drain — same host, same
@@ -126,6 +150,7 @@ pub(crate) fn search_form_key(
                 return Ok(());
             }
             let query = q.trim().to_string();
+            ui.search_pending = Some((agent.clone(), query.clone()));
             let cmd = drover_core::remote_agents_shared::Command::SessionSearch {
                 query: query.clone(),
                 providers: Vec::new(),
@@ -1539,23 +1564,38 @@ pub(crate) fn resume_form_rows(
 pub(crate) fn search_form_rows(
     agent: &str,
     query: &TextEditor,
+    pending: Option<&(String, String)>,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
+    // The waiting word (wave 1313, the 1312 sibling): the form used to
+    // sit silent while the host's BM25 answered — the operator read the
+    // silence as a lost keypress and re-fired the ask. It says itself,
+    // and only while THIS form's ask is the outstanding one (the
+    // conditional-word law — the clean geometry when idle).
+    let waiting = pending.is_some_and(|(a, q)| a == agent && q == query.as_str());
+    let mut rows = vec![
+        Line::from(Span::styled(
+            format!("BM25 over every dialog {agent} ever ran (its own index):"),
+            Style::new().fg(PAL.subtext),
+        )),
+        Line::from(""),
+        form_line("query", query, true),
+    ];
+    if waiting {
+        rows.push(Line::from(Span::styled(
+            format!("searching {agent} · the hits replace this form"),
+            Style::new().fg(PAL.accent),
+        )));
+    }
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        "⏎ searches · esc cancel",
+        Style::new().fg(PAL.subtext),
+    )));
     (
         " search history ",
-        vec![
-            Line::from(Span::styled(
-                format!("BM25 over every dialog {agent} ever ran (its own index):"),
-                Style::new().fg(PAL.subtext),
-            )),
-            Line::from(""),
-            form_line("query", query, true),
-            Line::from(""),
-            Line::from(Span::styled(
-                "⏎ searches · esc cancel",
-                Style::new().fg(PAL.subtext),
-            )),
-        ],
-        2, // the editor row
+        rows,
+        // The editor row: +1 while the waiting word rides above it.
+        usize::from(waiting) + 2,
     )
 }
 
@@ -2503,7 +2543,7 @@ mod rows_tests {
     #[test]
     fn search_rows_focus_the_query_editor() {
         let query = TextEditor::new("rust", true);
-        let (_, rows, _) = search_form_rows("kkk", &query);
+        let (_, rows, _) = search_form_rows("kkk", &query, None);
         assert!(
             rows[2].to_string().contains("rust"),
             "the editor row: {}",
@@ -2540,7 +2580,7 @@ mod rows_tests {
     #[test]
     fn the_host_row_forms_speak_the_hosts_word() {
         // Search: the BM25 header names the host.
-        let (_, rows, _) = search_form_rows("kkk", &TextEditor::new("", true));
+        let (_, rows, _) = search_form_rows("kkk", &TextEditor::new("", true), None);
         assert!(
             rows[0].to_string().contains("kkk"),
             "the search names its host: {}",
@@ -2906,7 +2946,7 @@ mod form_window_tests {
             "pane: {}",
             rows.last().unwrap()
         );
-        let (_, rows, _) = search_form_rows("kkk", &TextEditor::new("", true));
+        let (_, rows, _) = search_form_rows("kkk", &TextEditor::new("", true), None);
         assert!(
             rows.last().unwrap().to_string().contains("esc cancel"),
             "search: {}",

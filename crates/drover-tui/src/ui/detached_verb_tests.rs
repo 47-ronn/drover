@@ -3,8 +3,9 @@
 //! and return at once; the answer lands in the drain with the verb's
 //! own words; a closed or re-aimed surface is never resurrected.
 
-use super::direct_mode_tests::{ui_with_engine, FakePaneAnswers};
+use super::direct_mode_tests::{ui_with_engine, FakePaneAnswers, FAKE_WIRE_ASKS};
 use super::*;
+use crate::ui::key_close_tests::esc;
 use drover_core::remote_agents_shared::{PaneInfo, SessionMessage, SessionSearchHit};
 
 /// The park-law ceiling: «instant» means «not a multi-second park» —
@@ -1393,4 +1394,172 @@ fn the_form_walk_visits_the_cwd_and_types_into_it() {
         }
         other => panic!("the form stays, got {other:?}"),
     }
+}
+
+// ── the host search says what it is doing (wave 1313, the 1312 sibling)
+//
+// While the host's BM25 answered, the `/` form sat silent — the operator
+// read the silence as a lost keypress and pressed ⏎ again, re-firing the
+// ask (duplicate BM25 work on a remote host). The 1312 law reaches its
+// sibling: the form says it is waiting, a repeat speaks, the answer
+// clears the wait wherever it lands.
+
+fn search_form(agent: &str, query: &str) -> Modal {
+    Modal::SearchForm {
+        agent: agent.into(),
+        query: crate::text_editor::TextEditor::new(query, true),
+    }
+}
+
+#[test]
+fn the_waiting_form_says_it_is_searching_and_only_for_its_own_ask() {
+    let q = crate::text_editor::TextEditor::new("needle", true);
+    // The outstanding ask rides the form as ONE conditional word.
+    let (_, rows, editor) =
+        crate::forms::search_form_rows("local", &q, Some(&("local".into(), "needle".into())));
+    let text: Vec<String> = rows
+        .iter()
+        .map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert!(
+        text.iter()
+            .any(|t| t.contains("searching local · the hits replace this form")),
+        "the wait speaks: {text:?}"
+    );
+    assert_eq!(editor, 3, "the editor row moves under the waiting word");
+    // A different agent's (or query's) ask is not this form's wait.
+    let (_, rows, _) =
+        crate::forms::search_form_rows("ra0", &q, Some(&("local".into(), "needle".into())));
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("searching"))),
+        "another agent's wait is not this form's"
+    );
+    let (_, rows, editor) = crate::forms::search_form_rows("local", &q, None);
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("searching"))),
+        "an idle form stays clean"
+    );
+    assert_eq!(editor, 2, "idle geometry holds");
+}
+
+#[test]
+fn a_repeat_enter_speaks_instead_of_re_asking_the_host() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    let needle = "dup-host-1313";
+    ui.modal = Some(search_form("local", needle));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        ui.search_pending
+            .as_ref()
+            .map(|(a, q)| (a.as_str(), q.as_str())),
+        Some(("local", needle)),
+        "the ask rides the pending"
+    );
+    let count = || {
+        FAKE_WIRE_ASKS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, k, q)| *k == "search" && q == needle)
+            .count()
+    };
+    let before = count();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(count(), before, "the repeat must not re-ask the host");
+    let t = ui.toasts.last().expect("the repeat spoke").text.clone();
+    assert!(
+        t.starts_with("already searching local"),
+        "the refusal names itself: {t}"
+    );
+    // Esc cancels the form AND the wait: a same-query re-open asks fresh.
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(ui.search_pending.is_none(), "esc clears the wait");
+}
+
+#[test]
+fn the_answer_clears_the_wait_wherever_it_lands() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    let board = ui.board.blocking_read().clone();
+    ui.modal = Some(search_form("local", "needle"));
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert!(ui.search_pending.is_some(), "the ask is pending");
+    // A wire ERROR is still an answer: the wait clears, the words speak.
+    ui.job_tx
+        .send(JobDone::Searched {
+            agent: "local".into(),
+            query: "needle".into(),
+            outcome: Err("the host is slow".into()),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(ui.search_pending.is_none(), "the error ended the wait");
+    assert!(
+        ui.toasts
+            .last()
+            .is_some_and(|t| t.text.contains("search: the host is slow")),
+        "the error still speaks: {:?}",
+        ui.toasts.last().map(|t| t.text.clone())
+    );
+    // A stale answer (the query retyped since) clears ITS wait too —
+    // the ask finished, its result drops, the form survives untouched.
+    ui.modal = Some(search_form("local", "needle"));
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Char('x'))).unwrap();
+    assert_eq!(
+        ui.search_pending
+            .as_ref()
+            .map(|(a, q)| (a.as_str(), q.as_str())),
+        Some(("local", "needle")),
+        "fixture honesty: the ask is pending while the query drifted"
+    );
+    ui.job_tx
+        .send(JobDone::Searched {
+            agent: "local".into(),
+            query: "needle".into(),
+            outcome: Ok(vec![hit(1)]),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(
+        ui.search_pending.is_none(),
+        "the stale ask's answer ends the wait"
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::SearchForm { .. })),
+        "the retyped form survives untouched (the 747 drop law)"
+    );
+}
+
+#[test]
+fn a_changed_query_fires_a_fresh_ask() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    ui.modal = Some(search_form("local", "old-q"));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    // The operator retypes the query (replace_on_type: a letter replaces
+    // the prefill) and fires again — a new question, a new ask.
+    ui.modal = Some(search_form("local", "old-qx"));
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        ui.search_pending
+            .as_ref()
+            .map(|(a, q)| (a.as_str(), q.as_str())),
+        Some(("local", "old-qx")),
+        "the fresh ask rides the pending"
+    );
+    // The asks ride detached workers: wait for the answers to come home
+    // (which also clears the wait — the 1313 law) before counting.
+    ui.drain_until(&|ui| ui.search_pending.is_none());
+    let asks = FAKE_WIRE_ASKS.lock().unwrap().clone();
+    let mine = asks
+        .iter()
+        .filter(|(_, k, q)| *k == "search" && (q == "old-q" || q == "old-qx"))
+        .count();
+    assert_eq!(mine, 2, "both questions reached the wire: {asks:?}");
 }

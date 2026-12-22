@@ -490,6 +490,17 @@ impl Ui {
             Some(Modal::SearchForm { agent: a, query: q })
                 if *a == agent && q.as_str() == query
         );
+        // The answer clears the wait it belongs to (wave 1313): hit
+        // list, honest empty, or wire error — the ask is FINISHED, the
+        // form must not keep saying "searching". A mismatched answer
+        // (another agent, another query) is somebody else's wait.
+        if self
+            .search_pending
+            .as_ref()
+            .is_some_and(|(a, q)| *a == agent && *q == query)
+        {
+            self.search_pending = None;
+        }
         if !same {
             return;
         }
