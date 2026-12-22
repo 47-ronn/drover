@@ -667,6 +667,12 @@ impl Ui {
         form: Option<ArmFormData>,
         outcome: std::result::Result<drover_core::remote_agents_shared::CommandResult, String>,
     ) {
+        // The answer ends the wait wherever it lands (wave 1314, the 1313
+        // law): task list, honest "old host?", or wire error — the ask is
+        // FINISHED, the form must not keep saying "fetching".
+        if self.src_pending.as_deref() == Some(agent.as_str()) {
+            self.src_pending = None;
+        }
         let tasks = match outcome {
             Ok(drover_core::remote_agents_shared::CommandResult::TaskList { tasks }) => Some(tasks),
             Ok(_) => None, // the host answered without a list: "old host?" below

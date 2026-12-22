@@ -75,7 +75,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         // STANDARD 150×44 (live find, wave 640). The fold window (BACKLOG
         // #18) then only scrolls what a short terminal genuinely cannot fit.
         Modal::ArmForm(f) => {
-            let (_, rows, _) = crate::forms::arm_form_rows(f, &ui.agents());
+            let (_, rows, _) =
+                crate::forms::arm_form_rows(f, &ui.agents(), ui.src_pending.as_deref());
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -556,7 +557,8 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             (t, l, Some(f))
         }
         Modal::ArmForm(f) => {
-            let (t, l, focus) = crate::forms::arm_form_rows(f, &ui.agents());
+            let (t, l, focus) =
+                crate::forms::arm_form_rows(f, &ui.agents(), ui.src_pending.as_deref());
             (t, l, Some(focus))
         }
         Modal::SrcPicker(p) => {

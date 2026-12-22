@@ -1563,3 +1563,190 @@ fn a_changed_query_fires_a_fresh_ask() {
         .count();
     assert_eq!(mine, 2, "both questions reached the wire: {asks:?}");
 }
+
+// === the src picker's voice (wave 1314, the 1312/1313 sibling) ===========
+// The arm form's src-row `p` fires a detached `task_list` ask. While it
+// runs the form used to sit silent — the operator read the silence as a
+// lost key and pressed `p` again, re-firing the ask. The family law: the
+// form says it is fetching (a conditional row), a repeat speaks instead
+// of re-asking, the answer clears the wait wherever it lands, and a
+// changed dst (a different start host) is a new question.
+
+fn src_form_1314(dst: &str, field: usize) -> ArmFormData {
+    ArmFormData {
+        join_any: false,
+        field,
+        name: TextEditor::new("wf-1314", true),
+        dst: TextEditor::from(dst),
+        prompt: TextEditor::new("p", true),
+        verify: TextEditor::new("", true),
+        verify_on: TextEditor::new("", true),
+        max_iter: TextEditor::new("", true),
+        wake_in: TextEditor::new("", true),
+        gate: false,
+        src: TextEditor::new("", true),
+    }
+}
+
+#[test]
+fn the_src_row_says_it_is_fetching_and_only_for_its_own_ask() {
+    let roster = vec![agent("t314d")];
+    // The outstanding ask rides the form as ONE conditional word.
+    let (_, rows, gate) =
+        crate::forms::arm_form_rows(&src_form_1314("t314d", 9), &roster, Some("t314d"));
+    let text: Vec<String> = rows
+        .iter()
+        .map(|r| r.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect();
+    assert!(
+        text.iter()
+            .any(|t| { t.contains("fetching tasks on t314d · the picker replaces this form") }),
+        "the wait speaks: {text:?}"
+    );
+    let (_, _, idle_gate) = crate::forms::arm_form_rows(&src_form_1314("t314d", 9), &roster, None);
+    assert_eq!(gate, idle_gate + 1, "the gate row shifts under the word");
+    // A different host's ask is not this form's wait.
+    let (_, rows, gate) =
+        crate::forms::arm_form_rows(&src_form_1314("t314d", 9), &roster, Some("ra9"));
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("fetching"))),
+        "another host's wait is not this form's"
+    );
+    assert_eq!(gate, idle_gate, "idle geometry holds");
+    // An edited dst is another question's form: the pending host is no
+    // longer the start THIS form computes, so its word is not mine.
+    let foreign_dst = vec![agent("t314d"), agent("other")];
+    let (_, rows, _) =
+        crate::forms::arm_form_rows(&src_form_1314("other", 9), &foreign_dst, Some("t314d"));
+    assert!(
+        rows.iter()
+            .all(|r| !r.spans.iter().any(|s| s.content.contains("fetching"))),
+        "a dst that computes another start does not wear my wait"
+    );
+}
+
+#[test]
+fn a_repeat_p_speaks_instead_of_re_asking_the_host() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.board.blocking_write().agents = vec![agent("t314a")];
+    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert_eq!(
+        ui.src_pending.as_deref(),
+        Some("t314a"),
+        "the ask rides the pending"
+    );
+    let count = || {
+        FAKE_WIRE_ASKS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, k, _)| *k == "tasks" && a == "t314a")
+            .count()
+    };
+    let before = count();
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert_eq!(count(), before, "the repeat must not re-ask the host");
+    let t = ui.toasts.last().expect("the repeat spoke").text.clone();
+    assert!(
+        t.starts_with("already fetching tasks on t314a"),
+        "the refusal names itself: {t}"
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::ArmForm(_))),
+        "the form stays under the refusal"
+    );
+    // Esc cancels the form AND the wait: a re-open asks fresh.
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(ui.src_pending.is_none(), "esc clears the wait");
+}
+
+#[test]
+fn the_task_answer_clears_the_wait_wherever_it_lands() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.board.blocking_write().agents = vec![agent("t314e")];
+    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert!(ui.src_pending.is_some(), "the ask is pending");
+    // A wire ERROR is still an answer: the wait clears, the words speak,
+    // the carried form comes back (the 864 guard).
+    ui.job_tx
+        .send(JobDone::HostTasks {
+            agent: "t314e".into(),
+            form: Some(src_form_1314("", 8)),
+            outcome: Err("the host is slow".into()),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(ui.src_pending.is_none(), "the error ended the wait");
+    assert!(
+        ui.toasts
+            .last()
+            .is_some_and(|t| t.text.contains("the host is slow")),
+        "the error still speaks: {:?}",
+        ui.toasts.last().map(|t| t.text.clone())
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::ArmForm(_))),
+        "the carried form came back"
+    );
+    // A stale answer (the form went away since) clears ITS wait too —
+    // the ask finished, its result drops, the surface stays what it is.
+    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert!(ui.src_pending.is_some(), "fixture honesty: pending again");
+    ui.modal = Some(Modal::Settings);
+    ui.job_tx
+        .send(JobDone::HostTasks {
+            agent: "t314e".into(),
+            form: Some(src_form_1314("", 8)),
+            outcome: Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
+                tasks: Vec::new(),
+            }),
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(
+        ui.src_pending.is_none(),
+        "the stale ask's answer ends the wait"
+    );
+    assert!(
+        matches!(ui.modal, Some(Modal::Settings)),
+        "a closed surface is never resurrected (the 747 drop law)"
+    );
+}
+
+#[test]
+fn a_changed_dst_fires_a_fresh_ask() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.board.blocking_write().agents = vec![agent("t314b"), agent("t314c")];
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t314b", 8)));
+    let board = ui.board.blocking_read().clone();
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert_eq!(
+        ui.src_pending.as_deref(),
+        Some("t314b"),
+        "the dst names the start host"
+    );
+    // The operator retypes the dst (another question's host) and fires
+    // again — a new question, a new ask.
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t314c", 8)));
+    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    assert_eq!(
+        ui.src_pending.as_deref(),
+        Some("t314c"),
+        "the fresh ask rides the pending"
+    );
+    // The asks ride detached workers: wait for the answers to come home
+    // (which also clears the wait — the 1314 law) before counting.
+    ui.drain_until(&|ui| ui.src_pending.is_none());
+    let asks = FAKE_WIRE_ASKS.lock().unwrap().clone();
+    let mine = asks
+        .iter()
+        .filter(|(a, k, _)| *k == "tasks" && (*a == "t314b" || *a == "t314c"))
+        .count();
+    assert_eq!(mine, 2, "both questions reached the wire: {asks:?}");
+}

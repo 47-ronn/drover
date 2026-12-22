@@ -265,6 +265,7 @@ pub(crate) fn ui_on_engine(
         pending_pane: None,
         fleet_search: None,
         search_pending: None,
+        src_pending: None,
         screen: "the last screen we had".into(),
         scroll: 0,
         screen_h: 10,

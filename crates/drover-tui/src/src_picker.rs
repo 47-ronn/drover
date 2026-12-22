@@ -166,6 +166,16 @@ pub fn next_host(hosts: &[String], current: &str) -> Option<String> {
     Some(hosts[(i + 1) % hosts.len()].clone())
 }
 
+/// The host the src picker's open asks FIRST for this dst: the dst when it
+/// names a command-capable host, else the first one. ONE computation for
+/// both mouths — the press that fires the ask and the render that says
+/// "fetching" — so they can never drift apart (the wave-1314 voice).
+pub(crate) fn src_start_host(agents: &[drover_core::AgentInfo], dst: &str) -> Option<String> {
+    let hosts = src_hosts(agents);
+    let idx = hosts.iter().position(|h| h == dst).unwrap_or(0);
+    hosts.get(idx).cloned()
+}
+
 /// Toggle the SHOWN row under the cursor (⏎/space in the picker): the
 /// rank in the shown set maps back to the full-list index, so a filtered
 /// view toggles exactly the row the operator sees. An empty shown set or

@@ -333,6 +333,15 @@ pub(crate) fn ui_with_engine() -> (
                             .unwrap()
                             .push((agent.clone(), "get", id.clone()));
                     }
+                    // The wave-1314 src-ask guard: WHERE each task_list
+                    // went (the repeat-`p` pin counts a per-test host).
+                    if let drover_core::remote_agents_shared::Command::TaskList = &cmd {
+                        FAKE_WIRE_ASKS.lock().unwrap().push((
+                            agent.clone(),
+                            "tasks",
+                            String::new(),
+                        ));
+                    }
                     // The wave-912 address pins: WHERE each pane verb
                     // went (the id the spine addressed it with).
                     if let drover_core::remote_agents_shared::Command::PaneList = &cmd {
@@ -425,6 +434,7 @@ pub(crate) fn ui_with_engine() -> (
         pending_pane: None,
         fleet_search: None,
         search_pending: None,
+        src_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 10,

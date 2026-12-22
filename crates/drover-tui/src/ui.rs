@@ -1611,6 +1611,13 @@ pub(crate) struct Ui {
     /// ⏎ speaks instead of re-asking, and the answer — hit list, honest
     /// empty, or error — clears the wait wherever it lands.
     pub(crate) search_pending: Option<(String, String)>,
+    /// The src picker's outstanding ask (wave 1314, the 1312/1313
+    /// sibling): the host whose `task_list` is still working while the arm
+    /// form's src row waits. The form says it is fetching (a conditional
+    /// row), a repeat `p` speaks instead of re-asking, and the answer —
+    /// task list, honest "old host?", or error — clears the wait wherever
+    /// it lands.
+    pub(crate) src_pending: Option<String>,
     /// Last pane screen (from `pane_read`), rendered as-is.
     pub(crate) screen: String,
     /// Lines scrolled UP from the live bottom (0 = follow the agent).
@@ -2067,6 +2074,7 @@ fn app(
         pending_pane: None,
         fleet_search: None,
         search_pending: None,
+        src_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,
@@ -3307,8 +3315,7 @@ pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
     use drover_core::remote_agents_shared::Command;
     // P3 #10-добор: the picker cycles ALL command-capable hosts, not just
     // dst — sources may live anywhere in the room.
-    let hosts = crate::src_picker::src_hosts(&ui.agents());
-    if hosts.is_empty() {
+    let Some(start) = crate::src_picker::src_start_host(&ui.agents(), dst) else {
         // Nothing cycles — an open picker with (0/0) in the header is a
         // dead modal. Say it and keep the form (the src row still accepts
         // typed agent:task pairs) — the refusal puts the carried form
@@ -3321,14 +3328,20 @@ pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
         );
         ui.modal = Some(Modal::ArmForm(form));
         return;
+    };
+    // The repeat guard (wave 1314, the 1312/1313 sibling): a second `p`
+    // on the same outstanding ask re-fired the host's `task_list` — the
+    // form's silence read as a lost key. The repeat speaks; a CHANGED dst
+    // (a different start host) is a new question and fires.
+    if ui.src_pending.as_deref() == Some(start.as_str()) {
+        toast(
+            ui,
+            format!("already fetching tasks on {start} — the picker lands here"),
+            true,
+        );
+        ui.modal = Some(Modal::ArmForm(form));
+        return;
     }
-    // hosts is non-empty here (the empty roster refused above) and
-    // host_idx is in bounds (found, or 0) — the old `unwrap_or_else`
-    // with a dst fallback was unreachable dead code (it read as if a
-    // typed unknown dst could become the start host; it never could —
-    // the 864 live drive chased it and came back empty-handed).
-    let host_idx = hosts.iter().position(|h| h == dst).unwrap_or(0);
-    let start = hosts[host_idx].clone();
     // Send-only guard at press (wave 747): a peer that runs nothing
     // refuses before any thread exists — no loading limbo (§5 invariant).
     if let Err(e) = ui.send_only_check(&start) {
@@ -3339,6 +3352,7 @@ pub(crate) fn open_src_picker(ui: &mut Ui, form: ArmFormData, dst: &str) {
     // The wire read detached (the tail of the wave-22/23 class): the form
     // rides with the job (the press emptied the modal's own editors); the
     // answer lands in the drain and builds the picker over it.
+    ui.src_pending = Some(start.clone());
     let host = start.clone();
     spawn_wire_job(ui, start.as_str(), Command::TaskList, move |outcome| {
         JobDone::HostTasks {

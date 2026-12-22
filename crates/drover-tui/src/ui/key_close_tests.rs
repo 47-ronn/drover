@@ -269,6 +269,7 @@ pub(crate) fn bare_ui() -> Ui {
         pending_pane: None,
         fleet_search: None,
         search_pending: None,
+        src_pending: None,
         screen: String::new(),
         scroll: 0,
         screen_h: 0,

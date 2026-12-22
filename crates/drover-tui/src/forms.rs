@@ -469,6 +469,11 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
             pr.insert_verbatim("\n");
         }
         KeyCode::Esc => {
+            // Canceling the form cancels the WAIT (the 1313 law): the ask
+            // is spent for this surface (its answer lands in the drain and
+            // is dropped — the form is gone), so a re-open must ask fresh,
+            // not inherit a stale wait (wave 1314).
+            ui.src_pending = None;
             ui.modal = None;
             return Ok(());
         }
@@ -1045,6 +1050,7 @@ pub(crate) fn pane_form_rows(
 pub(crate) fn arm_form_rows(
     f: &ArmFormData,
     roster: &[drover_core::AgentInfo],
+    src_pending: Option<&str>,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
     let ArmFormData {
         field,
@@ -1114,6 +1120,20 @@ pub(crate) fn arm_form_rows(
     // (empty verify = no step; empty verify-on = the dst), so the form's
     // word is the submit's word, judged on what is FILLED.
     let dst_words = drover_core::engine::dst_roster_words(roster, dst.trim());
+    // The src ask's waiting word (wave 1314, the 1312/1313 sibling): while
+    // the start host's `task_list` is working the form used to sit idle-
+    // looking — the operator read the silence as a lost key and pressed
+    // `p` again, re-firing the ask. The state says itself, and only while
+    // THIS form's ask is the outstanding one: the pending host must be
+    // the start THIS form's dst computes right now (an edited dst is
+    // another question's form — its word is not mine).
+    let waiting = match (
+        src_pending,
+        crate::src_picker::src_start_host(roster, dst.trim()),
+    ) {
+        (Some(p), Some(s)) => p == s,
+        _ => false,
+    };
     let verify_step = if verify.trim().is_empty() {
         None
     } else {
@@ -1177,7 +1197,12 @@ pub(crate) fn arm_form_rows(
     // form's focus math). Fields PAST verify-on shift once more when the
     // verify word speaks (its row sits under the verify-on row).
     if *field >= 3 {
-        focus = after_prompt + (*field - 3) + usize::from(*field >= 5 && verify_words.is_some());
+        focus = after_prompt + (*field - 3)
+            + usize::from(*field >= 5 && verify_words.is_some())
+            // The gate row shifts once under the waiting word (it sits
+            // between the src and gate rows, the 1042 words-under-field
+            // law).
+            + usize::from(*field >= 9 && waiting);
     }
     rows.push(form_line("verify", verify, *field == 3));
     rows.push(Line::from(vec![
@@ -1288,6 +1313,16 @@ pub(crate) fn arm_form_rows(
         ),
     ]));
     rows.push(src_line);
+    // The waiting word rides UNDER its field (the 1042 law): one row,
+    // only while this form's ask is the outstanding one — the clean
+    // geometry when idle (the conditional-word pins hold it).
+    if waiting {
+        let host = src_pending.expect("waiting implies a pending host");
+        rows.push(Line::from(Span::styled(
+            format!("fetching tasks on {host} · the picker replaces this form"),
+            Style::new().fg(PAL.accent),
+        )));
+    }
     rows.push(Line::from(vec![
         Span::styled(
             "gate    ",
@@ -1963,7 +1998,7 @@ mod rows_tests {
         let mut f = spine("w1042");
         f.field = 1; // standing on the dst row: the cursor bar rides it
         f.dst = TextEditor::new("gatekeeper", true);
-        let (_, rows, focus) = arm_form_rows(&f, &roster);
+        let (_, rows, focus) = arm_form_rows(&f, &roster, None);
         let painted: Vec<String> = rows
             .iter()
             .map(|l| {
@@ -1992,11 +2027,11 @@ mod rows_tests {
         assert!(painted[3].starts_with("prompt"), "{}", painted[3]);
         assert!(painted[4].starts_with("verify"), "{}", painted[4]);
         f.field = 3;
-        let (_, _, focus) = arm_form_rows(&f, &roster);
+        let (_, _, focus) = arm_form_rows(&f, &roster, None);
         assert_eq!(focus, 4, "the verify row's focus counts the word row");
 
         // The same contract on a capable roster: silent, byte-stable.
-        let (_, rows, focus) = arm_form_rows(&f, &capable_roster);
+        let (_, rows, focus) = arm_form_rows(&f, &capable_roster, None);
         let painted: Vec<String> = rows
             .iter()
             .map(|l| {
@@ -2033,7 +2068,7 @@ mod rows_tests {
         f.dst = TextEditor::new("companion", true);
         f.verify = TextEditor::new("echo ok", true);
         f.verify_on = TextEditor::new("gatekeeper", true);
-        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let (_, rows, _) = arm_form_rows(&f, &roster, None);
         let painted: Vec<String> = rows
             .iter()
             .map(|l| {
@@ -2062,7 +2097,7 @@ mod rows_tests {
             g.verify = TextEditor::new("echo ok", true);
             g.verify_on = TextEditor::new("gatekeeper", true);
             g.field = field;
-            let (_, rows, focus) = arm_form_rows(&g, &roster);
+            let (_, rows, focus) = arm_form_rows(&g, &roster, None);
             assert!(
                 rows[focus].to_string().contains(needle) && rows[focus].to_string().contains('▏'),
                 "field {field} focuses its own row ({needle}): {}",
@@ -2075,7 +2110,7 @@ mod rows_tests {
         let mut f = spine("w1042n");
         f.dst = TextEditor::new("companion", true);
         f.verify_on = TextEditor::new("gatekeeper", true);
-        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let (_, rows, _) = arm_form_rows(&f, &roster, None);
         assert!(
             rows.iter().all(|l| !l.to_string().contains("send-only")),
             "a verify-on name alone proves nothing: the wire judges"
@@ -2095,7 +2130,7 @@ mod rows_tests {
         f.dst = TextEditor::new("gatekeeper", true);
         f.verify = TextEditor::new("echo ok", true);
         f.verify_on = TextEditor::new("gatekeeper", true);
-        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let (_, rows, _) = arm_form_rows(&f, &roster, None);
         let words: Vec<String> = rows
             .iter()
             .map(|l| l.to_string())
@@ -2219,7 +2254,7 @@ mod rows_tests {
         let mut f = spine("w1120-num");
         f.field = 6;
         f.wake_in = TextEditor::from("120");
-        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let (_, rows, _) = arm_form_rows(&f, &roster, None);
         let painted: String = rows[6].spans.iter().map(|s| s.content.clone()).collect();
         assert!(
             painted.contains("wake in   120"),
@@ -2230,7 +2265,7 @@ mod rows_tests {
         let mut f = spine("w1120-garbage");
         f.field = 6;
         f.wake_in = TextEditor::from("q");
-        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let (_, rows, _) = arm_form_rows(&f, &roster, None);
         let painted: String = rows[6].spans.iter().map(|s| s.content.clone()).collect();
         assert!(
             painted.contains("wake in   q▏"),
@@ -2240,7 +2275,7 @@ mod rows_tests {
         // Empty keeps the placeholder (the wave-73 focused-row contract).
         let mut f = spine("w1120-empty");
         f.field = 6;
-        let (_, rows, _) = arm_form_rows(&f, &roster);
+        let (_, rows, _) = arm_form_rows(&f, &roster, None);
         let painted: String = rows[6].spans.iter().map(|s| s.content.clone()).collect();
         assert!(
             painted.contains("no timer▏"),
@@ -2260,7 +2295,7 @@ mod rows_tests {
         // Standing ON the prompt row, the cursor at the end — on the
         // third line.
         f.field = 2;
-        let (title, rows, focus) = arm_form_rows(&f, &[]);
+        let (title, rows, focus) = arm_form_rows(&f, &[], None);
         assert_eq!(title, " arm a workflow ");
         let painted: Vec<String> = rows
             .iter()
@@ -2287,18 +2322,18 @@ mod rows_tests {
         // A later field shifts by the line count: gate (field 9) sits on
         // the row after src, which rides after all three prompt lines.
         f.field = 9;
-        let (_, _, focus) = arm_form_rows(&f, &[]);
+        let (_, _, focus) = arm_form_rows(&f, &[], None);
         assert_eq!(focus, 2 + 3 + 6, "gate = after_prompt + 6");
         // The single-line world is byte-stable: one prompt row, and the
         // gate lands where it always did.
         let mut one = spine("w976one");
         one.prompt = crate::text_editor::TextEditor::new("solo", true);
         let (rows_one, focus_one) = {
-            let (_, r, f_) = arm_form_rows(&one, &[]);
+            let (_, r, f_) = arm_form_rows(&one, &[], None);
             (r.len(), f_)
         };
         f.field = 9;
-        let (_, rows_multi_gate, _) = arm_form_rows(&f, &[]);
+        let (_, rows_multi_gate, _) = arm_form_rows(&f, &[], None);
         assert_eq!(
             rows_one + 2,
             rows_multi_gate.len(),
@@ -2306,7 +2341,7 @@ mod rows_tests {
         );
         let mut one_gate = spine("w976one");
         one_gate.field = 9;
-        let (_, _, old_gate_focus) = arm_form_rows(&one_gate, &[]);
+        let (_, _, old_gate_focus) = arm_form_rows(&one_gate, &[], None);
         assert_eq!(old_gate_focus, 9, "the single-line world: gate on row 9");
         assert_eq!(focus_one, 0, "field 0 focuses the name row");
     }
@@ -2523,7 +2558,7 @@ mod rows_tests {
     fn arm_rows_carry_the_cursor_on_the_focused_row() {
         let mut f = spine("wf");
         f.field = 0;
-        let (_, rows, focus) = arm_form_rows(&f, &[]);
+        let (_, rows, focus) = arm_form_rows(&f, &[], None);
         assert_eq!(focus, 0);
         assert!(
             rows[0].to_string().contains('▏'),
@@ -2531,7 +2566,7 @@ mod rows_tests {
             rows[0]
         );
         f.field = 9;
-        let (_, rows, focus) = arm_form_rows(&f, &[]);
+        let (_, rows, focus) = arm_form_rows(&f, &[], None);
         assert_eq!(focus, 9);
         assert!(
             rows[9].to_string().contains("gate") && rows[9].to_string().contains('▏'),
@@ -2928,7 +2963,7 @@ mod form_window_tests {
                 src: TextEditor::new("", true),
             }
         }
-        let (_, rows, _) = arm_form_rows(&arm(), &[]);
+        let (_, rows, _) = arm_form_rows(&arm(), &[], None);
         assert!(
             rows.last().unwrap().to_string().contains("esc cancel"),
             "arm: {}",
