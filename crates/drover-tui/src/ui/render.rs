@@ -79,9 +79,17 @@ pub(super) fn footer_keys(
         }
     } else {
         let (full, compact, min, exit): (&str, &str, &str, &str) = match (view, direct) {
+            // Wave 1343 (the 946 law over the direct tier): the DIRECT
+            // footer sold compose verbs (type + ⏎ send · PgUp/PgDn scroll ·
+            // ctrl+p start · ctrl+k kill) — keys that went to the AGENT the
+            // whole time (direct_key forwards everything but ctrl+t; 1333's
+            // live round-trip proved the bytes, the words kept promising).
+            // A hint naming a key whose action is not there lies twice
+            // (648). The tier speaks direct mode's own mouth — the same
+            // words the input row's direct_hint rides (screen.rs).
             (View::Screen, true) => (
-                "DIRECT · ctrl+t compose   type + ⏎ → send into the pane   PgUp/PgDn scroll · ctrl+p start · ctrl+k kill",
-                "DIRECT · ctrl+t compose · ⏎ send · PgUp/PgDn · ctrl+p · ctrl+k",
+                "DIRECT · keys+mouse go to the agent · ctrl+t compose",
+                "DIRECT · ctrl+t compose",
                 "DIRECT · ctrl+t compose",
                 "ctrl+q quit",
             ),

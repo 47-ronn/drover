@@ -252,3 +252,244 @@ fn the_bottom_footer_carries_the_exit_at_the_stand_size() {
         "the fleet footer carries its exit at 92 cols:\n{frame}"
     );
 }
+
+// === the chord-truth sweep (wave 1343) =====================================
+
+/// The chords the console routes, each held against its routing arm — an
+/// `include_str!` fragment that must exist (the 998 scan pattern), so the
+/// registry cannot drift: a moved or renamed arm turns this red and asks
+/// to be re-pointed. Every `ctrl+X` / `F<n>` token a console mouth (HELP,
+/// footers, hints) names must be in here; a token with no entry is a lie
+/// on that surface (the 648 fragment law: a key named whose action is not
+/// there lies twice — the DIRECT footer sold `ctrl+p start · ctrl+k kill ·
+/// PgUp/PgDn scroll · ⏎ send` while direct_key forwarded every one of
+/// them to the agent).
+const ROUTED_CHORDS: &[(&str, &[&str])] = &[
+    // The global chords (ui.rs handle_key).
+    ("ctrl+q", &["KeyCode::Char('q') if ctrl"]),
+    // ctrl+c quits — in direct mode the byte goes to the pane (^C), the
+    // fold the keys.rs law keeps.
+    ("ctrl+c", &["KeyCode::Char('c') if ctrl"]),
+    ("ctrl+k", &["KeyCode::Char('k') if ctrl"]), // palette [2]/[3] · kill [1]
+    ("ctrl+p", &["KeyCode::Char('p') if ctrl"]), // start pane
+    ("ctrl+t", &["KeyCode::Char('t') if ctrl"]), // direct toggle
+    ("ctrl+g", &["KeyCode::Char('g') if ctrl"]), // fleet navigator
+    ("ctrl+n", &["KeyCode::Char('n') if ctrl"]), // announce's last mile
+    ("ctrl+o", &["KeyCode::Char('o') if ctrl"]), // jump back
+    ("ctrl+v", &["KeyCode::Char('v') if ctrl"]), // paste the held yank
+    ("ctrl+y", &["KeyCode::Char('y') if ctrl"]), // copy mode (the F2 twin)
+    ("ctrl+j", &["KeyCode::Char('j') if ctrl"]), // forms: the multi-line prompt
+    // The compose editor's grouped arm holds a/e/u/w/d (ui.rs): with text
+    // in the line they edit; on the empty line u/d/e scroll and snap.
+    ("ctrl+a", &["matches!(c, 'a' | 'e' | 'u' | 'w' | 'd')"]),
+    (
+        "ctrl+e",
+        &[
+            "KeyCode::Char('e') if ctrl",
+            "matches!(c, 'a' | 'e' | 'u' | 'w' | 'd')",
+        ],
+    ),
+    (
+        "ctrl+u",
+        &[
+            "KeyCode::Char('u') if ctrl",
+            "matches!(c, 'a' | 'e' | 'u' | 'w' | 'd')",
+        ],
+    ),
+    ("ctrl+w", &["matches!(c, 'a' | 'e' | 'u' | 'w' | 'd')"]),
+    (
+        "ctrl+d",
+        &[
+            "KeyCode::Char('d') if ctrl",
+            "matches!(c, 'a' | 'e' | 'u' | 'w' | 'd')",
+        ],
+    ),
+    ("ctrl+b", &["matches!(c, 'b' | 'f')"]), // half page · editor word step
+    ("ctrl+f", &["matches!(c, 'b' | 'f')"]),
+    // Direct mode's fold: Enter ignores its modifier (the byte is 0x0d).
+    ("ctrl+enter", &["KeyCode::Enter => Send::Key"]),
+    ("f1", &["KeyCode::F(1)"]),
+    ("f2", &["KeyCode::F(2)"]),
+    ("f3", &["KeyCode::F(3)"]),
+    ("f4", &["KeyCode::F(4)"]),
+    // Direct mode forwards the F-keys (the byte-decides law, keys.rs).
+    ("f5", &["KeyCode::F(n)"]),
+];
+
+fn routed_source() -> String {
+    let mut s = String::new();
+    s.push_str(include_str!("../ui.rs"));
+    s.push_str(include_str!("../forms.rs"));
+    s.push_str(include_str!("../keys.rs"));
+    s
+}
+
+/// The chord tokens a surface names: `ctrl+<one ascii char>` (or the word
+/// `ctrl+Enter`) and `F<digit>`, lowercased. Char-safe (the 738 law —
+/// byte slices broke on multibyte). A boundary after the one char keeps
+/// prose out: the layout law's phrase "ctrl+letter" is words, not a
+/// chord; a second digit keeps "F12" from reading as f1.
+fn chord_tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        // ctrl+… — case as the surfaces write it (always lowercase here).
+        if chars[i..].starts_with(&['c', 't', 'r', 'l', '+']) {
+            let rest = &chars[i + 5..];
+            if let Some((tok_len, tok)) = ctrl_token(rest) {
+                out.push(tok);
+                i += 5 + tok_len;
+                continue;
+            }
+        }
+        // F<digit> — the left char must be a boundary, the right one not a
+        // digit (C-F5 reads as f5, "F1/F3" reads as f1 and f3).
+        if (chars[i] == 'F' || chars[i] == 'f')
+            && i + 1 < chars.len()
+            && chars[i + 1].is_ascii_digit()
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric())
+            && (i + 2 >= chars.len() || !chars[i + 2].is_ascii_digit())
+        {
+            out.push(format!("f{}", chars[i + 1]));
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// One token after `ctrl+`: the word `enter` (any case, boundary after) or
+/// one ascii alphanumeric char with a non-alnum boundary behind it.
+fn ctrl_token(rest: &[char]) -> Option<(usize, String)> {
+    if rest.is_empty() {
+        return None;
+    }
+    let word: String = rest.iter().take(5).collect::<String>().to_lowercase();
+    if word == "enter" && (rest.len() == 5 || !rest[5].is_ascii_alphanumeric()) {
+        return Some((5, "ctrl+enter".to_string()));
+    }
+    let c = rest[0];
+    if c.is_ascii_alphanumeric() && (rest.len() == 1 || !rest[1].is_ascii_alphanumeric()) {
+        return Some((1, format!("ctrl+{}", c.to_ascii_lowercase())));
+    }
+    None
+}
+
+/// The tokens of `text` that no routing arm answers: not in the registry,
+/// or in it with a fragment the routing source no longer contains.
+fn unrouted_chords(text: &str, src: &str) -> Vec<String> {
+    chord_tokens(text)
+        .into_iter()
+        .filter(|tok| {
+            !ROUTED_CHORDS
+                .iter()
+                .find(|(c, _)| c == tok)
+                .map(|(_, frags)| frags.iter().any(|f| src.contains(f)))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// Every console mouth's words: HELP, every footer tier of every
+/// view/mode/state (the union over budgets covers full, compact and min),
+/// the header's elastic hints, the input row's compose and direct hints.
+fn chord_surface_texts() -> Vec<String> {
+    let mut out = vec![crate::help::HELP.to_string()];
+    for budget in [40, 60, 92, 150] {
+        for view in [View::Screen, View::Workflows, View::Hosts] {
+            for direct in [false, true] {
+                for detail in [false, true] {
+                    for typing in [false, true] {
+                        let (keys, exit) = footer_keys(view, direct, budget, detail, typing);
+                        out.push(keys.to_string());
+                        out.push(exit.to_string());
+                    }
+                }
+            }
+        }
+    }
+    for view in [View::Screen, View::Workflows, View::Hosts] {
+        out.push(header_hints(view, 0, 150).to_string());
+    }
+    out.push(crate::screen::compose_hint(0, false, 200));
+    out.push(crate::screen::compose_hint(0, true, 200));
+    out.push(crate::screen::compose_hint(40, false, 200));
+    out.push(crate::screen::direct_hint(200));
+    out
+}
+
+/// Wave 1343: every chord a console mouth names is a chord the routing
+/// answers — HELP (F1), the bottom footers, the header hints, the input
+/// row's hints. The registry's own arms are verified against the routing
+/// source first, so the guard cannot go green on a drifted registry.
+#[test]
+fn every_chord_a_console_mouth_names_is_routed() {
+    let src = routed_source();
+    for (chord, frags) in ROUTED_CHORDS {
+        assert!(
+            frags.iter().any(|f| src.contains(f)),
+            "the registry's `{chord}` arm is gone from the routing — re-point the guard"
+        );
+    }
+    for text in chord_surface_texts() {
+        let lies = unrouted_chords(&text, &src);
+        assert!(
+            lies.is_empty(),
+            "the surface names {lies:?} and no routing arm answers it: {text:?}"
+        );
+    }
+}
+
+/// The sweep bites: a chord nobody routes is flagged with its own name,
+/// while the layout law's prose ("ctrl+letter") and the tmux names inside
+/// a forwarded chord ("C-F5") stay out.
+#[test]
+fn the_chord_sweep_bites_on_a_lie_and_spares_the_prose() {
+    let src = routed_source();
+    assert_eq!(
+        unrouted_chords("the way out: ctrl+z undoes it", &src),
+        vec!["ctrl+z".to_string()],
+        "a chord no arm answers is the lie the sweep exists for"
+    );
+    assert!(
+        unrouted_chords(
+            "a Russian layout's ctrl+letter arrives as the Latin key",
+            &src
+        )
+        .is_empty(),
+        "the layout law's phrase is prose, not a chord"
+    );
+    assert!(
+        unrouted_chords("C-F5 forwards — ctrl+Enter folds", &src).is_empty(),
+        "forwarded and folded chords are routed"
+    );
+}
+
+/// The DIRECT footer speaks direct mode's own verbs (the 946 law over the
+/// direct tier): the way out rides every tier, and not one compose verb
+/// (⏎ send · ctrl+p start · ctrl+k kill · PgUp/PgDn scroll) — keys that
+/// go to the agent while the footer is on screen — survives the fix.
+#[test]
+fn the_direct_footer_sells_only_the_verbs_direct_mode_answers() {
+    for budget in [40, 60, 92, 150] {
+        let (keys, exit) = footer_keys(View::Screen, true, budget, false, false);
+        assert!(
+            keys.contains("ctrl+t"),
+            "the way out survives every tier: {budget} `{keys}`"
+        );
+        assert_eq!(exit, "ctrl+q quit", "{budget} cols");
+        for lie in ["ctrl+p", "ctrl+k", "⏎ send", "PgUp/PgDn", "type + ⏎"] {
+            assert!(
+                !keys.contains(lie),
+                "a compose verb direct mode does not answer — the 946 law: {budget} `{keys}`"
+            );
+        }
+    }
+    let (full, _) = footer_keys(View::Screen, true, 150, false, false);
+    assert!(
+        full.contains("keys+mouse go to the agent"),
+        "the wide tier keeps the direct gloss — one mouth with direct_hint: {full}"
+    );
+}
