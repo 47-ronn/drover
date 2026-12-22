@@ -434,10 +434,7 @@ pub(crate) fn host_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()>
                 applied: String::new(),
             });
         }
-        KeyCode::Esc => {
-            ui.view = View::Screen;
-            ui.landing_refresh();
-        }
+        KeyCode::Esc => crate::ui::esc_home(ui),
         _ => {}
     }
     let rows = hosts_tree(board, ui);

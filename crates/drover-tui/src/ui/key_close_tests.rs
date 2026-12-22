@@ -1435,6 +1435,75 @@ fn esc_closes_every_modal_for_real() {
 }
 
 #[test]
+fn a_bare_esc_from_the_board_says_where_the_console_landed() {
+    // The 1310/1313/1315/1316 bites: the esc meant for an already-closed
+    // modal landed BARE on the board and silently re-aimed the console at
+    // [1] — the next n/y typed into the pane instead of the board. The
+    // jump is the documented affordance (832, the footers sell `esc
+    // screen`); the silence was the defect. Feedback is never invisible.
+    let mut ui = crate::ui::key_close_tests::bare_ui();
+    ui.view = View::Workflows;
+    let board = drover_core::board::shared();
+    let board = board.blocking_read().clone();
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert_eq!(ui.view, View::Screen, "home is the screen (the 832 law)");
+    assert!(
+        ui.toasts.iter().any(|t| t.text().contains("→ screen")),
+        "the landing speaks — no silent re-aim"
+    );
+}
+
+#[test]
+fn the_hosts_tree_esc_speaks_the_same_landing() {
+    // One helper serves both management views — the tree's esc is the
+    // same jump and says the same word.
+    let mut ui = crate::ui::key_close_tests::bare_ui();
+    ui.view = View::Hosts;
+    let board = drover_core::board::shared();
+    let board = board.blocking_read().clone();
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert_eq!(ui.view, View::Screen, "home is the screen (the 832 law)");
+    assert!(
+        ui.toasts.iter().any(|t| t.text().contains("→ screen")),
+        "the landing speaks from the tree too"
+    );
+}
+
+#[test]
+fn an_esc_closing_a_modal_is_not_the_jump_and_stays_quiet() {
+    // The modal esc is its own door: it closes the surface and keeps the
+    // view — no jump word, no re-aim. Only the SECOND esc (bare, on the
+    // list) jumps, and that one now speaks.
+    let mut ui = crate::ui::key_close_tests::bare_ui();
+    ui.view = View::Workflows;
+    let board = drover_core::board::shared();
+    let board = board.blocking_read().clone();
+    handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+    assert!(ui.modal.is_some(), "F1 opened the help over the board");
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(ui.modal.is_none(), "esc closed the help");
+    assert_eq!(ui.view, View::Workflows, "the view stays on the board");
+    assert!(ui.toasts.is_empty(), "the modal close is no jump: quiet");
+}
+
+#[test]
+fn the_filter_esc_stays_put_and_stays_silent() {
+    // Esc while the board filter holds: it clears the filter (the 726
+    // law) and touches neither the view nor the toast layer.
+    let mut ui = crate::ui::key_close_tests::bare_ui();
+    ui.view = View::Workflows;
+    let board = drover_core::board::shared();
+    let board = board.blocking_read().clone();
+    handle_key(&mut ui, &board, key(KeyCode::Char('/'), KeyModifiers::NONE)).unwrap();
+    handle_key(&mut ui, &board, key(KeyCode::Char('w'), KeyModifiers::NONE)).unwrap();
+    assert!(!ui.wf_filter.is_off(), "the filter is typing");
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(ui.wf_filter.is_off(), "esc cleared the filter");
+    assert_eq!(ui.view, View::Workflows, "the filter esc never jumps");
+    assert!(ui.toasts.is_empty(), "and stays silent");
+}
+
+#[test]
 fn esc_exits_copy_mode_for_real() {
     // Same guard class as modals: a copy-mode state that survives Esc
     // would eat every key on the screen view ("dead keyboard").

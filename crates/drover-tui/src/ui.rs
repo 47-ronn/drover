@@ -3713,6 +3713,28 @@ fn open_palette(ui: &mut Ui) {
     });
 }
 
+/// Bare esc on the management views (\[2\]/\[3\]): home is the agent's screen
+/// (the 832 affordance — the footers sell `esc screen`), and the jump SAYS
+/// where it landed. The silent landing bit the live work four waves running
+/// (1310/1313/1315/1316): an esc meant for an already-closed modal re-aimed
+/// the console at \[1\] invisibly, and the next n/y typed into the pane
+/// instead of the board — three E2E walks died to the recovery (Tab, header
+/// check, verb). Feedback is never invisible (the 134 law): the word names
+/// the landing and the aimed agent rides it — the same grammar as the
+/// ctrl+n/ctrl+o jump words. ONE helper for both views (two writers of the
+/// same jump = one drifts); the digit jumps stay wordless on purpose —
+/// `1` has no second role, it IS the jump.
+pub(crate) fn esc_home(ui: &mut Ui) {
+    ui.view = View::Screen;
+    ui.landing_refresh();
+    let name = ui.agent_name();
+    if name.is_empty() {
+        toast(ui, "→ screen".into(), false);
+    } else {
+        toast(ui, format!("→ screen ({name})"), false);
+    }
+}
+
 /// A surface verb always speaks its surface — the 759 family made total
 /// (the live 1311 find). F1 help, F3 journal, F4 settings and ctrl+k
 /// palette are global verbs: the header hints them on every view and the

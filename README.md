@@ -334,7 +334,7 @@ EOF
 # The DSL is self-documented in ~/.config/drover/AGENTS.md (written on start).
 ```
 
-Inside the console: `Tab` cycles the views, `j/k` moves within a view, `PgUp/PgDn` pages a long list, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `n` on the board jumps to the next one (wraps), `x` cancels, `r` forces a tick, `Esc` backs out of a detail — and from the management views (`[2]`/`[3]`) returns to the agent's screen — `ctrl+q` quits.
+Inside the console: `Tab` cycles the views, `j/k` moves within a view, `PgUp/PgDn` pages a long list, `⏎` opens the full detail of the selection (workflow contract / host card), `y` approves the selected `NEEDS YOU` workflow, `n` on the board jumps to the next one (wraps), `x` cancels, `r` forces a tick, `Esc` backs out of a detail — and from the management views (`[2]`/`[3]`) returns to the agent's screen, saying so (`→ screen (<agent>)` — an esc meant for an already-closed surface never re-aims the console in silence) — `ctrl+q` quits.
 
 ## How a workflow runs
 
