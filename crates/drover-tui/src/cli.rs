@@ -226,7 +226,9 @@ fn print_handle_refusal(tok: &str, hits: &[HandleHit]) {
 /// reads stdin (the README's `git diff | drover send … -`); a MISSING
 /// payload reads stdin too. An EMPTY payload is an honest error — an
 /// empty envelope would waste the destination agent's run (the wave-68
-/// contract, on the CLI side).
+/// contract, on the CLI side). The stdin legs live only on the process —
+/// pinned on the REAL binary (tests/cli_stdin_tests.rs: `-` whole, the
+/// absent flag, the empty-stdin refusal, the flag beating the pipe).
 fn resolve_send_payload(payload: &Option<String>) -> Result<String> {
     let text = match payload {
         Some(p) if p != "-" => p.clone(),

@@ -309,7 +309,7 @@ drover dump          # everything as JSON (for scripts) — each row carries
 # Message a WORKING agent mid-flight (its reply is collected back):
 drover send --to web-2 --topic review --payload 'take another look at the diff'
 drover inbox                     # envelopes + replies, newest first
-git diff | drover send --to web-2 --topic patch --payload -  # `-` reads stdin; an empty payload is an error
+git diff | drover send --to web-2 --topic patch --payload -  # `-` (or a missing --payload) reads stdin; an empty payload is an error
 
 # Or declare workflows as files (auto-armed on start; the running drover
 # re-scans the directory every ~10 s — the console's tick, the headless
