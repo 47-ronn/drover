@@ -3095,6 +3095,124 @@ async fn an_any_join_waits_on_a_live_source_despite_a_local_corpse() {
     );
 }
 
+/// A MET any-join fires despite a leftover corpse: a source that already
+/// finished won the race — the corpse among the losers holds nothing and
+/// must not flip the row to a false failed end (the 1352 verdict sits
+/// before the join match; this pin is RED on that shape by construction).
+#[tokio::test]
+async fn a_met_any_join_fires_despite_a_leftover_corpse() {
+    let s = tmp_store("reap-src-metany");
+    let mut wf = wf_all(&[
+        ("local", "task-srcwon-8888-full-uuid"),
+        ("local", "task-srcdead-9999-full-uuid"),
+    ]);
+    wf.name = "metany".into();
+    wf.join = Join::Any;
+    s.insert(&wf).unwrap();
+    let reap_at = crate::now_ms() + 5_000;
+    s.record_boot_reap(4242, reap_at).unwrap();
+    let fleet = FakeFleet::default();
+    fleet.tasks.lock().unwrap().insert(
+        ("local".into(), "task-srcwon-8888-full-uuid".into()),
+        task("the winner's output", TaskStatus::Done),
+    );
+    fleet.tasks.lock().unwrap().insert(
+        ("local".into(), "task-srcdead-9999-full-uuid".into()),
+        task("", TaskStatus::Running),
+    );
+    let ev = tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Fired,
+        "the race was won — the corpse among the losers holds nothing"
+    );
+    let fleet_words: Vec<String> = fleet
+        .dispatched
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, p)| p.clone())
+        .collect();
+    assert!(
+        fleet_words
+            .iter()
+            .any(|p| p.contains("the winner's output")),
+        "the follow-up rode the winner's output: {fleet_words:?}"
+    );
+    let words: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+    assert!(
+        !words.iter().any(|l| l.contains("died with the reaped")),
+        "no corpse verdict on a met join: {words:?}"
+    );
+}
+
+/// A FAILED source also wins an any-join: the race's loser being a corpse
+/// does not matter — the failed winner rides as the context (the same
+/// met-join outranks the corpse law, the failure leg).
+#[tokio::test]
+async fn a_failed_winner_also_beats_a_leftover_corpse() {
+    let s = tmp_store("reap-src-metfail");
+    let mut wf = wf_all(&[
+        ("local", "task-srcailed-1212-full-uuid"),
+        ("local", "task-srcdead-1313-full-uuid"),
+    ]);
+    wf.name = "metfail".into();
+    wf.join = Join::Any;
+    s.insert(&wf).unwrap();
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::default();
+    fleet.tasks.lock().unwrap().insert(
+        ("local".into(), "task-srcailed-1212-full-uuid".into()),
+        task("boom", TaskStatus::Failed),
+    );
+    fleet.tasks.lock().unwrap().insert(
+        ("local".into(), "task-srcdead-1313-full-uuid".into()),
+        task("", TaskStatus::Running),
+    );
+    let ev = tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Fired,
+        "the failed source won the race — the row fires with its word"
+    );
+    let words: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+    assert!(
+        !words.iter().any(|l| l.contains("died with the reaped")),
+        "no corpse verdict on a met join: {words:?}"
+    );
+}
+
+/// An any-join whose EVERY pending source is a corpse can never be met —
+/// the honest end (the 1352 law's any leg, pinned on its own).
+#[tokio::test]
+async fn an_any_join_on_only_corpses_ends_instead_of_waiting() {
+    let s = tmp_store("reap-src-anycorpse");
+    let mut wf = wf_all(&[("local", "task-srconly-1414-full-uuid")]);
+    wf.name = "anycorpse".into();
+    wf.join = Join::Any;
+    s.insert(&wf).unwrap();
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-srconly-1414-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Ended {
+            ending: Ending::Failed
+        },
+        "nothing live is left to win the race"
+    );
+    let note = s.get(&wf.id).unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        note.contains("the join can never be met"),
+        "the honest end note: {note}"
+    );
+}
+
 /// The wake deadline is the join's own escape: a row with a deadline
 /// fires at it with the corpse as an explicit timeout row — the fifth
 /// hand must not preempt the designed path (the 150 invariant).

@@ -887,7 +887,13 @@ async fn step_armed<F: Fleet>(
         && wf.wake_at.is_none()
         && match wf.join {
             crate::workflow::Join::All => true,
-            crate::workflow::Join::Any => corpses.len() == pending.len(),
+            crate::workflow::Join::Any => {
+                // A MET join outranks the corpse: a source that already
+                // finished (or failed) won the race — the corpse among
+                // the losers holds nothing and the row fires with the
+                // winner (the 1353 pin; the verdict must not preempt it).
+                joined.is_empty() && failed.is_none() && corpses.len() == pending.len()
+            }
         };
     if let Some((reap_pid, _reap_at)) = reap.filter(|_| never_met) {
         let short = short_id(&corpses[0].task);
