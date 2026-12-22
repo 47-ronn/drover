@@ -257,6 +257,11 @@ pub fn config_dir() -> std::path::PathBuf {
 
 /// Default scrollback lines for a scrolled screen read (tmux
 /// `capture-pane -S -N`); overridable via `[ui] scrollback` / `--scrollback-lines`.
+/// A FLOOR, not a ceiling: the ask never rides below the frame already on
+/// display — the wire's `history:0` answer carries the pane's full
+/// scrollback (measured live, wave 1320), so a smaller ask would shrink
+/// the reachable world (one PPage collapsed `[-1863 of 1863]` to
+/// `[-37 of 387]` once).
 pub const DEFAULT_SCROLLBACK: u32 = 400;
 
 /// Default idle refresh cadence of the agent screen in ms (the console's

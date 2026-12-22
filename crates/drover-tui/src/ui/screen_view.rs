@@ -20,7 +20,7 @@ impl Ui {
         // Copy mode reads history too: you copy from scrollback, not just
         // the visible screen. (Nothing re-reads while copying; pinned.)
         let want = if self.scroll > 0 || self.copy.is_some() {
-            self.scrollback
+            self.scrolled_history()
         } else {
             0
         };
@@ -44,6 +44,23 @@ impl Ui {
         (self.screen.lines().count() as u16).saturating_sub(self.screen_h.max(1))
     }
 
+    /// The history ask for any scrolled/copying read: never smaller than
+    /// the frame already on display. The wire's `history:0` answer carries
+    /// the pane's FULL scrollback (measured live, wave 1320: `-S -`, not
+    /// the visible screen the protocol comment promises), so the
+    /// configured 400-line ask on a longer frame SHRANK the reachable
+    /// world: one PPage collapsed `[-1863 of 1863]` to `[-37 of 387]` and
+    /// the lines above the ask became unreachable from scroll and copy
+    /// mode (reproduced live: the top of a 1500-line pane's scrolled
+    /// frame showed line 1078 — lines 1–1077 lost). Asking at least what
+    /// we already show keeps the ceiling honest in both wire worlds:
+    /// today the ask rides the frame's own depth; when the host fixes
+    /// #73 (`history:0` = visible only), the short live frame falls back
+    /// to the configured floor.
+    pub(super) fn scrolled_history(&self) -> u32 {
+        self.scrollback.max(self.screen.lines().count() as u32)
+    }
+
     /// Scroll by `delta` lines (positive = up, back in time). Leaving the
     /// live bottom re-reads with scrollback; coming back snaps to live.
     pub(crate) fn scroll_by(&mut self, delta: i32) {
@@ -58,7 +75,11 @@ impl Ui {
             // keypress that still parked on the wire (2-s bg bound on a
             // silent host).
             if (was == 0) != (self.scroll == 0) {
-                let want = if self.scroll > 0 { self.scrollback } else { 0 };
+                let want = if self.scroll > 0 {
+                    self.scrolled_history()
+                } else {
+                    0
+                };
                 let id = self.agent_id();
                 if let Some(p) = self.pane() {
                     self.read_detached(
@@ -281,7 +302,7 @@ impl Ui {
         // The echo's history window, decided now (the same formula
         // `refresh_screen` applies): copy mode reads scrollback.
         let history = if self.scroll > 0 || self.copy.is_some() {
-            self.scrollback
+            self.scrolled_history()
         } else {
             0
         };

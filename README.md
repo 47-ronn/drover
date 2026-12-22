@@ -52,7 +52,7 @@ The main screen is not a dashboard — it **is the agent's terminal**: pick a ho
 ```toml
 [ui]
 notify     = "osc9"    # osc9 | bell | off — terminal notification on NEEDS YOU
-scrollback = 400       # lines kept when the screen view scrolls back
+scrollback = 400       # lines a scrolled read asks for at least — a longer live frame rides whole
 poll_ms    = 1000      # agent-screen refresh cadence (ms, min 250)
 ```
 

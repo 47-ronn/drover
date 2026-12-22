@@ -129,7 +129,11 @@ impl Ui {
             ReadKind::List,
         );
         if let Some(p) = self.pane() {
-            let want = if self.scroll > 0 { self.scrollback } else { 0 };
+            let want = if self.scroll > 0 {
+                self.scrolled_history()
+            } else {
+                0
+            };
             self.read_detached(
                 &id,
                 drover_core::remote_agents_shared::Command::PaneRead {

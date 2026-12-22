@@ -97,7 +97,7 @@ impl Ui {
             return;
         }
         let history = if self.scroll > 0 || self.copy.is_some() {
-            self.scrollback
+            self.scrolled_history()
         } else {
             0
         };
@@ -410,7 +410,11 @@ impl Ui {
             // scroll read opened this window; the guard closes it for
             // EVERY Screen landing. The marks above still take the fresh
             // text — pane text is pane text whatever the window.
-            let want_now = if self.scroll > 0 { self.scrollback } else { 0 };
+            let want_now = if self.scroll > 0 {
+                self.scrolled_history()
+            } else {
+                0
+            };
             if want == want_now {
                 // THE PIN (herdr's "stays pinned when you navigate into
                 // history"): a scrolled landing keeps the rows the

@@ -496,3 +496,198 @@ fn a_screen_read_lands_only_while_its_history_window_still_matches() {
         "live text never hangs under scrolled"
     );
 }
+
+// --- the scrolled ask rides at least the frame on display (wave 1321) -----
+//
+// The wire's `history:0` answer carries the pane's FULL scrollback (the
+// protocol comment's "visible screen only" is the lie wave 1320 measured
+// live: `-S -`, not `-S 0`). The configured 400-line ask on a longer
+// frame then SHRANK the reachable world: one PPage collapsed
+// `[-1863 of 1863]` to `[-37 of 387]`, the landing clamped the operator
+// off their rows, and the lines above the ask were unreachable from
+// scroll and copy mode. The ask must carry at least the frame we show
+// (`scrolled_history`); the pin family guards every door that computes
+// it — the crossing, the tick poll, the landing gate, copy mode's entry.
+
+/// Per-test PaneRead recorder: `(target, history)` pairs — the shape the
+/// ui_on_engine fixture records as bare targets.
+type ReadRecorder = std::sync::Arc<std::sync::Mutex<Vec<(String, u32)>>>;
+
+/// A Ui on a per-test fake engine that RECORDS every PaneRead ask as
+/// `(target, history)` and answers per the wire's own contract (the
+/// peer's panes.rs, read-only): `history:0` = `-S -` = the full text;
+/// `history:N` = the last N lines beyond a stand-in visible screen,
+/// clamped to what the pane keeps. The truncation is the point: the
+/// landed frame must stay as tall as the ask was wide. No shared
+/// statics — the pins stay deterministic under parallel tests.
+fn ui_on_pane_recorder(panes: Vec<PaneInfo>, full_text: String) -> (Ui, ReadRecorder) {
+    const VIS: usize = 10; // a stand-in for the visible screen every `-S -N` adds
+    let (mut ui, _seen, _targets) = ui_on_engine(panes, false);
+    let (req, mut rx) = mpsc::channel::<UiRequest>(64);
+    let reads: ReadRecorder = Default::default();
+    let reads_t = reads.clone();
+    std::thread::spawn(move || {
+        while let Some(msg) = rx.blocking_recv() {
+            if let UiRequest::Cmd { cmd, reply, .. } = msg {
+                let out = match &cmd {
+                    drover_core::remote_agents_shared::Command::PaneRead {
+                        target,
+                        history,
+                        ..
+                    } => {
+                        reads_t.lock().unwrap().push((target.clone(), *history));
+                        let lines: Vec<&str> = full_text.lines().collect();
+                        let keep = if *history == 0 {
+                            lines.len()
+                        } else {
+                            (*history as usize + VIS).min(lines.len())
+                        };
+                        let start = lines.len().saturating_sub(keep);
+                        drover_core::remote_agents_shared::CommandResult::PaneText {
+                            text: lines[start..].join("\n"),
+                        }
+                    }
+                    _ => drover_core::remote_agents_shared::CommandResult::Ok,
+                };
+                let _ = reply.send(Ok(out));
+            }
+        }
+    });
+    // The freeze fixture's workers answer the OLD channel; fresh ones
+    // ride the recorder (the old threads idle out with their channels).
+    let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
+    let (send_tx, send_rx) = std::sync::mpsc::sync_channel::<SendJob>(SEND_QUEUE_CAP);
+    let (read_tx, read_rx) = std::sync::mpsc::sync_channel::<ReadJob>(READ_QUEUE_CAP);
+    spawn_send_worker(req.clone(), send_rx, job_tx.clone());
+    spawn_read_worker(req.clone(), read_rx, job_tx.clone());
+    ui.req = req;
+    ui.job_tx = job_tx;
+    ui.jobs = jobs;
+    ui.send_tx = send_tx;
+    ui.read_tx = read_tx;
+    (ui, reads)
+}
+
+fn long_frame(from: usize, to: usize) -> String {
+    (from..to)
+        .map(|i| format!("f{i}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The crossing's ask carries at least the frame on display — and the
+/// landed frame stays that tall. On the old form the ask was the
+/// configured 400: the 1900-line world collapsed to 410 rows and the
+/// badge's ceiling dropped with it.
+#[test]
+fn the_scrolled_ask_never_rides_below_the_frame_on_display() {
+    let frame = long_frame(0, 1900);
+    let (mut ui, reads) = ui_on_pane_recorder(vec![pane_of("ra:test.0")], frame.clone());
+    ui.screen = frame; // the live frame: the wire's history:0 truth
+    ui.scroll_by(10); // the crossing into history
+    ui.drain_until(&|ui| ui.history == 1900); // the ask crossed, the answer landed
+    let saw = reads.lock().unwrap().clone();
+    let ask = saw
+        .iter()
+        .filter(|(t, _)| t == "ra:test.0")
+        .map(|(_, h)| *h)
+        .max()
+        .expect("the crossing's ask crossed the recorder");
+    assert!(
+        ask >= 1900,
+        "the ask must carry at least the frame on display, saw history {ask}"
+    );
+    assert_eq!(
+        ui.history, 1900,
+        "the landed frame keeps the whole reachable world"
+    );
+    assert_eq!(
+        ui.screen.lines().count(),
+        1900,
+        "the ceiling did not collapse under the ask"
+    );
+}
+
+/// The tick's scrolled poll rides the same computation: while the
+/// operator reads history, the 1 Hz poll keeps asking for the world it
+/// shows, not the configured floor below it.
+#[test]
+fn the_scrolled_tick_poll_asks_for_the_frame_it_shows() {
+    let frame = long_frame(0, 1900);
+    let (mut ui, reads) = ui_on_pane_recorder(vec![pane_of("ra:test.0")], frame.clone());
+    ui.screen = frame;
+    ui.scroll = 5; // the operator is in history: the poll's regime
+    ui.poll_screen_detached();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    ui.drain_jobs();
+    let saw = reads.lock().unwrap().clone();
+    let ask = saw
+        .iter()
+        .filter(|(t, _)| t == "ra:test.0")
+        .map(|(_, h)| *h)
+        .max()
+        .expect("the tick's poll crossed the recorder");
+    assert!(
+        ask >= 1900,
+        "the scrolled poll must ask for the frame it shows, saw history {ask}"
+    );
+}
+
+/// The landing gate computes the surface's want with the SAME helper:
+/// a frame-sized scrolled ask is accepted, the fresh text lands, the
+/// scrolled screen is not frozen. On the old form the gate computed the
+/// configured 400 against the frame-sized ask and dropped every landing
+/// — the scrolled screen hung on its stale text forever.
+#[test]
+fn a_frame_sized_scrolled_landing_is_accepted_by_the_gate() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.screen = long_frame(0, 1900);
+    ui.scroll = 10;
+    ui.history = 1900; // the ask the crossing carried (the frame's depth)
+    let landing = JobDone::Read {
+        kind: ReadKind::Screen {
+            target: "ra:test.0".into(),
+            history: 1900,
+        },
+        agent: "local".into(),
+        outcome: Ok(drover_core::remote_agents_shared::CommandResult::PaneText {
+            text: long_frame(3, 1910), // the world moved on by 3 printed lines
+        }),
+    };
+    ui.job_tx.send(landing).unwrap();
+    ui.drain_jobs();
+    assert_eq!(ui.history, 1900, "the gate accepted the frame-sized ask");
+    assert_eq!(
+        ui.screen.lines().count(),
+        1907,
+        "the fresh frame landed — the scrolled screen is not frozen"
+    );
+}
+
+/// Copy mode's entry reads history through the same door: the snapshot
+/// reaches the whole frame, not the configured window of it. You copy
+/// from scrollback — all of it the wire already delivers.
+#[test]
+fn copy_mode_snapshot_reaches_the_whole_frame() {
+    let frame = long_frame(0, 1900);
+    let (mut ui, reads) = ui_on_pane_recorder(vec![pane_of("ra:test.0")], frame.clone());
+    ui.screen = frame.clone();
+    ui.enter_copy_mode(); // inline entry: the ask rides the recorder
+    let saw = reads.lock().unwrap().clone();
+    let ask = saw
+        .iter()
+        .filter(|(t, _)| t == "ra:test.0")
+        .map(|(_, h)| *h)
+        .max()
+        .expect("copy mode's entry ask crossed the recorder");
+    assert!(
+        ask >= 1900,
+        "copy mode must ask for at least the frame, saw history {ask}"
+    );
+    assert_eq!(
+        ui.screen.lines().count(),
+        1900,
+        "the snapshot is the whole frame, not the configured window"
+    );
+    assert!(ui.copy.is_some(), "copy mode took the snapshot");
+}
