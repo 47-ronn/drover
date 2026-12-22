@@ -2669,3 +2669,139 @@ fn the_diag_probe_reads_only_the_fleets_own_ra_session() {
         "a host without the session leaves an honest gap, not an error"
     );
 }
+
+// === the reaper's second hand (wave 1349) ================================
+
+/// A fired task predating the boot reap ran under the REAPED orphan
+/// companion — its executor tree died with the group kill (/proc-proven),
+/// the registry may still call the corpse `running` (#74). The engine
+/// ends the row honestly on the first tick instead of begging a corpse
+/// for the 6h ceiling; the note names the reaped pid and the re-arm.
+#[tokio::test]
+async fn a_fired_task_predating_the_reap_ends_instead_of_begging_a_corpse() {
+    let s = tmp_store("reap-corpses");
+    let mut wf = wf_all(&[]); // no sources, no gate
+    wf.name = "corpseme".into();
+    wf.dst_agent = "local".into();
+    s.insert(&wf).unwrap();
+    assert!(s
+        .set_fired(&wf.id, "task-corpses-1111-full-uuid", 1)
+        .unwrap());
+    // The boot reaped an orphan companion AFTER this task was fired.
+    let reap_at = crate::now_ms() + 5_000;
+    s.record_boot_reap(4242, reap_at).unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-corpses-1111-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Ended {
+            ending: Ending::Failed
+        },
+        "the corpse is not polled for the ceiling"
+    );
+    let stored = s.get(&wf.id).unwrap().unwrap();
+    let note = stored.note.expect("the honest end-note");
+    let short = short_id("task-corpses-1111-full-uuid");
+    assert!(
+        note.contains(&format!(
+            "follow-up task {short} died with the reaped orphan companion (pid 4242)"
+        )),
+        "the note names the reaped executor: {note}"
+    );
+    assert!(
+        note.contains("re-arm to continue"),
+        "the way on is named: {note}"
+    );
+    assert!(
+        !note.contains("task-corpses-1111-full-uuid"),
+        "no full uuid: {note}"
+    );
+}
+
+/// A task fired AFTER the reap is nobody's corpse — the fresh companion
+/// owns it and the engine keeps waiting like always.
+#[tokio::test]
+async fn a_task_fired_after_the_reap_keeps_its_normal_watch() {
+    let s = tmp_store("reap-young");
+    let mut wf = wf_all(&[]);
+    wf.name = "youngme".into();
+    wf.dst_agent = "local".into();
+    s.insert(&wf).unwrap();
+    // The reap happened BEFORE the fire.
+    s.record_boot_reap(4242, crate::now_ms()).unwrap();
+    assert!(s.set_fired(&wf.id, "task-young-2222-full-uuid", 1).unwrap());
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-young-2222-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Fired,
+        "a live executor is waited for, not ended"
+    );
+    assert_eq!(
+        s.get(&wf.id).unwrap().unwrap().fired_task_status.as_deref(),
+        Some("running"),
+        "the wait word rides as always"
+    );
+}
+
+/// A task on a REMOTE host predating the reap never was the local
+/// companion's executor — the reaper's hand does not reach it.
+#[tokio::test]
+async fn a_remote_task_predating_the_reap_is_not_the_reapers() {
+    let s = tmp_store("reap-remote");
+    let mut wf = wf_all(&[]);
+    wf.name = "remoteme".into();
+    wf.dst_agent = "faraway".into();
+    s.insert(&wf).unwrap();
+    assert!(s
+        .set_fired(&wf.id, "task-remote-3333-full-uuid", 1)
+        .unwrap());
+    let reap_at = crate::now_ms() + 5_000;
+    s.record_boot_reap(4242, reap_at).unwrap();
+    let fleet = FakeFleet::with_task(
+        "faraway",
+        "task-remote-3333-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(
+        state(&s, &wf.id).await,
+        WfState::Fired,
+        "a remote executor is the remote host's business"
+    );
+}
+
+/// No reap on record — the second hand never fires, the wait is the
+/// plain wave-735 wait (the word rides, the row stays).
+#[tokio::test]
+async fn without_a_boot_reap_the_wait_is_the_plain_wait() {
+    let s = tmp_store("reap-none");
+    let mut wf = wf_all(&[]);
+    wf.name = "plainme".into();
+    wf.dst_agent = "local".into();
+    s.insert(&wf).unwrap();
+    assert!(s.set_fired(&wf.id, "task-plain-4444-full-uuid", 1).unwrap());
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-plain-4444-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    tick(&s, &fleet, "drover").await;
+    assert_eq!(state(&s, &wf.id).await, WfState::Fired);
+    assert_eq!(
+        s.get(&wf.id).unwrap().unwrap().fired_task_status.as_deref(),
+        Some("running")
+    );
+}

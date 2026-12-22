@@ -1230,6 +1230,40 @@ impl Store {
         Ok(())
     }
 
+    /// The reaper's second hand: remember the moment an orphan companion
+    /// died. One row (kind 'last'), upserted per reap — the engine reads
+    /// it to end fired rows whose executor died with the orphan.
+    pub fn record_boot_reap(&self, pid: u32, at: u64) -> Result<()> {
+        self.db()
+            .execute(
+                "INSERT INTO boot_reaps (kind, pid, at) VALUES ('last', ?1, ?2) \
+                 ON CONFLICT(kind) DO UPDATE SET pid = excluded.pid, at = excluded.at",
+                rusqlite::params![pid, at as i64],
+            )
+            .context("record boot reap")?;
+        Ok(())
+    }
+
+    /// The last boot reap (pid, when) — None if this db never reaped one.
+    pub fn last_boot_reap(&self) -> Result<Option<(u32, u64)>> {
+        let conn = self.db();
+        let row = conn.query_row(
+            "SELECT pid, at FROM boot_reaps WHERE kind = 'last'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.max(0) as u32,
+                    r.get::<_, i64>(1)?.max(0) as u64,
+                ))
+            },
+        );
+        match row {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e).context("read boot reap"),
+        }
+    }
+
     /// The cached dialog title for (agent, provider, session id) — the
     /// app's resume door labels the tracked row with the dialog's TITLE
     /// (what the operator picked), not the provider's opaque session id.
@@ -1977,6 +2011,23 @@ fn init_schema(conn: &Connection) -> Result<()> {
         [],
     )
     .context("create spawn_ledger schema")?;
+
+    // The reaper's second hand (BACKLOG #72 → the 1349 promise): WHEN the
+    // last orphan companion was reaped. A fired workflow whose task
+    // predates this moment ran under the reaped companion — its executor
+    // tree died with the group kill, the task can never finish, and the
+    // peer's registry may still call the corpse `running` (#74). The
+    // engine reads this row and ends such rows honestly instead of
+    // begging a corpse for the 6h ceiling.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS boot_reaps (
+            kind TEXT PRIMARY KEY,
+            pid  INTEGER NOT NULL,
+            at   INTEGER NOT NULL
+        )",
+        [],
+    )
+    .context("create boot_reaps schema")?;
     Ok(())
 }
 

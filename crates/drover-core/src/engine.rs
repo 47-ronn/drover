@@ -1371,7 +1371,34 @@ async fn step_fired<F: Fleet>(
         // dialogs (the wave-735 live find — one `sleep` task parked every
         // later dispatch invisibly). The word rides the row on change only;
         // the contract detail says `task queued on <host>` / `running`.
+        //
+        // The reaper's second hand (the 1349 promise): a task fired BEFORE
+        // the boot reap ran under the reaped orphan companion — its
+        // executor tree died with the group kill (/proc-proven), the task
+        // can never finish, and the peer's registry may still call the
+        // corpse `running` (the #74 hole). The console knows the death
+        // it made: end the row honestly now instead of begging the corpse
+        // for the 6h ceiling. A task fired after the reap is nobody's
+        // corpse — and a remote dst never was.
         TaskStatus::Queued | TaskStatus::Running => {
+            if task.status == TaskStatus::Running {
+                if let Some((reap_pid, reap_at)) = store.last_boot_reap()? {
+                    if wf.dst_agent == "local" && wf.state_changed_at < reap_at {
+                        let note = format!(
+                            "follow-up task {} died with the reaped orphan companion (pid {reap_pid}): the console restarted uncleanly and the boot reaped its executor — re-arm to continue",
+                            short_id(&task_id),
+                        );
+                        if store.set_ended(&wf.id, Ending::Failed, Some(&note))? {
+                            events.push(WfNote {
+                                agent: Some(wf.dst_agent.clone()),
+                                line: end_line(&wf.name, Ending::Failed.as_str()),
+                            });
+                            tracing::info!("drover: workflow {} ended failed: {note}", wf.id);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
             let word = status_word(task.status);
             if wf.fired_task_status.as_deref() != Some(word) {
                 store.set_fired_task_status(&wf.id, word)?;

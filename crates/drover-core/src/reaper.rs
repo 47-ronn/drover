@@ -163,6 +163,12 @@ pub fn reap_previous(store: &Store) -> Vec<String> {
                         "reaped orphan {kind_word} (pid {}) left by a dead console (pid {})",
                         rec.pid, rec.console_pid
                     ));
+                    // The second hand: the engine reads this moment to end
+                    // fired rows whose executor died with the orphan —
+                    // hygiene must never break a boot, failures warn.
+                    if let Err(e) = store.record_boot_reap(rec.pid, crate::now_ms()) {
+                        tracing::warn!("drover: boot-reap record failed: {e:#}");
+                    }
                     let _ = store.forget_spawn(&rec.kind, &rec.boot_id);
                 } else {
                     words.push(format!(
