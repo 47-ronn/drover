@@ -31,6 +31,41 @@ use std::collections::VecDeque;
 
 // === the tick cadence (BACKLOG #58) ====================================
 
+/// The needs-you announce speaks the STORE's parked set as tags — the
+/// pure half of the 1287 word: nothing parks, nothing is announced; one
+/// parked row becomes the count plus its own id8+name row. The wire shell
+/// (`announce_needs_you`) is the thin untestable half; this pin keeps the
+/// vocabulary honest.
+#[test]
+fn the_needs_you_announce_speaks_the_parked_set() {
+    let s = tmp_store("announce-needs");
+    // An empty board announces nothing (absence is the zero).
+    assert!(desired_needs_tags(&s).is_empty());
+    // One parked workflow: the count tag + its own row.
+    let mut wf = wf_all(&[]);
+    wf.name = "needs word".into();
+    s.insert(&wf).unwrap();
+    s.set_needs_human(&wf.id, "gate").unwrap();
+    let tags = desired_needs_tags(&s);
+    assert_eq!(
+        tags,
+        vec![
+            "drover:needs-you=1".to_string(),
+            format!("drover:parked={} needs word", wf.id),
+        ],
+        "id8 rides when the id is short, the name verbatim: {tags:?}"
+    );
+    // A second parked row raises the count — the grammar stands.
+    let mut other = wf_all(&[]);
+    other.name = "second".into();
+    other.id = uuid::Uuid::new_v4().to_string();
+    s.insert(&other).unwrap();
+    s.set_needs_human(&other.id, "gate").unwrap();
+    let tags = desired_needs_tags(&s);
+    assert_eq!(tags[0], "drover:needs-you=2", "the count moved: {tags:?}");
+    assert_eq!(tags.len(), 3, "count + two parked rows");
+}
+
 /// The README's headless promise holds in arithmetic: `~10 s` between
 /// fleet re-scans is DECLARED_RESCAN_TICKS × BOARD_TICK_SECS. The two
 /// constants decoupled (wave 1190 moved the tick 5→2) — this pin holds

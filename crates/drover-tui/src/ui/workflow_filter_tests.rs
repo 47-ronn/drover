@@ -387,6 +387,19 @@ fn parked_board(name: &str) -> Board {
     b
 }
 
+fn foreign_board(peer: &str, count: usize, parked: &[(&str, &str)]) -> Board {
+    let mut b = parked_board("w740");
+    b.foreign_needs = vec![drover_core::board::ForeignNeeds {
+        peer: peer.to_string(),
+        count,
+        parked: parked
+            .iter()
+            .map(|(i, n)| ((*i).to_string(), (*n).to_string()))
+            .collect(),
+    }];
+    b
+}
+
 fn spans_text(spans: &[Span]) -> String {
     spans.iter().map(|s| s.content.to_string()).collect()
 }
@@ -428,6 +441,61 @@ fn header_at_full_width_keeps_brand_room_counts_view_and_hints() {
     assert!(
         text.contains("tab views"),
         "the hints still ride at 200: {text}"
+    );
+}
+
+/// The 1287 word: another console's needs-you parks shout in OUR header —
+/// quieter than the local alarm (red words, no filled ground), with the
+/// count, the peer and the parked handle. The y lives over there; the
+/// header says so without a board sync and without a protocol change.
+#[test]
+fn the_foreign_needs_you_shouts_after_the_local_alarm() {
+    let b = foreign_board("drover-b", 2, &[("e5f6a7b8", "fix the auth flow")]);
+    let text = spans_text(&header_spans(&b, View::Screen, 200));
+    assert!(
+        text.contains("!! 2 on drover-b (e5f6a7b8…)"),
+        "the foreign word names count, peer and handle: {text}"
+    );
+    assert!(
+        text.contains("!! 1 needs you"),
+        "the LOCAL alarm still leads: {text}"
+    );
+}
+
+/// A quiet room paints no foreign segment (regression: the alarm-only
+/// header grammar is unchanged when `foreign_needs` is empty).
+#[test]
+fn a_quiet_room_paints_no_foreign_word() {
+    let b = parked_board("w740");
+    let text = spans_text(&header_spans(&b, View::Screen, 200));
+    assert!(
+        !text.contains(" on "),
+        "no foreign segment without announcements: {text}"
+    );
+    assert!(text.contains("!! 1 needs you"), "the local alarm: {text}");
+}
+
+/// Two consoles, one local park: both words ride — ours filled, theirs
+/// plain red; the order is local first, foreign after.
+#[test]
+fn two_foreign_consoles_both_speak_two_at_most() {
+    let mut b = foreign_board("drover-b", 1, &[]);
+    b.foreign_needs.push(drover_core::board::ForeignNeeds {
+        peer: "drover-c".into(),
+        count: 3,
+        parked: vec![],
+    });
+    b.foreign_needs.push(drover_core::board::ForeignNeeds {
+        peer: "drover-d".into(),
+        count: 9,
+        parked: vec![],
+    });
+    let text = spans_text(&header_spans(&b, View::Screen, 200));
+    assert!(text.contains("!! 1 on drover-b"), "first peer: {text}");
+    assert!(text.contains("!! 3 on drover-c"), "second peer: {text}");
+    assert!(
+        !text.contains("drover-d"),
+        "two segments max — more is a report, not a shout: {text}"
     );
 }
 

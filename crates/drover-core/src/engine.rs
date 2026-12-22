@@ -2387,6 +2387,11 @@ pub async fn run(
         }
         // First snapshot + auto-scan kick off immediately, not after one tick.
         publish(&board, &peer, &store).await;
+        // The needs-you word announces its FIRST state here: a console that
+        // wakes with parked rows (restart, or an arm from a previous life)
+        // speaks before any transition could (1287).
+        let mut announced_needs: Vec<String> = Vec::new();
+        announce_needs_you(&store, &peer, &mut announced_needs).await;
         let mut scanned: std::collections::HashMap<String, std::time::Instant> =
             std::collections::HashMap::new();
         auto_scan(&board, &peer, &store, &mut scanned, RESCAN_EVERY).await;
@@ -2458,6 +2463,7 @@ pub async fn run(
                 peer.note(ev.agent, ev.line).await;
             }
             publish(&board, &peer, &store).await;
+            announce_needs_you(&store, &peer, &mut announced_needs).await;
             auto_scan(&board, &peer, &store, &mut scanned, RESCAN_EVERY).await;
         }
         // Stop serving console requests on the dead peer: they fail
@@ -2817,6 +2823,10 @@ pub(crate) fn sort_roster_stably(roster: &mut [crate::AgentInfo]) {
 pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer, store: &Store) {
     let mut roster = peer.roster().await;
     sort_roster_stably(&mut roster);
+    // Other consoles' needs-you words ride the roster's self-tags (wave
+    // 1287) — derived fresh every publish, so a peer that leaves takes
+    // its word with it (presence, not a synced board).
+    let foreign = crate::board::foreign_needs(&roster, peer.info().id.as_str());
     // P2 #9 добор: the FULL peer journal window reaches the board —
     // the old 40 hid events 41..200 that the peer was still keeping.
     let events = peer.events(crate::peer::JOURNAL_WINDOW).await;
@@ -2827,6 +2837,7 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
     let ids: Vec<String> = roster.iter().map(|a| a.id.clone()).collect();
     let mut b = board.write().await;
     b.agents = roster;
+    b.foreign_needs = foreign;
     b.retain_roster_hosts(&ids);
     // P2 #9 dobór: the board ACCUMULATES the journal across reconnects —
     // a fresh peer's empty window no longer wipes the F3 history.
@@ -2834,6 +2845,44 @@ pub async fn publish(board: &crate::board::SharedBoard, peer: &crate::peer::Peer
     b.workflows = workflows;
     b.envelopes = envelopes;
     b.updated_at = crate::now_ms();
+}
+
+/// The tags announcing the store's needs-you board right now (the pure
+/// half; the announce shell below is the thin wire side). Empty when
+/// nothing parks on a human.
+fn desired_needs_tags(store: &Store) -> Vec<String> {
+    let parked: Vec<crate::needs_you::ParkedWf> = store
+        .list()
+        .unwrap_or_default()
+        .iter()
+        .filter(|w| w.is_needs_human())
+        .map(|w| {
+            (
+                w.id.chars().take(8).collect(),
+                w.name.chars().take(40).collect(),
+            )
+        })
+        .collect();
+    crate::needs_you::needs_you_tags(&parked)
+}
+
+/// Announce the board's needs-you tags when the WORD changed: the store's
+/// parked set is diffed against the last announced tags — a steady state
+/// sends nothing (no roster churn), a transition (park / unpark / a
+/// restart that wakes with parked rows) sends once. The word lives on the
+/// roster as this peer's self-tags; another console renders it as `!! N
+/// on <peer>` (wave 1287). A failed send keeps the old word — the next
+/// tick's diff retries with the then-current state.
+async fn announce_needs_you(store: &Store, peer: &crate::peer::Peer, announced: &mut Vec<String>) {
+    let tags = desired_needs_tags(store);
+    if &tags == announced {
+        return;
+    }
+    if let Err(e) = peer.announce(tags.clone()).await {
+        tracing::warn!("drover: announce needs-you tags: {e}");
+        return;
+    }
+    *announced = tags;
 }
 
 /// The room is down, the store is not: the board still reads the store's

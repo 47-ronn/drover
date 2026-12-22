@@ -73,6 +73,65 @@ pub fn needs_you_transitions(prev: Option<&SeenStates>, cur: &[WfSnapshot]) -> V
         .collect()
 }
 
+// === the room's word about OUR board: self-tags on the roster (1287) =====
+
+/// The prefix that marks a roster tag as THIS console's live-board word:
+/// a send-only peer announcing its own parked workflows to the room. Tags
+/// ride `AgentInfo::tags` — the roster's free-form self-description — and
+/// the relay re-broadcasts the whole info on every UpdateAgent, so another
+/// console in the room learns "needs you lives THERE" with zero protocol
+/// changes (the `drover:` prefix keeps this vocabulary apart from hosts'
+/// capability tags, which never parse as ours).
+pub const CONSOLE_TAG_PREFIX: &str = "drover:";
+
+/// How many parked workflows ride the announce next to the count — the
+/// rest speak through the count alone.
+pub const PARKED_TAGS_CAP: usize = 3;
+
+/// One parked workflow as the tags carry it: (id8, name).
+pub type ParkedWf = (String, String);
+
+/// The tags announcing this console's needs-you board: none when nothing
+/// parks (absence IS the zero — an announce with `[]` only ever fires to
+/// CLEAR a previous word), else the count tag plus up to
+/// [`PARKED_TAGS_CAP`] parked rows `drover:parked=<id8> <name>` (the name
+/// clipped to 40 chars — the task_label law: a long name must not bloat
+/// every roster broadcast in the room).
+#[must_use]
+pub fn needs_you_tags(parked: &[ParkedWf]) -> Vec<String> {
+    if parked.is_empty() {
+        return Vec::new();
+    }
+    let mut tags = vec![format!("{CONSOLE_TAG_PREFIX}needs-you={}", parked.len())];
+    tags.extend(parked.iter().take(PARKED_TAGS_CAP).map(|(id8, name)| {
+        let name: String = name.chars().take(40).collect();
+        format!("{CONSOLE_TAG_PREFIX}parked={id8} {name}")
+    }));
+    tags
+}
+
+/// Parse a peer's tags into its needs-you word: `Some((count, parked))`
+/// when a `drover:needs-you=N` tag rides, `None` when the peer is quiet
+/// (no such tag — or a host's capability tags, which never parse as
+/// ours). The parked rows follow (≤ [`PARKED_TAGS_CAP`], best effort: a
+/// count tag alone still speaks).
+#[must_use]
+pub fn foreign_needs_from_tags(tags: &[String]) -> Option<(usize, Vec<ParkedWf>)> {
+    let count_prefix = format!("{CONSOLE_TAG_PREFIX}needs-you=");
+    let count: usize = tags
+        .iter()
+        .find_map(|t| t.strip_prefix(count_prefix.as_str()))
+        .and_then(|n| n.parse().ok())?;
+    let parked_prefix = format!("{CONSOLE_TAG_PREFIX}parked=");
+    let parked = tags
+        .iter()
+        .filter_map(|t| t.strip_prefix(parked_prefix.as_str()))
+        .filter_map(|rest| rest.split_once(' '))
+        .map(|(id8, name)| (id8.to_string(), name.to_string()))
+        .collect();
+    Some((count, parked))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +232,70 @@ mod tests {
     fn vanished_workflows_are_not_edges() {
         let prev = seen(&[("a", "needs_human")]);
         assert!(needs_you_transitions(Some(&prev), &[]).is_empty());
+    }
+
+    // === the roster-tag codec (1287): one grammar, both sides =============
+
+    /// An empty board announces NOTHING: absence is the zero — a tag that
+    /// said "needs-you=0" would make every roster broadcast carry a lie
+    /// about noise. The clear path is an empty tag list.
+    #[test]
+    fn a_quiet_board_announces_no_tags() {
+        assert!(needs_you_tags(&[]).is_empty());
+    }
+
+    /// The announce grammar: the count leads, parked rows follow, the
+    /// name is clipped at 40 chars (the task_label law — a 111-column
+    /// name must not bloat the room's roster broadcasts).
+    #[test]
+    fn the_announce_speaks_count_then_parked_rows_clipped() {
+        let long_name = "ш".repeat(111);
+        let tags = needs_you_tags(&[
+            ("a1b2c3d4".into(), long_name),
+            ("e5f6a7b8".into(), "fix the auth flow".into()),
+        ]);
+        assert_eq!(tags.len(), 3, "count + two parked rows: {tags:?}");
+        assert_eq!(tags[0], "drover:needs-you=2");
+        assert_eq!(
+            tags[1],
+            format!("drover:parked=a1b2c3d4 {}", "ш".repeat(40))
+        );
+        assert_eq!(tags[2], "drover:parked=e5f6a7b8 fix the auth flow");
+    }
+
+    /// The full roundtrip through the real grammar: the announcer's tags
+    /// parse back on the foreign side as the same count and parked list
+    /// (capped rows ride; the count stays authoritative).
+    #[test]
+    fn the_foreign_side_parses_back_the_announced_word() {
+        let parked: Vec<ParkedWf> = (0..5)
+            .map(|i| (format!("id{i}"), format!("wf {i}")))
+            .collect();
+        let tags = needs_you_tags(&parked);
+        let (count, parsed) = foreign_needs_from_tags(&tags).expect("the word parses");
+        assert_eq!(count, 5, "the count speaks the whole board");
+        assert_eq!(parsed.len(), PARKED_TAGS_CAP, "parked rows are capped");
+        assert_eq!(parsed[0], ("id0".to_string(), "wf 0".to_string()));
+    }
+
+    /// A host's capability tags (orchestrator/backend/…) never parse as a
+    /// board word: the `drover:` prefix is the border, and a count with a
+    /// non-numeric tail is not a count.
+    #[test]
+    fn capability_tags_and_lies_are_not_board_words() {
+        let host = ["orchestrator".to_string(), "backend".to_string()];
+        assert!(foreign_needs_from_tags(&host).is_none());
+        assert!(foreign_needs_from_tags(&["drover:needs-you=lots".to_string()]).is_none());
+        assert!(foreign_needs_from_tags(&[]).is_none());
+    }
+
+    /// A count tag alone still speaks (a peer whose parked rows got cut
+    /// by a middle version must not lose the count).
+    #[test]
+    fn a_count_without_parked_rows_still_parses() {
+        let (count, parked) =
+            foreign_needs_from_tags(&["drover:needs-you=3".to_string()]).expect("parses");
+        assert_eq!(count, 3);
+        assert!(parked.is_empty());
     }
 }

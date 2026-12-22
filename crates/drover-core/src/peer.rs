@@ -235,6 +235,23 @@ impl Peer {
         push_event(&self.events, agent, line).await;
     }
 
+    /// Announce this console's live-board tags to the room: the relay
+    /// updates OUR roster entry and re-broadcasts it as AgentJoined to
+    /// every peer (the announcer itself is excluded). Fire-and-forget —
+    /// UpdateAgent has no reply; a send failure means the link is down
+    /// and the caller retries on its next change. This is how NEEDS YOU
+    /// parked on console A becomes visible on console B with zero board
+    /// sync and zero protocol changes (wave 1287): the roster is the
+    /// room's native self-description channel.
+    pub async fn announce(&self, tags: Vec<String>) -> Result<()> {
+        let mut info = self.info.clone();
+        info.tags = tags;
+        self.send(ClientMessage::UpdateAgent {
+            agent_info: Box::new(info),
+        })
+        .await
+    }
+
     /// Send a raw (proto-encoded) frame.
     async fn send(&self, msg: ClientMessage) -> Result<()> {
         let bytes = msg
@@ -340,16 +357,35 @@ async fn handle_frame(
         }
         ServerMessage::AgentJoined { agent } => {
             // Orchestrator fleets tell the operator "who is here": a host you
-            // can drive, or another peer (send-only) that just watches.
-            let what = if agent.accepts_commands {
-                "host joined"
+            // can drive, or another peer (send-only) that just watches. But
+            // the relay re-announces a peer's WHOLE info on every UpdateAgent
+            // (roster self-description, wave 1287) — and an info refresh of
+            // an id we already carry is not news: rowing "peer joined" for it
+            // spammed F3 on every announce and lied about the event. A NEW id
+            // joins loudly; a refresh updates the entry in place, silently
+            // (a real rejoin after a leave still rows — the leave emptied the
+            // slot first).
+            let known = roster.read().await.iter().any(|a| a.id == agent.id);
+            if known {
+                let mut r = roster.write().await;
+                if let Some(slot) = r.iter_mut().find(|a| a.id == agent.id) {
+                    *slot = *agent;
+                }
             } else {
-                "peer joined"
-            };
-            push_event(events, Some(agent.name.clone()), what.into()).await;
-            let mut r = roster.write().await;
-            r.retain(|a| a.id != agent.id);
-            r.push(*agent);
+                let what = if agent.accepts_commands {
+                    "host joined"
+                } else {
+                    "peer joined"
+                };
+                push_event(events, Some(agent.name.clone()), what.into()).await;
+                let mut r = roster.write().await;
+                match r.iter_mut().find(|a| a.id == agent.id) {
+                    // A racing frame inserted it while we were speaking —
+                    // refresh, never duplicate.
+                    Some(slot) => *slot = *agent,
+                    None => r.push(*agent),
+                }
+            }
         }
         ServerMessage::AgentLeft { agent_id } => {
             // Journal rows read by humans: resolve the id to the host NAME
@@ -732,6 +768,90 @@ mod tests {
         );
         let req_plain = super::ws_request("wss://relay.example/ws/room/dev", "").unwrap();
         assert!(req_plain.headers().get("authorization").is_none());
+    }
+
+    /// A send-only console peer (the 1287 announcer's shape).
+    fn console(id: &str, name: &str) -> super::AgentInfo {
+        let mut a = agent(id, name);
+        a.accepts_commands = false;
+        a
+    }
+
+    /// An info refresh of a peer we already carry is NOT a join row: the
+    /// relay re-announces the whole AgentInfo on every UpdateAgent (the
+    /// 1287 announce) — the roster entry refreshes in place, F3 stays
+    /// quiet. Without this, every needs-you announce spammed "peer
+    /// joined" into both consoles' journals and lied about the event.
+    #[tokio::test]
+    async fn an_info_refresh_is_not_a_join_row() {
+        let (roster, events) = frame_ctx();
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        handle_frame(
+            super::ServerMessage::AgentJoined {
+                agent: Box::new(console("uuid-a", "drover-a")),
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        // The refresh: same id, new tags (the announce rode).
+        let mut refreshed = console("uuid-a", "drover-a");
+        refreshed.tags = vec!["drover:needs-you=1".into(), "orchestrator".into()];
+        handle_frame(
+            super::ServerMessage::AgentJoined {
+                agent: Box::new(refreshed),
+            },
+            &cipher,
+            &pending,
+            &roster,
+            &events,
+        )
+        .await;
+        let got = rows(&events).await;
+        assert_eq!(
+            got,
+            vec![(Some("drover-a".into()), "peer joined".into())],
+            "one join row, the refresh silent: {got:?}"
+        );
+        // The roster carries the REFRESHED info (tags moved).
+        let tags = roster.read().await[0].tags.clone();
+        assert_eq!(tags, vec!["drover:needs-you=1", "orchestrator"]);
+    }
+
+    /// A rejoin after a leave is still news: the leave emptied the slot,
+    /// so the join rows loudly again (the 907 flip signal survives).
+    #[tokio::test]
+    async fn a_rejoin_after_a_leave_rows_loudly_again() {
+        let (roster, events) = frame_ctx();
+        let cipher = remote_agents_shared::Cipher::for_transport("tok", None);
+        let pending = Arc::new(RwLock::new(HashMap::new()));
+        for frame in [
+            super::ServerMessage::AgentJoined {
+                agent: Box::new(console("uuid-a", "drover-a")),
+            },
+            super::ServerMessage::AgentLeft {
+                agent_id: "uuid-a".into(),
+            },
+            super::ServerMessage::AgentJoined {
+                agent: Box::new(console("uuid-a", "drover-a")),
+            },
+        ] {
+            handle_frame(frame, &cipher, &pending, &roster, &events).await;
+        }
+        let got = rows(&events).await;
+        assert_eq!(
+            got,
+            vec![
+                (Some("drover-a".into()), "peer joined".into()),
+                (Some("drover-a".into()), "left".into()),
+                (Some("drover-a".into()), "peer joined".into()),
+            ],
+            "leave+rejoin both speak: {got:?}"
+        );
+        assert_eq!(roster.read().await.len(), 1, "no duplicate entry");
     }
 
     /// P2 #9 добор: the peer's journal window holds 200 events and keeps the

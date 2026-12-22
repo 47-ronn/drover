@@ -166,6 +166,19 @@ pub(crate) fn header_spans(board: &Board, view: View, width: usize) -> Vec<Span<
         tail.push(alarm(needs));
         tail.push(Span::raw(" "));
     }
+    // The foreign alarm speaks AFTER ours and QUIETER — red words, no
+    // filled ground (wave 1287): the workflows park over there, the y
+    // lives on that console, the count and the peer are the whole story.
+    // Two peers max — more peers make the header a report, not a shout.
+    for f in board.foreign_needs.iter().take(2) {
+        let who: String = f.peer.chars().take(20).collect();
+        let words = match f.parked.first() {
+            Some((id8, _)) => format!(" !! {} on {who} ({id8}…) ", f.count),
+            None => format!(" !! {} on {who} ", f.count),
+        };
+        tail.push(Span::styled(words, Style::new().fg(PAL.red)));
+        tail.push(Span::raw(" "));
+    }
     let tail_w: usize = tail.iter().map(Span::width).sum();
 
     // The identity cluster yields whole segments, tail first.

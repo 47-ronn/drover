@@ -40,6 +40,45 @@ pub struct Board {
     /// Why the last dialog scan failed, per agent. Without it a broken host
     /// looked like one that was "still indexing", forever.
     pub scan_err: HashMap<String, String>,
+    /// Other consoles' needs-you words (wave 1287), learned from the
+    /// roster's self-tags. Ephemeral by design — presence, not a synced
+    /// board: the peer leaves, the word dies with its roster row.
+    pub foreign_needs: Vec<ForeignNeeds>,
+}
+
+/// Another console's needs-you word (wave 1287): the peer announced
+/// `drover:needs-you=N` (+ parked rows) through its roster tags and the
+/// relay re-broadcasts it on every info update. The header shouts it —
+/// quieter than the local alarm, because the y lives over there.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ForeignNeeds {
+    /// The announcing peer's roster name (e.g. `drover-a`).
+    pub peer: String,
+    /// How many workflows park on a human over there.
+    pub count: usize,
+    /// (id8, name) of up to three parked workflows, as announced.
+    pub parked: Vec<(String, String)>,
+}
+
+/// Derive the foreign needs-you words from the roster: send-only peers
+/// (consoles) that announce `drover:` tags. Self is skipped (our own
+/// board is not foreign to us), hosts are skipped (their tags are
+/// capabilities, never board words), quiet peers are skipped (absence is
+/// the zero). Roster order (engine-sorted) is preserved.
+#[must_use]
+pub fn foreign_needs(roster: &[AgentInfo], me: &str) -> Vec<ForeignNeeds> {
+    roster
+        .iter()
+        .filter(|a| a.id != me && !a.accepts_commands)
+        .filter_map(|a| {
+            let (count, parked) = crate::needs_you::foreign_needs_from_tags(&a.tags)?;
+            Some(ForeignNeeds {
+                peer: a.name.clone(),
+                count,
+                parked,
+            })
+        })
+        .collect()
 }
 
 /// One host's indexed dialogs, as reported by its remote agent.
@@ -190,6 +229,56 @@ mod tests {
             agent: agent.map(std::string::ToString::to_string),
             line: line.to_string(),
         }
+    }
+
+    fn peer(id: &str, name: &str, accepts: bool, tags: &[&str]) -> AgentInfo {
+        AgentInfo {
+            id: id.into(),
+            name: name.into(),
+            mode: remote_agents_shared::AgentMode::Plan,
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "h".into(),
+            tags: tags.iter().map(|t| (*t).to_string()).collect(),
+            platform: Default::default(),
+            version: "0.1".into(),
+            autonomous: false,
+            accepts_commands: accepts,
+            connected_at: 0,
+            connections: None,
+            session_id: None,
+            update_available: None,
+        }
+    }
+
+    /// The foreign-needs derivation (1287): a send-only peer's `drover:`
+    /// tags become the word; hosts (their tags are capabilities) and
+    /// quiet peers are skipped; self is skipped; roster order stands.
+    #[test]
+    fn foreign_needs_reads_only_console_announcements() {
+        let roster = vec![
+            peer("h1", "kkk", true, &["orchestrator", "backend"]),
+            peer(
+                "c-a",
+                "drover-a",
+                false,
+                &[
+                    "orchestrator",
+                    "drover:needs-you=2",
+                    "drover:parked=a1b2c3d4 fix the gate",
+                ],
+            ),
+            peer("c-b", "drover-b", false, &["orchestrator"]),
+            peer("me", "drover-me", false, &["drover:needs-you=9"]),
+        ];
+        let got = foreign_needs(&roster, "me");
+        assert_eq!(got.len(), 1, "one announcing console: {got:?}");
+        assert_eq!(got[0].peer, "drover-a");
+        assert_eq!(got[0].count, 2);
+        assert_eq!(
+            got[0].parked,
+            vec![("a1b2c3d4".to_string(), "fix the gate".to_string())]
+        );
     }
 
     /// P2 #9 dobór: the board ACCUMULATES the journal across reconnects —
