@@ -2868,3 +2868,205 @@ fn the_details_y_names_a_store_error_instead_of_the_refusal_lie() {
     );
     assert!(ui.detail.is_some(), "the contract stays open");
 }
+
+// ── the surface verbs over the reading modals (wave 1311) ──────────────
+//
+// The 759 family made total: F1 help, F3 journal, F4 settings and ctrl+k
+// palette are global verbs — over the console's READ-ONLY overlays they
+// open (the same verb toggles its own closed, the 891 rule). The old
+// per-modal catch-alls ate the verb instead — three surfaces, three ways
+// to lose one press: F3 over help closed the help and the journal never
+// came (the live 1311 find), settings closed on any key, the journal's
+// editor swallowed F1/F4 in silence. Authored modals (forms, confirm,
+// palette) keep the swallow — a verb never destroys typed text.
+
+fn journal_board() -> drover_core::board::Board {
+    let board = drover_core::board::shared();
+    let snap = board.blocking_read().clone();
+    snap
+}
+
+#[test]
+fn f3_over_help_opens_the_journal_not_a_silence() {
+    let mut ui = bare_ui();
+    let board = journal_board();
+    handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+    assert!(matches!(ui.modal, Some(Modal::Info { .. })), "help is open");
+    // The live 1311 find: this press used to close the help and open
+    // NOTHING — the operator asked for the journal and got a blank.
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Journal { .. })),
+        "F3 over help opens the journal"
+    );
+}
+
+#[test]
+fn f1_over_journal_opens_the_help() {
+    let mut ui = bare_ui();
+    let board = journal_board();
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Journal { .. })),
+        "journal open"
+    );
+    // Old form: the editor arm ate the F-chord — the journal stayed and
+    // the help never came.
+    handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Info { .. })),
+        "F1 over the journal opens the help"
+    );
+}
+
+#[test]
+fn f4_over_help_opens_settings_and_f3_over_settings_the_journal() {
+    let mut ui = bare_ui();
+    let board = journal_board();
+    handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+    // Old form: settings_key's any-key close ate the verb — modal None.
+    handle_key(&mut ui, &board, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Settings)),
+        "F4 over help opens settings"
+    );
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Journal { .. })),
+        "F3 over settings opens the journal"
+    );
+}
+
+#[test]
+fn the_surface_verbs_still_toggle_their_own_surface() {
+    let mut ui = bare_ui();
+    let board = journal_board();
+    // F1 over help closes (the 891 rule rides the intercept now).
+    handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+    handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+    assert!(ui.modal.is_none(), "F1 again closes the help");
+    // F3 over the journal closes — the 890 guard, now through the
+    // intercept; the editor must not eat it back.
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    assert!(ui.modal.is_none(), "F3 again closes the journal");
+    // F4 over settings closes.
+    handle_key(&mut ui, &board, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
+    handle_key(&mut ui, &board, key(KeyCode::F(4), KeyModifiers::NONE)).unwrap();
+    assert!(ui.modal.is_none(), "F4 again closes the settings");
+}
+
+#[test]
+fn ctrl_k_over_the_journal_opens_the_palette() {
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    let board = journal_board();
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    assert!(matches!(ui.modal, Some(Modal::Journal { .. })));
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('k'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Palette { .. })),
+        "ctrl+k over the journal opens the palette (the 759 family)"
+    );
+}
+
+#[test]
+fn f3_over_the_contract_detail_opens_the_journal() {
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.detail = Some(Detail::Workflow("1311aa00".into()));
+    let board = journal_board();
+    // Old form: detail_key had no F arm — the verb died against the
+    // contract and the journal never came.
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Journal { .. })),
+        "F3 over the contract opens the journal"
+    );
+    assert!(
+        ui.detail.is_some(),
+        "the contract stays beneath the journal"
+    );
+    // Esc closes the journal back to the contract.
+    handle_key(&mut ui, &board, esc()).unwrap();
+    assert!(
+        ui.modal.is_none() && ui.detail.is_some(),
+        "esc returns to the contract"
+    );
+}
+
+#[test]
+fn a_form_keeps_its_typed_text_under_the_surface_verbs() {
+    let mut ui = bare_ui();
+    let board = journal_board();
+    let mut form = ArmFormData {
+        join_any: false,
+        field: 0,
+        name: TextEditor::new("", true),
+        dst: TextEditor::new("", true),
+        prompt: TextEditor::new("", true),
+        verify: TextEditor::new("", true),
+        verify_on: TextEditor::new("", true),
+        max_iter: TextEditor::new("", true),
+        wake_in: TextEditor::new("", true),
+        gate: false,
+        src: TextEditor::new("", true),
+    };
+    form.prompt = TextEditor::from("two days of typed work");
+    ui.modal = Some(Modal::ArmForm(form));
+    // F3 must NOT abandon the form — authored text is never destroyed
+    // by a reading verb.
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    match &ui.modal {
+        Some(Modal::ArmForm(f)) => {
+            assert_eq!(
+                f.prompt.as_str(),
+                "two days of typed work",
+                "the typed prompt survives"
+            );
+        }
+        other => panic!("the form keeps the keyboard, got {other:?}"),
+    }
+    // F1 over the form keeps it too.
+    handle_key(&mut ui, &board, key(KeyCode::F(1), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::ArmForm(_))),
+        "F1 keeps the form"
+    );
+}
+
+#[test]
+fn a_confirm_answers_no_under_the_surface_verbs_the_steal_stays_off() {
+    let mut ui = bare_ui();
+    let board = journal_board();
+    let held = Modal::Journal {
+        entries: Vec::new(),
+        query: crate::text_editor::TextEditor::default(),
+        cursor: 0,
+        can_stop: false,
+        can_read: false,
+        hx: 0,
+    };
+    ui.modal = Some(Modal::Confirm {
+        question: "cancel w1311?".into(),
+        then_do: Box::new(Action::CancelWorkflow {
+            id: "x".into(),
+            name: "w1311".into(),
+        }),
+        restore: Some(Box::new(held)),
+    });
+    // The confirm is NOT in the reading family: its own law — any key
+    // but y answers no — predates the surface verbs, and the intercept
+    // must not steal the press (the wave-800 restore survives; a verb
+    // never silently dismisses a pending decision AND drops its restore).
+    handle_key(&mut ui, &board, key(KeyCode::F(3), KeyModifiers::NONE)).unwrap();
+    assert!(
+        matches!(ui.modal, Some(Modal::Journal { .. })),
+        "the confirm answered no by its own law and the held journal rode back"
+    );
+}

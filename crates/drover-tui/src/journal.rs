@@ -397,10 +397,11 @@ pub(crate) fn journal_key(
     // on any query state (no arrow substitute). ←/→ scroll long lines
     // horizontally (P2 #9 dobór) while the query is empty; once it has
     // text they move the CARET (the editor owns them, wave 793). F3 is
-    // the journal's own opener: pressed again it CLOSES (the 759
-    // family — ctrl+k closes the palette, F1/F4 close theirs on any
-    // key; the 890 live trap: the second F3 fell into the editor arm
-    // and the journal stayed, eating the next keys into its filter).
+    // the journal's own opener: pressed again it closes — but that arm
+    // lives ABOVE the swallow, in the surface-verb intercept (ui.rs,
+    // the 1311 wave): the whole 759 family works over the reading
+    // modals, and the repeat landed here once and ate the next keys
+    // into its filter (the 890 live trap).
     let reopen = |ui: &mut Ui,
                   entries: Vec<drover_core::board::JournalLine>,
                   query: TextEditor,
@@ -422,12 +423,6 @@ pub(crate) fn journal_key(
         });
     };
     match key.code {
-        // The repeated opener closes for real — the arm RETURNS, no
-        // re-creation (the invisible-modal class, key_close_tests).
-        KeyCode::F(3) => {
-            ui.modal = None;
-            Ok(())
-        }
         KeyCode::Left if query.as_str().is_empty() => {
             reopen(ui, entries, query, cursor, hx.saturating_sub(1));
             Ok(())

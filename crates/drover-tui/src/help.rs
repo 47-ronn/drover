@@ -293,6 +293,10 @@ F3 event journal (from any view): what the engine/peer observed — the
               host in the tree; a row that names neither speaks and
               stays ·
               esc close — F3 again closes it too (the opener toggles).
+              a surface verb never vanishes: F1/F3/F4/ctrl+k pressed
+              over the reading modals (help, journal, settings, diag,
+              the contract) open their own surface; a form keeps its
+              typed text — esc is the way out of those.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a

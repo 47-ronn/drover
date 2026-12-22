@@ -2469,6 +2469,12 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         tracing::trace!(target: "keys", "swallow: copy mode");
         return crate::copy_mode::copy_key(ui, &key);
     }
+    // A surface verb always speaks its surface (the 759 family made
+    // total, the live 1311 find): over a read-only overlay the F-verbs
+    // and ctrl+k open, never vanish. Authored modals keep the swallow.
+    if surface_verb_over_reading(ui, board, &key) {
+        return Ok(());
+    }
     // A modal swallows the rest. The variant rides the trace (wave-894's
     // "the ghost's eyes" completed, wave 1101: an invisible modal held the
     // keyboard for minutes and the log could not name it — the operator
@@ -2502,45 +2508,15 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         // Help is F1 only: `?` belongs to the agent (and to forms) — it was
         // swallowed here, which made `Continue?`, `ls ?`, `echo ?` impossible
         // to type into a pane (found live in wave 2).
-        KeyCode::F(1) => {
-            ui.modal = Some(Modal::Info {
-                title: " help ".into(),
-                body: crate::help::HELP.into(),
-                scroll: 0,
-                filter: None,
-                applied: String::new(),
-            });
-            return Ok(());
-        }
+        KeyCode::F(1) => open_help(ui),
         // P2 #9: F3 — the orchestrator event journal: the peer/engine tail
         // the board collected but nothing showed until now. Works from any
         // view; read-only, type to filter, esc closes.
-        KeyCode::F(3) => {
-            let (can_stop, can_read) = {
-                let rows = crate::journal::visible(&board.journal, "");
-                crate::journal::row_verbs(&ui.store, rows.first().copied())
-            };
-            ui.modal = Some(Modal::Journal {
-                entries: board.journal.clone(),
-                query: crate::text_editor::TextEditor::default(),
-                cursor: 0,
-                can_stop,
-                can_read,
-                hx: 0,
-            });
-            return Ok(());
-        }
+        KeyCode::F(3) => open_journal(ui, board),
         // P3 #11: F4 — the UI settings modal: the resolved `[ui]` values
         // (config.toml + CLI overrides). Read-only; esc closes, and the
         // Esc handler never recreates it (guard: key_close_tests).
-        KeyCode::F(4) => {
-            // No snapshot: the settings renderer reads ui.cfg every frame,
-            // so a config.toml reload under the OPEN modal shows up (the
-            // 1021 live find — the open-time clone kept selling osc9/1000 ms
-            // against the modal's own "what you are actually running").
-            ui.modal = Some(Modal::Settings);
-            return Ok(());
-        }
+        KeyCode::F(4) => open_settings(ui),
         KeyCode::Tab => {
             ui.view = match ui.view {
                 View::Screen => View::Workflows,
@@ -2567,15 +2543,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         // P2 #5 command palette (ctrl+k) — management views only. In the
         // Screen view ctrl+k stays "kill pane", and the palette is for the
         // list views. Type to filter, ⏎ runs the highlighted command.
-        KeyCode::Char('k') if ctrl && ui.view != View::Screen && !ui.direct => {
-            let is_workflows = ui.view == View::Workflows;
-            ui.modal = Some(Modal::Palette {
-                items: palette::cmds_for(is_workflows),
-                query: crate::text_editor::TextEditor::default(),
-                cursor: 0,
-            });
-            return Ok(());
-        }
+        KeyCode::Char('k') if ctrl && ui.view != View::Screen && !ui.direct => open_palette(ui),
         // `M` (mail): the inbox from ANY list view (the screen view is a
         // typing context — `M` types there). The opener reads the STORE
         // (the 963 rule on the read side): the board's envelope mirror
@@ -3665,6 +3633,113 @@ pub(crate) fn form3(
         }
     }
     Some(()) // continue
+}
+
+/// The F1 help, F3 journal, F4 settings and ctrl+k palette OPENERS — one
+/// source for the global arms and the surface-verb intercept below (the
+/// content was duplicated until the 1311 wave; two openers meant one
+/// could drift while the other stayed honest).
+fn open_help(ui: &mut Ui) {
+    ui.modal = Some(Modal::Info {
+        title: " help ".into(),
+        body: crate::help::HELP.into(),
+        scroll: 0,
+        filter: None,
+        applied: String::new(),
+    });
+}
+
+fn open_journal(ui: &mut Ui, board: &Board) {
+    let (can_stop, can_read) = {
+        let rows = crate::journal::visible(&board.journal, "");
+        crate::journal::row_verbs(&ui.store, rows.first().copied())
+    };
+    ui.modal = Some(Modal::Journal {
+        entries: board.journal.clone(),
+        query: crate::text_editor::TextEditor::default(),
+        cursor: 0,
+        can_stop,
+        can_read,
+        hx: 0,
+    });
+}
+
+fn open_settings(ui: &mut Ui) {
+    // No snapshot: the settings renderer reads ui.cfg every frame,
+    // so a config.toml reload under the OPEN modal shows up (the
+    // 1021 live find — the open-time clone kept selling osc9/1000 ms
+    // against the modal's own "what you are actually running").
+    ui.modal = Some(Modal::Settings);
+}
+
+fn open_palette(ui: &mut Ui) {
+    let is_workflows = ui.view == View::Workflows;
+    ui.modal = Some(Modal::Palette {
+        items: palette::cmds_for(is_workflows),
+        query: crate::text_editor::TextEditor::default(),
+        cursor: 0,
+    });
+}
+
+/// A surface verb always speaks its surface — the 759 family made total
+/// (the live 1311 find). F1 help, F3 journal, F4 settings and ctrl+k
+/// palette are global verbs: the header hints them on every view and the
+/// help promises "from anywhere". Over one of the console's READ-ONLY
+/// overlays — help, settings, journal, host diag, the workflow contract
+/// — the verb opens, and the same verb over its own surface toggles it
+/// closed (the 891 family rule). The old per-modal catch-alls ATE the
+/// verb instead — three surfaces, three ways to lose one press: F3 over
+/// help closed the help and the journal never came (info_key's
+/// foreign-key close), settings closed on ANY key, the journal's editor
+/// swallowed F1/F4 in silence. Modals that hold typed text or a pending
+/// decision (forms, palette, confirm, transcript, inbox, pickers) keep
+/// the swallow — a verb never destroys authored input; esc is the way
+/// out of those (guard: key_close_tests). Returns false when nothing
+/// was handled: with no modal open the global arms own these keys, and
+/// over an authored modal the swallow stands.
+fn surface_verb_over_reading(ui: &mut Ui, board: &Board, key: &KeyEvent) -> bool {
+    // The read-only family: nothing authored is ever lost to a verb. A
+    // confirm riding a contract detail is STILL a pending decision —
+    // the question wins, not the detail beneath it.
+    let reading = match &ui.modal {
+        Some(m) => matches!(
+            m,
+            Modal::Info { .. } | Modal::Settings | Modal::Journal { .. } | Modal::HostDiag { .. }
+        ),
+        None => ui.detail.is_some(),
+    };
+    if !reading {
+        return false;
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let same = match key.code {
+        KeyCode::F(1) => Some(matches!(ui.modal, Some(Modal::Info { .. }))),
+        KeyCode::F(3) => Some(matches!(ui.modal, Some(Modal::Journal { .. }))),
+        KeyCode::F(4) => Some(matches!(ui.modal, Some(Modal::Settings))),
+        // The palette keeps its own view gate (Screen view: ctrl+k stays
+        // "kill pane") and its own toggle — the palette is not in the
+        // reading family, so its ctrl+k still lands in palette_key.
+        KeyCode::Char('k') if ctrl && ui.view != View::Screen && !ui.direct => Some(false),
+        _ => None,
+    };
+    match same {
+        None => false,
+        // The opener toggles: the close arm RETURNS, no re-creation
+        // (the invisible-modal class, key_close_tests).
+        Some(true) => {
+            ui.modal = None;
+            true
+        }
+        Some(false) => {
+            match key.code {
+                KeyCode::F(1) => open_help(ui),
+                KeyCode::F(3) => open_journal(ui, board),
+                KeyCode::F(4) => open_settings(ui),
+                _ => open_palette(ui),
+            }
+            true
+        }
+    }
 }
 
 fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
