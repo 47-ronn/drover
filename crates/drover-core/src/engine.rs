@@ -2084,6 +2084,42 @@ async fn step_resume_tasks<F: Fleet>(
                 // lesson for fired tasks, resumed dialogs live it too):
                 // the word rides on CHANGE only, silence otherwise.
                 TaskStatus::Queued | TaskStatus::Running => {
+                    // The reaper's fourth hand (the 1349 promise reaching
+                    // the resumes): a dialog resumed on `local` BEFORE the
+                    // boot reap ran under the reaped orphan companion — its
+                    // executor tree died with the group kill, the task can
+                    // never finish, and the registry may still call the
+                    // corpse `running` (#74). End the row honestly now
+                    // instead of burning the 6h ceiling on a corpse; a
+                    // resume queued after the reap is nobody's corpse — and
+                    // a remote host never was.
+                    if t.status == TaskStatus::Running && rt.agent == "local" {
+                        if let Some((reap_pid, reap_at)) = store.last_boot_reap()? {
+                            if rt.created_at < reap_at {
+                                let note = format!(
+                                    "resumed \"{}\" on {} — task {} died with the reaped orphan companion (pid {reap_pid}): the console restarted uncleanly and the boot reaped its executor — resume again to continue",
+                                    rt.dialog, rt.agent,
+                                    short_id(&rt.task_id),
+                                );
+                                store.end_resume_task(rt.id, "failed")?;
+                                let _ = store.record("resume-ended", &rt.task_id, &note);
+                                events.push(WfNote {
+                                    agent: Some(rt.agent.clone()),
+                                    line: format!(
+                                        "task {} on {} died with the reaped orphan companion (pid {reap_pid})",
+                                        short_id(&rt.task_id),
+                                        rt.agent
+                                    ),
+                                });
+                                tracing::warn!(
+                                    "drover: resume task {} on {} died with the reaped executor",
+                                    short_id(&rt.task_id),
+                                    rt.agent
+                                );
+                                continue;
+                            }
+                        }
+                    }
                     let word = status_word(t.status);
                     if rt.status_word.as_deref() != Some(word) {
                         store.set_resume_task_status_word(rt.id, word)?;

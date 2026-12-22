@@ -2805,3 +2805,118 @@ async fn without_a_boot_reap_the_wait_is_the_plain_wait() {
         Some("running")
     );
 }
+
+// === the reaper's fourth hand reaches the resumes (wave 1351) ============
+
+/// A dialog resumed on `local` BEFORE the boot reap ran under the reaped
+/// orphan companion — its executor tree died with the group kill, the
+/// registry may still call the corpse `running` (#74). The resume poll
+/// ends the row honestly on the first tick instead of burning the 6h
+/// ceiling on a corpse; the receipt names the reaped pid and the resume.
+#[tokio::test]
+async fn a_resume_predating_the_reap_ends_instead_of_burning_the_ceiling() {
+    let s = tmp_store("reap-resume");
+    s.track_resume_task("local", "Echo w1351-corpse", "task-resume-1111-full-uuid")
+        .unwrap();
+    // The boot reaped an orphan companion AFTER the resume was queued.
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-resume-1111-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    let ev = tick(&s, &fleet, "drover").await;
+    let lines: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+    assert!(
+        lines.iter().any(|l| {
+            l.contains("task task-res")
+                && l.contains("died with the reaped orphan companion (pid 4242)")
+        }),
+        "the journal line names the reaped executor: {lines:?}"
+    );
+    let rows = s.all_resume_tasks().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].status, "failed",
+        "the row left the poll list honestly: {rows:?}"
+    );
+    // The receipt is the full word — under the task's own id, no full uuid.
+    let receipt = s
+        .events("task-resume-1111-full-uuid")
+        .expect("receipt read");
+    assert_eq!(receipt.len(), 1, "one end = one evidence row");
+    assert_eq!(receipt[0].kind, "resume-ended");
+    assert!(
+        receipt[0]
+            .detail
+            .contains("died with the reaped orphan companion (pid 4242)"),
+        "the receipt names the reaped executor: {:?}",
+        receipt[0].detail
+    );
+    assert!(
+        receipt[0].detail.contains("resume again to continue"),
+        "the way on is named: {:?}",
+        receipt[0].detail
+    );
+    assert!(
+        !receipt[0].detail.contains("task-resume-1111-full-uuid"),
+        "no full uuid: {:?}",
+        receipt[0].detail
+    );
+    // The next tick probes nothing: the poll list is empty.
+    let ev2 = tick(&s, &fleet, "drover").await;
+    assert!(ev2.is_empty(), "the ended row is history: {ev2:?}");
+}
+
+/// A resume queued AFTER the reap is nobody's corpse — the fresh
+/// companion owns the task and the plain wave-735 watch stands.
+#[tokio::test]
+async fn a_resume_queued_after_the_reap_keeps_its_plain_watch() {
+    let s = tmp_store("reap-resume-young");
+    // The reap happened BEFORE the resume was queued.
+    s.record_boot_reap(4242, crate::now_ms()).unwrap();
+    s.track_resume_task("local", "Echo young", "task-resume-2222-full-uuid")
+        .unwrap();
+    let fleet = FakeFleet::with_task(
+        "local",
+        "task-resume-2222-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    let ev = tick(&s, &fleet, "drover").await;
+    let lines: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+    assert!(
+        lines.iter().any(|l| l.contains("running on local")),
+        "the middle speaks on change, not a death: {lines:?}"
+    );
+    let rows = s.all_resume_tasks().unwrap();
+    assert_eq!(
+        rows[0].status, "live",
+        "a young resume keeps polling: {rows:?}"
+    );
+}
+
+/// A resume on a REMOTE host predating the reap never was the local
+/// companion's executor — the reaper's hand does not reach it.
+#[tokio::test]
+async fn a_resume_on_a_remote_host_is_not_the_reapers() {
+    let s = tmp_store("reap-resume-remote");
+    s.track_resume_task("faraway", "Echo remote", "task-resume-3333-full-uuid")
+        .unwrap();
+    s.record_boot_reap(4242, crate::now_ms() + 5_000).unwrap();
+    let fleet = FakeFleet::with_task(
+        "faraway",
+        "task-resume-3333-full-uuid",
+        TaskStatus::Running,
+        "",
+    );
+    let ev = tick(&s, &fleet, "drover").await;
+    let lines: Vec<_> = ev.iter().map(|n| n.line.as_str()).collect();
+    assert!(
+        lines.iter().any(|l| l.contains("running on faraway")),
+        "the remote executor is the remote host's business: {lines:?}"
+    );
+    let rows = s.all_resume_tasks().unwrap();
+    assert_eq!(rows[0].status, "live");
+}
