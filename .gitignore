@@ -19,3 +19,8 @@ crates/drover-app/compozy/web/.vite/
 # Local operator tooling (the waves loop, health check, console boot) —
 # NEVER committed: it names the owner's hosts and rooms. On disk only.
 /scripts/
+
+# Local code index (codegraph.db, half a gig and regenerating) — a cache,
+# not source: committing it would break pushes (GitHub's 100 MB file cap)
+# and the tree-clean gate. The indexer rebuilds it from the worktree.
+/.codegraph/
