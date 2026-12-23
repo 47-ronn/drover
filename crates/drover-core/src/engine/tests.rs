@@ -39,14 +39,14 @@ use std::collections::VecDeque;
 #[test]
 fn the_needs_you_announce_speaks_the_parked_set() {
     let s = tmp_store("announce-needs");
-    // An empty board announces nothing (absence is the zero).
-    assert!(desired_needs_tags(&s).is_empty());
+    // An empty board announces nothing (absence is the proven zero).
+    assert_eq!(desired_needs_tags(&s), Some(Vec::new()));
     // One parked workflow: the count tag + its own row.
     let mut wf = wf_all(&[]);
     wf.name = "needs word".into();
     s.insert(&wf).unwrap();
     s.set_needs_human(&wf.id, "gate").unwrap();
-    let tags = desired_needs_tags(&s);
+    let tags = desired_needs_tags(&s).expect("a healthy read proves the set");
     assert_eq!(
         tags,
         vec![
@@ -61,9 +61,66 @@ fn the_needs_you_announce_speaks_the_parked_set() {
     other.id = uuid::Uuid::new_v4().to_string();
     s.insert(&other).unwrap();
     s.set_needs_human(&other.id, "gate").unwrap();
-    let tags = desired_needs_tags(&s);
+    let tags = desired_needs_tags(&s).expect("a healthy read proves the set");
     assert_eq!(tags[0], "drover:needs-you=2", "the count moved: {tags:?}");
     assert_eq!(tags.len(), 3, "count + two parked rows");
+}
+
+/// The wave-1366 law: a blind read fabricates neither data nor the zero.
+/// A failed listing makes `desired_needs_tags` None — the announce shell
+/// announces nothing, so the ROOM keeps its last proven word instead of
+/// retracting a live shout the store still holds. Red on the old form by
+/// construction: the old `unwrap_or_default` fabricated the empty zero
+/// and the announce cleared the room. The poison rides the 1364 face (a
+/// corrupt column refuses the listing) — the two laws compose.
+#[test]
+fn a_blind_read_fabricates_no_zero_the_room_keeps_its_word() {
+    // A FILE store: the poison rides a second connection (the store's own
+    // handle stays private — the surgeon's path, not an API).
+    let dir = std::env::temp_dir().join(format!("drover-blind-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = Store::load(dir.join("blind.db"));
+    // The word is spoken while the read is healthy.
+    let mut wf = wf_all(&[]);
+    wf.name = "still parked".into();
+    s.insert(&wf).unwrap();
+    s.set_needs_human(&wf.id, "gate").unwrap();
+    assert_eq!(
+        desired_needs_tags(&s).expect("healthy"),
+        vec![
+            "drover:needs-you=1".to_string(),
+            format!("drover:parked={} still parked", wf.id)
+        ]
+    );
+    // The listing goes blind (the 1364 face: a corrupt column refuses).
+    let poison = rusqlite::Connection::open(dir.join("blind.db")).unwrap();
+    poison
+        .execute(
+            "UPDATE workflows SET sources = '[{\"agent\":' WHERE id = ?1",
+            [&wf.id],
+        )
+        .unwrap();
+    drop(poison);
+    assert!(s.list().is_err(), "the listing refuses honestly");
+    assert_eq!(
+        desired_needs_tags(&s),
+        None,
+        "the blind mouth fabricates neither the set nor the zero"
+    );
+    // Healing returns the PROVEN set — the next diff speaks the truth.
+    let heal = rusqlite::Connection::open(dir.join("blind.db")).unwrap();
+    heal.execute(
+        "UPDATE workflows SET sources = '[]' WHERE id = ?1",
+        [&wf.id],
+    )
+    .unwrap();
+    drop(heal);
+    assert_eq!(
+        desired_needs_tags(&s).expect("healed").len(),
+        2,
+        "the proven word rides again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The README's headless promise holds in arithmetic: `~10 s` between

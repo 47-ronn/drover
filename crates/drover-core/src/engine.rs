@@ -3117,12 +3117,16 @@ fn offline_word_line(last: &mut Option<String>, word: String) -> Option<String> 
 }
 
 /// The tags announcing the store's needs-you board right now (the pure
-/// half; the announce shell below is the thin wire side). Empty when
-/// nothing parks on a human.
-fn desired_needs_tags(store: &Store) -> Vec<String> {
+/// half; the announce shell below is the thin wire side). `Some(empty)`
+/// when nothing parks on a human — the PROVEN zero; `None` when the
+/// store read failed — the blind mouth fabricates neither data nor the
+/// zero: announcing an empty set on an unreadable store would CLEAR the
+/// room's word while the park still shouts here (the 1287 word is the
+/// room's, not just this console's board).
+fn desired_needs_tags(store: &Store) -> Option<Vec<String>> {
     let parked: Vec<crate::needs_you::ParkedWf> = store
         .list()
-        .unwrap_or_default()
+        .ok()?
         .iter()
         .filter(|w| w.is_needs_human())
         .map(|w| {
@@ -3132,7 +3136,7 @@ fn desired_needs_tags(store: &Store) -> Vec<String> {
             )
         })
         .collect();
-    crate::needs_you::needs_you_tags(&parked)
+    Some(crate::needs_you::needs_you_tags(&parked))
 }
 
 /// Announce the board's needs-you tags when the WORD changed: the store's
@@ -3141,9 +3145,17 @@ fn desired_needs_tags(store: &Store) -> Vec<String> {
 /// restart that wakes with parked rows) sends once. The word lives on the
 /// roster as this peer's self-tags; another console renders it as `!! N
 /// on <peer>` (wave 1287). A failed send keeps the old word — the next
-/// tick's diff retries with the then-current state.
+/// tick's diff retries with the then-current state. A failed READ keeps
+/// the old word too: the blind mouth announces nothing, so the room
+/// keeps its last proven truth until the mouth heals and the next
+/// proven diff corrects it (a park that ended unseen clears once, a
+/// park that persists stays steady) — a fabricated zero would retract a
+/// live shout the store still holds (the wave-1366 law: "I don't know"
+/// is not the zero).
 async fn announce_needs_you(store: &Store, peer: &crate::peer::Peer, announced: &mut Vec<String>) {
-    let tags = desired_needs_tags(store);
+    let Some(tags) = desired_needs_tags(store) else {
+        return;
+    };
     if &tags == announced {
         return;
     }
