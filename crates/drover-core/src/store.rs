@@ -9,7 +9,7 @@
 
 use crate::envelope::Envelope;
 use crate::now_ms;
-use crate::workflow::{state_rank, Ending, Join, SourceRef, VerifyStep, WfState, Workflow};
+use crate::workflow::{state_rank, Ending, Join, SourceRef, WfState, Workflow};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -1790,18 +1790,40 @@ impl Store {
     }
 }
 
+/// The row-layer law (the 1359 machine law one layer down): a column reads
+/// by its parser or the row refuses — a corrupt value never silently
+/// downgrades intent. The refusal rides `rusqlite`'s invalid-column
+/// grammar (the 1275 rot shape): the read mouth (1309) names the column,
+/// the CLI prints the chain, and no mouth fabricates a default.
+fn parse_column<T: serde::de::DeserializeOwned>(
+    idx: usize,
+    name: &str,
+    raw: &str,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(raw).map_err(|_| {
+        rusqlite::Error::InvalidColumnType(idx, name.to_string(), rusqlite::types::Type::Text)
+    })
+}
+
 fn row_to_wf(row: &rusqlite::Row) -> rusqlite::Result<Workflow> {
-    let sources_json: String = row.get(2)?;
     let join_str: String = row.get(3)?;
     let verify_json: Option<String> = row.get(6)?;
     Ok(Workflow {
         id: row.get(0)?,
         name: row.get(1)?,
-        sources: serde_json::from_str(&sources_json).unwrap_or_default(),
-        join: Join::parse(&join_str).unwrap_or(Join::All),
+        sources: parse_column(2, "sources", &row.get::<_, String>(2)?)?,
+        join: Join::parse(&join_str).ok_or_else(|| {
+            rusqlite::Error::InvalidColumnType(3, "join_mode".into(), rusqlite::types::Type::Text)
+        })?,
         dst_agent: row.get(4)?,
         prompt: row.get(5)?,
-        verify: verify_json.and_then(|s| serde_json::from_str::<VerifyStep>(&s).ok()),
+        // NULL = armed without the step — the honest `None`. A PRESENT but
+        // unreadable value refuses: silently dropping the arbiter produced
+        // `done` rows the host never verified.
+        verify: match verify_json {
+            None => None,
+            Some(raw) => Some(parse_column(6, "verify", &raw)?),
+        },
         max_iterations: (row.get::<_, i64>(7)?).max(1) as u32,
         require_gate: row.get::<_, i64>(8)? != 0,
         state: row.get(9)?,
@@ -2141,6 +2163,7 @@ pub struct SpawnLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::VerifyStep;
 
     fn tmp_store(_tag: &str) -> Store {
         // Test stores live in memory: SQLite's ":memory:" filename rides the
@@ -2259,6 +2282,141 @@ mod tests {
             "the failing mouth's own recovery clears its word"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The row-layer law (1359's machine law one layer down, the listing
+    /// shape of the 1309 poison): a PRESENT-but-unreadable column refuses
+    /// the row — the fabricated default would lie at the loudest places.
+    /// Red on the old form by construction: the old `unwrap_or_default`
+    /// returned Ok with the default, and the lie went to the gate/board.
+    #[test]
+    fn a_corrupt_sources_column_refuses_the_listing_and_names_the_column() {
+        let s = tmp_store("srccorrupt-store");
+        s.insert(&wf("src-rot")).unwrap();
+        s.db()
+            .execute(
+                "UPDATE workflows SET sources = '[{\"agent\":' WHERE id = 'src-rot'",
+                [],
+            )
+            .unwrap();
+        let err = s.list().expect_err("corrupt sources refuse the listing");
+        assert!(
+            format!("{err:#}").contains("name: sources"),
+            "the refusal names the column: {err:#}"
+        );
+        // Every mouth through the same row-builder refuses alike — the
+        // operator hears one word, not a split truth.
+        assert!(s.get("src-rot").is_err(), "get refuses like the listing");
+        let word = s.read_reason().expect("the read mouth carries the word");
+        assert!(
+            word.contains("workflows") && word.contains("name: sources"),
+            "the word names the mouth and the column: {word}"
+        );
+        // Recovery is the surgery's own: legal bytes back, the word clears.
+        s.db()
+            .execute(
+                "UPDATE workflows SET sources = '[]' WHERE id = 'src-rot'",
+                [],
+            )
+            .unwrap();
+        s.list().unwrap();
+        assert!(
+            s.read_reason().is_none(),
+            "the healed listing clears its word"
+        );
+    }
+
+    /// The arbiter's lie, pinned: corrupt verify used to read as None —
+    /// the workflow would end `done` past the verify loop, the trail
+    /// claiming a verification the host never delivered. Now the row
+    /// refuses; NULL stays the honest `None` (armed without the step).
+    #[test]
+    fn a_corrupt_verify_column_refuses_but_a_null_verify_is_the_honest_none() {
+        let s = tmp_store("verifycorrupt-store");
+        s.insert(&wf("vf-rot")).unwrap();
+        s.db()
+            .execute(
+                "UPDATE workflows SET verify = '{\"command\"' WHERE id = 'vf-rot'",
+                [],
+            )
+            .unwrap();
+        let err = s.list().expect_err("corrupt verify refuses the listing");
+        assert!(
+            format!("{err:#}").contains("name: verify"),
+            "the refusal names the arbiter's column: {err:#}"
+        );
+        // NULL is not corruption — armed without the step reads as None.
+        s.db()
+            .execute("UPDATE workflows SET verify = NULL WHERE id = 'vf-rot'", [])
+            .unwrap();
+        let wf = s.get("vf-rot").unwrap().expect("the row reads");
+        assert!(
+            wf.verify.is_none(),
+            "NULL verify is the legal never-had, not a refusal"
+        );
+        // The word clears by the failing mouth's own recovery (the 1309
+        // law): another mouth reading clean says nothing about the list.
+        s.list().unwrap();
+        assert!(s.read_reason().is_none(), "no word about a legal NULL");
+    }
+
+    /// Corrupt join used to read as All — a silent semantics swap (an
+    /// `any` join suddenly demanding every source, or a mangled word
+    /// meaning All). Now the row refuses and names the column.
+    #[test]
+    fn a_corrupt_join_word_refuses_the_listing_and_names_the_column() {
+        let s = tmp_store("joincorrupt-store");
+        s.insert(&wf("jn-rot")).unwrap();
+        s.db()
+            .execute(
+                "UPDATE workflows SET join_mode = 'bogus' WHERE id = 'jn-rot'",
+                [],
+            )
+            .unwrap();
+        let err = s.list().expect_err("corrupt join refuses the listing");
+        assert!(
+            format!("{err:#}").contains("name: join_mode"),
+            "the refusal names the join column: {err:#}"
+        );
+        // Recovery onto the other legal word: the machine reads it exactly.
+        s.db()
+            .execute(
+                "UPDATE workflows SET join_mode = 'any' WHERE id = 'jn-rot'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            s.get("jn-rot").unwrap().expect("reads").join,
+            crate::workflow::Join::Any,
+            "the legal words read exactly"
+        );
+    }
+
+    /// The roundtrip guard: every byte the product's writers produce parses
+    /// back EXACTLY — the strict row never refuses its own house's bytes.
+    #[test]
+    fn every_byte_the_product_writes_parses_back_exactly() {
+        let s = tmp_store("roundtrip-store");
+        // The full shape: sources, join, verify — the wf() helper's shape.
+        s.insert(&wf("rt-full")).unwrap();
+        let read = s.get("rt-full").unwrap().expect("reads");
+        assert_eq!(read.sources.len(), 1, "sources roundtrip");
+        assert_eq!(read.sources[0].agent, "web-1");
+        assert_eq!(read.join, crate::workflow::Join::All, "join roundtrip");
+        assert_eq!(
+            read.verify.as_ref().expect("verify survives").command,
+            "cargo test",
+            "verify roundtrip"
+        );
+        // The empty-sources shape (a vacuous gate — legal bytes, not rot).
+        let mut bare = wf("rt-bare");
+        bare.sources = Vec::new();
+        bare.verify = None;
+        bare.name = "bare".into();
+        s.insert(&bare).unwrap();
+        let read = s.get("rt-bare").unwrap().expect("reads");
+        assert!(read.sources.is_empty(), "empty sources are legal bytes");
+        assert!(read.verify.is_none(), "no verify is legal bytes");
     }
 
     /// The F4 row's source (the 1309 accessor): the memory word first
