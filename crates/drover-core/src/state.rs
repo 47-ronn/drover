@@ -165,22 +165,28 @@ pub enum Lane {
 
 /// `armed` → Armed · `needs_human[:r]` → NeedsYou · `approved`/`fired`/
 /// `verifying` → Active · `ended:done` → Done · every other ending → Ended.
-/// Unknown text → Ended (a corrupt state never screams).
+/// The words are the MACHINE's ([`crate::workflow::WfState::parse`]), not a
+/// string grammar of our own — the wave-1359 law's READER half: the parse
+/// trims and lowercases, so every machine-legal spelling of the success
+/// ending (`ended:Done`, `ended: done`) rides the Done lane where an
+/// exact-match grammar muted it while `drover list` and the board's own
+/// sections said done. A string the machine cannot parse lands muted (a
+/// corrupt state never screams — the lane's silence, not a verdict).
 #[must_use]
 pub fn lane_of(state: &str) -> Lane {
-    let (head, _rest) = state.split_once(':').unwrap_or((state, ""));
-    match head.trim() {
-        "needs_human" => Lane::NeedsYou,
-        "approved" | "fired" | "verifying" => Lane::Active,
-        "armed" => Lane::Armed,
-        "ended" => {
-            if state == "ended:done" {
-                Lane::Done
-            } else {
-                Lane::Ended
-            }
-        }
-        _ => Lane::Ended,
+    match crate::workflow::WfState::parse(state) {
+        Some(crate::workflow::WfState::NeedsHuman { .. }) => Lane::NeedsYou,
+        Some(crate::workflow::WfState::Armed) => Lane::Armed,
+        Some(
+            crate::workflow::WfState::Approved
+            | crate::workflow::WfState::Fired
+            | crate::workflow::WfState::Verifying,
+        ) => Lane::Active,
+        Some(crate::workflow::WfState::Ended {
+            ending: crate::workflow::Ending::Done,
+        }) => Lane::Done,
+        Some(crate::workflow::WfState::Ended { .. }) => Lane::Ended,
+        None => Lane::Ended,
     }
 }
 
@@ -309,6 +315,35 @@ mod tests {
             Lane::Ended,
             "a corrupt state never screams"
         );
+    }
+
+    /// The wave-1359 law's READER half (the lane, app edition): the words
+    /// are the machine's, not a string grammar of our own. Every
+    /// machine-legal spelling of the success ending rides the Done lane —
+    /// the store's write guard ACCEPTS these (state_rank parses them), so
+    /// manual surgery or a future writer lands them legally and every face
+    /// must agree; the old exact-match grammar muted a machine-done row
+    /// while `drover list` said done.
+    #[test]
+    fn the_lane_reads_the_machines_spellings_not_our_own_grammar() {
+        // The machine parses both spellings to `Ended{Done}` — the lane
+        // follows the machine, not the bytes.
+        assert_eq!(lane_of("ended:Done"), Lane::Done, "the parse lowercases");
+        assert_eq!(
+            lane_of("ended: done"),
+            Lane::Done,
+            "the parse trims the ending"
+        );
+        // The law costs nothing honest: the exact product spelling and the
+        // every-ending family keep their pinned words.
+        assert_eq!(lane_of("ended:done"), Lane::Done);
+        assert_eq!(lane_of("ended:failed"), Lane::Ended);
+        // no-op stays in its reserved calm (the pin above), whatever the
+        // alias spelling — only the SUCCESS ending is green.
+        assert_eq!(lane_of("ended:NO-OP"), Lane::Ended);
+        // Corrupt stays mute: the machine refuses the row, the lane never
+        // screams it.
+        assert_eq!(lane_of("ended:bogus"), Lane::Ended);
     }
 
     #[test]

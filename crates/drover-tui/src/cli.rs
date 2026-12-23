@@ -261,18 +261,31 @@ fn resolve_send_payload(payload: &Option<String>) -> Result<String> {
 /// an ambiguous handle's candidates — the verb refuses naming them (never
 /// silently picking).
 /// The `wait --until` state matcher (pure — the pins hold the truth
-/// table): the vocabulary is the row's own words. The state rides
-/// annotated — `needs_human:<reason>` — so the EXACT-state words match the
-/// head; `done`/`failed`/`cancelled` match the full `ended:<that>`
-/// (endings carry nothing beyond); `ended` matches ANY `ended:*` (a script
-/// coordinating on the outcome usually does not care WHICH ending — the
-/// row and the exit code say it).
+/// table): the vocabulary is the row's own words, READ BY THE MACHINE
+/// ([`drover_core::workflow::WfState::parse`]) — the wave-1359 law's
+/// reader half. The parse trims and lowercases, so every machine-legal
+/// spelling of an ending matches (`ended:Done` is done): the old
+/// exact-byte compare hung `--until done` forever on a machine-done row.
+/// The state rides annotated — `needs_human:<reason>` — and the machine
+/// keeps the reason, so the EXACT-state words still match it; `done`/
+/// `failed`/`cancelled` match their ending; `ended` matches ANY ending.
+/// A string the machine cannot parse matches NOTHING: the engine refuses
+/// that row (state_of → None → the tick skips it) and the store refuses
+/// the write — a script must not read a verdict the machine doesn't speak.
 pub(crate) fn wait_matches(state: &str, until: &str) -> bool {
-    let head = state.split(':').next().unwrap_or(state);
-    match until {
-        "ended" => head == "ended",
-        "done" | "failed" | "cancelled" => state == format!("ended:{until}"),
-        _ => head == until,
+    use drover_core::workflow::{Ending, WfState};
+    match WfState::parse(state) {
+        Some(WfState::Ended { ending }) => match until {
+            "ended" => true,
+            "done" => ending == Ending::Done,
+            "failed" => ending == Ending::Failed,
+            "cancelled" => ending == Ending::Cancelled,
+            _ => false,
+        },
+        Some(WfState::Armed) => until == "armed",
+        Some(WfState::NeedsHuman { .. }) => until == "needs_human",
+        Some(WfState::Fired) => until == "fired",
+        _ => false,
     }
 }
 
@@ -1895,6 +1908,29 @@ mod cli_tests {
         );
         assert!(!wait_matches("armed", "needs_human"));
         assert!(!wait_matches("needs_human:x", "fired"));
+        // The wave-1359 law's reader half (the script face): the words are
+        // the MACHINE's — every machine-legal spelling of an ending
+        // matches, where the old exact-byte compare hung `--until done`
+        // on a machine-done row.
+        assert!(
+            wait_matches("ended:Done", "done"),
+            "the parse lowercases: machine-done is done"
+        );
+        assert!(
+            wait_matches("ended: done ", "ended"),
+            "the parse trims: any machine-legal spelling is an ending"
+        );
+        assert!(
+            wait_matches("fired ", "fired"),
+            "a trailing space is still the machine's fired"
+        );
+        // A string the machine cannot parse matches NOTHING: the engine
+        // refuses that row, so a verdict for it would be a lie.
+        assert!(
+            !wait_matches("ended:bogus", "ended"),
+            "corrupt is not an ending — the store and the engine refuse it"
+        );
+        assert!(!wait_matches("garbage", "ended"));
         assert!(!wait_vocabulary_ok("needs-human"), "a dash is not the word");
         assert!(!wait_vocabulary_ok("ok"));
 

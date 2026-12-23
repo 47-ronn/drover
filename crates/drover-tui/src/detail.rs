@@ -188,10 +188,14 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     // their y releases the burn (the 1039 live find: a whole follow-up
     // burned to learn what the room already knew). An ACTIVE row only:
     // an ended row's verdict already landed (the wire judged — a "will
-    // refuse" on a corpse is the 735 lie). The fire word rides under the
-    // line that names the dst (the join line), the verify word under the
-    // verify line — the form's under-the-field law (1042).
-    let active = !w.state.starts_with("ended");
+    // refuse" on a corpse is the 735 lie). ACTIVE is the MACHINE's word
+    // (the 1359 law's reader half): `state_of` parses, so a machine-legal
+    // spelling (`" ended:done"`) keeps its silence and a corrupt string —
+    // a row nobody can read — gets no advice words either.
+    let active = matches!(w.state_of(), Some(s) if !s.is_ended());
+    // The fire word rides under the line that names the dst (the join
+    // line), the verify word under the verify line — the form's
+    // under-the-field law (1042).
     if active {
         if let Some(word) = drover_core::engine::dst_roster_words(&board.agents, w.dst_agent.trim())
         {
@@ -200,8 +204,10 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     }
     // The host's own word for the fired task (`queued`/`running`), from the
     // `fired` poll. Only on a live `fired` row — a terminal row's stale word
-    // is history, the note and the log already tell it.
-    if w.state == "fired" {
+    // is history, the note and the log already tell it. The machine says
+    // `fired` (the 1359 reader law): any machine-legal spelling rides, an
+    // exact-byte compare dropped the word off a machine-fired row.
+    if matches!(w.state_of(), Some(drover_core::workflow::WfState::Fired)) {
         if let Some(word) = &w.fired_task_status {
             lines.push(Line::from(format!(
                 "task    {word} on {}",
@@ -263,12 +269,18 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     // is spent; silence is the honest absence, the same grammar 735 gave
     // ended rows.
     if let Some(t) = w.wake_at {
-        if w.state == "armed" || w.state.starts_with("needs_human") {
-            // The state carries the park REASON after the colon
-            // ("needs_human:no sources — …") — starts_with is the gate
-            // row's own match (a live find: the exact-equality check
-            // missed every real parked row and the lie survived the
-            // first live frame; wave 1044).
+        if matches!(
+            w.state_of(),
+            Some(
+                drover_core::workflow::WfState::Armed
+                    | drover_core::workflow::WfState::NeedsHuman { .. }
+            )
+        ) {
+            // The machine's armed/needs_human word (the 1359 reader law) —
+            // the park REASON after the colon rides the variant, no prefix
+            // grammar of our own ("needs_human:no sources — …"; the
+            // exact-equality check once missed every real parked row and
+            // the lie survived the first live frame; wave 1044).
             if w.require_gate {
                 lines.push(Line::from(format!(
                     "wake    {} — the gate holds it: the approval fires, never the deadline",
@@ -289,12 +301,23 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     // cancelled = the gate died with the workflow, neither required nor
     // released.
     if w.require_gate {
-        let line = if w.state.starts_with("needs_human") || w.state == "armed" {
+        let line = if matches!(
+            w.state_of(),
+            Some(
+                drover_core::workflow::WfState::NeedsHuman { .. }
+                    | drover_core::workflow::WfState::Armed
+            )
+        ) {
             Line::from(Span::styled(
                 "gate    human approval required",
                 Style::new().fg(PAL.red),
             ))
-        } else if w.state.starts_with("ended:cancelled") {
+        } else if matches!(
+            w.state_of(),
+            Some(drover_core::workflow::WfState::Ended {
+                ending: drover_core::workflow::Ending::Cancelled,
+            })
+        ) {
             Line::from("gate    cancelled with the workflow")
         } else {
             Line::from("gate    released by a human")
@@ -892,6 +915,82 @@ mod detail_tests {
                 .iter()
                 .all(|l| !l.to_string().contains("send-only")),
             "the corpse keeps its verdict, not a prophecy"
+        );
+    }
+
+    /// The 1359 law's reader half (the detail, ended edition): the silence
+    /// above is the MACHINE's word, not a prefix grammar of our own — the
+    /// parse trims, so a machine-legal spelling (`" ended:failed"`) keeps
+    /// the corpse's silence. The store's write guard accepts the spelling
+    /// (state_rank parses it), so manual surgery lands it legally and the
+    /// detail must not wake a prophecy on a row `drover list` calls ended.
+    #[test]
+    fn an_ended_row_keeps_its_silence_in_any_machine_spelling() {
+        let mut silent = crate::ui::direct_mode_tests::agent("gatekeeper");
+        silent.accepts_commands = false;
+        let mut w = confirm_wf();
+        w.state = " ended:failed".into();
+        w.dst_agent = "gatekeeper".into();
+        let board = Board {
+            agents: vec![silent],
+            ..Default::default()
+        };
+        let text = wf_detail(&w, &board);
+        assert!(
+            text.lines
+                .iter()
+                .all(|l| !l.to_string().contains("send-only")),
+            "the machine's ended is ended: {:#?}",
+            text.lines
+        );
+    }
+
+    /// The 1359 law's reader half (the detail, fired edition): the host's
+    /// live task word rides on any machine-legal spelling of `fired` —
+    /// the exact-byte compare dropped the word off a machine-fired row,
+    /// and a serialized companion read as silently stuck (the 735 honesty
+    /// this row exists for).
+    #[test]
+    fn the_fired_status_row_reads_the_machine() {
+        let host = crate::ui::direct_mode_tests::agent("drover");
+        let mut w = confirm_wf();
+        w.state = "fired ".into();
+        w.require_gate = false;
+        w.fired_task_status = Some("running".into());
+        let board = Board {
+            agents: vec![host],
+            ..Default::default()
+        };
+        let text = wf_detail(&w, &board);
+        assert!(
+            text.lines
+                .iter()
+                .any(|l| l.to_string().contains("task    running on local")),
+            "the machine's fired shows the host word: {:#?}",
+            text.lines
+        );
+    }
+
+    /// The 1359 law's reader half (the detail, gate edition): a PARKED row
+    /// in any machine-legal spelling still wears the red — the prefix
+    /// grammar read `" needs_human:gate"` as released, the exact lie the
+    /// 735 find stopped for the exact spelling.
+    #[test]
+    fn the_gate_word_reads_the_machine_too() {
+        let host = crate::ui::direct_mode_tests::agent("drover");
+        let mut w = confirm_wf();
+        w.state = " needs_human:gate".into();
+        let board = Board {
+            agents: vec![host],
+            ..Default::default()
+        };
+        let text = wf_detail(&w, &board);
+        assert!(
+            text.lines
+                .iter()
+                .any(|l| l.to_string().contains("gate    human approval required")),
+            "the machine's parked is parked: {:#?}",
+            text.lines
         );
     }
 

@@ -1082,6 +1082,57 @@ fn the_confirm_quiets_the_cancels_board_catchup() {
     );
 }
 
+/// The 962 quiet set speaks the MACHINE's words (the 1359 law's reader
+/// half, the ghost edition): the press's verdict is the ending the machine
+/// parsed, not an exact byte string — a machine-legal spelling of the
+/// catch-up (`"ended:Cancelled"`; the store's write guard accepts it) is
+/// the same verdict arriving, and the exact-byte compare resurrected the
+/// red ghost the press already buried.
+#[test]
+fn the_quiet_set_reads_the_machines_cancelled_too() {
+    let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
+    ui.store.insert(&wf962("armed")).unwrap();
+    let board = drover_core::board::shared();
+    {
+        board.blocking_write().workflows = vec![wf962("armed")];
+    }
+    ui.note_changes(&board.blocking_read()); // seed silently
+    ui.view = View::Workflows;
+    let snap = board.blocking_read().clone();
+    crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();
+    let snap = board.blocking_read().clone();
+    crate::ui::handle_key(&mut ui, &snap, key(KeyCode::Char('y'), KeyModifiers::NONE)).unwrap();
+    assert!(
+        ui.locally_cancelled_wf.contains(&"wf-962".to_string()),
+        "the press joined the quiet set"
+    );
+    // The catch-up rides a machine-legal spelling of the same verdict.
+    {
+        board.blocking_write().workflows = vec![wf962("ended:Cancelled")];
+    }
+    ui.note_changes(&board.blocking_read());
+    assert!(
+        !ui.toasts
+            .iter()
+            .any(|t| t.text.contains("ended: cancelled")),
+        "the machine's cancelled is our own cancel: {:?}",
+        ui.toasts
+    );
+    // The spend worked too (the set reads the machine): a re-ending to
+    // done speaks again — the audit lives past the set.
+    {
+        board.blocking_write().workflows = vec![wf962("ended:done")];
+    }
+    ui.note_changes(&board.blocking_read());
+    assert!(
+        ui.toasts
+            .iter()
+            .any(|t| t.text.contains("w962 ended: done")),
+        "the re-ending is news again: {:?}",
+        ui.toasts
+    );
+}
+
 /// The 1118 sweep's hole (BACKLOG #57): a workflow that armed and DIED
 /// before the board ever saw it alive (arm → fired → refused → failed
 /// inside one engine tick) arrived as a new-to-us row already

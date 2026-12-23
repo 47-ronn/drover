@@ -98,21 +98,27 @@ impl Ui {
             if *prev == w.state {
                 continue;
             }
-            // The operator's OWN cancel catching up (the 962 quiet set, the
-            // envelope's 961 rule): the verdict spoke at the press
-            // (`cancelled {name}`), the board's `ended:cancelled` is that
-            // verdict arriving, not news — no RED re-announcement. The map
-            // follows below regardless, so later frames are quiet by
-            // equality; a cancel the console only watched (a CLI twin's
-            // store write) is not in the set and stays loud.
-            if w.state == "ended:cancelled" && self.locally_cancelled_wf.contains(&w.id) {
-                continue;
-            }
             if w.is_needs_human() {
                 events.push((drover_core::needs_you::needs_you_words(&w.name), true));
             } else if let Some(state) = w.state_of() {
                 match state {
                     WfState::Ended { ending } => {
+                        // The operator's OWN cancel catching up (the 962
+                        // quiet set, the envelope's 961 rule): the verdict
+                        // spoke at the press (`cancelled {name}`), the
+                        // board's arrival of that same verdict is not news
+                        // — no RED re-announcement. The machine's word
+                        // decides the ending (the 1359 law's reader half):
+                        // an exact-byte compare missed a machine-legal
+                        // spelling and resurrected the ghost the press
+                        // already buried. A cancel the console only
+                        // watched (a CLI twin's store write) is not in the
+                        // set and stays loud.
+                        if ending == drover_core::workflow::Ending::Cancelled
+                            && self.locally_cancelled_wf.contains(&w.id)
+                        {
+                            continue;
+                        }
                         // The toast's colour follows the core's own
                         // verdict: `no-op` is a calm end (`is_success`),
                         // not a failure wearing red (the 153/154 display
@@ -170,9 +176,15 @@ impl Ui {
         // newest-wins race: `ended:cancelled` → `ended:done`) speaks again
         // — the audit lives past the set.
         self.locally_cancelled_wf.retain(|id| {
-            b.workflows
-                .iter()
-                .any(|w| &w.id == id && w.state != "ended:cancelled")
+            b.workflows.iter().any(|w| {
+                &w.id == id
+                    && !matches!(
+                        w.state_of(),
+                        Some(drover_core::workflow::WfState::Ended {
+                            ending: drover_core::workflow::Ending::Cancelled,
+                        })
+                    )
+            })
         });
         for (text, err) in events {
             toast(self, text, err);
