@@ -555,12 +555,16 @@ fn parked_sibling_lines(all: &[Workflow], chosen: &Workflow) -> Vec<String> {
 /// cancel's hand-leading lines: the sibling the name still holds OPEN —
 /// the idempotent no-op ("was already ended", rc 0 like `mkdir -p`)
 /// would let a cleanup script believe the whole name is dead while a
-/// same-name run keeps going; the fresh end speaks it too.
+/// same-name run keeps going; the fresh end speaks it too. "Open" is
+/// the MACHINE's word ([`Workflow::is_active`], the 1359 law's reader
+/// half): every machine-legal spelling of an ending counts as closed
+/// (the head trim included), and a row the machine cannot parse is
+/// neither open nor closed — no verdict is advised for it.
 fn open_sibling_lines(all: &[Workflow], chosen: &Workflow) -> Vec<String> {
     sibling_lines(
         all,
         chosen,
-        |w| !w.state.starts_with("ended:"),
+        Workflow::is_active,
         |w| {
             let handle = drover_core::engine::short_id(&w.id);
             format!(
@@ -2442,6 +2446,21 @@ mod cli_tests {
             mk("22222222-0000-0000-0000-000000000002", 1, "ended:cancelled"),
         ];
         assert!(open_sibling_lines(&both_ended, &newest_ended).is_empty());
+        // The machine's word, not the head grammar (the 1359 law's last
+        // face): a machine-legal spelling the head misses — a padded
+        // head, which `WfState::parse` trims — counts CLOSED; a row the
+        // machine cannot parse gets no verdict at all (the engine skips
+        // it, the store refuses writes — the verb must not advise
+        // ending what nobody can read).
+        let spellings = vec![
+            mk("44444444-0000-0000-0000-000000000001", 3, " ended:done"),
+            mk("44444444-0000-0000-0000-000000000002", 4, "bogus"),
+        ];
+        assert!(
+            open_sibling_lines(&spellings, &newest_ended).is_empty(),
+            "padded legal ending and corrupt rows are not 'still open': {:?}",
+            open_sibling_lines(&spellings, &newest_ended)
+        );
         // Four parked siblings: three lines + the honest withheld count.
         let four: Vec<Workflow> = (0..4u64)
             .map(|i| {

@@ -9,7 +9,7 @@
 
 use crate::envelope::Envelope;
 use crate::now_ms;
-use crate::workflow::{state_rank, Ending, Join, SourceRef, VerifyStep, Workflow};
+use crate::workflow::{state_rank, Ending, Join, SourceRef, VerifyStep, WfState, Workflow};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -774,17 +774,35 @@ impl Store {
     }
 
     /// Human approved: `needs_human:* → approved` (any reason matches — the
-    /// approver read the note).
+    /// approver read the note). The parked read is the MACHINE's (the 1359
+    /// law's writer half): every machine-legal spelling of the park counts
+    /// — the `LIKE 'needs_human%'` head grammar told a human "is not parked
+    /// at a gate" for a legal-but-padded row and left the gate stuck.
     pub fn approve(&self, id: &str) -> Result<bool> {
         let r = (|| -> Result<bool> {
             let conn = self.db();
-            let n = conn
-                .execute(
-                    "UPDATE workflows SET state = 'approved', state_changed_at = ?2
-                     WHERE id = ?1 AND state LIKE 'needs_human%'",
-                    rusqlite::params![id, now_ms() as i64],
-                )
+            let cur: Option<String> = conn
+                .query_row("SELECT state FROM workflows WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
                 .context("approve workflow")?;
+            let parked = cur
+                .as_deref()
+                .is_some_and(|s| matches!(WfState::parse(s), Some(WfState::NeedsHuman { .. })));
+            let n = if parked {
+                // The write re-checks the exact string it read (the
+                // [`Self::transition`] pattern): a concurrent move makes
+                // the write miss and the receipt honest.
+                conn.execute(
+                    "UPDATE workflows SET state = 'approved', state_changed_at = ?2
+                     WHERE id = ?1 AND state = ?3",
+                    rusqlite::params![id, now_ms() as i64, cur],
+                )
+                .context("approve workflow")?
+            } else {
+                0
+            };
             if n == 1 {
                 self.record_locked(&conn, "approved", id, "gate released by a human")?;
             }
@@ -828,20 +846,40 @@ impl Store {
     /// from the row while the words claimed an honest no-op. The engine's
     /// own endings keep `set_ended`'s newest-wins (their races run between
     /// engine paths); the operator's hand stops at the first verdict. The
-    /// ended-guard rides the UPDATE itself — one atomic lock pass — so an
-    /// engine ending that lands between the old read-then-write's two
-    /// store calls is not relabelled by the cancel (the 898/964 lesson:
-    /// the window between check and write closes in the WHERE, not in the
-    /// caller's discipline). The journal line stays byte-identical to
+    /// ended-guard still closes in the WHERE (the 898/964 lesson): the
+    /// write re-checks the exact state string it read, so an engine
+    /// ending that lands between the read and the write makes the cancel
+    /// miss — never a relabel. The journal line stays byte-identical to
     /// `set_ended`'s.
     pub fn cancel(&self, id: &str) -> Result<bool> {
         let conn = self.db();
+        // The already-ended read is the MACHINE's (the 1359 law's writer
+        // half): EVERY machine-legal spelling of an ending is final —
+        // wave 884's "an ending is never rewritten" held only for the
+        // head grammar (`NOT LIKE 'ended%'` let a padded-but-legal
+        // ` ended:done` take a second verdict). A row the machine cannot
+        // parse holds NO verdict — the cancel repairs it to a legal one
+        // instead of lying "was already ended". The write re-checks the
+        // exact string it read (the [`Self::transition`] pattern): a
+        // concurrent move makes the write miss and the receipt honest.
+        let cur: Option<String> = conn
+            .query_row("SELECT state FROM workflows WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .context("cancel workflow")?;
+        let Some(cur) = cur else {
+            return Ok(false);
+        };
+        if WfState::parse(&cur).is_some_and(|s| s.is_ended()) {
+            return Ok(false);
+        }
         let n = conn
             .execute(
                 "UPDATE workflows SET state = 'ended:cancelled',
                         note = COALESCE(?2, note), state_changed_at = ?3
-                 WHERE id = ?1 AND state NOT LIKE 'ended%'",
-                rusqlite::params![id, "cancelled by operator", now_ms() as i64],
+                 WHERE id = ?1 AND state = ?4",
+                rusqlite::params![id, "cancelled by operator", now_ms() as i64, cur],
             )
             .context("cancel workflow")?;
         if n == 1 {
@@ -864,9 +902,28 @@ impl Store {
     pub fn set_note(&self, id: &str, note: &str) -> Result<()> {
         let r = (|| -> Result<()> {
             let conn = self.db();
+            // The verdict border reads the MACHINE (the 1359 law's writer
+            // half): an ending in ANY machine-legal spelling is final —
+            // the `NOT LIKE 'ended%'` head grammar let a padded-but-legal
+            // ` ended:done` take a step's late note and lose its WHY. A
+            // row the machine cannot parse holds no verdict — a note may
+            // land (the write re-checks the exact string it read).
+            let cur: Option<String> = conn
+                .query_row("SELECT state FROM workflows WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .context("set workflow note")?;
+            if cur
+                .as_deref()
+                .and_then(WfState::parse)
+                .is_some_and(|s| s.is_ended())
+            {
+                return Ok(());
+            }
             conn.execute(
-                "UPDATE workflows SET note = ?2 WHERE id = ?1 AND state NOT LIKE 'ended%'",
-                rusqlite::params![id, note],
+                "UPDATE workflows SET note = ?2 WHERE id = ?1 AND state = ?3",
+                rusqlite::params![id, note, cur.as_deref().unwrap_or("")],
             )
             .context("set workflow note")?;
             Ok(())
@@ -3466,6 +3523,58 @@ mod tests {
         // the working set is empty, the history keeps both.
         assert_eq!(s.list_active().unwrap().len(), 0);
         assert_eq!(s.list().unwrap().len(), 2);
+    }
+
+    /// The verdict guards read the MACHINE, not a head grammar (the 1359
+    /// law's writer half — waves 884/826 on every legal spelling): a
+    /// machine-legal-but-padded ending is FINAL (cancel refuses, the
+    /// WHY survives a late step note), a machine-legal padded park still
+    /// RELEASES (approve — the gate is not stuck), and a row the machine
+    /// cannot parse holds NO verdict — the cancel repairs it to a legal
+    /// one instead of lying "was already ended".
+    #[test]
+    fn the_verdict_guards_read_the_machine_not_a_head_grammar() {
+        let s = tmp_store("machguards");
+        // A padded-but-machine-legal ending is final (the old LIKE head
+        // grammar rewrote it and took its WHY).
+        let mut done = wf("padded-done");
+        done.state = " ended:done".into();
+        done.note = Some("follow-up done: ok".into());
+        s.insert(&done).unwrap();
+        assert!(
+            !s.cancel("padded-done").unwrap(),
+            "the legal padded verdict refuses the operator's cancel"
+        );
+        s.set_note("padded-done", "tick error: dst went away")
+            .unwrap();
+        let got = s.get("padded-done").unwrap().unwrap();
+        assert_eq!(got.state, " ended:done", "the verdict was never rewritten");
+        assert_eq!(
+            got.note.as_deref(),
+            Some("follow-up done: ok"),
+            "the WHY survives the late step note"
+        );
+        // A machine-legal padded park still releases (the old LIKE told
+        // the human "is not parked at a gate" and left the gate stuck).
+        let mut parked = wf("padded-parked");
+        parked.state = " needs_human:gate".into();
+        s.insert(&parked).unwrap();
+        assert!(
+            s.approve("padded-parked").unwrap(),
+            "the legal padded park releases"
+        );
+        assert_eq!(s.get("padded-parked").unwrap().unwrap().state, "approved");
+        // A row the machine cannot parse holds no verdict: the cancel
+        // repairs it to a legal one (the old LIKE lied "was already
+        // ended" about the familiar head over the unparseable end).
+        let mut corrupt = wf("corrupt");
+        corrupt.state = "ended:bogus".into();
+        s.insert(&corrupt).unwrap();
+        assert!(
+            s.cancel("corrupt").unwrap(),
+            "an unreadable row takes the legal verdict"
+        );
+        assert_eq!(s.get("corrupt").unwrap().unwrap().state, "ended:cancelled");
     }
 
     /// The note border (§5 spine, the 965 wave — the cancel WHY's twin):
