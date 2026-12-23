@@ -155,6 +155,14 @@ pub struct Store {
     /// left, event-log writes are lost for good (history has no second
     /// chance), and no mouth said why. The word is that mouth.
     write_word: std::sync::Mutex<Option<(String, String)>>,
+    /// The boot-reap read's own failure word (the 1309 law's fourth face):
+    /// `(what, word)` set when `last_boot_reap` fails, cleared only by
+    /// THAT mouth's own recovery. Its OWN slot on purpose: the generic
+    /// read consequence ("rows cannot be listed") would LIE here — a
+    /// failing boot reap loses no rows; it blinds the corpse-flip, so the
+    /// letters delivered before the reap may wait on an executor the
+    /// console already killed (the 1349/1351 promise).
+    reap_word: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl Store {
@@ -234,6 +242,7 @@ impl Store {
             memory_err,
             read_word: std::sync::Mutex::new(None),
             write_word: std::sync::Mutex::new(None),
+            reap_word: std::sync::Mutex::new(None),
         }
     }
 
@@ -277,9 +286,23 @@ impl Store {
             .map(|(_, w)| w.clone())
     }
 
+    /// The boot-reap read's failure word (the 1309 law's fourth face):
+    /// WHY the corpse-flip may be blind — letters delivered before a boot
+    /// reap may sit on an executor the console already killed. Same
+    /// recovery law as its siblings: the failing mouth's own clean read
+    /// clears it — another mouth's success says nothing.
+    pub fn reap_reason(&self) -> Option<String> {
+        self.reap_word
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, w)| w.clone())
+    }
+
     /// The console's F4 mouth (the 1306 row): WHY the store is degraded
     /// right now — the memory word first (1306), the write word second
-    /// (1310), the read word third (1309). In practice they never
+    /// (1310), the read word third (1309), the boot-reap word fourth.
+    /// In practice they never
     /// coexist (a store that cannot write usually cannot read either —
     /// the write word names its mouth, F4 says enough), so ONE row
     /// speaks whichever exists; `None` = healthy, the row stays silent
@@ -294,8 +317,16 @@ impl Store {
                 "{word} — writes are failing: the board may show rows the engine has already left"
             ));
         }
-        self.read_reason()
-            .map(|w| format!("{w} — rows cannot be listed: the board, journal and inbox show less than the store holds"))
+        if let Some(word) = self.read_reason() {
+            return Some(format!(
+                "{word} — rows cannot be listed: the board, journal and inbox show less than the store holds"
+            ));
+        }
+        self.reap_reason().map(|w| {
+            format!(
+                "{w} — the corpse-flip is blind: a letter delivered before a boot reap may wait on an executor the console already killed (x withdraws)"
+            )
+        })
     }
 
     /// Record a listing read's outcome at the read mouths (the 1309 law):
@@ -1303,6 +1334,18 @@ impl Store {
 
     /// The last boot reap (pid, when) — None if this db never reaped one.
     pub fn last_boot_reap(&self) -> Result<Option<(u32, u64)>> {
+        let r = self.read_boot_reap();
+        // The boot-reap read's own mouth (the 1309 law's fourth face): the
+        // corpse-flip (1349/1351) is blind while this read fails — the word
+        // names the mouth and the why, its own recovery clears it. The
+        // caller's honest `None` stands (an unproven death never flips a
+        // letter); the word is what says WHY the wait may outlive a corpse.
+        self.note_mouth("read", &self.reap_word, "boot reap", &r);
+        r
+    }
+
+    /// The bare read behind [`Self::last_boot_reap`]'s mouth.
+    fn read_boot_reap(&self) -> Result<Option<(u32, u64)>> {
         let conn = self.db();
         let row = conn.query_row(
             "SELECT pid, at FROM boot_reaps WHERE kind = 'last'",
@@ -2417,6 +2460,65 @@ mod tests {
         let read = s.get("rt-bare").unwrap().expect("reads");
         assert!(read.sources.is_empty(), "empty sources are legal bytes");
         assert!(read.verify.is_none(), "no verify is legal bytes");
+    }
+
+    /// The boot-reap read's own mouth (the 1309 law's fourth face): the
+    /// corpse-flip (1349/1351) is blind while the read fails — the word
+    /// names the mouth AND carries its own consequence (the generic read
+    /// consequence "rows cannot be listed" would lie: no rows vanish, the
+    /// LETTERS wait). Red on the old form by construction: the old mouth
+    /// was silent — no slot, no word, F4 said nothing about the blind flip.
+    #[test]
+    fn a_failing_boot_reap_read_carries_its_word_until_that_mouth_recovers() {
+        // A FILE store: the in-memory fallback carries its own memory word
+        // (the 1306 mouth) — this pin needs the clean geometry.
+        let dir = std::env::temp_dir().join(format!("drover-reap-word-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::load(dir.join("reap-word.db"));
+        // Healthy: the corpse-flip has its knowledge, no word anywhere.
+        assert!(s.last_boot_reap().unwrap().is_none());
+        assert!(s.store_word().is_none(), "a healthy store says nothing");
+        // Poison: a Text `at` (the 1275 rot shape) breaks the read.
+        s.db()
+            .execute(
+                "INSERT INTO boot_reaps (kind, pid, at) VALUES ('last', 4242, 'not-a-number')",
+                [],
+            )
+            .unwrap();
+        assert!(
+            s.last_boot_reap().is_err(),
+            "the poisoned read refuses honestly"
+        );
+        let word = s.store_word().expect("the failing mouth carries its word");
+        assert!(
+            word.contains("boot reap"),
+            "names the mouth that failed: {word}"
+        );
+        assert!(
+            word.contains("corpse-flip is blind"),
+            "the consequence is the letters' own: {word}"
+        );
+        assert!(
+            !word.contains("rows cannot be listed"),
+            "the generic read consequence would lie here: {word}"
+        );
+        // THE 1309 edge: another mouth reading clean says nothing about
+        // the broken one — the workflows listing does not clear this word.
+        s.insert(&wf("healthy-reap")).unwrap();
+        s.list().unwrap();
+        assert!(
+            s.store_word().is_some(),
+            "another mouth's success says nothing about the broken one"
+        );
+        // Recovery is the failing mouth's own: the poison is gone, the
+        // same read answers cleanly — the word clears (the world healed).
+        s.db().execute("DELETE FROM boot_reaps", []).unwrap();
+        s.last_boot_reap().unwrap();
+        assert!(
+            s.store_word().is_none(),
+            "the failing mouth's own recovery clears its word"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The F4 row's source (the 1309 accessor): the memory word first
