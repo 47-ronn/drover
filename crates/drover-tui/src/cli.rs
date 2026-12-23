@@ -272,6 +272,9 @@ fn resolve_send_payload(payload: &Option<String>) -> Result<String> {
 /// A string the machine cannot parse matches NOTHING: the engine refuses
 /// that row (state_of → None → the tick skips it) and the store refuses
 /// the write — a script must not read a verdict the machine doesn't speak.
+/// The matcher judges the row's PRESENT state only: `--until approved`
+/// on a row already fired is a timeout with the honest word (the
+/// approval's trail lives in `drover log`), not a retroactive match.
 pub(crate) fn wait_matches(state: &str, until: &str) -> bool {
     use drover_core::workflow::{Ending, WfState};
     match WfState::parse(state) {
@@ -284,18 +287,37 @@ pub(crate) fn wait_matches(state: &str, until: &str) -> bool {
         },
         Some(WfState::Armed) => until == "armed",
         Some(WfState::NeedsHuman { .. }) => until == "needs_human",
+        Some(WfState::Approved) => until == "approved",
         Some(WfState::Fired) => until == "fired",
+        Some(WfState::Verifying) => until == "verifying",
         _ => false,
     }
 }
 
 /// Is `until` a word the verb speaks? A typo'd `--until needs-human`
 /// refuses EARLY with the vocabulary in the words — a machine mouth never
-/// silently never-matches (the 1116 class).
+/// silently never-matches (the 1116 class). The vocabulary is the row's
+/// OWN words — EVERY state the machine can hold and that lasts long
+/// enough to be caught: the live heads (`armed`, `needs_human`,
+/// `approved`, `fired`, `verifying`) plus the ending words (`done`,
+/// `failed`, `cancelled`) and the any-ending `ended`. (Wave 1361: the
+/// vocabulary was missing `approved` and `verifying` — states the
+/// machine SPEAKS and HOLDS observably; an approval survives an outage
+/// until the wire returns, a verify runs for the whole command. A script
+/// waiting for the gate to release had no word for the thing it watched
+/// for.)
 pub(crate) fn wait_vocabulary_ok(until: &str) -> bool {
     matches!(
         until,
-        "armed" | "needs_human" | "fired" | "done" | "failed" | "cancelled" | "ended"
+        "armed"
+            | "needs_human"
+            | "approved"
+            | "fired"
+            | "verifying"
+            | "done"
+            | "failed"
+            | "cancelled"
+            | "ended"
     )
 }
 
@@ -1004,7 +1026,7 @@ pub(crate) async fn manage(
             // class: a machine mouth never guesses).
             if !wait_vocabulary_ok(until) {
                 println!(
-                    "unknown --until '{until}' — the words are: armed, needs_human, fired, done, failed, cancelled, ended"
+                    "unknown --until '{until}' — the words are: armed, needs_human, approved, fired, verifying, done, failed, cancelled, ended"
                 );
                 return Ok(CliOutcome::Refused);
             }
@@ -1908,7 +1930,23 @@ mod cli_tests {
         );
         assert!(!wait_matches("armed", "needs_human"));
         assert!(!wait_matches("needs_human:x", "fired"));
-        // The wave-1359 law's reader half (the script face): the words are
+        // The wave-1361 vocabulary: the two states the machine SPEAKS and
+        // HOLDS observably join the verb — an approval survives an outage
+        // (the wire-returns pin family), a verify runs for the whole
+        // command; a script waiting for the gate release had no word.
+        assert!(wait_vocabulary_ok("approved"));
+        assert!(wait_vocabulary_ok("verifying"));
+        assert!(wait_matches("approved", "approved"));
+        assert!(wait_matches("verifying", "verifying"));
+        assert!(
+            !wait_matches("approved", "fired"),
+            "the matcher judges the PRESENT state: an approval passed is fired's news, not approved's"
+        );
+        assert!(
+            !wait_matches("verifying", "approved"),
+            "and the reverse leg"
+        );
+        // The 1359 law's reader half (the script face): the words are
         // the MACHINE's — every machine-legal spelling of an ending
         // matches, where the old exact-byte compare hung `--until done`
         // on a machine-done row.

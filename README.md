@@ -282,8 +282,9 @@ drover wait <id|name> --until needs_human [--timeout 600]
                      # coordination verb for scripts (`drover arm --gate … &&
                      # drover wait w --until needs_human && drover approve w`
                      # instead of a grep-poll loop). States: armed |
-                     # needs_human | fired | done | failed | cancelled | ended
-                     # (any ending); an already-there state returns at once;
+                     # needs_human | approved | fired | verifying | done |
+                     # failed | cancelled | ended (any ending); an
+                     # already-there state returns at once;
                      # the timeout prints the state it stuck at AND exits 3
                      # (0 = no deadline); the store is the truth — with no
                      # engine ticking, a wait times out honestly
