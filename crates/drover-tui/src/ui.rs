@@ -2607,7 +2607,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
         // find: `w726` lost the `2` to the switch — same view, invisible —
         // and `1` yanked the view mid-word). Tab still cycles; esc leaves
         // the filter, and THEN the digits jump.
-        KeyCode::Char('1' | '2' | '3') if ui.view != View::Screen && !ui.wf_filter.typing => {
+        KeyCode::Char('1'..='3') if ui.view != View::Screen && !ui.wf_filter.typing => {
             ui.view = match code {
                 KeyCode::Char('1') => View::Screen,
                 KeyCode::Char('2') => View::Workflows,
