@@ -2796,7 +2796,20 @@ fn the_flush_eye_reads_the_confirm_through_the_real_backend_bytes() {
         std::io::sink(),
         watch.clone(),
     ));
-    let mut term = ratatui::Terminal::new(backend).unwrap();
+    // The frame geometry is PINNED (Viewport::Fixed): Terminal::new() would ask
+    // the backend for the terminal size, and CrosstermBackend's size walks the
+    // environment (/dev/tty -> ioctl -> tput); on a tty-less runner it falls
+    // through to a STALE errno — a runner-image roll on 2026-12-16 turned CI
+    // red with `WouldBlock` while the suite stayed green locally. The bytes
+    // under test are the diff engine's, not the window's; 150x44 is the house
+    // grid (the same frame every other render test pins via TestBackend).
+    let mut term = ratatui::Terminal::with_options(
+        backend,
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 150, 44)),
+        },
+    )
+    .unwrap();
     term.draw(|f| render(f, &board, &mut ui)).unwrap();
     let (bytes, text) = watch.drain();
     let Some(Modal::Confirm { question, .. }) = &ui.modal else {
