@@ -591,8 +591,23 @@ fn the_break_rings_answer_the_shared_detector() {
             let sink = notify_sink().lock().expect("notify sink");
             sink[consumed..].to_vec()
         };
+        // The sink is shared with sibling tests running in parallel (the
+        // CI find, 2026-12-30: the w845 sibling's needs-you ring landed
+        // inside this beat's window on the release runner — a foreign
+        // frame inside a strict slice, one red main). The sibling owns
+        // its payload with windows().any(); this pin beats in strict
+        // slices, so it owns its FRAMES: the emitter appends whole OSC 9
+        // frames under one lock, so the window is a run of complete
+        // frames — split it, keep this family's own (every fixture here
+        // is named w1347*), and the law holds byte-for-byte: order,
+        // spelling and count.
+        let mine: Vec<u8> = osc9_frames(&got)
+            .into_iter()
+            .filter(|f| f.windows(b"w1347".len()).any(|w| w == b"w1347"))
+            .collect::<Vec<_>>()
+            .concat();
         assert_eq!(
-            got,
+            mine,
             want_bytes,
             "beat with {} rows: the console's break rings drifted from the shared detector",
             board.workflows.len()
@@ -605,4 +620,55 @@ fn the_break_rings_answer_the_shared_detector() {
                 .collect(),
         );
     }
+}
+
+/// Splits a captured sink window into complete OSC 9 frames
+/// (`ESC ] 9 ; … ESC \`). The emitter appends each frame under one lock
+/// (ui.rs, `emit_terminal_notification`), so every frame in the sink is
+/// whole — a torn tail cannot happen and is defensively dropped.
+fn osc9_frames(window: &[u8]) -> Vec<&[u8]> {
+    let mut frames = Vec::new();
+    let mut rest = window;
+    while !rest.is_empty() {
+        match rest.windows(2).position(|w| w == b"\x1b\\") {
+            Some(end) => {
+                frames.push(&rest[..end + 2]);
+                rest = &rest[end + 2..];
+            }
+            None => break,
+        }
+    }
+    frames
+}
+
+/// The exact CI find, pinned deterministically (the release runner saw
+/// it once, 2026-12-30): a sibling's ring inside this family's window
+/// must not drift the verdicts — the frame-owned beat filters the
+/// foreign frame out and the family's own still spell the detector's
+/// words byte-for-byte, in order.
+#[test]
+fn a_foreign_ring_in_the_window_does_not_drift_the_family() {
+    let mine = crate::notify::osc9_sequence(
+        "drover: w1347lost ended: exhausted (armed and died before the board saw it)",
+    );
+    let foreign = crate::notify::osc9_sequence("drover: !! w845-notify needs you — [2] then n·y");
+    let mine2 =
+        crate::notify::osc9_sequence("drover: w1347race ended: failed — [2] then R to re-arm");
+    // The CI order: foreign first, then the family's own.
+    let window = [foreign.as_slice(), mine.as_slice(), mine2.as_slice()].concat();
+    let owned: Vec<u8> = osc9_frames(&window)
+        .into_iter()
+        .filter(|f| f.windows(b"w1347".len()).any(|w| w == b"w1347"))
+        .collect::<Vec<_>>()
+        .concat();
+    assert_eq!(owned, [mine.as_slice(), mine2.as_slice()].concat());
+    // A window with nothing of the family's own answers nothing — an
+    // empty beat stays an empty beat, whatever else rang.
+    assert!(
+        osc9_frames(&foreign)
+            .into_iter()
+            .filter(|f| f.windows(b"w1347".len()).any(|w| w == b"w1347"))
+            .count()
+            == 0
+    );
 }
