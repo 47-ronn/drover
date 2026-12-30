@@ -161,8 +161,18 @@ fn the_merged_hits_land_in_roster_order_and_a_failed_host_speaks_a_note() {
     ui.record_sel(0);
     fleet_roster(&mut ui);
     ui.modal = Some(fleet_form("needle"));
-    let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    // The fleet WAIT is built by hand — exactly the state the Enter
+    // handler leaves (forms.rs: the drivable hosts in roster order,
+    // answers empty) minus the spawned workers: a synthetic piece
+    // racing the real per-host answers is a coin flip on a loaded
+    // runner (the 1380 class — the CI red on 594917a was this shape in
+    // the pane-form family), and the merge law below needs the drain
+    // to see exactly this test's two pieces.
+    ui.fleet_search = Some(crate::ui::FleetPending {
+        query: "needle".into(),
+        asked: vec!["ra0".into(), "local".into()],
+        answers: Vec::new(),
+    });
     // Pieces arrive out of order: ra0 first (a failure), local last
     // (two hits). The merge presents roster order, not arrival order.
     ui.job_tx

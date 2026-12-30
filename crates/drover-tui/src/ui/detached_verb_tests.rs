@@ -620,6 +620,21 @@ fn cited_jump_lands_only_while_the_cursor_is_on_the_cited_hit() {
         matches!(ui.modal, Some(Modal::SearchHits { .. })),
         "the hits view stays while the answer is in flight"
     );
+    // The REAL worker's word is consumed first (the 1380 class: a
+    // synthetic answer racing the spawned worker is a coin flip on a
+    // loaded runner — the CI red on 594917a was exactly this shape in
+    // the pane-form family). The fake wire answers the bare Ok, which
+    // maps to "no transcript": the wait ends and the hits stay
+    // silently — their handler's own law, proven on the real answer.
+    ui.drain_until(&|ui| ui.cited_pending.is_none());
+    assert!(
+        matches!(ui.modal, Some(Modal::SearchHits { .. })),
+        "a no-transcript answer keeps the hits, silently"
+    );
+    // The transcript-open law, driven by hand: the pending ask is set
+    // exactly as the handler leaves it, so the drain sees this test's
+    // event and nothing else.
+    ui.cited_pending = Some(("local".into(), "s1".into(), 1));
     ui.job_tx
         .send(JobDone::Cited {
             agent: "local".into(),
@@ -1509,7 +1524,19 @@ fn the_answer_clears_the_wait_wherever_it_lands() {
     ui.modal = Some(search_form("local", "needle"));
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
     assert!(ui.search_pending.is_some(), "the ask is pending");
-    // A wire ERROR is still an answer: the wait clears, the words speak.
+    // The REAL worker's word is consumed first (the 1380 class): the
+    // fake's answer — whatever it says — ends the wait it belongs to.
+    // That is the family law itself, proven on the real answer.
+    ui.drain_until(&|ui| ui.search_pending.is_none());
+    assert!(
+        ui.search_pending.is_none(),
+        "the real answer ended the wait"
+    );
+    // The wire-ERROR law, driven by hand: the form and its ask are set
+    // exactly as the handler leaves them, so the drain sees this test's
+    // event and nothing else — the error clears the wait and speaks.
+    ui.modal = Some(search_form("local", "needle"));
+    ui.search_pending = Some(("local".into(), "needle".into()));
     ui.job_tx
         .send(JobDone::Searched {
             agent: "local".into(),
