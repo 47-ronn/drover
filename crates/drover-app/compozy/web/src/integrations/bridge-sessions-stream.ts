@@ -7,45 +7,74 @@
 // (0.11 re-tightening, 1096: the module drifted past the house <1000
 // as the doors grew). Zero behavior change — the entry's re-export
 // chain carries every name exactly as before.
-import type { Listen, Snapshot, Tauri } from "./bridge-core";
+import type { Dialog, Listen, Snapshot, Tauri } from "./bridge-core";
 import { instanceRows, iso, snapshot, sseFrame } from "./bridge-core";
+// Their wire types, verbatim: a catalog row IS a SessionPayload (the
+// generated contract says `sessions: Array<SessionPayload>`), and the
+// compiler — not a live crash — is what should notice a missing field.
+import type { SessionPayload } from "../../../packages/client/src/generated/sdk/types.gen";
 
-export type SessionRow = {
-  created_at: string;
-  id: string;
-  name?: string;
-  profile_id: string;
-  profile_name: string;
-  state: "active" | "stopped";
-  updated_at: string;
-};
+export type SessionRow = SessionPayload & { workspace_id: string };
+
+// ONE projection for every session payload the bridge speaks — the
+// catalog row, the detail read, the by-id read. Their code reads a row
+// and a detail through the same SessionPayload lens (their
+// session-pending-interactions: "the projection the daemon embeds on
+// every session payload"); a thinner row is not a row. The live find,
+// 2026-12-30: rows carried 9 of the 21 required fields, and the
+// session page died in their error boundary on
+// `row.pending_interactions.filter` — one field at a time had been
+// patched before (wave 760's agent_name); the type now carries the law.
+export function sessionPayloadOf(agentName: string, dialog: Dialog): SessionPayload {
+  // The autoscan index has no birth time — the required field carries
+  // the same last-activity word, not an invented date.
+  const at = iso(dialog.updated || 0);
+  const live = dialog.live;
+  return {
+    id: dialog.id,
+    created_at: at,
+    updated_at: at,
+    archived_at: null,
+    name: dialog.title,
+    // The row's agent is the host whose autoscan index holds the dialog.
+    agent_name: agentName,
+    // The one desk: their session window compares the session's
+    // workspace against the focused one — a payload without it reads as
+    // "outside the current project" (the live find, 2026-12-30: the
+    // detail lacked the field the rows carried).
+    workspace_id: SESSION_WORKSPACE_ID,
+    // The profile word is the registry's: one permanent profile
+    // ("default" — the word the catalog frames and /api/profiles speak).
+    profile_id: SESSION_PROFILE_ID,
+    profile_name: SESSION_PROFILE_NAME,
+    // Their closed sets. state/badge: the live mark is the fleet's whole
+    // word — alive-but-quiet is "idle" (their own word for an open
+    // session not visibly working); "running" would claim an activity
+    // the fleet cannot see behind the host's pane.
+    state: live ? "active" : "stopped",
+    badge: live ? "idle" : "stopped",
+    board_column: live ? "in_review" : "done",
+    // The fleet carries no permission model for dialogs — their own
+    // fixtures' empty words.
+    scope: "local",
+    effective_permissions: "",
+    effective_workspace_access: "",
+    attachable: false,
+    available_commands: [],
+    pending_interactions: [],
+    permission_mode_degraded: false,
+    runtime: { status: live ? "ready" : "stopped", selection_revision: 0 },
+    supervision: null,
+    pull_request: null,
+    pull_request_lookup: null,
+  };
+}
 
 export function sessionRows(snap: Snapshot): SessionRow[] {
   const rows: SessionRow[] = [];
   for (const agent of snap.agents) {
     for (const d of agent.dialogs ?? []) {
-      const at = iso(d.updated || 0);
-      rows.push({
-        // The autoscan index has no birth time — the required field
-        // carries the same last-activity word, not an invented date.
-        created_at: at,
-        id: d.id,
-        name: d.title,
-        // The profile word is the registry's: one permanent profile
-        // ("default" — the word the catalog frames and /api/profiles
-        // speak). Their SessionPayload requires the fields; their
-        // launcher groups by them.
-        profile_id: SESSION_PROFILE_ID,
-        profile_name: SESSION_PROFILE_NAME,
-        // The row's agent is the host whose autoscan index holds the
-        // dialog, the workspace is the one desk — their dialog renders
-        // the agent identity from these words (a missing agent_name
-        // crashed their shell's render, wave 760's live find).
-        agent_name: agent.name,
-        workspace_id: SESSION_WORKSPACE_ID,
-        state: d.live ? "active" : "stopped",
-        updated_at: at,
-      });
+      rows.push(sessionPayloadOf(agent.name, d));
     }
   }
   // Newest activity first — their list is a "what moved last" board.

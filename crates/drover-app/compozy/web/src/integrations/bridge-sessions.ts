@@ -6,6 +6,7 @@ import {
   fleetCounts,
   isSessionCatalogStreamUrl,
   sessionChanged,
+  sessionPayloadOf,
   sessionRows,
   SESSION_PROFILE_ID,
   SESSION_PROFILE_NAME,
@@ -127,48 +128,17 @@ export function findDialog(
 
 export function sessionDetailOf(
   snap: Snapshot,
-  workspaceId: string,
+  _workspaceId: string,
   sessionId: string
 ): Record<string, unknown> | null {
   const found = findDialog(snap, sessionId);
   if (!found) return null;
-  const { agentName, dialog } = found;
-  const at = iso(dialog.updated || 0);
-  const live = dialog.live;
+  // The same projection the catalog rows speak (one SessionPayload law),
+  // plus view_only — it rides where their wire carries it (a mirror-only
+  // session cannot take prompts).
   return {
-    id: dialog.id,
-    // The index has no birth time — the required field carries the same
-    // last-activity word (the catalog's own rule, slice 2).
-    created_at: at,
-    updated_at: at,
-    archived_at: null,
-    name: dialog.title,
-    agent_name: agentName,
-    profile_id: SESSION_PROFILE_ID,
-    profile_name: SESSION_PROFILE_NAME,
-    // Their closed sets. state/badge: the live mark is the fleet's
-    // whole word — alive-but-quiet is "idle" (their own word for an
-    // open session not visibly working); "running" would claim an
-    // activity the fleet cannot see behind the host's pane.
-    state: live ? "active" : "stopped",
-    badge: live ? "idle" : "stopped",
-    board_column: live ? "in_review" : "done",
-    // The fleet carries no permission model for dialogs — their own
-    // fixtures' empty words.
-    scope: "local",
-    effective_permissions: "",
-    effective_workspace_access: "",
-    attachable: false,
-    available_commands: [],
-    pending_interactions: [],
-    permission_mode_degraded: false,
-    runtime: { status: live ? "ready" : "stopped", selection_revision: 0 },
-    supervision: null,
-    pull_request: null,
-    pull_request_lookup: null,
-    // view_only rides where their wire carries it (a mirror-only
-    // session cannot take prompts).
-    view_only: dialog.view_only ?? false,
+    ...sessionPayloadOf(found.agentName, found.dialog),
+    view_only: found.dialog.view_only ?? false,
   };
 }
 
@@ -244,8 +214,13 @@ export function mapSessionDetail(
   sessionId: string
 ): Response {
   const detail = sessionDetailOf(snap, workspaceId, sessionId);
+  // Their contract for this door is SessionResponse — the payload WRAPPED
+  // (`{ session: … }`): fetchSession reads `requireResponseData(…).session`.
+  // The bare payload (the live find, 2026-12-30) read as `undefined` and
+  // the agent-scoped session page died in their error boundary on every
+  // catalog-row click — and no contract test pinned the envelope.
   return detail
-    ? json(200, detail)
+    ? json(200, { session: detail })
     : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
 }
 
@@ -260,6 +235,44 @@ export function mapSessionOwner(snap: Snapshot, sessionId: string): Response {
   const owner = sessionOwnerOf(snap, sessionId);
   return owner
     ? json(200, owner)
+    : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
+}
+
+// /api/sessions/{id}/status — the per-session health word their session
+// chrome polls; its `pending_interactions` is the field their
+// query-options `.filter` (the live find, 2026-12-30: unmapped, the 503
+// fed the chrome an object without it and the page died in the error
+// boundary — "Something went wrong" on every catalog-row click). The
+// catalog row's own words in their SessionStatusResponse closed sets:
+// alive-but-quiet is "idle" (the status dialect — the detail says
+// "active"), gone is "stopped".
+export function sessionStatusOf(
+  snap: Snapshot,
+  sessionId: string
+): Record<string, unknown> | null {
+  const found = findDialog(snap, sessionId);
+  if (!found) return null;
+  const { agentName, dialog } = found;
+  const live = dialog.live;
+  return {
+    active_prompt: false,
+    agent_name: agentName,
+    attachable: false,
+    badge: live ? "idle" : "stopped",
+    eligible_for_wake: false,
+    health: live ? "healthy" : "unknown",
+    pending_interactions: [],
+    session_id: sessionId,
+    state: live ? "idle" : "stopped",
+    updated_at: iso(dialog.updated || 0),
+    workspace_id: SESSION_WORKSPACE_ID,
+  };
+}
+
+export function mapSessionStatus(snap: Snapshot, sessionId: string): Response {
+  const status = sessionStatusOf(snap, sessionId);
+  return status
+    ? json(200, status)
     : json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } });
 }
 
@@ -507,6 +520,15 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return snapshot().then((s) =>
       s ? mapSessionById(s, sid) : errorPayload(503, "drover: no snapshot"),
+    );
+  }
+  const sessionStatus =
+    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/status$/.exec(path);
+  if (sessionStatus && method === "GET") {
+    const sid = decodeURIComponent(sessionStatus[1] ?? "");
+    report(key, "mapped");
+    return snapshot().then((s) =>
+      s ? mapSessionStatus(s, sid) : errorPayload(503, "drover: no snapshot"),
     );
   }
   const sessionOwner = /^\/api\/sessions\/([^/]+)\/owner$/.exec(path);

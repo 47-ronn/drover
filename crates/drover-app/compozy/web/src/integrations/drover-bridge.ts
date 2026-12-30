@@ -78,7 +78,23 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   } catch {
     // not a parseable URL — hand it through
   }
-  const path = pathname;
+  // Computer-scoped reads — their per-computer transport proxies the
+  // daemon API through a computer (`/api/computers/<c>/sessions/<id>` is
+  // `/api/sessions/<id>` read on that computer). The fleet has ONE truth,
+  // the snapshot, so the proxy prefix is stripped and the plain route
+  // answers (the live find, 2026-12-30: the agent-scoped session page's
+  // deep link died on the unmapped proxy form). The computer's OWN routes
+  // keep their path: the two-segment literals (available, local,
+  // placement, ssh-hosts — never matched by a three-segment pattern),
+  // {id}/routes/{route_id}, {id}/update and the setups flow.
+  const computerProxy = /^\/api\/computers\/([^/]+)\/(.+)$/.exec(pathname);
+  const proxied =
+    computerProxy &&
+    computerProxy[1] !== "setups" &&
+    !/^(routes\/|update$)/.test(computerProxy[2] ?? "")
+      ? `/api/${computerProxy[2]}`
+      : null;
+  const path = proxied ?? pathname;
   if (!tauri()) {
     // Plain-browser dev (vite dev server): no shell, no bridge — the
     // dev proxy target rule applies (their own env var).

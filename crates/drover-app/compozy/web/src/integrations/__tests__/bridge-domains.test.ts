@@ -5289,3 +5289,136 @@ describe("drover-bridge domain contracts", () => {
     expect(await res.json()).toEqual({ models: [] });
   });
 });
+
+// The live find (2026-12-30, a real browser against the real dist): the
+// agent-scoped session page — where every catalog-row click lands — died
+// in their error boundary. Two doors were missing: the per-session status
+// (its `pending_interactions` is what their chrome `.filter`s) and the
+// computer-scoped proxy form of the detail read.
+describe("the session page's own reads (the live find, 2026-12-30)", () => {
+  beforeAll(() => {
+    (globalThis as { __TAURI__?: unknown }).__TAURI__ = tauri.shell;
+    bridge.installDroverBridge();
+  });
+
+  beforeEach(() => {
+    tauri.state.reports.length = 0;
+    tauri.state.throwOnState = false;
+    tauri.state.snap = fleetSnapshot();
+  });
+
+  it("answers the session status in their SessionStatusResponse shape", async () => {
+    const res = await api("/api/sessions/d-live/status");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    // The field their query-options filter — present, an array, empty.
+    expect(body.pending_interactions).toEqual([]);
+    expect(body.session_id).toBe("d-live");
+    expect(body.agent_name).toBe("kkk");
+    // The status dialect: alive-but-quiet is "idle", not the detail's "active".
+    expect(body.state).toBe("idle");
+    expect(body.badge).toBe("idle");
+    expect(body.health).toBe("healthy");
+    expect(body.active_prompt).toBe(false);
+    expect(body.attachable).toBe(false);
+    expect(body.eligible_for_wake).toBe(false);
+    expect(body.workspace_id).toBe("drover");
+  });
+
+  it("a gone dialog's status says stopped; an unknown one is their not-found", async () => {
+    const old = (await (await api("/api/sessions/d-old/status")).json()) as Record<string, unknown>;
+    expect(old.state).toBe("stopped");
+    expect(old.badge).toBe("stopped");
+    expect(old.health).toBe("unknown");
+    const missing = await api("/api/sessions/nope/status");
+    expect(missing.status).toBe(404);
+  });
+
+  it("the workspace-dialect status rides the same door", async () => {
+    const res = await api("/api/workspaces/drover/sessions/d-live/status");
+    expect(res.status).toBe(200);
+  });
+
+  it("catalog rows carry the whole SessionPayload — their code reads a row through the detail lens", async () => {
+    // `sessions: Array<SessionPayload>` is the generated contract, and
+    // their session-pending-interactions reads `row.pending_interactions`
+    // off EVERY payload (the live find: rows carried 9 of 21 fields and
+    // the session page died on the `.filter`). The type carries the law;
+    // this pin keeps a cast from quietly dropping it again.
+    const REQUIRED = [
+      "agent_name", "archived_at", "attachable", "available_commands", "badge",
+      "board_column", "created_at", "effective_permissions", "effective_workspace_access",
+      "id", "pending_interactions", "permission_mode_degraded", "profile_id", "profile_name",
+      "pull_request", "pull_request_lookup", "runtime", "scope", "state", "supervision", "updated_at",
+    ];
+    const body = (await (await api("/api/sessions")).json()) as {
+      sessions: Array<Record<string, unknown>>;
+    };
+    expect(body.sessions.length).toBeGreaterThan(0);
+    for (const row of body.sessions) {
+      for (const key of REQUIRED) expect(row, `${String(row.id)}.${key}`).toHaveProperty(key);
+      expect(Array.isArray(row.pending_interactions)).toBe(true);
+      expect(row.workspace_id).toBe("drover");
+    }
+    // The detail speaks the same fields (under the envelope).
+    const detail = (await (await api("/api/workspaces/drover/sessions/d-live")).json()) as {
+      session: Record<string, unknown>;
+    };
+    for (const key of REQUIRED) expect(detail.session, `detail.${key}`).toHaveProperty(key);
+  });
+
+  it("the workspace-dialect DETAIL answers in their SessionResponse envelope", async () => {
+    // The pin the grid never had: `GET /api/workspaces/{ws}/sessions/{id}`
+    // is SessionResponse — `{ session: SessionPayload }` — because their
+    // fetchSession reads `requireResponseData(…).session`. A bare payload
+    // here reads as `undefined` and kills the agent-scoped session page.
+    const res = await api("/api/workspaces/drover/sessions/d-live?include_health=true&all_profiles=true");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown>;
+    const session = body.session as Record<string, unknown>;
+    expect(session.id).toBe("d-live");
+    expect(session.agent_name).toBe("kkk");
+    expect(session.pending_interactions).toEqual([]);
+    expect(body.id).toBeUndefined();
+    // The by-id dialect carries the same envelope.
+    const byId = (await (await api("/api/sessions/d-live")).json()) as { session: { id: string } };
+    expect(byId.session.id).toBe("d-live");
+    // An unknown dialog is their not-found on both dialects.
+    expect((await api("/api/workspaces/drover/sessions/nope")).status).toBe(404);
+  });
+
+  it("the computer-scoped proxy reads the same detail as the plain route", async () => {
+    const res = await api("/api/computers/local/sessions/d-dead");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { session: { id: string; agent_name: string } };
+    expect(body.session.id).toBe("d-dead");
+    expect(body.session.agent_name).toBe("local");
+    // The registry speaks the stripped path — the door that actually answered.
+    expect(tauri.state.reports.some((r) => r.includes("mapped GET /api/sessions/d-dead"))).toBe(true);
+  });
+
+  it("the proxy carries the status read too", async () => {
+    const res = await api("/api/computers/kkk/sessions/d-live/status");
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { session_id: string }).session_id).toBe("d-live");
+  });
+
+  it("the computer's own routes keep their path", async () => {
+    // `local` (two segments) is their real route for THIS computer — not a
+    // proxy of `/api/` (which has no route at all).
+    await api("/api/computers/local");
+    expect(tauri.state.reports.some((r) => r.includes("/api/computers/local"))).toBe(true);
+    expect(tauri.state.reports.some((r) => r.includes("mapped GET /api/ "))).toBe(false);
+    // The setups flow and the route/update sub-routes are not stripped either.
+    for (const p of [
+      "/api/computers/setups/s1/answer",
+      "/api/computers/local/routes/r1",
+      "/api/computers/local/update",
+    ]) {
+      await api(p);
+    }
+    expect(tauri.state.reports.some((r) => r.includes("/api/s1/answer"))).toBe(false);
+    expect(tauri.state.reports.some((r) => r.includes("/api/routes/r1"))).toBe(false);
+    expect(tauri.state.reports.some((r) => r.includes("mapped GET /api/update"))).toBe(false);
+  });
+});
