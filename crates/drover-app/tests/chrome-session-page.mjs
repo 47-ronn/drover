@@ -51,8 +51,10 @@ const NOTICES = [
 
 // The fleet snapshot — the same rows the contract grid speaks (bridge-
 // domains.test.ts fleetSnapshot): kkk with a live and an old dialog,
-// local with a dead one, drover send-only, one gated workflow. The
-// session page under proof is kkk's live chat.
+// local with a dead one, drover send-only, and the grid's own three
+// workflows (gated needs-you, looping fired, done one) verbatim — the
+// tasks surface reads them. The session page under proof is kkk's live
+// chat.
 const SNAPSHOT = {
   room: "drover",
   connected: true,
@@ -87,7 +89,58 @@ const SNAPSHOT = {
     },
     { id: "drover-id", name: "drover", hostname: "drover-host", os: "linux", send_only: true, autonomous: false, panes: [] },
   ],
-  workflows: [],
+  workflows: [
+    {
+      id: "w-gate",
+      name: "gated",
+      lane: "needs_you",
+      state: "needs_human:no sources — the join is vacuously met: approve to dispatch",
+      dst_agent: "kkk",
+      note: "no sources — the join is vacuously met: approve to dispatch",
+      iterations: 0,
+      max_iterations: 1,
+      require_gate: true,
+      created_at: 1_699_999_000_000,
+      state_changed_at: 1_699_999_500_000,
+      join: "all",
+      sources: [],
+      prompt: "reply ok",
+    },
+    {
+      id: "w-loop",
+      name: "looping",
+      lane: "active",
+      state: "fired",
+      dst_agent: "kkk",
+      note: null,
+      iterations: 1,
+      max_iterations: 3,
+      require_gate: false,
+      fired_task: "task-live",
+      created_at: 1_699_999_100_000,
+      state_changed_at: 1_699_999_600_000,
+      join: "all",
+      sources: [{ agent: "kkk", task: "t1" }],
+      prompt: "loop it",
+    },
+    {
+      id: "w-done",
+      name: "done one",
+      lane: "done",
+      state: "ended:done",
+      dst_agent: "local",
+      note: null,
+      iterations: 1,
+      max_iterations: 1,
+      require_gate: false,
+      fired_task: "task-9",
+      created_at: 1_699_998_000_000,
+      state_changed_at: 1_699_998_500_000,
+      join: "all",
+      sources: [{ agent: "kkk", task: "t1" }],
+      prompt: "finish it",
+    },
+  ],
 };
 
 const MIME = {
@@ -183,6 +236,8 @@ let send = { leg: "not-run" };
 let list = { leg: "not-run" };
 let desk = { leg: "not-run" };
 let dead = { leg: "not-run" };
+let tasks = { leg: "not-run" };
+let taskDetail = { leg: "not-run" };
 try {
   await drive();
 } catch (e) {
@@ -198,6 +253,8 @@ console.log(`HARNESS send=${JSON.stringify(send)}`);
 console.log(`HARNESS list=${JSON.stringify(list)}`);
 console.log(`HARNESS desk=${JSON.stringify(desk)}`);
 console.log(`HARNESS dead=${JSON.stringify(dead)}`);
+console.log(`HARNESS tasks=${JSON.stringify(tasks)}`);
+console.log(`HARNESS taskDetail=${JSON.stringify(taskDetail)}`);
 console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
 console.log(`HARNESS composer=${landed.composer} artifacts=${work} (session-page.png, landed.txt)`);
 if (!ok && landed.text) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
@@ -450,6 +507,75 @@ async function drive() {
   })())`).then((s) => JSON.parse(s));
 
   const deskOk = desk.rendered === true && Array.isArray(desk.notices) && desk.notices.length === 0 && Array.isArray(desk.unmapped) && desk.unmapped.length === 0;
+
+  // The tasks leg (the 1376 queue's next surface): the board mirrored —
+  // their /tasks reading the fleet's workflows through the catalog door.
+  // The inventory law is re-checked ON this surface, and the grid's own
+  // rows must be visible (the snapshot now carries them verbatim).
+  await cdp("Page.navigate", { url: `${base}/tasks` });
+  await sleep(SETTLE_MS);
+  tasks = await evaluate(`JSON.stringify((() => {
+    const reports = window.__TAURI_REPORTS || [];
+    const text = document.body.innerText;
+    return {
+      url: location.href,
+      text: text.slice(0, 200),
+      notices: ${JSON.stringify(NOTICES)}.filter((n) => text.includes(n)),
+      unmapped: reports.filter((r) => r.startsWith("unmapped")),
+      rendered: text.trim().length > 40,
+      gateRow: text.includes("gated"),
+      loopRow: text.includes("looping"),
+      doneRow: text.includes("done one"),
+      reportsAt: reports.length,
+    };
+  })())`).then((s) => JSON.parse(s));
+
+  // The detail beat: the gated row's own door — the run-less task's
+  // page (detail, runs, timeline, inspect live behind it; a never-fired
+  // task shows their honest empty). Only reports AFTER the list read
+  // count: this stage's inventory is its own.
+  const clickTask = await (async () => {
+    for (let round = 0; round < 3; round++) {
+      const word = await evaluate(`(() => {
+        const spans = [...document.querySelectorAll("span")].filter(e =>
+          e.childElementCount === 0 && e.textContent.trim() === "gated");
+        if (spans.length === 0) return "NO-TASK-LINK";
+        let el = spans[0].closest("button") ?? spans[0].closest("a") ?? spans[0];
+        el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+        return "clicked:'gated'";
+      })()`);
+      await sleep(2_000);
+      const url = await evaluate("location.href");
+      if (/tasks\/w-gate/.test(String(url))) return String(word);
+      if (round === 2) return String(word) + " (no nav: " + String(url) + ")";
+    }
+    return "NO-TASK-LINK";
+  })();
+  await sleep(SETTLE_MS);
+  taskDetail = await evaluate(`JSON.stringify((() => {
+    const reports = window.__TAURI_REPORTS || [];
+    const fresh = reports.slice(${tasks.reportsAt ?? 0});
+    const text = document.body.innerText;
+    return {
+      url: location.href,
+      text: text.slice(0, 200),
+      notices: ${JSON.stringify(NOTICES)}.filter((n) => text.includes(n)),
+      unmapped: fresh.filter((r) => r.startsWith("unmapped")),
+      rendered: text.trim().length > 40,
+      reports: fresh.slice(-12),
+    };
+  })())`).then((s) => JSON.parse(s));
+
+  const tasksOk =
+    /tasks/.test(String(tasks.url)) &&
+    tasks.rendered === true &&
+    tasks.gateRow === true &&
+    Array.isArray(tasks.notices) && tasks.notices.length === 0 &&
+    Array.isArray(tasks.unmapped) && tasks.unmapped.length === 0 &&
+    /tasks\/w-gate/.test(String(taskDetail.url)) &&
+    taskDetail.rendered === true &&
+    Array.isArray(taskDetail.notices) && taskDetail.notices.length === 0 &&
+    Array.isArray(taskDetail.unmapped) && taskDetail.unmapped.length === 0;
   const listOk =
     list.rendered === true &&
     list.liveChatRow === true &&
@@ -461,7 +587,7 @@ async function drive() {
     dead.rendered === true &&
     Array.isArray(dead.notices) && dead.notices.length === 0 &&
     Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
-  ok = liveOk && deskOk && deadOk && listOk;
+  ok = liveOk && deskOk && deadOk && listOk && tasksOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
