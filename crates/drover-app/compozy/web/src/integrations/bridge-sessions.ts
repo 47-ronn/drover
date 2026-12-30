@@ -558,23 +558,23 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
   // semantics to change — a turn ends by its own wire, never by being
   // watched — so acquire answers the id their protocol requires and every
   // later renew/release takes their 204.
-  const sessionGoal = /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/goal$/.exec(path);
+  const sessionGoal = /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/goal$/.exec(path);
   if (sessionGoal && method === "GET") {
     report(key, "mapped");
     return Promise.resolve(json(200, { goal: null }));
   }
   const sessionClarifications =
-    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/clarifications$/.exec(path);
+    /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/clarifications$/.exec(path);
   if (sessionClarifications && method === "GET") {
     report(key, "mapped");
     return Promise.resolve(json(200, { clarifications: [] }));
   }
-  const sessionSides = /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/sides$/.exec(path);
+  const sessionSides = /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/sides$/.exec(path);
   if (sessionSides && method === "GET") {
     report(key, "mapped");
     return Promise.resolve(json(200, { sides: [] }));
   }
-  const sessionUsage = /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/usage$/.exec(path);
+  const sessionUsage = /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/usage$/.exec(path);
   if (sessionUsage && method === "GET") {
     report(key, "mapped");
     return Promise.resolve(
@@ -582,25 +582,25 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
     );
   }
   const sessionUsageTurns =
-    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/usage\/turns$/.exec(path);
+    /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/usage\/turns$/.exec(path);
   if (sessionUsageTurns && method === "GET") {
     report(key, "mapped");
     return Promise.resolve(json(200, { compactions: [], turns: [] }));
   }
   const sessionCommands =
-    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/commands$/.exec(path);
+    /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/commands$/.exec(path);
   if (sessionCommands && method === "GET") {
     report(key, "mapped");
     return Promise.resolve(json(200, { commands: [], revision: "0" }));
   }
   const sessionLinks =
-    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/links(\/refresh)?$/.exec(path);
+    /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/links(\/refresh)?$/.exec(path);
   if (sessionLinks && (method === "GET" || method === "POST")) {
     report(key, "mapped");
     return Promise.resolve(json(200, { items: [] }));
   }
   const sessionPresence =
-    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/presence$/.exec(path);
+    /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/presence$/.exec(path);
   if (sessionPresence && method === "POST") {
     // Their lease protocol: acquire answers SessionPresenceResponse, a
     // call carrying the lease_id renews or releases (204, void). The

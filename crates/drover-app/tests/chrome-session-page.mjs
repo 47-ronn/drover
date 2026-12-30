@@ -1,0 +1,216 @@
+// The 0.16 Chrome harness (wave 1369): the bridge's proof channel for the
+// session page — a REAL browser against the REAL dist, where the vitest
+// grid cannot see. dist is copied, `window.__TAURI__` is injected (the
+// shell seam: `state` answers the fleet snapshot, everything else null —
+// nothing invented on the bridge side), a static server with SPA-fallback
+// serves the copy, and headless Chrome drives it over CDP: the catalog
+// page loads, the harness CLICKS the row's own link, and the landed
+// session page's text is scanned for the 503-notice words. Verdict lines
+// are machine-readable (HARNESS PASS/FAIL ...); the screenshot and the
+// landed text land in tmpdir for a wave's quotes.
+//
+// Run (node >= 24, from crates/drover-app):
+//   node tests/chrome-session-page.mjs [path/to/web/dist]
+// Exit 0 = pass, 1 = fail. google-chrome must be on PATH (or
+// DROVER_CHROME_BIN).
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+const DIST = process.argv[2] ?? path.join(import.meta.dirname, "..", "compozy", "web", "dist");
+const CHROME = process.env.DROVER_CHROME_BIN ?? "google-chrome";
+const SETTLE_MS = 4_000;
+const NOTICES = [
+  "Couldn't load the goal",
+  "Couldn't load pending questions",
+  "Failed to load providers",
+  "Something went wrong",
+  "Couldn't load this conversation",
+  "Couldn't refresh the goal",
+];
+
+// The fleet snapshot — the same rows the contract grid speaks (bridge-
+// domains.test.ts fleetSnapshot): kkk with a live and an old dialog,
+// local with a dead one, drover send-only, one gated workflow. The
+// session page under proof is kkk's live chat.
+const SNAPSHOT = {
+  room: "drover",
+  connected: true,
+  me: "kkk",
+  updated_at: 1_700_000_000_000,
+  agents: [
+    {
+      id: "kkk-id",
+      name: "kkk",
+      hostname: "kkk-host",
+      os: "linux",
+      send_only: false,
+      autonomous: true,
+      panes: [
+        { target: "kkk:shell.0", window: "shell", command: "bash", state: "working" },
+        { target: "kkk:ask.1", window: "ask", command: "opencode", state: "waiting" },
+      ],
+      dialogs: [
+        { provider: "opencode", id: "d-live", title: "live chat", updated: 5_000, live: true },
+        { provider: "opencode", id: "d-old", title: "old chat", updated: 1_000 },
+      ],
+    },
+    {
+      id: "local-id",
+      name: "local",
+      hostname: "local-host",
+      os: "linux",
+      send_only: false,
+      autonomous: false,
+      panes: [],
+      dialogs: [{ provider: "claude", id: "d-dead", title: "old local", updated: 2_000 }],
+    },
+    { id: "drover-id", name: "drover", hostname: "drover-host", os: "linux", send_only: true, autonomous: false, panes: [] },
+  ],
+  workflows: [],
+};
+
+const MIME = {
+  ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+  ".ico": "image/x-icon", ".json": "application/json", ".png": "image/png", ".map": "application/json",
+  ".txt": "text/plain", ".wasm": "application/wasm", ".woff2": "font/woff2", ".woff": "font/woff",
+};
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "drover-chrome-harness-"));
+const root = path.join(work, "dist");
+fs.cpSync(DIST, root, { recursive: true });
+
+// Inject the shell seam BEFORE the module graph boots: state answers the
+// snapshot, every other command resolves null (their chrome treats a
+// null word as the honest "not ours"), event.listen hands an unlisten.
+const index = path.join(root, "index.html");
+const html = fs.readFileSync(index, "utf8");
+const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
+const moduleAt = html.indexOf("<script");
+if (moduleAt < 0) fail("no <script> in dist/index.html — is this the built SPA?");
+fs.writeFileSync(index, html.slice(0, moduleAt) + mock + html.slice(moduleAt));
+
+const server = http.createServer((req, res) => {
+  const rel = decodeURIComponent((req.url ?? "/").split("?")[0]);
+  let file = path.join(root, rel);
+  if (!path.resolve(file).startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    file = path.join(root, "index.html"); // SPA fallback: deep links boot the app
+  }
+  fs.readFile(file, (e, body) => {
+    if (e) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream" });
+    res.end(body);
+  });
+});
+
+const serverReady = new Promise((ok) => server.listen(0, "127.0.0.1", () => ok(server.address().port)));
+const port = await serverReady;
+const base = `http://127.0.0.1:${port}`;
+
+const chromeArgs = [
+  "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+  `--remote-debugging-port=0`, `--user-data-dir=${path.join(work, "profile")}`, "about:blank",
+];
+const chrome = spawn(CHROME, chromeArgs, { stdio: "ignore" });
+const wsUrl = await (async () => {
+  const portFile = path.join(work, "profile", "DevToolsActivePort");
+  for (let i = 0; i < 50; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    try {
+      const [p] = fs.readFileSync(portFile, "utf8").split("\n");
+      const list = await (await fetch(`http://127.0.0.1:${p}/json/list`)).json();
+      const page = list.find((t) => t.type === "page");
+      if (page) return page.webSocketDebuggerUrl;
+    } catch { /* chrome still booting */ }
+  }
+  return null;
+})();
+if (!wsUrl) fail("chrome never exposed a DevTools socket");
+
+const ws = new WebSocket(wsUrl);
+await new Promise((ok, err) => { ws.onopen = ok; ws.onerror = err; });
+let seq = 0;
+const pending = new Map();
+const cdp = (method, params = {}) =>
+  new Promise((ok, err) => {
+    const id = ++seq;
+    pending.set(id, { ok, err });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+ws.onmessage = (m) => {
+  const msg = JSON.parse(m.data);
+  if (msg.id && pending.has(msg.id)) { pending.get(msg.id).ok(msg); pending.delete(msg.id); }
+};
+const evaluate = async (expression) => {
+  const r = await cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+  if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.text);
+  return r.result?.result?.value;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+await cdp("Page.enable");
+await cdp("Runtime.enable");
+await cdp("Page.navigate", { url: `${base}/sessions` });
+await sleep(SETTLE_MS);
+
+// The row's own door: the catalog row for the live chat (their rows are
+// clickable divs — the title is a leaf `<span>live chat</span>`; the
+// router navigates on the ancestor's click). A real bubbling MouseEvent,
+// retried while the SPA settles.
+const clickWord = await (async () => {
+  for (let round = 0; round < 4; round++) {
+    await sleep(2_000);
+    const word = await evaluate(`(() => {
+      const spans = [...document.querySelectorAll("span")].filter(e =>
+        e.childElementCount === 0 && e.textContent.trim() === "live chat");
+      if (spans.length === 0) return "NO-ROW-LINK:" + document.readyState + ":" + document.body.innerText.length;
+      let el = spans[0].closest("button") ?? spans[0]; // the row IS a button
+      if (el === spans[0]) for (let up = 0; up < 4 && el.parentElement; up++) el = el.parentElement;
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+      return "clicked:'live chat'";
+    })()`);
+    if (word !== undefined && !String(word).startsWith("NO-ROW-LINK")) return String(word);
+    if (round === 3) return String(word);
+  }
+  return "NO-ROW-LINK";
+})();
+await sleep(SETTLE_MS);
+
+const landed = await evaluate(`JSON.stringify({
+  url: location.href,
+  text: document.body.innerText,
+  composer: !!document.querySelector("textarea, [contenteditable='true']"),
+  reports: (window.__TAURI_REPORTS || []).slice(-40),
+})`).then((s) => JSON.parse(s));
+
+const shot = await cdp("Page.captureScreenshot", { format: "png" });
+const shotPath = path.join(work, "session-page.png");
+if (shot.result?.data) fs.writeFileSync(shotPath, Buffer.from(shot.result.data, "base64"));
+
+const hits = NOTICES.filter((n) => landed.text.includes(n));
+const onSessionPage = /sessions/.test(landed.url) && /d-live/.test(landed.url);
+const ok = onSessionPage && hits.length === 0 && clickWord !== "NO-ROW-LINK";
+const record = path.join(work, "landed.txt");
+fs.writeFileSync(record, landed.text);
+
+console.log(`HARNESS ${ok ? "PASS" : "FAIL"} click=${clickWord} url=${landed.url}`);
+console.log(`HARNESS notices=${hits.length === 0 ? "none" : hits.join(" | ")}`);
+console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
+console.log(`HARNESS composer=${landed.composer} artifacts=${work} (session-page.png, landed.txt)`);
+if (!ok) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
+
+ws.close();
+chrome.kill();
+server.close();
+fs.rmSync(root, { recursive: true, force: true });
+process.exit(ok ? 0 : 1);
+
+function fail(word) {
+  console.log(`HARNESS FAIL ${word}`);
+  chrome.kill();
+  server.close();
+  fs.rmSync(root, { recursive: true, force: true });
+  process.exit(1);
+}

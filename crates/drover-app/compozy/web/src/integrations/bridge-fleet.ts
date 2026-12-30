@@ -630,7 +630,8 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
   // providers next door; a row here would have to invent auth words
   // (mode/state/login) no host ever said — the empty registry is their
   // own word, the composer renders its empty state instead of a notice.
-  if (method === "GET" && path === "/api/providers") {
+  const providerRegistry = /^(?:\/c\/[^/]+)?\/api\/providers$/.exec(path);
+  if (providerRegistry && method === "GET") {
     report(key, "mapped");
     return Promise.resolve(json(200, { providers: [] }));
   }
