@@ -461,6 +461,44 @@ describe("drover-bridge contracts", () => {
     expect(((await archived.json()) as { page: { total: number } }).page.total).toBe(0);
   });
 
+  it("keeps the Pinned section honest: the fleet persists no pins", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // Their list reads pins apart: pinned=only IS the Pinned section's
+    // own catalog, pinned=exclude keeps the groups pin-free. The fleet
+    // has no pin store — no dialog was ever pinned, the pin button
+    // refuses — so the pins read is honestly empty (their empty read
+    // renders no section, no badge: the live find, 2026-12-30 — the
+    // ignored filter answered all rows and the desk's Pinned section
+    // claimed every dialog was pinned), and the exclusion is the whole
+    // population, unchanged.
+    const pins = await api("/api/sessions?pinned=only");
+    expect(pins.status).toBe(200);
+    const pinsBody = (await pins.json()) as { sessions: unknown[]; page: { total: number } };
+    expect(pinsBody.sessions).toEqual([]);
+    expect(pinsBody.page.total).toBe(0);
+    const excluded = await api("/api/sessions?pinned=exclude");
+    expect(excluded.status).toBe(200);
+    const excludedBody = (await excluded.json()) as {
+      sessions: Array<{ id: string }>;
+      page: { total: number };
+    };
+    expect(excludedBody.page.total).toBe(3);
+    expect(excludedBody.sessions.map((s) => s.id).sort()).toEqual(["d-dead", "d-live", "d-old"]);
+
+    // The pin button refuses with its word — the sentence their dialog
+    // renders verbatim (the 1082 slot law); unpin refuses the same way:
+    // nothing was ever pinned.
+    const pin = await api("/api/workspaces/drover/sessions/d-live/pin", { method: "PUT" });
+    expect(pin.status).toBe(503);
+    const pinBody = (await pin.json()) as { error: string };
+    expect(pinBody.error).toBe(
+      "drover: the fleet keeps no pins — a pinned row would not survive the next list of sessions; dialogs are born on their hosts' panes",
+    );
+    const unpin = await api("/api/workspaces/drover/sessions/d-live/pin", { method: "DELETE" });
+    expect(unpin.status).toBe(503);
+    expect(((await unpin.json()) as { error: string }).error).toBe(pinBody.error);
+  });
+
   it("counts the fleet's lanes and live dialogs", () => {
     const snap = fleetSnapshot();
     const counts = bridge.fleetCounts(snap);

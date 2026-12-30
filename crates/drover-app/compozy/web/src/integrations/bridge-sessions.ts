@@ -56,6 +56,16 @@ export function mapSessions(snap: Snapshot, query: URLSearchParams): Response {
   if (agentFilter) rows = rows.filter((r) => r.agent_name === agentFilter);
   else if (query.get("type")) rows = [];
   if (query.get("archive") === "only") rows = [];
+  // The Pinned section reads its population apart: pinned=only IS the
+  // section's own catalog (their pinned read), pinned=exclude keeps the
+  // groups pin-free. The fleet persists no pins — a pin is the daemon's
+  // store word, no dialog here was ever pinned, and the pin button
+  // refuses (the doors next door) — so the pins read is honestly EMPTY:
+  // their empty read renders no section, no badge, no fabricated count
+  // (the live find, wave 1376: the ignored filter answered all rows,
+  // and the desk's Pinned section claimed every dialog was pinned).
+  // exclude/include are the unpinned population: every row, unchanged.
+  if (query.get("pinned") === "only") rows = [];
   const page: Record<string, unknown> = {
     has_more: false,
     limit: rows.length,
@@ -477,6 +487,22 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
       json(503, {
         error:
           "drover: the desk spawns no sessions — a launched session would not survive the next list of sessions; dialogs are born on their hosts' panes",
+      }),
+    );
+  }
+  const sessionPin = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/pin$/.exec(path);
+  if (sessionPin && (method === "PUT" || method === "DELETE")) {
+    // Their pin button (the row's pin mark, the Pinned section's order).
+    // The fleet keeps no pin store: a pinned row would not survive the
+    // next catalog read, so the door refuses — and the refusal's word
+    // is what their dialog renders VERBATIM (throwSessionRequestError →
+    // body.error, the 1082 slot law; the spawn refusal's family).
+    // DELETE refuses with the same word: nothing here was ever pinned.
+    report(key, "mapped");
+    return Promise.resolve(
+      json(503, {
+        error:
+          "drover: the fleet keeps no pins — a pinned row would not survive the next list of sessions; dialogs are born on their hosts' panes",
       }),
     );
   }

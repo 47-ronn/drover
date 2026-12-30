@@ -180,6 +180,7 @@ let ok = false;
 let clickWord = "NO-DRIVE";
 let landed = { url: "(never landed)", text: "", reports: [], composer: false, composerProbe: null };
 let send = { leg: "not-run" };
+let list = { leg: "not-run" };
 let desk = { leg: "not-run" };
 let dead = { leg: "not-run" };
 try {
@@ -194,6 +195,7 @@ console.log(`HARNESS ${ok ? "PASS" : "FAIL"} click=${clickWord} url=${landed.url
 console.log(`HARNESS notices=${hits.length === 0 ? "none" : hits.join(" | ")}`);
 console.log(`HARNESS composerProbe=${JSON.stringify(landed.composerProbe)}`);
 console.log(`HARNESS send=${JSON.stringify(send)}`);
+console.log(`HARNESS list=${JSON.stringify(list)}`);
 console.log(`HARNESS desk=${JSON.stringify(desk)}`);
 console.log(`HARNESS dead=${JSON.stringify(dead)}`);
 console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
@@ -211,6 +213,33 @@ async function drive() {
   await cdp("Runtime.enable");
   await cdp("Page.navigate", { url: `${base}/sessions` });
   await sleep(SETTLE_MS);
+
+  // The list leg (the 1375 queue's head): the catalog surface itself —
+  // the page the owner lands on when opening agents — is VERIFIED, not
+  // just used as a stepping stone into a session. The inventory law is
+  // re-checked ON this surface (the 1375 lesson: "0 unmapped" is the
+  // inventory of the moment; every new surface re-breaks it) — plus the
+  // fleet's rows must be visible and no 503 notice may render.
+  list = await evaluate(`JSON.stringify((() => {
+    const reports = window.__TAURI_REPORTS || [];
+    const text = document.body.innerText;
+    return {
+      url: location.href,
+      text: text.slice(0, 200),
+      notices: ${JSON.stringify(NOTICES)}.filter((n) => text.includes(n)),
+      unmapped: reports.filter((r) => r.startsWith("unmapped")),
+      rendered: text.trim().length > 40,
+      liveChatRow: text.includes("live chat"),
+      deadRow: text.includes("old local"),
+      // The pinned fabrication probe (wave 1376): their Pinned section
+      // renders ONLY when its own read (pinned=only) returns rows — an
+      // honest empty read renders no section at all. The word on the
+      // page while nothing was ever pinned IS the fabrication: the
+      // ignored filter answered every row, and the section claimed them
+      // all. After the fix the section (and its badge) must be gone.
+      pinnedSection: text.includes("Pinned"),
+    };
+  })())`).then((s) => JSON.parse(s));
 
   // The row's own door: the catalog row for the live chat (their rows
   // are BUTTONs — the title is a leaf `<span>live chat</span>`; the
@@ -421,12 +450,18 @@ async function drive() {
   })())`).then((s) => JSON.parse(s));
 
   const deskOk = desk.rendered === true && Array.isArray(desk.notices) && desk.notices.length === 0 && Array.isArray(desk.unmapped) && desk.unmapped.length === 0;
+  const listOk =
+    list.rendered === true &&
+    list.liveChatRow === true &&
+    list.pinnedSection === false &&
+    Array.isArray(list.notices) && list.notices.length === 0 &&
+    Array.isArray(list.unmapped) && list.unmapped.length === 0;
   const deadOk =
     /d-dead/.test(String(dead.url)) &&
     dead.rendered === true &&
     Array.isArray(dead.notices) && dead.notices.length === 0 &&
     Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
-  ok = liveOk && deskOk && deadOk;
+  ok = liveOk && deskOk && deadOk && listOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
