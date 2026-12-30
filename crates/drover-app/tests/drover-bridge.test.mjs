@@ -304,11 +304,17 @@ test("the catalog page carries the whole index in one honest page", async () => 
       "scope",
       "state",
       "supervision",
+      "type",
       "updated_at",
       "workspace_id",
     ],
   );
   assert.equal(body.sessions[0].profile_name, "default"); // the registry's word
+  // the kind word their composer's gate demands (canPromptSession →
+  // isPublicSession): a fleet dialog is a user-driven session — without
+  // the word the live dialog's composer rendered inert («Session is not
+  // active», the 0.17 piece-2 find)
+  assert.equal(body.sessions[0].type, "user");
 });
 
 test("q searches name, id, provider and host; state filters exactly", () => {
@@ -2458,7 +2464,7 @@ test("the session detail is the dialog row, dressed in their required fields", a
     "available_commands", "badge", "board_column", "effective_permissions",
     "effective_workspace_access", "pending_interactions", "permission_mode_degraded",
     "profile_id", "profile_name", "pull_request", "pull_request_lookup", "runtime",
-    "scope", "state", "supervision",
+    "scope", "state", "supervision", "type",
   ]) {
     assert.ok(key in detail, `required field ${key} present`);
   }
@@ -2466,6 +2472,9 @@ test("the session detail is the dialog row, dressed in their required fields", a
   assert.equal(detail.name, "fix the build", "the title is the dialog's own");
   assert.equal(detail.agent_name, "kkk", "the host is the agent_name word");
   assert.equal(detail.state, "active", "live → active");
+  // the kind word their composer's gate reads (isPublicSession) — see the
+  // catalog-row law above
+  assert.equal(detail.type, "user");
   assert.equal(detail.badge, "idle", "alive-but-quiet is their idle word — running would claim a spinner the fleet cannot see");
   const stopped = sessionDetailOf(STATE, "drover", "ses_b");
   assert.equal(stopped.state, "stopped");

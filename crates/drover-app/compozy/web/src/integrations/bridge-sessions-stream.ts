@@ -59,6 +59,17 @@ export function sessionPayloadOf(agentName: string, dialog: Dialog): SessionPayl
     scope: "local",
     effective_permissions: "",
     effective_workspace_access: "",
+    // The kind word their composer's gate demands (canPromptSession →
+    // isPublicSession: the type must be PRESENT and in their closed set
+    // {user, system, coordinator, spawned}). A fleet dialog is a
+    // user-driven session — a person at the console talks to the agent
+    // — and their own controllability read defaults a missing type to
+    // "user" (`session.type ?? "user"`), so this is their word for what
+    // the dialog is, not an invention. Undefined read as non-public and
+    // the live dialog's composer went inert — the «Session is not
+    // active» lie of 0.17 piece 2, with state + attachable + runtime
+    // all already speaking.
+    type: "user",
     // Attach is the fleet's own truth: a live dialog's pane IS what the
     // console attaches to (the screen view rides the host's tmux pane),
     // so a live dialog accepts a prompt — their composer's gate reads

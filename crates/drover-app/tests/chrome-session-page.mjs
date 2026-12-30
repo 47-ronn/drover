@@ -41,11 +41,12 @@ const NOTICES = [
   "Something went wrong",
   "Couldn't load this conversation",
   "Couldn't refresh the goal",
-  // "Session is not active" — the composer's dead word — is NOT in this
-  // scan yet: piece 2 of 0.17 (the gate lives deeper than the bridge's
-  // state+attachable+runtime words, which already speak the fleet's
-  // truth — see the composerProbe line below for the live word). Adding
-  // it here would turn the baseline red for a limb without a fix.
+  // "Session is not active" — the composer's dead word — joined the scan
+  // when its root landed (0.17 piece 2, wave 1373): the payload now
+  // carries the kind word their gate demands (type: "user"), so the
+  // composer opens on a live dialog and the word must NOT render. While
+  // it is on the page the composer is inert — this line is the acceptance.
+  "Session is not active",
 ];
 
 // The fleet snapshot — the same rows the contract grid speaks (bridge-
@@ -248,7 +249,13 @@ async function drive() {
 
   const noticeHits = NOTICES.filter((n) => landed.text.includes(n));
   const onSessionPage = /sessions/.test(landed.url) && /d-live/.test(landed.url);
-  ok = onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK";
+  // The acceptance is the composer itself: an input present and NONE of
+  // them inert (the only inert source is the gate `inert={!meta.canPrompt}`).
+  const composerSpeaking =
+    Array.isArray(landed.composerProbe?.inputs) &&
+    landed.composerProbe.inputs.length > 0 &&
+    landed.composerProbe.inputs.every((i) => !i.inert);
+  ok = onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK" && composerSpeaking;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An

@@ -22,6 +22,8 @@ import type { components } from "../../../../packages/client/src/generated/opena
 
 import type { JournalLine } from "../bridge-observe";
 import { overviewOf, taskDashboardOf } from "../bridge-observe";
+// Their own composer gate predicate — the pin reads the REAL gate, not a copy.
+import { canPromptSession } from "../../systems/session/lib/session-running";
 import { DroverUsageSocket } from "../bridge-fleet";
 import { DroverTerminalSocket, TERMINAL_SERVER_OP } from "../bridge-terminals";
 import { chromeCommands, DOCK_APPS, paletteRevisionOf } from "../bridge-palette";
@@ -5352,7 +5354,7 @@ describe("the session page's own reads (the live find, 2026-12-30)", () => {
       "agent_name", "archived_at", "attachable", "available_commands", "badge",
       "board_column", "created_at", "effective_permissions", "effective_workspace_access",
       "id", "pending_interactions", "permission_mode_degraded", "profile_id", "profile_name",
-      "pull_request", "pull_request_lookup", "runtime", "scope", "state", "supervision", "updated_at",
+      "pull_request", "pull_request_lookup", "runtime", "scope", "state", "supervision", "type", "updated_at",
     ];
     const body = (await (await api("/api/sessions")).json()) as {
       sessions: Array<Record<string, unknown>>;
@@ -5573,5 +5575,30 @@ describe("the session page's second-tier reads answer their contracts (0.16)", (
     expect(live?.runtime.effective?.provider).toBe("opencode");
     expect(dead?.attachable).toBe(false);
     expect(dead?.runtime.effective ?? null).toBeNull();
+  });
+
+  it("their composer gate opens on the projection — the payload carries the kind word the gate demands", async () => {
+    // 0.17 piece 2 (the composerProbe find): the live dialog's composer
+    // rendered `inert` — «Session is not active» — with state active,
+    // attachable true and runtime ready. The gate lives one word deeper:
+    // canPromptSession → isPublicSession requires session.type PRESENT
+    // and in their closed set; an absent type read as non-public. The
+    // fleet's dialogs are user-driven sessions (their own controllability
+    // default `session.type ?? "user"`), so the payload speaks "user" —
+    // and their OWN predicate now reads true on the words the bridge
+    // answers (the pin imports their gate, not a copy of it).
+    const detail = (await (await api("/api/sessions/d-live")).json()) as {
+      session: Record<string, unknown>;
+    };
+    expect(detail.session.type).toBe("user");
+    const payload = detail.session as unknown as Parameters<typeof canPromptSession>[0];
+    expect(canPromptSession(payload)).toBe(true);
+    // A stopped dialog is resumable in their gate semantics (no failure
+    // word, not unrecoverable) — the composer opens and its send rides
+    // the fleet's own resume door (prompt → dialog_resume).
+    const stopped = (await (await api("/api/sessions/d-dead")).json()) as {
+      session: Record<string, unknown>;
+    };
+    expect(canPromptSession(stopped.session as unknown as Parameters<typeof canPromptSession>[0])).toBe(true);
   });
 });
