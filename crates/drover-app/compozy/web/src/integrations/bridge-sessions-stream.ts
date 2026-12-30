@@ -59,11 +59,26 @@ export function sessionPayloadOf(agentName: string, dialog: Dialog): SessionPayl
     scope: "local",
     effective_permissions: "",
     effective_workspace_access: "",
-    attachable: false,
+    // Attach is the fleet's own truth: a live dialog's pane IS what the
+    // console attaches to (the screen view rides the host's tmux pane),
+    // so a live dialog accepts a prompt — their composer's gate reads
+    // this word (canPromptSession), and false was the «Session is not
+    // active» lie on a dialog a person could watch right now.
+    attachable: !!live,
     available_commands: [],
     pending_interactions: [],
     permission_mode_degraded: false,
-    runtime: { status: live ? "ready" : "stopped", selection_revision: 0 },
+    // The runtime word: the dialog's provider is what it runs on (the
+    // autoscan index's own word); the fleet cannot see the model behind
+    // the pane, and their RuntimeSelectionPayload leaves it optional —
+    // a provider-only label is their own shape (the row shows the
+    // provider). Without `effective` their projection read "Runtime not
+    // selected" on every row.
+    runtime: {
+      status: live ? "ready" : "stopped",
+      selection_revision: 0,
+      ...(live ? { effective: { provider: dialog.provider } } : {}),
+    },
     supervision: null,
     pull_request: null,
     pull_request_lookup: null,

@@ -29,6 +29,12 @@ const NOTICES = [
   "Something went wrong",
   "Couldn't load this conversation",
   "Couldn't refresh the goal",
+  // "Session is not active" — the composer's dead word — is NOT in this
+  // scan yet: piece 2 of 0.17 (the composer's gate lives deeper in their
+  // window-runtime chain — lifecycleCanPrompt ← acpSessionId / the
+  // remote-offline words — beyond the bridge's state+attachable+runtime,
+  // which now speak the fleet's truth). Adding the word here would turn
+  // the harness's baseline red for a limb that has no fix yet.
 ];
 
 // The fleet snapshot — the same rows the contract grid speaks (bridge-

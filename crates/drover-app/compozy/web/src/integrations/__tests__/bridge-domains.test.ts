@@ -5320,7 +5320,10 @@ describe("the session page's own reads (the live find, 2026-12-30)", () => {
     expect(body.badge).toBe("idle");
     expect(body.health).toBe("healthy");
     expect(body.active_prompt).toBe(false);
-    expect(body.attachable).toBe(false);
+    // The attach truth (0.17, the live find: their composer's gate
+    // reads this word): a live dialog's pane is what the console
+    // attaches to — false was the «Session is not active» lie.
+    expect(body.attachable).toBe(true);
     expect(body.eligible_for_wake).toBe(false);
     expect(body.workspace_id).toBe("drover");
   });
@@ -5537,5 +5540,38 @@ describe("the session page's second-tier reads answer their contracts (0.16)", (
     const res = await api("/api/providers");
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ providers: [] });
+  });
+
+  it("a live dialog speaks attachable and names its provider runtime — the composer's gate words", async () => {
+    // 0.17 (the live find): the rows said "Runtime not selected" and the
+    // composer said "Session is not active" — the runtime carried no
+    // effective word and attachable lied false on a dialog the console
+    // attaches to right now. Their canPromptSession gates on state +
+    // attachable; their row label projects runtime.effective.
+    const detail = (await (await api("/api/sessions/d-live")).json()) as {
+      session: {
+        state: string;
+        attachable: boolean;
+        runtime: { status: string; effective?: { provider: string } | null };
+      };
+    };
+    expect(detail.session.state).toBe("active");
+    expect(detail.session.attachable).toBe(true);
+    expect(detail.session.runtime.status).toBe("ready");
+    expect(detail.session.runtime.effective?.provider).toBe("opencode");
+    // The catalog row carries the same words.
+    const rows = (await (await api("/api/sessions")).json()) as {
+      sessions: Array<{
+        id: string;
+        attachable: boolean;
+        runtime: { effective?: { provider: string } | null };
+      }>;
+    };
+    const live = rows.sessions.find((r) => r.id === "d-live");
+    const dead = rows.sessions.find((r) => r.id === "d-dead");
+    expect(live?.attachable).toBe(true);
+    expect(live?.runtime.effective?.provider).toBe("opencode");
+    expect(dead?.attachable).toBe(false);
+    expect(dead?.runtime.effective ?? null).toBeNull();
   });
 });

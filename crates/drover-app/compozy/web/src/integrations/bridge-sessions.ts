@@ -257,7 +257,10 @@ export function sessionStatusOf(
   return {
     active_prompt: false,
     agent_name: agentName,
-    attachable: false,
+    // The status door speaks the same attach truth as the row/detail
+    // door: a live dialog's pane is what the console attaches to — one
+    // dialog, one word on both mouths.
+    attachable: live,
     badge: live ? "idle" : "stopped",
     eligible_for_wake: false,
     health: live ? "healthy" : "unknown",
