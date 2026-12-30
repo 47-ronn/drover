@@ -1,0 +1,313 @@
+/* drover's launch menu — compozy's own tokens, nothing new.
+   One orchestrated moment (the panel arriving); every other change is an
+   answer to the person's hand. Reduced motion is respected. */
+
+.dl-host {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+}
+
+.dl-root {
+  position: absolute;
+  inset: 0;
+  color: var(--color-fg, #ececec);
+  font-family: "Figtree Variable", "Figtree", system-ui, sans-serif;
+  font-weight: 450;
+  -webkit-font-smoothing: antialiased;
+}
+
+.dl-backdrop {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--color-rail, #0a0a0a) 82%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+.dl-panel {
+  position: relative;
+  box-sizing: border-box;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(280px, 5fr) minmax(340px, 6fr);
+  gap: clamp(24px, 5vw, 80px);
+  align-content: center;
+  padding: clamp(20px, 5vh, 56px) clamp(20px, 5vw, 80px);
+  overflow: hidden auto;
+  animation: dl-arrive 240ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+/* ---- the fleet, in one glance ------------------------------------------------ */
+
+.dl-fleet {
+  align-self: center;
+  min-width: 0;
+}
+
+.dl-brandline {
+  margin: 0 0 clamp(16px, 3vh, 32px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  font-size: 15px;
+}
+
+.dl-brand {
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.dl-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--color-muted-foreground, #989898);
+}
+
+.dl-link::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.dl-link.is-on {
+  color: var(--color-success, #34d399);
+}
+
+.dl-hero {
+  margin: 0;
+  font-size: clamp(96px, 19vh, 190px);
+  font-weight: 600;
+  line-height: 0.84;
+  letter-spacing: -0.05em;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-2, #bababa);
+}
+
+.dl-hero.is-attention {
+  color: var(--color-attn, #f5b14c);
+}
+
+.dl-hero-line {
+  margin: 18px 0 0;
+  max-width: 30ch;
+  font-size: clamp(17px, 2.3vh, 21px);
+  line-height: 1.35;
+  color: var(--color-fg-2, #bababa);
+}
+
+.dl-ledger {
+  margin: clamp(20px, 4vh, 40px) 0 0;
+  max-width: 400px;
+}
+
+.dl-ledger-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 9px 0;
+  border-top: 1px solid var(--color-line, #262626);
+}
+
+.dl-ledger-row dt {
+  font-size: 14px;
+  color: var(--color-muted-foreground, #989898);
+}
+
+.dl-ledger-row dd {
+  margin: 0;
+  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-hosts {
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-size: 13px;
+  color: var(--color-fg-2, #bababa);
+}
+
+.dl-hosts li::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  vertical-align: 1px;
+  background: var(--color-brand, #1f87fc);
+}
+
+/* ---- the doors ----------------------------------------------------------------- */
+
+.dl-doors {
+  align-self: center;
+  min-width: 0;
+}
+
+.dl-doors ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dl-door {
+  appearance: none;
+  border: 0;
+  border-top: 1px solid var(--color-line, #262626);
+  margin: 0;
+  width: 100%;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px 12px 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+
+.dl-doors li:last-child .dl-door {
+  border-bottom: 1px solid var(--color-line, #262626);
+}
+
+.dl-door[data-focused] {
+  background: var(--color-surface-2, #232323);
+  box-shadow: inset 3px 0 0 var(--color-brand, #1f87fc);
+}
+
+.dl-door:focus-visible {
+  outline: 2px solid var(--color-brand, #1f87fc);
+  outline-offset: -2px;
+}
+
+.dl-door:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.dl-door-key {
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--color-line-strong, #383838);
+  border-radius: 6px;
+  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-size: 13px;
+  color: var(--color-muted-foreground, #989898);
+}
+
+.dl-door[data-focused] .dl-door-key {
+  border-color: var(--color-brand, #1f87fc);
+  color: var(--color-brand, #1f87fc);
+}
+
+.dl-door-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dl-door-title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.dl-door-desc {
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--color-fg-2, #bababa);
+}
+
+.dl-hint {
+  margin: 16px 0 0 10px;
+  font-family: "Geist Mono Variable", ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--color-muted-foreground, #989898);
+}
+
+.dl-hint kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid var(--color-line, #262626);
+  border-radius: 4px;
+  text-align: center;
+  font: inherit;
+  color: var(--color-fg-2, #bababa);
+}
+
+@keyframes dl-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* A phone or a narrow window: the fleet above, the doors below, both full width. */
+@media (max-width: 820px) {
+  .dl-panel {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 20px;
+  }
+
+  .dl-hero {
+    font-size: clamp(72px, 22vw, 120px);
+  }
+
+  .dl-hero-line {
+    margin-top: 10px;
+  }
+
+  .dl-ledger {
+    margin-top: 14px;
+  }
+
+  .dl-hosts {
+    display: none;
+  }
+
+  .dl-door {
+    padding: 8px 10px 8px 6px;
+  }
+
+  .dl-door-title {
+    font-size: 16px;
+  }
+
+  .dl-hint {
+    margin-left: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-panel {
+    animation: none;
+  }
+
+  .dl-door {
+    transition: none;
+  }
+}

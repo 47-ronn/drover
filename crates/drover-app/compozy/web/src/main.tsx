@@ -5,6 +5,7 @@ import ReactDOM from "react-dom/client";
 import { TooltipProvider, UIProvider } from "@compozy/ui";
 
 import { installDroverBridge, seedDeskFocus } from "./integrations/drover-bridge";
+import { mountLaunchMenu } from "./integrations/launch-menu/launcher";
 import { restoreScrollOutsideShell } from "@/lib/router-scroll-restoration";
 import { setActiveWorkspaceId } from "@/systems/workspace";
 import { ThemeToaster, installThemeRuntime } from "@/systems/theme";
@@ -19,8 +20,11 @@ import "./styles.css";
 // drover's transport bridge (BACKLOG 0.6): installed BEFORE the router
 // renders — their client resolves fetch at call time, so the wrap holds
 // for every route loader. Integration imports only — no components,
-// no styles (the iron rule).
+// no styles (the iron rule). The one exception is the launch menu right
+// below: the owner asked for a menu at once, at scale (2026-12-30), and
+// it is drover's surface — built from THEIR tokens, opening THEIR apps.
 installDroverBridge();
+mountLaunchMenu();
 
 // The desk is the default destination (709): their palette's tool verbs
 // bind to the FOCUSED project and a fresh profile sits in All+User —
