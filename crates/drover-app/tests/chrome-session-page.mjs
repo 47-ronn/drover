@@ -102,12 +102,17 @@ fs.cpSync(DIST, root, { recursive: true });
 
 // Inject the shell seam BEFORE the module graph boots: state answers the
 // snapshot, every other command resolves null (their chrome treats a
-// null word as the honest "not ours"), event.listen hands an unlisten,
-// and front_report is RECORDED — the bridge's own route verdicts, the
+// null word as the honest "not ours") EXCEPT the resume door —
+// dialog_resume answers its happy word (a task id string, the shape the
+// Rust backend returns; its semantics are pinned by the app's cargo
+// tests). The seam word exists so the composer's send chain can be
+// driven to its accepted end in a browser; a null answer would stop the
+// chain at the honest 503 refusal. event.listen hands an unlisten,
+// front_report is RECORDED — the bridge's own route verdicts, the
 // readout a wave quotes.
 const index = path.join(root, "index.html");
 const html = fs.readFileSync(index, "utf8");
-const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
+const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
 const moduleAt = html.indexOf("<script");
 if (moduleAt < 0) throw new Error("no <script> in dist/index.html — is this the built SPA?");
 fs.writeFileSync(index, html.slice(0, moduleAt) + mock + html.slice(moduleAt));
@@ -174,6 +179,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ok = false;
 let clickWord = "NO-DRIVE";
 let landed = { url: "(never landed)", text: "", reports: [], composer: false, composerProbe: null };
+let send = { leg: "not-run" };
 try {
   await drive();
 } catch (e) {
@@ -185,6 +191,7 @@ const hits = NOTICES.filter((n) => landed.text.includes(n));
 console.log(`HARNESS ${ok ? "PASS" : "FAIL"} click=${clickWord} url=${landed.url}`);
 console.log(`HARNESS notices=${hits.length === 0 ? "none" : hits.join(" | ")}`);
 console.log(`HARNESS composerProbe=${JSON.stringify(landed.composerProbe)}`);
+console.log(`HARNESS send=${JSON.stringify(send)}`);
 console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
 console.log(`HARNESS composer=${landed.composer} artifacts=${work} (session-page.png, landed.txt)`);
 if (!ok && landed.text) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
@@ -255,7 +262,114 @@ async function drive() {
     Array.isArray(landed.composerProbe?.inputs) &&
     landed.composerProbe.inputs.length > 0 &&
     landed.composerProbe.inputs.every((i) => !i.inert);
-  ok = onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK" && composerSpeaking;
+
+  // The send leg: the composer's word must reach the fleet. A real
+  // CDP click focuses the Lexical editor, Input.insertText types (the
+  // input a real hand makes), Enter submits. The seam's resume word
+  // lets the chain run to its accepted end: their mutation POSTs the
+  // prompt door, the bridge maps it and answers 202, and their queued
+  // strip renders the entry. The readout a wave quotes:
+  // reports carry `mapped POST …/prompt`, the strip carries the text,
+  // the composer's draft is consumed.
+  const SEND_TEXT = "hello from the harness";
+  // The testid sits on the composer's wrapper DIV; the Lexical editable
+  // is the [contenteditable='true'] inside it (the probe's second input).
+  const spot = await evaluate(`JSON.stringify((() => {
+    const wrap = document.querySelector("[data-testid='composer-input']");
+    const input = wrap && (wrap.querySelector("[contenteditable='true']") || wrap);
+    if (!input) return { no: "no composer editable" };
+    const r = input.getBoundingClientRect();
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + Math.min(r.height / 2, 14)) };
+  })())`).then((s) => JSON.parse(s));
+  if (!spot || spot.x === undefined) {
+    send = { leg: "no-composer", spot };
+  } else {
+    await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
+    await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: spot.x, y: spot.y, button: "left", clickCount: 1 });
+    await sleep(400);
+    // The editable must hold focus before a hand can type into it; a
+    // click on the field is the human path, a direct focus() is the
+    // fallback. The placeholder lives INSIDE the editable, so "empty"
+    // = the placeholder is gone — textContent never reads "".
+    const focusInfo = await evaluate(`JSON.stringify((() => {
+      const wrap = document.querySelector("[data-testid='composer-input']");
+      const input = wrap && (wrap.querySelector("[contenteditable='true']") || wrap);
+      if (!input) return { no: "no input" };
+      const clicked = document.activeElement === input;
+      if (!clicked) input.focus();
+      return {
+        tag: input.tagName,
+        ce: input.getAttribute("contenteditable"),
+        clicked,
+        tookFocus: document.activeElement === input,
+      };
+    })())`).then((s) => JSON.parse(s));
+    // A physical hand: keyDown per char WITH the text payload — the
+    // beforeinput chain Lexical edits through.
+    for (const ch of SEND_TEXT) {
+      await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: ch, text: ch, unmodifiedText: ch });
+      await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: ch });
+    }
+    await sleep(500);
+    const typed = await evaluate(`JSON.stringify((() => {
+      const input = document.querySelector("[data-testid='composer-input']");
+      return {
+        placeholderVisible: !!document.querySelector(".aui-lexical-placeholder"),
+        editorText: input ? input.textContent.trim().slice(0, 50) : "(no input)",
+      };
+    })())`).then((s) => JSON.parse(s));
+    const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    // A real hand's Enter: CDP keyDown WITH the \r text payload, then
+    // the synthetic bubbling KeyboardEvent as fallback — the readout
+    // names which one their submit chain answered.
+    await cdp("Input.dispatchKeyEvent", { type: "keyDown", ...enter, text: "\r" });
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+    await sleep(1_500);
+    let read = await evaluate(`JSON.stringify((() => {
+      const reports = window.__TAURI_REPORTS || [];
+      return {
+        via: "cdp",
+        mapped: reports.some((r) => r.includes("mapped POST /api/workspaces/drover/sessions/d-live/prompt")),
+      };
+    })())`).then((s) => JSON.parse(s));
+    if (!read.mapped) {
+      await evaluate(`(() => {
+        const wrap = document.querySelector("[data-testid='composer-input']");
+        const input = wrap && (wrap.querySelector("[contenteditable='true']") || wrap);
+        if (!input) return;
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      })()`);
+      await sleep(SETTLE_MS);
+      read = await evaluate(`JSON.stringify((() => {
+        const reports = window.__TAURI_REPORTS || [];
+        return {
+          via: "synthetic",
+          mapped: reports.some((r) => r.includes("mapped POST /api/workspaces/drover/sessions/d-live/prompt")),
+        };
+      })())`).then((s) => JSON.parse(s));
+    }
+    send = await evaluate(`JSON.stringify((() => {
+      const reports = window.__TAURI_REPORTS || [];
+      return {
+        leg: "driven",
+        focus: ${JSON.stringify(focusInfo)},
+        typed: ${JSON.stringify(typed)},
+        submitVia: ${JSON.stringify(read.via)},
+        mapped: ${JSON.stringify(read.mapped)},
+        queuedStrip: !!document.querySelector("[data-testid='composer-queued-preview']"),
+        queuedText: (document.querySelector("[data-testid='composer-queued-preview']") || {}).textContent || "",
+        draftConsumed: !!document.querySelector(".aui-lexical-placeholder"),
+        tail: reports.slice(-6),
+      };
+    })())`).then((s) => JSON.parse(s));
+  }
+  const sendLanded =
+    send.leg === "driven" &&
+    send.mapped === true &&
+    send.draftConsumed === true &&
+    send.queuedStrip === true &&
+    String(send.queuedText).includes(SEND_TEXT);
+  ok = onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK" && composerSpeaking && sendLanded;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
