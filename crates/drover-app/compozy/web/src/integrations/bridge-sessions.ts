@@ -577,6 +577,16 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(json(200, { sides: [] }));
   }
+  const sessionSubagents =
+    /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/subagents$/.exec(path);
+  if (sessionSubagents && method === "GET") {
+    // Their SubagentListPayload (the stopped page's inspector poll, the
+    // desk-boot find, 2026-12-30): a fleet dialog is one pane — there
+    // is no structured subagent tree behind it — so their empty speaks:
+    // next_cursor null = nothing more was ever sequenced.
+    report(key, "mapped");
+    return Promise.resolve(json(200, { next_cursor: null, subagents: [] }));
+  }
   const sessionUsage = /^(?:\/c\/[^/]+)?\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/usage$/.exec(path);
   if (sessionUsage && method === "GET") {
     report(key, "mapped");

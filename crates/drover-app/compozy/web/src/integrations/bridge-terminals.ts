@@ -465,6 +465,22 @@ export function installTerminalSocket(): void {
           return new DroverQuietSocket() as unknown as DroverWebSocket;
         }
       }
+      if (isWorktreeCatalogStreamUrl(u)) {
+        const shell = tauri();
+        if (shell !== null) {
+          report(`WS ${new URL(u).pathname}`, "mapped");
+          // The fleet adapts no worktrees (the roster door says so): the
+          // desk's destination picker reads its catalog through the
+          // mapped REST doors, and this stream's honest life is the
+          // profiles-lifecycle one — open, nothing to say (a catalog
+          // that never changes sends no frames). The desk-boot pass
+          // (1375) found the door falling through to the native fail;
+          // their facade backed off to polls — a live stream that IS
+          // silence is the same truth with the transport their code
+          // keeps open.
+          return new DroverQuietSocket() as unknown as DroverWebSocket;
+        }
+      }
       if (isUsageStreamUrl(u)) {
         const shell = tauri();
         if (shell !== null) {
@@ -559,6 +575,17 @@ export function isProfilesLogStreamUrl(url: string): boolean {
       parsed.pathname === "/api/logs/stream" &&
       parsed.searchParams.get("component") === "profile"
     );
+  } catch {
+    return false;
+  }
+}
+
+// The desk's destination picker keeps its worktree stream open next to
+// the REST catalog doors (the worktree-catalog-stream hook): a quiet
+// socket IS the fleet's word — nothing was ever adapted.
+export function isWorktreeCatalogStreamUrl(url: string): boolean {
+  try {
+    return new URL(url, "http://drover.local").pathname === "/api/worktrees/catalog-stream";
   } catch {
     return false;
   }

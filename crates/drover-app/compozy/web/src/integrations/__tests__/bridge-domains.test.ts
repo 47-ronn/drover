@@ -25,7 +25,7 @@ import { overviewOf, taskDashboardOf } from "../bridge-observe";
 // Their own composer gate predicate — the pin reads the REAL gate, not a copy.
 import { canPromptSession } from "../../systems/session/lib/session-running";
 import { DroverUsageSocket } from "../bridge-fleet";
-import { DroverTerminalSocket, TERMINAL_SERVER_OP } from "../bridge-terminals";
+import { DroverQuietSocket, DroverTerminalSocket, TERMINAL_SERVER_OP } from "../bridge-terminals";
 import { chromeCommands, DOCK_APPS, paletteRevisionOf } from "../bridge-palette";
 import { DroverEventSource } from "../bridge-ws-seam";
 
@@ -502,13 +502,15 @@ describe("drover-bridge domain contracts", () => {
     expect(catalog).toBeInstanceOf(bridge.DroverSessionCatalogSocket);
     const terminal = new WebSocket("/api/terminals/kkk%3Aask.1/stream?profile=default");
     expect(terminal).toBeInstanceOf(DroverTerminalSocket);
-    // Their worktree catalog stream rides past the whole chain now and
-    // lands on the honest quiet: the fleet adapts no worktrees (the
-    // roster door next door says so), a stream over nothing carries no
-    // events, and the registry line says so ONCE (the inventory).
+    // Their worktree catalog stream rides the quiet socket (1375, the
+    // desk-boot pass found the door falling through to the native fail):
+    // the fleet adapts no worktrees (the roster door next door says so),
+    // a stream over nothing carries no events — and their facade keeps
+    // the stream LIVE instead of backing off to polls (the
+    // profiles-lifecycle arm is the precedent).
     const worktrees = new WebSocket("/api/worktrees/catalog-stream");
-    expect(worktrees).toBeDefined();
-    expect(tauri.state.reports).toContain("unmapped WS /api/worktrees/catalog-stream");
+    expect(worktrees).toBeInstanceOf(DroverQuietSocket);
+    expect(tauri.state.reports).toContain("mapped WS /api/worktrees/catalog-stream");
     expect(tauri.state.reports).toContain("mapped WS /api/workspaces/drover/window-manager/stream");
   });
 
@@ -5470,6 +5472,23 @@ describe("the session page's second-tier reads answer their contracts (0.16)", (
     expect(await (await api("/api/sessions/d-live/sides?archived=true")).json()).toEqual({
       sides: [],
     });
+  });
+
+  it("subagents answer their SubagentListPayload — a fleet dialog is one pane", async () => {
+    // The stopped page's inspector poll (the desk-boot pass, 1375): a
+    // fleet dialog has no structured subagent tree behind it — their
+    // empty speaks, next_cursor null = nothing was ever sequenced.
+    const res = await api("/api/workspaces/drover/sessions/d-dead/subagents");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ next_cursor: null, subagents: [] });
+    // The plain and computer-scope dialects ride the same door.
+    expect((await (await api("/api/sessions/d-dead/subagents")).json()) as unknown).toEqual({
+      next_cursor: null,
+      subagents: [],
+    });
+    expect(
+      (await (await api("/api/computers/local/sessions/d-dead/subagents")).json()) as unknown
+    ).toEqual({ next_cursor: null, subagents: [] });
   });
 
   it("usage carries their required words — context.state and turn_count", async () => {

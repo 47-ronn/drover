@@ -180,6 +180,8 @@ let ok = false;
 let clickWord = "NO-DRIVE";
 let landed = { url: "(never landed)", text: "", reports: [], composer: false, composerProbe: null };
 let send = { leg: "not-run" };
+let desk = { leg: "not-run" };
+let dead = { leg: "not-run" };
 try {
   await drive();
 } catch (e) {
@@ -192,6 +194,8 @@ console.log(`HARNESS ${ok ? "PASS" : "FAIL"} click=${clickWord} url=${landed.url
 console.log(`HARNESS notices=${hits.length === 0 ? "none" : hits.join(" | ")}`);
 console.log(`HARNESS composerProbe=${JSON.stringify(landed.composerProbe)}`);
 console.log(`HARNESS send=${JSON.stringify(send)}`);
+console.log(`HARNESS desk=${JSON.stringify(desk)}`);
+console.log(`HARNESS dead=${JSON.stringify(dead)}`);
 console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
 console.log(`HARNESS composer=${landed.composer} artifacts=${work} (session-page.png, landed.txt)`);
 if (!ok && landed.text) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
@@ -369,7 +373,60 @@ async function drive() {
     send.draftConsumed === true &&
     send.queuedStrip === true &&
     String(send.queuedText).includes(SEND_TEXT);
-  ok = onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK" && composerSpeaking && sendLanded;
+  const liveOk =
+    onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK" && composerSpeaking && sendLanded;
+
+  // The desk leg: their chrome's front door — the surface the owner
+  // sees first every day. The shell boots on the fleet snapshot; the
+  // acceptance is the inventory law ("0 unmapped" is the inventory of
+  // the moment — this pass re-inventories it on today's graph, after
+  // the 0.16 nine doors grew it) plus no notices and a rendered desk.
+  await cdp("Page.navigate", { url: `${base}/` });
+  await sleep(SETTLE_MS);
+  desk = await evaluate(`JSON.stringify((() => {
+    const reports = window.__TAURI_REPORTS || [];
+    const text = document.body.innerText;
+    return {
+      text: text.slice(0, 160),
+      notices: ${JSON.stringify(NOTICES)}.filter((n) => text.includes(n)),
+      unmapped: reports.filter((r) => r.startsWith("unmapped")),
+      rendered: text.trim().length > 40,
+    };
+  })())`).then((s) => JSON.parse(s));
+
+  // The stopped leg: the page of a DEAD dialog — the edge 1373 created
+  // (their gate reads a stopped session as resumable: no failure word,
+  // not unrecoverable). The page must load honest: no crash, no
+  // notices, no unmapped door, and the composer's word recorded — per
+  // the 1373 pin the gate reads true, so the dead word must NOT render.
+  await cdp("Page.navigate", { url: `${base}/agents/local/sessions/d-dead` });
+  await sleep(SETTLE_MS);
+  dead = await evaluate(`JSON.stringify((() => {
+    const reports = window.__TAURI_REPORTS || [];
+    const text = document.body.innerText;
+    const inputs = [...document.querySelectorAll("[data-testid='composer-input'], textarea, [contenteditable='true']")].map((e) => ({
+      tid: e.getAttribute("data-testid"),
+      inert: e.hasAttribute("inert"),
+    }));
+    return {
+      url: location.href,
+      text: text.slice(0, 200),
+      notices: ${JSON.stringify(NOTICES)}.filter((n) => text.includes(n)),
+      unmapped: reports.filter((r) => r.startsWith("unmapped")),
+      rendered: text.trim().length > 40,
+      deadWord: text.includes("Session is not active"),
+      composerInputs: inputs,
+      runtimeWords: /Runtime not selected/.test(text) ? "runtime not selected" : (text.includes("opencode") || text.includes("claude") ? "provider named" : "no runtime word"),
+    };
+  })())`).then((s) => JSON.parse(s));
+
+  const deskOk = desk.rendered === true && Array.isArray(desk.notices) && desk.notices.length === 0 && Array.isArray(desk.unmapped) && desk.unmapped.length === 0;
+  const deadOk =
+    /d-dead/.test(String(dead.url)) &&
+    dead.rendered === true &&
+    Array.isArray(dead.notices) && dead.notices.length === 0 &&
+    Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
+  ok = liveOk && deskOk && deadOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
