@@ -238,6 +238,7 @@ let desk = { leg: "not-run" };
 let dead = { leg: "not-run" };
 let tasks = { leg: "not-run" };
 let taskDetail = { leg: "not-run" };
+let settings = { leg: "not-run" };
 try {
   await drive();
 } catch (e) {
@@ -255,6 +256,7 @@ console.log(`HARNESS desk=${JSON.stringify(desk)}`);
 console.log(`HARNESS dead=${JSON.stringify(dead)}`);
 console.log(`HARNESS tasks=${JSON.stringify(tasks)}`);
 console.log(`HARNESS taskDetail=${JSON.stringify(taskDetail)}`);
+console.log(`HARNESS settings=${JSON.stringify(settings)}`);
 console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
 console.log(`HARNESS composer=${landed.composer} artifacts=${work} (session-page.png, landed.txt)`);
 if (!ok && landed.text) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
@@ -576,6 +578,34 @@ async function drive() {
     taskDetail.rendered === true &&
     Array.isArray(taskDetail.notices) && taskDetail.notices.length === 0 &&
     Array.isArray(taskDetail.unmapped) && taskDetail.unmapped.length === 0;
+  // The settings leg (the queue's last surface): /settings redirects to
+  // the default section — the shell the operator lands in when opening
+  // settings. The inventory law is re-checked ON this surface: the
+  // settings graph breathes on every desk boot already (providers,
+  // shell, cmd-palette), but its own page was never booted by the
+  // harness.
+  await cdp("Page.navigate", { url: `${base}/settings` });
+  await sleep(SETTLE_MS);
+  settings = await evaluate(`JSON.stringify((() => {
+    const reports = window.__TAURI_REPORTS || [];
+    const fresh = reports.slice(${taskDetail.reportsAt ?? 0});
+    const text = document.body.innerText;
+    return {
+      url: location.href,
+      text: text.slice(0, 200),
+      notices: ${JSON.stringify(NOTICES)}.filter((n) => text.includes(n)),
+      unmapped: fresh.filter((r) => r.startsWith("unmapped")),
+      rendered: text.trim().length > 40,
+      navWords: ["General", "Providers", "Appearance"].filter((w) => text.includes(w)),
+      reports: fresh.slice(-10),
+    };
+  })())`).then((s) => JSON.parse(s));
+
+  const settingsOk =
+    /settings/.test(String(settings.url)) &&
+    settings.rendered === true &&
+    Array.isArray(settings.notices) && settings.notices.length === 0 &&
+    Array.isArray(settings.unmapped) && settings.unmapped.length === 0;
   const listOk =
     list.rendered === true &&
     list.liveChatRow === true &&
@@ -587,7 +617,7 @@ async function drive() {
     dead.rendered === true &&
     Array.isArray(dead.notices) && dead.notices.length === 0 &&
     Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
-  ok = liveOk && deskOk && deadOk && listOk && tasksOk;
+  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
