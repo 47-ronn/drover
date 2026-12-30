@@ -350,6 +350,11 @@ async fn handle_frame(
         ServerMessage::CommandError {
             request_id, error, ..
         } => {
+            // A refusal is news: the scan/peek loops retry silently, so the
+            // only place an operator can learn WHY a host never finishes
+            // scanning is here. The agent's own words, at debug — never a
+            // secret (the wire carries this string unencrypted by design).
+            tracing::debug!("drover: command {request_id} refused by the agent: {error}");
             resolve(pending, &request_id, Err(error)).await;
         }
         ServerMessage::AgentList { mut agents } => {
