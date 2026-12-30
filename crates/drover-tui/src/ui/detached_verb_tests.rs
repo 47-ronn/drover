@@ -908,9 +908,16 @@ fn the_host_row_forms_speak_the_clean_name_when_it_is_the_address() {
 /// The ctrl+p form opens INSTANTLY with shell offered — the CLI probe
 /// is a worker's job now; the old code ran the probe ON the keypress
 /// (a full reply bound on a silent host before the form appeared), and
-/// again on every key inside the form.
+/// again on every key inside the form. The worker's LANDING time is
+/// the machine's (a real thread answers whenever the runner wants),
+/// so the patch law lives in its own test below — this one asserts
+/// only the synchronous truth: the form is built inside handle_key,
+/// before any drain could carry the real probe's word (the CI red on
+/// 594917a, run 52783905613: the real probe won the race on a loaded
+/// runner, consumed the job slot, and the test's synthetic patch was
+/// dropped by the identity check — left [0] right [0, 2]).
 #[test]
-fn the_pane_form_opens_instantly_and_the_cli_list_lands_from_the_drain() {
+fn the_pane_form_opens_instantly_with_shell_while_the_probe_flies() {
     let (mut ui, _cap) = ui_with_engine();
     ui.view = View::Screen;
     let board = ui.board.blocking_read().clone();
@@ -922,25 +929,39 @@ fn the_pane_form_opens_instantly_and_the_cli_list_lands_from_the_drain() {
         t0.elapsed() < PARK_CEILING,
         "ctrl+p must not park on the CLI probe"
     );
-    let (job_id, form_agent) = match &ui.modal {
-        Some(Modal::PaneForm {
-            clis, job, agent, ..
-        }) => {
+    match &ui.modal {
+        Some(Modal::PaneForm { clis, job, .. }) => {
             assert_eq!(clis, &[0], "shell offered while the probe flies");
-            (
-                job.expect("the probe job is in flight"),
-                agent.as_str().to_string(),
-            )
+            assert!(job.is_some(), "the probe job is in flight");
         }
         other => panic!("the form opened, got {other:?}"),
-    };
-    // The probe lands: the open form's carried list patches (identity:
-    // the job id + the agent word). Echo the form's own word — the
-    // patch matches what the form carries.
+    }
+}
+
+/// The probe lands: the open form's carried list patches (identity:
+/// the job id + the agent word), and a foreign job or a foreign agent
+/// word never patches. The in-flight state is built BY HAND — no real
+/// probe thread in flight, so the drain sees exactly the events this
+/// test sends (the racy predecessor let the ctrl+p worker's real
+/// completion interleave; on a loaded runner it drained first and the
+/// synthetic patch dropped).
+#[test]
+fn the_cli_list_lands_from_the_drain_and_foreign_probes_are_dropped() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.view = View::Screen;
+    ui.modal = Some(Modal::PaneForm {
+        field: 0,
+        agent: TextEditor::from("local"),
+        name: TextEditor::new("", true),
+        cwd: crate::text_editor::TextEditor::new("", true),
+        cli_idx: 0,
+        clis: vec![0],
+        job: Some(7),
+    });
     ui.job_tx
         .send(JobDone::Clis {
-            job: job_id,
-            agent: form_agent.clone(),
+            job: 7,
+            agent: "local".into(),
             clis: vec![0, 2],
             err: None,
         })
@@ -956,16 +977,16 @@ fn the_pane_form_opens_instantly_and_the_cli_list_lands_from_the_drain() {
     // Identity: a foreign job (or a foreign agent word) never patches.
     ui.job_tx
         .send(JobDone::Clis {
-            job: job_id + 100,
-            agent: form_agent.clone(),
+            job: 107,
+            agent: "local".into(),
             clis: vec![0, 1, 2, 3],
             err: None,
         })
         .unwrap();
     ui.job_tx
         .send(JobDone::Clis {
-            job: job_id,
-            agent: format!("{form_agent}x"),
+            job: 7,
+            agent: "localx".into(),
             clis: vec![0, 1],
             err: None,
         })
