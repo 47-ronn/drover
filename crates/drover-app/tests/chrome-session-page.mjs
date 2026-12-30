@@ -4,10 +4,22 @@
 // shell seam: `state` answers the fleet snapshot, everything else null —
 // nothing invented on the bridge side), a static server with SPA-fallback
 // serves the copy, and headless Chrome drives it over CDP: the catalog
-// page loads, the harness CLICKS the row's own link, and the landed
+// page loads, the harness CLICKS the row's own button, and the landed
 // session page's text is scanned for the 503-notice words. Verdict lines
 // are machine-readable (HARNESS PASS/FAIL ...); the screenshot and the
 // landed text land in tmpdir for a wave's quotes.
+//
+// The cleanup is NOT skippable (wave 1372): a throw mid-drive used to
+// leave the chrome head alive and orphaned — the 1369 find, two more
+// orphans in 1371's FAIL runs, SIGTERM not always landing before
+// process.exit. The whole drive runs under try/catch, and the exit is
+// WAITED for (SIGKILL if it lingers) before the tmpdir goes.
+//
+// The verdict carries a composer probe (the 0.17 piece-2 instrument):
+// their gate is `inert={!meta.canPrompt}` on the thread composer — one
+// inert source in their tree, so the input's inert attribute IS the
+// gate's word; every composer input and rendered placeholder speaks,
+// with its nearest data-testid ancestor to tell surfaces apart.
 //
 // Run (node >= 24, from crates/drover-app):
 //   node tests/chrome-session-page.mjs [path/to/web/dist]
@@ -30,11 +42,10 @@ const NOTICES = [
   "Couldn't load this conversation",
   "Couldn't refresh the goal",
   // "Session is not active" — the composer's dead word — is NOT in this
-  // scan yet: piece 2 of 0.17 (the composer's gate lives deeper in their
-  // window-runtime chain — lifecycleCanPrompt ← acpSessionId / the
-  // remote-offline words — beyond the bridge's state+attachable+runtime,
-  // which now speak the fleet's truth). Adding the word here would turn
-  // the harness's baseline red for a limb that has no fix yet.
+  // scan yet: piece 2 of 0.17 (the gate lives deeper than the bridge's
+  // state+attachable+runtime words, which already speak the fleet's
+  // truth — see the composerProbe line below for the live word). Adding
+  // it here would turn the baseline red for a limb without a fix.
 ];
 
 // The fleet snapshot — the same rows the contract grid speaks (bridge-
@@ -90,12 +101,14 @@ fs.cpSync(DIST, root, { recursive: true });
 
 // Inject the shell seam BEFORE the module graph boots: state answers the
 // snapshot, every other command resolves null (their chrome treats a
-// null word as the honest "not ours"), event.listen hands an unlisten.
+// null word as the honest "not ours"), event.listen hands an unlisten,
+// and front_report is RECORDED — the bridge's own route verdicts, the
+// readout a wave quotes.
 const index = path.join(root, "index.html");
 const html = fs.readFileSync(index, "utf8");
 const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
 const moduleAt = html.indexOf("<script");
-if (moduleAt < 0) fail("no <script> in dist/index.html — is this the built SPA?");
+if (moduleAt < 0) throw new Error("no <script> in dist/index.html — is this the built SPA?");
 fs.writeFileSync(index, html.slice(0, moduleAt) + mock + html.slice(moduleAt));
 
 const server = http.createServer((req, res) => {
@@ -120,6 +133,7 @@ const chromeArgs = [
   `--remote-debugging-port=0`, `--user-data-dir=${path.join(work, "profile")}`, "about:blank",
 ];
 const chrome = spawn(CHROME, chromeArgs, { stdio: "ignore" });
+
 const wsUrl = await (async () => {
   const portFile = path.join(work, "profile", "DevToolsActivePort");
   for (let i = 0; i < 50; i++) {
@@ -133,7 +147,7 @@ const wsUrl = await (async () => {
   }
   return null;
 })();
-if (!wsUrl) fail("chrome never exposed a DevTools socket");
+if (!wsUrl) throw new Error("chrome never exposed a DevTools socket");
 
 const ws = new WebSocket(wsUrl);
 await new Promise((ok, err) => { ws.onopen = ok; ws.onerror = err; });
@@ -156,67 +170,94 @@ const evaluate = async (expression) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-await cdp("Page.enable");
-await cdp("Runtime.enable");
-await cdp("Page.navigate", { url: `${base}/sessions` });
-await sleep(SETTLE_MS);
+let ok = false;
+let clickWord = "NO-DRIVE";
+let landed = { url: "(never landed)", text: "", reports: [], composer: false, composerProbe: null };
+try {
+  await drive();
+} catch (e) {
+  console.log(`HARNESS FAIL drive died: ${e instanceof Error ? e.message : String(e)}`);
+}
 
-// The row's own door: the catalog row for the live chat (their rows are
-// clickable divs — the title is a leaf `<span>live chat</span>`; the
-// router navigates on the ancestor's click). A real bubbling MouseEvent,
-// retried while the SPA settles.
-const clickWord = await (async () => {
-  for (let round = 0; round < 4; round++) {
-    await sleep(2_000);
-    const word = await evaluate(`(() => {
-      const spans = [...document.querySelectorAll("span")].filter(e =>
-        e.childElementCount === 0 && e.textContent.trim() === "live chat");
-      if (spans.length === 0) return "NO-ROW-LINK:" + document.readyState + ":" + document.body.innerText.length;
-      let el = spans[0].closest("button") ?? spans[0]; // the row IS a button
-      if (el === spans[0]) for (let up = 0; up < 4 && el.parentElement; up++) el = el.parentElement;
-      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
-      return "clicked:'live chat'";
-    })()`);
-    if (word !== undefined && !String(word).startsWith("NO-ROW-LINK")) return String(word);
-    if (round === 3) return String(word);
-  }
-  return "NO-ROW-LINK";
-})();
-await sleep(SETTLE_MS);
-
-const landed = await evaluate(`JSON.stringify({
-  url: location.href,
-  text: document.body.innerText,
-  composer: !!document.querySelector("textarea, [contenteditable='true']"),
-  reports: (window.__TAURI_REPORTS || []).slice(-40),
-})`).then((s) => JSON.parse(s));
-
-const shot = await cdp("Page.captureScreenshot", { format: "png" });
-const shotPath = path.join(work, "session-page.png");
-if (shot.result?.data) fs.writeFileSync(shotPath, Buffer.from(shot.result.data, "base64"));
-
+// The verdict, then the unskippable cleanup.
 const hits = NOTICES.filter((n) => landed.text.includes(n));
-const onSessionPage = /sessions/.test(landed.url) && /d-live/.test(landed.url);
-const ok = onSessionPage && hits.length === 0 && clickWord !== "NO-ROW-LINK";
-const record = path.join(work, "landed.txt");
-fs.writeFileSync(record, landed.text);
-
 console.log(`HARNESS ${ok ? "PASS" : "FAIL"} click=${clickWord} url=${landed.url}`);
 console.log(`HARNESS notices=${hits.length === 0 ? "none" : hits.join(" | ")}`);
+console.log(`HARNESS composerProbe=${JSON.stringify(landed.composerProbe)}`);
 console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
 console.log(`HARNESS composer=${landed.composer} artifacts=${work} (session-page.png, landed.txt)`);
-if (!ok) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
+if (!ok && landed.text) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
 
 ws.close();
-chrome.kill();
+await killChrome();
 server.close();
-fs.rmSync(root, { recursive: true, force: true });
+fs.rmSync(work, { recursive: true, force: true });
 process.exit(ok ? 0 : 1);
 
-function fail(word) {
-  console.log(`HARNESS FAIL ${word}`);
-  chrome.kill();
-  server.close();
-  fs.rmSync(root, { recursive: true, force: true });
-  process.exit(1);
+async function drive() {
+  await cdp("Page.enable");
+  await cdp("Runtime.enable");
+  await cdp("Page.navigate", { url: `${base}/sessions` });
+  await sleep(SETTLE_MS);
+
+  // The row's own door: the catalog row for the live chat (their rows
+  // are BUTTONs — the title is a leaf `<span>live chat</span>`; the
+  // router navigates on the ancestor's click). A real bubbling
+  // MouseEvent, retried while the SPA settles.
+  clickWord = await (async () => {
+    for (let round = 0; round < 4; round++) {
+      await sleep(2_000);
+      const word = await evaluate(`(() => {
+        const spans = [...document.querySelectorAll("span")].filter(e =>
+          e.childElementCount === 0 && e.textContent.trim() === "live chat");
+        if (spans.length === 0) return "NO-ROW-LINK:" + document.readyState + ":" + document.body.innerText.length;
+        let el = spans[0].closest("button") ?? spans[0]; // the row IS a button
+        if (el === spans[0]) for (let up = 0; up < 4 && el.parentElement; up++) el = el.parentElement;
+        el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+        return "clicked:'live chat'";
+      })()`);
+      if (word !== undefined && !String(word).startsWith("NO-ROW-LINK")) return String(word);
+      if (round === 3) return String(word);
+    }
+    return "NO-ROW-LINK";
+  })();
+  await sleep(SETTLE_MS);
+
+  landed = await evaluate(`JSON.stringify({
+    url: location.href,
+    text: document.body.innerText,
+    composer: !!document.querySelector("textarea, [contenteditable='true']"),
+    reports: (window.__TAURI_REPORTS || []).slice(-40),
+    composerProbe: (() => {
+      const inputs = [...document.querySelectorAll("[data-testid='composer-input'], textarea, [contenteditable='true']")].map(e => ({
+        tid: e.getAttribute("data-testid"),
+        inert: e.hasAttribute("inert"),
+        nearest: (() => { let a = e; for (let i = 0; i < 10 && a; i++) { a = a.parentElement; const t = a?.getAttribute("data-testid"); if (t) return t; } return "none"; })(),
+      }));
+      const placeholders = [...document.querySelectorAll(".aui-lexical-placeholder")].map(e => ({
+        text: e.textContent.trim().slice(0, 40),
+        nearest: (() => { let a = e; for (let i = 0; i < 10 && a; i++) { a = a.parentElement; const t = a?.getAttribute("data-testid"); if (t) return t; } return "none"; })(),
+      }));
+      return { inputs, placeholders };
+    })(),
+  })`).then((s) => JSON.parse(s));
+
+  const shot = await cdp("Page.captureScreenshot", { format: "png" });
+  if (shot.result?.data) fs.writeFileSync(path.join(work, "session-page.png"), Buffer.from(shot.result.data, "base64"));
+  fs.writeFileSync(path.join(work, "landed.txt"), landed.text);
+
+  const noticeHits = NOTICES.filter((n) => landed.text.includes(n));
+  const onSessionPage = /sessions/.test(landed.url) && /d-live/.test(landed.url);
+  ok = onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK";
+}
+
+// SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
+// orphaned head was the 1369/1371 find — never again a background
+// chrome this harness cannot see.
+function killChrome() {
+  if (chrome.exitCode !== null || chrome.signalCode !== null) return Promise.resolve();
+  const done = new Promise((resolveExit) => chrome.once("exit", resolveExit));
+  chrome.kill("SIGTERM");
+  const timer = setTimeout(() => chrome.kill("SIGKILL"), 2_000);
+  return done.finally(() => clearTimeout(timer));
 }
