@@ -546,6 +546,73 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
     return Promise.resolve(json(200, sessionTranscriptOf(query)));
   }
 
+  // The session page's second-tier reads (the live find, 2026-12-30: nine
+  // honest 503s were the page's standing notices — "Couldn't load the goal
+  // / the pending questions"). Each answers THEIR generated contract
+  // (types.gen.ts), and where the fleet holds no truth the word is their
+  // own empty, not an invention: no goal lane (`goal: null` is their
+  // "none"), no clarification lane, no side chats, no linked work, no
+  // command projection (revision "0" — a cache line that never moves), no
+  // usage rows (`state: "unavailable"` is their enum word for no context
+  // report). The presence lease is inert: the fleet has no seen-lease
+  // semantics to change — a turn ends by its own wire, never by being
+  // watched — so acquire answers the id their protocol requires and every
+  // later renew/release takes their 204.
+  const sessionGoal = /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/goal$/.exec(path);
+  if (sessionGoal && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { goal: null }));
+  }
+  const sessionClarifications =
+    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/clarifications$/.exec(path);
+  if (sessionClarifications && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { clarifications: [] }));
+  }
+  const sessionSides = /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/sides$/.exec(path);
+  if (sessionSides && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { sides: [] }));
+  }
+  const sessionUsage = /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/usage$/.exec(path);
+  if (sessionUsage && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(
+      json(200, { usage: { context: { state: "unavailable" }, turn_count: 0 } }),
+    );
+  }
+  const sessionUsageTurns =
+    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/usage\/turns$/.exec(path);
+  if (sessionUsageTurns && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { compactions: [], turns: [] }));
+  }
+  const sessionCommands =
+    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/commands$/.exec(path);
+  if (sessionCommands && method === "GET") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { commands: [], revision: "0" }));
+  }
+  const sessionLinks =
+    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/links(\/refresh)?$/.exec(path);
+  if (sessionLinks && (method === "GET" || method === "POST")) {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { items: [] }));
+  }
+  const sessionPresence =
+    /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/presence$/.exec(path);
+  if (sessionPresence && method === "POST") {
+    // Their lease protocol: acquire answers SessionPresenceResponse, a
+    // call carrying the lease_id renews or releases (204, void). The
+    // inert lease never changes a word on the wire.
+    report(key, "mapped");
+    const body = parseBody(rawBody) ?? {};
+    const carrying = typeof body.lease_id === "string" && body.lease_id !== "";
+    return Promise.resolve(
+      carrying ? new Response(null, { status: 204 }) : json(200, { lease_id: "drover-inert" }),
+    );
+  }
+
   // The session page's verbs (0.6 slice 18): their composer send and
   // stop. The send queues the host's dialog as an autonomous task —
   // the console's resume door (`dialog_resume`); the stop cancels that

@@ -274,18 +274,36 @@ test("the catalog page carries the whole index in one honest page", async () => 
   assert.equal(body.page.needs_you, 1);
   assert.equal(body.page.working, 1);
   assert.ok(!("next_cursor" in body.page));
-  // wire rows stay lean: only the fields their openapi says — plus the
-  // agent/workspace words their dialog renders the row's identity from
+  // wire rows speak the WHOLE SessionPayload (their generated contract;
+  // the live find, 2026-12-30: their session-pending-interactions reads
+  // `row.pending_interactions` off EVERY row through the detail lens — a
+  // lean row dies the page) — plus the name/workspace words their row
+  // renders its identity from. Exact set: a quiet cast cannot drop or
+  // add a field.
   assert.deepEqual(
     Object.keys(body.sessions[0]).sort(),
     [
       "agent_name",
+      "archived_at",
+      "attachable",
+      "available_commands",
+      "badge",
+      "board_column",
       "created_at",
+      "effective_permissions",
+      "effective_workspace_access",
       "id",
       "name",
+      "pending_interactions",
+      "permission_mode_degraded",
       "profile_id",
       "profile_name",
+      "pull_request",
+      "pull_request_lookup",
+      "runtime",
+      "scope",
       "state",
+      "supervision",
       "updated_at",
       "workspace_id",
     ],

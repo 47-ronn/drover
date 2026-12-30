@@ -624,6 +624,16 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
         : errorPayload(503, "drover: no catalog"),
     );
   }
+  // Their daemon-scoped provider registry (the session page's composer
+  // reads it — the live find's "Failed to load providers" notice). The
+  // fleet's provider truth is per-host and speaks at /api/settings/
+  // providers next door; a row here would have to invent auth words
+  // (mode/state/login) no host ever said — the empty registry is their
+  // own word, the composer renders its empty state instead of a notice.
+  if (method === "GET" && path === "/api/providers") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, { providers: [] }));
+  }
   const providerDetail = /^\/api\/settings\/providers\/([^/]+)$/.exec(path);
   if (providerDetail && method === "GET") {
     const name = decodeURIComponent(providerDetail[1] ?? "");

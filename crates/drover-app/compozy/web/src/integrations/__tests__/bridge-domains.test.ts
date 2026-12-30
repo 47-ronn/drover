@@ -5422,3 +5422,120 @@ describe("the session page's own reads (the live find, 2026-12-30)", () => {
     expect(tauri.state.reports.some((r) => r.includes("mapped GET /api/update"))).toBe(false);
   });
 });
+
+// The live find's second tier (2026-12-30): the session page opened, but
+// nine of its reads still answered the honest 503 — the page's standing
+// notices ("Couldn't load the goal / the pending questions", "Failed to
+// load providers"). Each door now answers THEIR generated contract shape;
+// where the fleet holds no truth the body is their own empty word.
+describe("the session page's second-tier reads answer their contracts (0.16)", () => {
+  beforeAll(() => {
+    (globalThis as { __TAURI__?: unknown }).__TAURI__ = tauri.shell;
+    bridge.installDroverBridge();
+  });
+
+  beforeEach(() => {
+    tauri.state.reports.length = 0;
+    tauri.state.throwOnState = false;
+    tauri.state.snap = fleetSnapshot();
+  });
+
+  it("goal answers their SessionGoalResponse — goal:null is their own none", async () => {
+    const res = await api("/api/workspaces/drover/sessions/d-live/goal");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { goal: unknown };
+    expect(body).toHaveProperty("goal");
+    expect(body.goal).toBeNull();
+    // The plain dialect rides the same door.
+    expect((await (await api("/api/sessions/d-live/goal")).json()) as { goal: unknown }).toEqual({
+      goal: null,
+    });
+  });
+
+  it("clarifications answer their ClarificationsResponse — no pending asks", async () => {
+    const res = await api("/api/workspaces/drover/sessions/d-live/clarifications");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ clarifications: [] });
+  });
+
+  it("sides answer their SessionSidesResponse — no side chats, archived included", async () => {
+    const res = await api("/api/workspaces/drover/sessions/d-live/sides");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ sides: [] });
+    expect(await (await api("/api/sessions/d-live/sides?archived=true")).json()).toEqual({
+      sides: [],
+    });
+  });
+
+  it("usage carries their required words — context.state and turn_count", async () => {
+    // SessionUsagePayload REQUIRES context (SessionContextPayload with a
+    // state enum) and turn_count; "unavailable" is their word for a
+    // session that never reported context.
+    const res = await api("/api/workspaces/drover/sessions/d-live/usage");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      usage: { context: { state: string }; turn_count: number };
+    };
+    expect(body.usage.context.state).toBe("unavailable");
+    expect(body.usage.turn_count).toBe(0);
+  });
+
+  it("usage/turns answers their SessionUsageTurnsResponse — no turns, no compactions", async () => {
+    const res = await api("/api/workspaces/drover/sessions/d-live/usage/turns");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ compactions: [], turns: [] });
+  });
+
+  it("commands answer their SessionCommandsResponse with a stable revision", async () => {
+    const res = await api("/api/workspaces/drover/sessions/d-live/commands");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { commands: unknown[]; revision: string };
+    expect(body.commands).toEqual([]);
+    expect(typeof body.revision).toBe("string");
+  });
+
+  it("linked work answers their SessionLinkedWorkResponse — refresh included", async () => {
+    const res = await api("/api/workspaces/drover/sessions/d-live/links");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ items: [] });
+    const refresh = await api("/api/workspaces/drover/sessions/d-live/links/refresh", {
+      method: "POST",
+    });
+    expect(refresh.status).toBe(200);
+    expect(await refresh.json()).toEqual({ items: [] });
+  });
+
+  it("presence acquires an inert lease and renews it with their 204", async () => {
+    // Acquire: SessionPresenceResponse. The fleet has no seen-lease
+    // semantics — a turn ends by its own wire — so the lease changes
+    // nothing; renew and release (a body carrying the lease_id) take
+    // their declared 204 void.
+    const acquire = await api("/api/workspaces/drover/sessions/d-live/presence", {
+      method: "POST",
+      body: JSON.stringify({ visible: true }),
+    });
+    expect(acquire.status).toBe(200);
+    const lease = (await acquire.json()) as { lease_id: string };
+    expect(lease.lease_id.length).toBeGreaterThan(0);
+    const renew = await api("/api/workspaces/drover/sessions/d-live/presence", {
+      method: "POST",
+      body: JSON.stringify({ visible: true, lease_id: lease.lease_id }),
+    });
+    expect(renew.status).toBe(204);
+    const release = await api("/api/workspaces/drover/sessions/d-live/presence", {
+      method: "POST",
+      body: JSON.stringify({ visible: false, lease_id: lease.lease_id }),
+    });
+    expect(release.status).toBe(204);
+  });
+
+  it("the daemon-scoped provider registry answers their ProviderListResponse — empty", async () => {
+    // The composer's runtime picker reads /api/providers; a fabricated
+    // auth_status would invent words no host said, so the registry is
+    // their empty and the picker renders its own empty state. The
+    // fleet's per-host truth stays at /api/settings/providers.
+    const res = await api("/api/providers");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ providers: [] });
+  });
+});
