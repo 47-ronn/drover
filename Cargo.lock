@@ -1184,6 +1184,7 @@ dependencies = [
  "anyhow",
  "dirs 5.0.1",
  "futures",
+ "libc",
  "remote-agents-shared",
  "rusqlite",
  "serde",

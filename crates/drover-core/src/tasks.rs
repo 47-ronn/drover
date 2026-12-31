@@ -443,9 +443,15 @@ pub async fn fleet_session_search(
 /// 1039): a verify-loop records IDENTICAL evidence per iteration (the
 /// same command, the same exit 1), and two stacked `exit 1` blocks read
 /// as one accident — the stamp lets the loop's rhythm (and which pass
-/// failed when) be read straight off the transcript, the same UTC
-/// currency `drover log` speaks.
+/// failed when) be read straight off the transcript, the same operator's
+/// clock `drover log` speaks (wave 1421).
 pub fn verify_journal_lines(events: &[crate::store::Event]) -> Vec<String> {
+    verify_journal_lines_in(events, crate::local_offset_secs())
+}
+
+/// [`verify_journal_lines`] with the offset injected — the pure form the
+/// pins use (offset 0 is the UTC clock).
+pub fn verify_journal_lines_in(events: &[crate::store::Event], offset_secs: i64) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for e in events.iter().filter(|e| e.kind == "verify") {
         let mut lines = e.detail.lines().map(str::to_string);
@@ -460,19 +466,29 @@ pub fn verify_journal_lines(events: &[crate::store::Event]) -> Vec<String> {
         } else {
             out.push(String::new());
         }
-        out.push(format!("{} {first}", pass_stamp(e.at)));
+        out.push(format!("{} {first}", pass_stamp_in(e.at, offset_secs)));
         out.extend(lines);
     }
     out
 }
 
 /// The wall-clock stamp for one verify pass — `drover log`'s currency
-/// (`age_stamp`, UTC HH:MM:SS), without the day cell: transcript passes
-/// sit minutes apart, so the loop's rhythm reads in h/m/s; a corrupt
-/// future timestamp just stamps an odd hour — no panic, no drift.
+/// (the operator's HH:MM:SS, see [`pass_stamp_in`]), without the day
+/// cell: transcript passes sit minutes apart, so the loop's rhythm reads
+/// in h/m/s; a corrupt future timestamp just stamps an odd hour — no
+/// panic, no drift.
 #[must_use]
 pub fn pass_stamp(at: u64) -> String {
-    let secs = at / 1000;
+    pass_stamp_in(at, crate::local_offset_secs())
+}
+
+/// [`pass_stamp`] with the offset injected — the pure form the pins use:
+/// offset 0 is the UTC clock, the machine's own offset is what the
+/// console speaks (wave 1421: evidence correlates against the operator's
+/// wall clock, not UTC's).
+#[must_use]
+pub fn pass_stamp_in(at: u64, offset_secs: i64) -> String {
+    let secs = (i64::try_from(at / 1000).unwrap_or(0) + offset_secs).max(0) as u64;
     format!(
         "[{:02}:{:02}:{:02}]",
         (secs / 3600) % 24,
@@ -1418,17 +1434,19 @@ mod tests {
     /// Wave 1039: each pass names WHEN it ran — a verify-loop records
     /// IDENTICAL evidence per iteration (same command, same exit), and
     /// two stacked `exit 1` blocks read as one accident. The stamp is
-    /// `drover log`'s currency (UTC HH:MM:SS) on the pass's `$`-line;
-    /// an evidence-less pass paints nothing (no header, no orphan stamp).
+    /// `drover log`'s currency (the operator's HH:MM:SS, wave 1421) on
+    /// the pass's `$`-line; an evidence-less pass paints nothing (no
+    /// header, no orphan stamp).
     #[test]
     fn verify_passes_carry_their_wall_clock_the_loop_reads_its_rhythm() {
         let two = vec![
-            // Real-ms currency (the cli age_stamp pin's epoch): pass one
-            // at 12:02:05, pass two at 12:02:08 — distinct stamps.
+            // Real-ms currency (the cli age_stamp_in pin's epoch): pass one
+            // at 12:02:05, pass two at 12:02:08 — distinct stamps (offset 0,
+            // the UTC clock the pins speak).
             ev("verify", "$ ls\nexit 0\nout", 1_796_904_125_000),
             ev("verify", "$ ls /nope\nexit 2", 1_796_904_128_000),
         ];
-        let lines = verify_journal_lines(&two);
+        let lines = verify_journal_lines_in(&two, 0);
         assert!(
             lines[2] == "[12:02:05] $ ls",
             "the first pass's command carries its stamp: {}",
@@ -1444,12 +1462,21 @@ mod tests {
             "the second pass's command carries ITS stamp: {}",
             lines[6]
         );
+        // The operator's hour (wave 1421, live): the same passes on an
+        // EET wall (+7200 s) read two hours later — evidence correlates
+        // against the wall clock, not UTC's.
+        let local = verify_journal_lines_in(&two, 7_200);
+        assert!(
+            local[2] == "[14:02:05] $ ls",
+            "the pass stamps speak the operator's clock: {}",
+            local[2]
+        );
 
         // An evidence-less pass stamps nothing — an orphan `[..]` alone
         // would promise evidence that isn't there.
         let bare = vec![ev("verify", "", 7)];
         assert!(
-            verify_journal_lines(&bare).is_empty(),
+            verify_journal_lines_in(&bare, 0).is_empty(),
             "no lines to stamp — no section, no orphan stamp"
         );
     }

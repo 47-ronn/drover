@@ -8,12 +8,23 @@ use crate::Cmd;
 use anyhow::{bail, Context as _, Result};
 use std::io::Read as _;
 
-/// The stamp of one `drover log` line — `[dNNNNN HH:MM:SS]`, the UTC day
-/// count + time of day. The day count tells runs apart; the absolute time
-/// is evidence's currency (the F3 journal's relative age belongs to the
-/// live pipe, which is read minutes after the fact).
+/// The stamp of one `drover log` line — `[dNNNNN HH:MM:SS]`, the local
+/// day count + time of day (the OPERATOR's wall clock — `drover
+/// core::local_offset_secs`; wave 1421: evidence correlates against the
+/// wall clock, journalctl and the operator's memory, and a fixed-UTC
+/// stamp trailed that wall by the whole timezone offset — the EET
+/// operator read 20:52 where their watch said 22:52). The day count
+/// tells runs apart; the absolute time is evidence's currency (the F3
+/// journal's relative age belongs to the live pipe, which is read
+/// minutes after the fact).
 fn age_stamp(at: u64) -> String {
-    let secs = at / 1000;
+    age_stamp_in(at, drover_core::local_offset_secs())
+}
+
+/// [`age_stamp`] with the offset injected — the pure form the pins use:
+/// offset 0 is the UTC clock (the old contract, kept as a special case).
+fn age_stamp_in(at: u64, offset_secs: i64) -> String {
+    let secs = (i64::try_from(at / 1000).unwrap_or(0) + offset_secs).max(0) as u64;
     let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
     let date = secs / 86_400; // days since epoch — enough to tell runs apart
     format!("[d{date:05} {h:02}:{m:02}:{s:02}]")
@@ -1121,6 +1132,7 @@ pub(crate) async fn manage(
 #[cfg(test)]
 mod cli_tests {
     use super::age_stamp;
+    use super::age_stamp_in;
     use super::ambiguity_note;
     use super::dump_row;
     use super::handle_refusal_lines;
@@ -2594,13 +2606,49 @@ mod cli_tests {
     /// module — pinned, so the class closes): UTC wall time HH:MM:SS
     /// inside a day-counter that tells runs apart.
     #[test]
-    fn age_stamp_speaks_utc_wall_time_inside_a_day_counter() {
-        assert_eq!(age_stamp(0), "[d00000 00:00:00]", "the epoch is day zero");
+    fn age_stamp_in_speaks_the_offset_clock_inside_a_day_counter() {
+        // Offset 0 is the UTC clock — the old pinned contract, kept as a
+        // special case.
+        assert_eq!(
+            age_stamp_in(0, 0),
+            "[d00000 00:00:00]",
+            "the epoch is day zero"
+        );
         // 2026-12-10 12:02:05 UTC = 1_796_904_125 s = d20797 + 43_325 s.
         assert_eq!(
-            age_stamp(1_796_904_125_000),
+            age_stamp_in(1_796_904_125_000, 0),
             "[d20797 12:02:05]",
             "wall time rides modulo the day"
+        );
+        // The operator's hour (wave 1421, live): +7200 s (EET) — the same
+        // event reads 14:02:05 on an EET wall clock.
+        assert_eq!(
+            age_stamp_in(1_796_904_125_000, 7_200),
+            "[d20797 14:02:05]",
+            "the machine's offset speaks the operator's hour"
+        );
+        // A negative offset borrows the day honestly: 00:30 of day one
+        // read 22:30 the PREVIOUS local day at −2 h.
+        assert_eq!(
+            age_stamp_in(88_200_000, -7_200),
+            "[d00000 22:30:00]",
+            "the day count borrows across midnight with the offset"
+        );
+        // The clamp keeps a pre-epoch answer honest (no wrap lies).
+        assert_eq!(
+            age_stamp_in(0, -7_200),
+            "[d00000 00:00:00]",
+            "before the epoch, the clock stops at zero"
+        );
+        // The wrapper passes the machine's offset through.
+        assert_eq!(
+            age_stamp(1_796_904_125_000),
+            age_stamp_in(1_796_904_125_000, drover_core::local_offset_secs()),
+            "the CLI speaks the machine's own offset"
+        );
+        assert!(
+            (-86_400..=86_400).contains(&drover_core::local_offset_secs()),
+            "the local offset is a timezone answer, not garbage"
         );
     }
 
@@ -3166,7 +3214,9 @@ mod cli_tests {
                     status_word_at: created,
                 }
             };
-        // Live with the host's word: the 1022-diagnosis shape.
+        // Live with the host's word: the 1022-diagnosis shape. The stamp
+        // speaks the machine's own offset (wave 1421) — the row's currency
+        // and `drover log`'s are the same clock.
         assert_eq!(
             tasks_row(&rt(
                 "live",
@@ -3175,12 +3225,18 @@ mod cli_tests {
                 1_796_904_125_000,
                 None
             )),
-            "6ed42fbf   live     local      Echo w1132  since [d20797 12:02:05] · running"
+            format!(
+                "6ed42fbf   live     local      Echo w1132  since {} · running",
+                age_stamp_in(1_796_904_125_000, drover_core::local_offset_secs())
+            )
         );
         // Live, never probed: no invented word, just the birth stamp.
         assert_eq!(
             tasks_row(&rt("live", "Echo w1132", None, 0, None)),
-            "6ed42fbf   live     local      Echo w1132  since [d00000 00:00:00]"
+            format!(
+                "6ed42fbf   live     local      Echo w1132  since {}",
+                age_stamp_in(0, drover_core::local_offset_secs())
+            )
         );
         // Ended: the poll's end stamp, no host word.
         assert_eq!(
@@ -3191,7 +3247,10 @@ mod cli_tests {
                 0,
                 Some(86_400_000)
             )),
-            "6ed42fbf   done     local      Echo w1132  ended [d00001 00:00:00]"
+            format!(
+                "6ed42fbf   done     local      Echo w1132  ended {}",
+                age_stamp_in(86_400_000, drover_core::local_offset_secs())
+            )
         );
         // Stalled (the 1022 ceiling's own word) and a long dialog clipped
         // to the family's cell (shorten's ellipsis is one budgeted column).

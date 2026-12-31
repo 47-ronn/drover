@@ -53,3 +53,26 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
+
+/// The machine's local offset from UTC, in seconds (east positive) — the
+/// operator's wall clock, read from the platform (`localtime_r`, so the
+/// `TZ` env and `/etc/localtime` decide). The evidence stamps (`drover
+/// log`, `drover tasks`, the transcript's verify passes) speak THIS hour:
+/// evidence correlates against the wall clock, journalctl and the
+/// operator's own memory, and a fixed-UTC stamp trails that wall by the
+/// whole timezone offset (live, wave 1421: the EET operator read 20:52
+/// where their watch said 22:52 — two hours behind on every line).
+/// Degradation is honest: a platform without a timezone answer (musl
+/// without tzdata, a null clock) speaks 0 — the deterministic UTC stamp,
+/// still true, just not local.
+#[must_use]
+pub fn local_offset_secs() -> i64 {
+    let now = i64::try_from(now_ms() / 1000).unwrap_or(0);
+    let t = libc::time_t::try_from(now).unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return 0;
+    }
+    #[allow(clippy::useless_conversion)] // c_long is i32 on 32-bit targets
+    i64::from(tm.tm_gmtoff)
+}
