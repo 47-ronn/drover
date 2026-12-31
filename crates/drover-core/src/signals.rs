@@ -51,33 +51,66 @@ impl StopFlag {
 /// which is exactly the point.
 pub fn install_stop_flag() -> StopFlag {
     FLAG.get_or_init(|| {
-        use tokio::signal::unix::{signal, SignalKind};
-        // The registrations ARE the handler install and happen HERE,
-        // synchronously: from this line on, a SIGTERM/SIGINT cannot
+        let flag = StopFlag(Arc::new(AtomicBool::new(false)));
+        // POSIX: the registrations ARE the handler install and happen
+        // HERE, synchronously: from this line on, a SIGTERM/SIGINT cannot
         // murder the process — the signal driver buffers the delivery
         // even before the receiver task first polls. Registering inside
         // the spawned task raced the very signal this exists to catch
-        // (the test caught it dying).
-        let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
-        let mut int = signal(SignalKind::interrupt()).expect("install SIGINT handler");
-        // SIGHUP rides the same flag (827): tmux kill-session, a closed
-        // terminal or a dropped ssh deliver it to the console — the old
-        // default (terminate) skipped the teardown and orphaned the
-        // companion. Registration REPLACES the default killer, exactly
-        // like the two above.
-        let mut hup = signal(SignalKind::hangup()).expect("install SIGHUP handler");
-        let flag = StopFlag(Arc::new(AtomicBool::new(false)));
-        let setter = flag.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = term.recv() => {}
-                    _ = int.recv() => {}
-                    _ = hup.recv() => {}
+        // (the test caught it dying). SIGHUP rides the same flag (827):
+        // tmux kill-session, a closed terminal or a dropped ssh deliver
+        // it to the console — the old default (terminate) skipped the
+        // teardown and orphaned the companion.
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+            let mut int = signal(SignalKind::interrupt()).expect("install SIGINT handler");
+            let mut hup = signal(SignalKind::hangup()).expect("install SIGHUP handler");
+            let setter = Arc::clone(&flag.0);
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = term.recv() => {}
+                        _ = int.recv() => {}
+                        _ = hup.recv() => {}
+                    }
+                    setter.store(true, Ordering::SeqCst);
                 }
-                setter.0.store(true, Ordering::SeqCst);
+            });
+        }
+        // Windows has no POSIX signals: a console process hears Ctrl-C,
+        // the console's Close button and a system shutdown. Each listener
+        // that the console refuses is skipped, not fatal. (The release
+        // find of 2026-12-31: the unix module was compiled
+        // unconditionally and the Windows build of the console — a
+        // Release-only job, no CI builds it — died on tokio::signal::unix.)
+        #[cfg(windows)]
+        {
+            let mut int = tokio::signal::windows::ctrl_c().expect("install Ctrl-C handler");
+            let a = Arc::clone(&flag.0);
+            tokio::spawn(async move {
+                while int.recv().await.is_some() {
+                    a.store(true, Ordering::SeqCst);
+                }
+            });
+            if let Ok(mut close) = tokio::signal::windows::ctrl_close() {
+                let b = Arc::clone(&flag.0);
+                tokio::spawn(async move {
+                    while close.recv().await.is_some() {
+                        b.store(true, Ordering::SeqCst);
+                    }
+                });
             }
-        });
+            if let Ok(mut shut) = tokio::signal::windows::ctrl_shutdown() {
+                let c = Arc::clone(&flag.0);
+                tokio::spawn(async move {
+                    while shut.recv().await.is_some() {
+                        c.store(true, Ordering::SeqCst);
+                    }
+                });
+            }
+        }
         flag
     })
     .clone()
@@ -114,6 +147,7 @@ mod tests {
     /// mid-flight, orphaning its companion). No pre-assert on the flag:
     /// it is ONE process-wide instance and the sibling signal test below
     /// may have flipped it already (parallel test threads).
+    #[cfg(unix)]
     #[tokio::test]
     async fn sigterm_flips_the_stop_flag_instead_of_killing_us() {
         let flag = install_stop_flag();
@@ -141,6 +175,7 @@ mod tests {
     /// teardown words in the log). The discriminant is ALREADY reaching
     /// this poll loop: without the registration the kill above murders
     /// the whole test binary.
+    #[cfg(unix)]
     #[tokio::test]
     async fn sighup_flips_the_stop_flag_instead_of_killing_us() {
         let flag = install_stop_flag();
