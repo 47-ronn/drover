@@ -179,6 +179,12 @@ import { toProfileRows, isQuiet } from "../compozy/web/src/systems/profiles/lib/
 // survive the zod schema the home activity stream validates with.
 import { homeActivityEventSchema } from "../compozy/web/src/systems/dashboard/lib/home-activity-schema.ts";
 
+import {
+  ATTENTION_ROW_SELECTOR,
+  rejectGateDecision,
+  rejectGateWords,
+} from "../compozy/web/src/integrations/bridge-reject-gate.ts";
+
 const STATE = {
   room: "drover",
   connected: true,
@@ -4842,4 +4848,31 @@ test("a non-tail read view refuses in their envelope (#763)", async () => {
   assert.equal(parsed.success, true);
   assert.equal(parsed.data?.error.code, "journal_unavailable");
   delete globalThis.__TAURI__;
+});
+
+// ---- the reject gate (0.18 piece 8): the pure law, pinned without a
+// ---- DOM — the live gate and the question itself are the vitest and
+// ---- chrome harness's words.
+
+test("the reject gate asks only the attention row's destructive verb", () => {
+  assert.equal(rejectGateDecision({ inAttentionRow: true, buttonText: "Reject", armed: false }), "ask");
+  assert.equal(rejectGateDecision({ inAttentionRow: true, buttonText: "Approve", armed: false }), "theirs");
+  assert.equal(rejectGateDecision({ inAttentionRow: false, buttonText: "Reject", armed: false }), "theirs");
+  assert.equal(rejectGateDecision({ inAttentionRow: true, buttonText: "", armed: false }), "theirs");
+});
+
+test("the armed click always passes — the gate never traps its own confirmation", () => {
+  assert.equal(rejectGateDecision({ inAttentionRow: true, buttonText: "Reject", armed: true }), "pass");
+  assert.equal(rejectGateDecision({ inAttentionRow: false, buttonText: "", armed: true }), "pass");
+});
+
+test("the question's words are the palette's title and their strip's outcome", () => {
+  assert.deepEqual(rejectGateWords("nightly"), {
+    title: "Cancel the workflow?",
+    body: "nightly will not run.",
+  });
+});
+
+test("the gate's jurisdiction word is their attention-row slot", () => {
+  assert.equal(ATTENTION_ROW_SELECTOR, '[data-slot="home-attention-row"]');
 });

@@ -165,7 +165,7 @@ fs.cpSync(DIST, root, { recursive: true });
 // readout a wave quotes.
 const index = path.join(root, "index.html");
 const html = fs.readFileSync(index, "utf8");
-const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI_PINS=[];window.__TAURI_TERMINATED=[];window.__TAURI_SETTINGS={};window.__TAURI_REV=0;window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");if(cmd==="session_pins")return Promise.resolve([...window.__TAURI_PINS]);if(cmd==="session_pin_set"){const id=String(args&&args.id);const p=(args&&args.pinned)===true;if(p&&!window.__TAURI_PINS.includes(id))window.__TAURI_PINS.push(id);if(!p)window.__TAURI_PINS=window.__TAURI_PINS.filter(x=>x!==id);return Promise.resolve([...window.__TAURI_PINS]);}if(cmd==="session_terminate"){window.__TAURI_TERMINATED.push(String(args&&args.agent)+":"+String(args&&args.id));return Promise.resolve(null);}if(cmd==="settings_overrides")return Promise.resolve({...window.__TAURI_SETTINGS});if(cmd==="settings_override_set"){window.__TAURI_SETTINGS[String(args&&args.section)]=(args&&args.body)||{};window.__TAURI_REV=(window.__TAURI_REV||0)+1;return Promise.resolve({...window.__TAURI_SETTINGS,"#rev":window.__TAURI_REV});}return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
+const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI_PINS=[];window.__TAURI_TERMINATED=[];window.__TAURI_SETTINGS={};window.__TAURI_REV=0;window.__TAURI_CANCELLED=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");if(cmd==="wf_cancel"){window.__TAURI_CANCELLED.push(String(args&&args.id));return Promise.resolve(true);}if(cmd==="session_pins")return Promise.resolve([...window.__TAURI_PINS]);if(cmd==="session_pin_set"){const id=String(args&&args.id);const p=(args&&args.pinned)===true;if(p&&!window.__TAURI_PINS.includes(id))window.__TAURI_PINS.push(id);if(!p)window.__TAURI_PINS=window.__TAURI_PINS.filter(x=>x!==id);return Promise.resolve([...window.__TAURI_PINS]);}if(cmd==="session_terminate"){window.__TAURI_TERMINATED.push(String(args&&args.agent)+":"+String(args&&args.id));return Promise.resolve(null);}if(cmd==="settings_overrides")return Promise.resolve({...window.__TAURI_SETTINGS});if(cmd==="settings_override_set"){window.__TAURI_SETTINGS[String(args&&args.section)]=(args&&args.body)||{};window.__TAURI_REV=(window.__TAURI_REV||0)+1;return Promise.resolve({...window.__TAURI_SETTINGS,"#rev":window.__TAURI_REV});}return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
 const moduleAt = html.indexOf("<script");
 if (moduleAt < 0) throw new Error("no <script> in dist/index.html — is this the built SPA?");
 fs.writeFileSync(index, html.slice(0, moduleAt) + mock + html.slice(moduleAt));
@@ -241,6 +241,7 @@ let taskDetail = { leg: "not-run" };
 let settings = { leg: "not-run" };
 let attention = { leg: "not-run" };
 let actions = { leg: "not-run" };
+let reject = { leg: "not-run" };
 try {
   await drive();
 } catch (e) {
@@ -565,6 +566,85 @@ async function drive() {
 
   const deskOk = desk.rendered === true && Array.isArray(desk.notices) && desk.notices.length === 0 && Array.isArray(desk.unmapped) && desk.unmapped.length === 0;
 
+  // The reject leg (0.18 piece 8): their dashboard's destructive Reject
+  // asks before it cancels. The Dashboard is one of their dock's windows
+  // (the attention zone lives there, not at /) — the leg opens it with
+  // the dock's own button (the launch menu's door grammar), then drives
+  // the gate: click the row's Reject — the question opens in their
+  // design system's words ("Cancel the workflow?" / "<name> will not
+  // run."), Cancel focused; Esc closes it with the wire unmoved; a
+  // fresh Reject + the destructive answer lets exactly one click
+  // through to their onClick, the door maps the POST, wf_cancel rides
+  // the seam. Every step is read from the page — their origin, their
+  // words.
+  await cdp("Page.navigate", { url: `${base}/` });
+  await sleep(SETTLE_MS);
+  reject = await evaluate(`(async () => {
+    const bootCount = (window.__TAURI_REPORTS || []).length;
+    const rowSel = '[data-slot="home-attention-row"]';
+    const step = (ms) => new Promise((r) => setTimeout(r, ms));
+    const out = { ask: "NO-GATE", esc: "NO-GATE", confirmed: "NO-GATE" };
+    // Their dock's own button opens the Dashboard window (their shell,
+    // their placement); the attention row needs the window's first
+    // overview poll — wait in rounds, honestly.
+    const dockBtn = document.querySelector('nav[aria-label="Dock"] button[data-app="dashboard"]');
+    if (!dockBtn) return JSON.stringify({ ...out, ask: "NO-DOCK", text: document.body.innerText.slice(0, 120) });
+    dockBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    let rejectBtn = null;
+    for (let round = 0; round < 6; round++) {
+      await step(2000);
+      rejectBtn = [...document.querySelectorAll(rowSel + " button")].find((b) => (b.textContent || "").trim() === "Reject") || null;
+      if (rejectBtn) break;
+    }
+    const gate = () => document.querySelector('[data-testid="drover-reject-gate"]');
+    if (!rejectBtn) return JSON.stringify({ ...out, ask: "NO-REJECT-ROW", text: document.body.innerText.slice(0, 200) });
+    rejectBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    await step(1000);
+    const q = gate();
+    const rejectsWhileOpen = (window.__TAURI_REPORTS || []).slice(bootCount).filter((r) => r.includes("POST /api/tasks/w-gate/reject"));
+    out.ask = q
+      ? (q.textContent || "").includes("Cancel the workflow?") &&
+        (q.textContent || "").includes("gated will not run.") &&
+        document.activeElement === document.querySelector('[data-testid="drover-reject-gate-cancel"]') &&
+        rejectsWhileOpen.length === 0
+        ? "asked"
+        : "wrong-words:" + (q.textContent || "").slice(0, 80) + "|focus:" + String(document.activeElement?.getAttribute?.("data-testid")) + "|fired:" + rejectsWhileOpen.length
+      : "NO-GATE";
+    // Esc always closes the question, and silence stays silence.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await step(1000);
+    const firedAfterEsc = (window.__TAURI_REPORTS || []).slice(bootCount).filter((r) => r.includes("POST /api/tasks/w-gate/reject"));
+    out.esc = gate() === null && firedAfterEsc.length === 0 ? "closed" : "leaked:" + String(gate() !== null) + ":" + firedAfterEsc.length;
+    // The destructive answer: one armed pass, their onClick, the door, the seam.
+    const again = [...document.querySelectorAll(rowSel + " button")].find((b) => (b.textContent || "").trim() === "Reject") || null;
+    if (!again) return JSON.stringify({ ...out, confirmed: "NO-REJECT-SECOND" });
+    again.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    await step(1000);
+    const confirm = document.querySelector('[data-testid="drover-reject-gate-confirm"]');
+    if (!confirm) return JSON.stringify({ ...out, confirmed: "NO-CONFIRM" });
+    confirm.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+    await step(2500);
+    const fresh = (window.__TAURI_REPORTS || []).slice(bootCount);
+    const cancelled = window.__TAURI_CANCELLED || [];
+    out.confirmed =
+      gate() === null &&
+      fresh.some((r) => r.includes("mapped POST /api/tasks/w-gate/reject")) &&
+      cancelled.includes("w-gate")
+        ? "landed"
+        : "missed:gate:" + String(gate() !== null) + ":reports:" + fresh.filter((r) => r.includes("reject")).join("|") + ":seam:" + cancelled.join(",");
+    return JSON.stringify({
+      ...out,
+      askedReports: fresh.filter((r) => r.startsWith("asked ") || r.startsWith("dismissed ") || r.startsWith("confirmed ")),
+      reports: fresh.slice(-8),
+    });
+  })()`).then((s) => JSON.parse(s));
+  console.log(`HARNESS rejectProbe=${JSON.stringify(reject)}`);
+
+  const rejectOk =
+    reject.ask === "asked" &&
+    reject.esc === "closed" &&
+    reject.confirmed === "landed";
+
   // The tasks leg (the 1376 queue's next surface): the board mirrored —
   // their /tasks reading the fleet's workflows through the catalog door.
   // The inventory law is re-checked ON this surface, and the grid's own
@@ -719,7 +799,7 @@ async function drive() {
     dead.rendered === true &&
     Array.isArray(dead.notices) && dead.notices.length === 0 &&
     Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
-  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk && attentionOk && actionsOk;
+  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk && attentionOk && actionsOk && rejectOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An

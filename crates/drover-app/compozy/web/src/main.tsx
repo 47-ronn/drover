@@ -5,6 +5,7 @@ import ReactDOM from "react-dom/client";
 import { TooltipProvider, UIProvider } from "@compozy/ui";
 
 import { installDroverBridge, seedDeskFocus } from "./integrations/drover-bridge";
+import { installRejectGate } from "./integrations/bridge-reject-gate-dialog";
 import { mountLaunchMenu } from "./integrations/launch-menu/launcher";
 import { restoreScrollOutsideShell } from "@/lib/router-scroll-restoration";
 import { setActiveWorkspaceId } from "@/systems/workspace";
@@ -24,6 +25,10 @@ import "./styles.css";
 // below: the owner asked for a menu at once, at scale (2026-12-30), and
 // it is drover's surface — built from THEIR tokens, opening THEIR apps.
 installDroverBridge();
+// The reject gate (0.18 piece 8): their dashboard's destructive Reject
+// asks the palette's question first — same boot moment, their components
+// untouched.
+installRejectGate();
 mountLaunchMenu();
 
 // The desk is the default destination (709): their palette's tool verbs
