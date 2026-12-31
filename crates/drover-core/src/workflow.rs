@@ -273,7 +273,7 @@ pub struct Workflow {
     /// `stalled`. `needs_human` is exempt — a human holds it, deliberately.
     #[serde(default)]
     pub state_changed_at: u64,
-    /// Wake condition (Compozy): a deadline (Unix ms) after arming — when it
+    /// Wake condition (drover): a deadline (Unix ms) after arming — when it
     /// passes, the join is considered MET even if the sources are not all
     /// terminal (whatever finished rides along in the context; a workflow with
     /// no sources + a wake is a pure timer). `None` = sleep until the sources

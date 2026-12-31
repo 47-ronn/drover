@@ -9,7 +9,7 @@ use super::*;
 // === workflows board rows =================================================
 
 /// (workflow, group label) in board order: NEEDS YOU first, then running/
-/// verifying, then waiting, then ended (compozy's board as a flat grouped
+/// verifying, then waiting, then ended (drover's board as a flat grouped
 /// list; the labels are the help's own words — the 1046 pin cross-checks).
 pub(crate) fn board_rows(board: &Board) -> Vec<(Workflow, &'static str)> {
     let label = |s: &str| match WfState::parse(s) {
@@ -284,7 +284,7 @@ pub(super) fn render(f: &mut ratatui::Frame, board: &Board, ui: &mut Ui) {
     .areas(f.area());
 
     // Header: brand · room · link · counts · view · NEEDS YOU (the one loud
-    // thing on screen, compozy's rule) — tiered by width so the loud words
+    // thing on screen, drover's rule) — tiered by width so the loud words
     // survive first (BACKLOG #23: at 60 columns the static session identity
     // survived while the view marker and the alarm clipped).
     {

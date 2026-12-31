@@ -381,7 +381,7 @@ async fn provider_catalog_refresh(fleet: tauri::State<'_, Fleet>) -> Result<Cata
     provider_catalog_refresh_impl(&fleet).await
 }
 
-/// `front_report` — the front's log door (0.6): the compozy app doesn't
+/// `front_report` — the front's log door (0.6): the drover app doesn't
 /// call `state()` (their transport is fetch, not the shell's snapshot
 /// invoke), so the health-check rebinds here: the bridge reports its
 /// install and every API call it sees — the app log carries the
@@ -469,10 +469,10 @@ mod external_link_tests {
     fn the_help_menus_four_links_are_absolute_https() {
         // Their real destinations (os/components/menubar/help-menu.tsx).
         for url in [
-            "https://compozy.com/docs/",
-            "https://compozy.com/marketplace/",
-            "https://compozy.com/changelog/",
-            "https://github.com/compozy/compozy/issues",
+            "https://github.com/47-ronn/drover/blob/main/README.md",
+            "https://github.com/47-ronn/drover",
+            "https://github.com/47-ronn/drover/releases",
+            "https://github.com/47-ronn/drover/issues",
         ] {
             assert_eq!(
                 external_url(url).as_deref(),
@@ -980,7 +980,7 @@ fn wf_cancel_impl(fleet: &Fleet, id: &str) -> Result<bool, String> {
     Ok(ok)
 }
 
-/// `wf_arm` — the palette's arm verb (0.8 «палитра», compozy era): the
+/// `wf_arm` — the palette's arm verb (0.8 «палитра», drover era): the
 /// CLI's arm path through the same boundary. The store's insert IS the
 /// contract guard (validate_spine — an empty name/dst/prompt refuses at
 /// the boundary; the front's arg bar refuses even earlier and the invoke
@@ -1284,7 +1284,7 @@ fn break_body(name: &str, ending: &str, unseen: bool, note: Option<&str>) -> Str
 }
 
 /// The terminal stream (0.3, slice 1 — read-only): the cache the pane
-/// poller fills is scanned ~1 Hz; changed screens leave as compozy v3
+/// poller fills is scanned ~1 Hz; changed screens leave as drover v3
 /// `output` frames, vanished panes as `exit` — the app is the ONLY
 /// emitter (the front never polls, never opens a socket of its own).
 /// Logs carry the target and byte count, never the screen text.

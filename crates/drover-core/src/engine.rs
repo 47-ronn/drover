@@ -734,7 +734,7 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
 }
 
 /// `armed`: resolve the sources, apply the join (or the wake deadline), park
-/// or dispatch. The wake condition ([`Workflow::wake_at`], Compozy's
+/// or dispatch. The wake condition ([`Workflow::wake_at`], drover's
 /// "wake when time passes") fires the join even while sources are pending —
 /// whatever finished rides along, everything else is marked `timeout` in the
 /// context.
@@ -1001,7 +1001,7 @@ async fn step_armed<F: Fleet>(
             join_met(store, fleet, wf, &ctx, false, initiator, events).await
         }
         // Deadline passed with the join NOT met: fire anyway — every pending
-        // source is an explicit `timeout` row in the context (Compozy wake).
+        // source is an explicit `timeout` row in the context (drover wake).
         (_, false) if woken => {
             let _ = store.record(
                 "wake",

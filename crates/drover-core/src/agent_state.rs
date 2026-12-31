@@ -328,7 +328,7 @@ pub fn next_waiting(states: &[Option<AgentState>], from: usize) -> Option<usize>
 /// state took over? (waves 787/789) The waiting state is on the strip and
 /// the tree, but an operator deep in a workflow or watching another pane
 /// never looks there — the pane that holds a question for them must
-/// speak, the same compozy rule as the needs-you transition (P1.3), pane
+/// speak, the same drover rule as the needs-you transition (P1.3), pane
 /// edition. And the pane that DIED speaks louder: a workflow waiting on
 /// it would otherwise stall silently for hours before anyone looks.
 /// Pure policy:

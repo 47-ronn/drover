@@ -1,7 +1,7 @@
 //! The console — drover as a **wrapper around agents** (the herdr-app lesson):
 //! the main area IS the agent's terminal (live pane screen via `pane_read`,
 //! typing goes straight into it via `pane_send`), a quiet sidebar for the
-//! fleet, and a board for workflows (the compozy lesson: NEEDS YOU is the
+//! fleet, and a board for workflows (the drover lesson: NEEDS YOU is the
 //! only loud thing on the screen). Three views — Screen / Workflows /
 //! Models — switched with 1/2/3 or Tab; `?` (F1) shows help.
 //!
@@ -315,7 +315,7 @@ const RESCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// (6 s) so the engine's honest words win the race, never the worker's.
 const DIAG_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
-// === palette: one meaning per color (herdr/compozy lesson) ==============
+// === palette: one meaning per color (herdr/drover lesson) ==============
 
 pub struct Palette {
     /// Focus, selection, brand, the caret — gruvbox blue (aqua-ish, calm).
@@ -2284,7 +2284,7 @@ fn app(
             }
         }
         // Transitions (needs you / ended) become toasts, whatever view you
-        // are in — the compozy lesson: NEEDS YOU is the one loud thing.
+        // are in — the drover lesson: NEEDS YOU is the one loud thing.
         ui.note_changes(&snapshot);
         // The mail lifecycle toasts too — a FAILED delivery is loud
         // (audit: the operator's message could vanish unheard).
@@ -3454,7 +3454,7 @@ fn open_src_picker_with_tasks(
 
 // === hosts view: the fleet as a tree =====================================
 //
-// The compozy session-list lesson: things that belong to a host nest UNDER it
+// The drover session-list lesson: things that belong to a host nest UNDER it
 // and draw with tree rails (├─ / └─), collapsed until asked. Here a host
 // opens into the CLIs found on it, and a CLI into the panes running it.
 

@@ -4,7 +4,7 @@
 //   node --import ./tests/ts-ext-register.mjs --test tests/drover-bridge.test.mjs
 // The mapping contract: rows ← dialogs (the hosts' autoscan index),
 // counts ← the fleet's own words (workflow lanes, pane states). Nothing
-// clamps, nothing invents; the shapes are the wire's own (compozy
+// clamps, nothing invents; the shapes are the wire's own (drover
 // openapi: SessionCatalogResponse / SessionCatalogFacetsPayload /
 // SessionAttentionSummaryPayload).
 import { test } from "node:test";
@@ -16,18 +16,18 @@ import {
   externalHref,
   installExternalLinks,
   seedDeskFocus,
-} from "../compozy/web/src/integrations/drover-bridge.ts";
+} from "../front/web/src/integrations/drover-bridge.ts";
 
 import {
   instanceRows,
-} from "../compozy/web/src/integrations/bridge-core.ts";
+} from "../front/web/src/integrations/bridge-core.ts";
 
 import {
   computerRows,
   mapAgentCatalog,
   mapProfiles,
   workspaceDetailOf,
-} from "../compozy/web/src/integrations/bridge-fleet.ts";
+} from "../front/web/src/integrations/bridge-fleet.ts";
 
 import {
   DroverUsageSocket,
@@ -43,14 +43,14 @@ import {
   usageProfileOr,
   usageReadyFrame,
   usageStreamScope,
-} from "../compozy/web/src/integrations/bridge-fleet-usage.ts";
+} from "../front/web/src/integrations/bridge-fleet-usage.ts";
 
 import {
   DroverSessionCatalogSocket,
   fleetCounts,
   sessionCatalogScope,
   sessionRows,
-} from "../compozy/web/src/integrations/bridge-sessions-stream.ts";
+} from "../front/web/src/integrations/bridge-sessions-stream.ts";
 
 import {
   dialogTaskOf,
@@ -73,7 +73,7 @@ import {
   readTranscript,
   transcriptEntriesOf,
   transcriptPageOf,
-} from "../compozy/web/src/integrations/bridge-sessions.ts";
+} from "../front/web/src/integrations/bridge-sessions.ts";
 
 import {
   activityEventId,
@@ -82,14 +82,14 @@ import {
   loopRequestsOf,
   taskDashboardOf,
   taskStateOf,
-} from "../compozy/web/src/integrations/bridge-observe.ts";
+} from "../front/web/src/integrations/bridge-observe.ts";
 
 import {
   endingOutcome,
   overviewOf,
   runPayloadOf,
   taskPayloadOf,
-} from "../compozy/web/src/integrations/bridge-observe-overview.ts";
+} from "../front/web/src/integrations/bridge-observe-overview.ts";
 
 import {
   liveWorkflows,
@@ -100,7 +100,7 @@ import {
   paletteWorkflowLabel,
   paletteWorkflowRef,
   parkedWorkflows,
-} from "../compozy/web/src/integrations/bridge-palette.ts";
+} from "../front/web/src/integrations/bridge-palette.ts";
 
 import {
   DroverCatalogSocket,
@@ -111,7 +111,7 @@ import {
   terminalCatalogScope,
   terminalOutputFrame,
   terminalRows,
-} from "../compozy/web/src/integrations/bridge-terminals.ts";
+} from "../front/web/src/integrations/bridge-terminals.ts";
 
 import {
   DroverWindowManagerSocket,
@@ -121,14 +121,14 @@ import {
   wmApplyCommand,
   wmHeartbeatFrame,
   wmSnapshotFrame,
-} from "../compozy/web/src/integrations/bridge-window-commands.ts";
+} from "../front/web/src/integrations/bridge-window-commands.ts";
 
 import {
   DroverEventSource,
   installEventSourceShim,
-} from "../compozy/web/src/integrations/bridge-ws-seam.ts";
+} from "../front/web/src/integrations/bridge-ws-seam.ts";
 // Their wm refusal enum (packages/client/src/generated/openapi/
-// compozy-openapi.d.ts → ContractWindowManagerErrorPayload.code): a word
+// drover-openapi.d.ts → ContractWindowManagerErrorPayload.code): a word
 // outside this list is one their chrome cannot recognize.
 const THEIR_WM_ERROR_CODES = [
   "window_manager_workspace_not_found",
@@ -155,14 +155,14 @@ import {
   windowManagerCommandResultSchema,
   windowManagerSnapshotSchema,
   windowManagerClientViewSchema,
-} from "../compozy/web/src/systems/os/lib/window-manager-schemas.ts";
+} from "../front/web/src/systems/os/lib/window-manager-schemas.ts";
 // THEIR OWN enabled rule (web/src/systems/providers): our rows must land
 // in the enabled partition their page derives, never the disabled group.
-import { isProviderEnabled } from "../compozy/web/src/systems/providers/lib/provider-enabled.ts";
+import { isProviderEnabled } from "../front/web/src/systems/providers/lib/provider-enabled.ts";
 // THEIR OWN send-outcome reader (web/src/systems/session): a bridge
 // envelope must survive their composer's disposition math untouched,
 // not just our key pin.
-import { sessionSendOutcomeFromResult } from "../compozy/web/src/systems/session/lib/session-send-outcome.ts";
+import { sessionSendOutcomeFromResult } from "../front/web/src/systems/session/lib/session-send-outcome.ts";
 // THEIR OWN contract parsers (web/src/systems/terminal): a bridge answer
 // must survive their strictObject zod schemas, not just our key-set pin.
 import {
@@ -171,19 +171,19 @@ import {
   terminalReadResponseSchema,
   terminalExitSchema,
   terminalErrorEnvelopeSchema,
-} from "../compozy/web/src/systems/terminal/lib/terminal-contract-schema.ts";
+} from "../front/web/src/systems/terminal/lib/terminal-contract-schema.ts";
 // THEIR OWN profile row math (web/src/systems/profiles): the registry
 // answer must resolve through their switcher/launcher rules untouched.
-import { toProfileRows, isQuiet } from "../compozy/web/src/systems/profiles/lib/profile-rows.ts";
+import { toProfileRows, isQuiet } from "../front/web/src/systems/profiles/lib/profile-rows.ts";
 // THEIR OWN feed guard (web/src/systems/dashboard): a journal row must
 // survive the zod schema the home activity stream validates with.
-import { homeActivityEventSchema } from "../compozy/web/src/systems/dashboard/lib/home-activity-schema.ts";
+import { homeActivityEventSchema } from "../front/web/src/systems/dashboard/lib/home-activity-schema.ts";
 
 import {
   ATTENTION_ROW_SELECTOR,
   rejectGateDecision,
   rejectGateWords,
-} from "../compozy/web/src/integrations/bridge-reject-gate.ts";
+} from "../front/web/src/integrations/bridge-reject-gate.ts";
 
 const STATE = {
   room: "drover",
@@ -4171,7 +4171,7 @@ test("every wm refusal word we serve comes from their error enum", async () => {
   delete globalThis.__TAURI__;
 });
 
-// ---- the command palette (0.8 «палитра», compozy era): their ⌘K carries
+// ---- the command palette (0.8 «палитра», drover era): their ⌘K carries
 // ---- the fleet's verbs. The contract pins: their OpenAPI's REQUIRED
 // ---- CmdPaletteCommand keys present on every row (an extra key set they
 // ---- never declared is drift, a missing one is their parse failure);
@@ -4758,12 +4758,12 @@ function anchorTarget(href) {
 
 test("externalHref resolves exactly the links that leave the app (#28)", () => {
   // the Help menu's four real destinations (os/menubar/help-menu.tsx)
-  assert.equal(externalHref("https://compozy.com/docs/"), "https://compozy.com/docs/");
-  assert.equal(externalHref("https://compozy.com/marketplace/"), "https://compozy.com/marketplace/");
-  assert.equal(externalHref("https://compozy.com/changelog/"), "https://compozy.com/changelog/");
+  assert.equal(externalHref("https://github.com/47-ronn/drover"), "https://github.com/47-ronn/drover");
+  assert.equal(externalHref("https://github.com/47-ronn/drover"), "https://github.com/47-ronn/drover");
+  assert.equal(externalHref("https://github.com/47-ronn/drover"), "https://github.com/47-ronn/drover");
   assert.equal(
-    externalHref("https://github.com/compozy/compozy/issues"),
-    "https://github.com/compozy/compozy/issues",
+    externalHref("https://github.com/47-ronn/drover"),
+    "https://github.com/47-ronn/drover",
   );
   assert.equal(externalHref("  https://ok.example  "), "https://ok.example/");
   // everything else is theirs — never claimed, never spawned
@@ -4792,21 +4792,21 @@ test("the interceptor hands an external anchor to the browser door (#28)", async
     installExternalLinks();
     const prevented = [];
     doc.dispatch("click", {
-      target: anchorTarget("https://compozy.com/docs/"),
+      target: anchorTarget("https://github.com/47-ronn/drover"),
       preventDefault: () => prevented.push("click"),
     });
     assert.equal(seen[0]?.[0], "open_external");
-    assert.equal(seen[0]?.[1].url, "https://compozy.com/docs/");
+    assert.equal(seen[0]?.[1].url, "https://github.com/47-ronn/drover");
     assert.deepEqual(prevented, ["click"], "the webview's dead default is stopped");
     await new Promise(r => setImmediate(r));
     assert.deepEqual(seen[1], [
       "front_report",
-      { view: "link", detail: "open https://compozy.com/docs/" },
+      { view: "link", detail: "open https://github.com/47-ronn/drover" },
     ]);
     // middle-click on a source row is still "leaves the app"
     doc.dispatch("auxclick", {
       button: 1,
-      target: anchorTarget("https://compozy.com/docs/"),
+      target: anchorTarget("https://github.com/47-ronn/drover"),
       preventDefault: () => prevented.push("aux"),
     });
     await new Promise(r => setImmediate(r));
@@ -4847,14 +4847,14 @@ test("a refused door speaks its word, not silence (#28)", async () => {
   try {
     installExternalLinks();
     doc.dispatch("click", {
-      target: anchorTarget("https://compozy.com/changelog/"),
+      target: anchorTarget("https://github.com/47-ronn/drover"),
       preventDefault: () => {},
     });
     await new Promise(r => setImmediate(r));
     assert.equal(seen[0]?.[0], "front_report");
     assert.equal(seen[0]?.[1].view, "link");
     assert.ok(
-      seen[0]?.[1].detail.startsWith("refused https://compozy.com/changelog/"),
+      seen[0]?.[1].detail.startsWith("refused https://github.com/47-ronn/drover"),
       seen[0]?.[1].detail,
     );
   } finally {

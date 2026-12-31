@@ -31,7 +31,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const DIST = process.argv[2] ?? path.join(import.meta.dirname, "..", "compozy", "web", "dist");
+const DIST = process.argv[2] ?? path.join(import.meta.dirname, "..", "drover", "web", "dist");
 const CHROME = process.env.DROVER_CHROME_BIN ?? "google-chrome";
 const SETTLE_MS = 4_000;
 const NOTICES = [

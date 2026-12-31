@@ -1,4 +1,4 @@
-//! The hosts tree (the compozy session-list lesson): a host's CLIs nest under
+//! The hosts tree (the drover session-list lesson): a host's CLIs nest under
 //! it, a CLI's live panes under that, all collapsed until asked. Pure builder
 //! → no console, no wire.
 

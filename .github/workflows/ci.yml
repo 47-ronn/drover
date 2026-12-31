@@ -35,7 +35,7 @@ jobs:
         run: cargo doc --no-deps
       - name: tests
         run: cargo test --workspace
-      # The front gate: the app's front is compozy's vendored web app
+      # The front gate: the app's front is drover's vendored web app
       # (BACKLOG 0.6) — its own tooling (bun workspace) owns its tests.
       # The old self-built front's node pins died with frontend/ (the
       # owner's call, commit 441b37d).
@@ -75,17 +75,17 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: crates/drover-app/compozy
+        working-directory: crates/drover-app/front
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: install the compozy workspace
+      - name: install the drover workspace
         run: bun install --frozen-lockfile
       - name: vitest (the bridge's contracts live in src/integrations)
-        working-directory: crates/drover-app/compozy/web
+        working-directory: crates/drover-app/front/web
         run: node node_modules/vitest/vitest.mjs run src/integrations
       - name: the bridge's pure-layer harness (node --test, no bun) — unrun tests die silently (the 988–991 lesson)
         working-directory: crates/drover-app
@@ -155,8 +155,8 @@ jobs:
           build.rs can write the stub itself — found in this job's own
           first run)
         run: |
-          mkdir -p crates/drover-app/compozy/web/dist
-          printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the compozy front is not built — run <code>cd crates/drover-app/compozy/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/compozy/web/dist/index.html
+          mkdir -p crates/drover-app/front/web/dist
+          printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the drover front is not built — run <code>cd crates/drover-app/front/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/front/web/dist/index.html
       - name: "tauri cli — the CARGO subcommand, pinned to the version that
           generated gen/android (gradle's rust plugin invokes `cargo tauri
           android-studio-script`; the npm binary provides no such

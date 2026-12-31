@@ -161,7 +161,7 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                         ui.tree_sel = Some(tree_key(&rows[idx], board));
                         let r = rows[idx].clone();
                         // Click = select, and open the branch if there is one
-                        // (the compozy "click a parent → its children drop
+                        // (the drover "click a parent → its children drop
                         // down" behaviour). Clicking a pane row dives into it.
                         if r.agent_idx != ui.agent_idx {
                             let a = ui.agents();

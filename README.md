@@ -78,13 +78,13 @@ Everywhere: `Tab` cycles views; `M` opens the inbox (list views); `ctrl+g` the f
 
 **Theme: gruvbox.** The console is designed against [gruvbox](https://github.com/morhetz/gruvbox) (dark, medium contrast): accent is its blue `#83a598`, NEEDS YOU its red `#fb4934`, warnings its orange `#fe8019`, frames bg3 `#665c54`, ink on colour blocks bg0 `#282828`. Body text stays the terminal's own foreground, so on a gruvbox terminal it is fg1 `#ebdbb2` and on a light terminal the UI stays readable.
 
-**The header is a status bar** and its loud words are red, visible from every view: `!! N needs you` — and, while the relay link is down, `○ offline`. A **second console in the room** speaks here too (wave 1287): a peer that parks workflows announces `drover:needs-you=N` (+ up to three parked rows) as its roster tags, and your header carries the quieter red word `!! N on <peer> (<id8>…)` — the word travels with zero board sync and zero protocol changes; the workflows live on that console's store, so the `y` lives there too (your own alarm stays the filled/loud one). The **[2] board** carries the same word as a display-only section under your rows (wave 1288) — `── needs you elsewhere ──` with each parked workflow's name, handle and `→ y on <peer>`; the rows are not aims (cursor and mouse cannot reach them — the pointer in their words IS the refusal). Workflow transitions arrive as toasts (`needs you`, `fired → verifying`, `ended: done/failed`) wherever you are — the compozy rule that a run waiting on a human must never be quiet.
+**The header is a status bar** and its loud words are red, visible from every view: `!! N needs you` — and, while the relay link is down, `○ offline`. A **second console in the room** speaks here too (wave 1287): a peer that parks workflows announces `drover:needs-you=N` (+ up to three parked rows) as its roster tags, and your header carries the quieter red word `!! N on <peer> (<id8>…)` — the word travels with zero board sync and zero protocol changes; the workflows live on that console's store, so the `y` lives there too (your own alarm stays the filled/loud one). The **[2] board** carries the same word as a display-only section under your rows (wave 1288) — `── needs you elsewhere ──` with each parked workflow's name, handle and `→ y on <peer>`; the rows are not aims (cursor and mouse cannot reach them — the pointer in their words IS the refusal). Workflow transitions arrive as toasts (`needs you`, `fired → verifying`, `ended: done/failed`) wherever you are — the drover rule that a run waiting on a human must never be quiet.
 
 **Terminal notifications** (P1.3): on a transition into `NEEDS YOU` drover also emits an **OSC 9** desktop notification to your terminal (ghostty / iTerm2 / WezTerm / kitty; wrapped in tmux passthrough inside tmux), with **BEL** as the fallback on terminals that can't do OSC 9 — once per transition, never repeated while parked. `[ui] notify = "osc9" | "bell" | "off"` in `<config-dir>/config.toml` (default `osc9`). **The terminal tab title speaks too** (OSC 0, raw + tmux-passthrough twin): `drover · <place>` — the aimed agent (with the pane when several) on `[1]`, the view word on `[2]`/`[3]` — and while anyone is parked the shout **leads**: `!! N needs you · drover · <place>`, so the one loud words follow you to another tab. Writes only when the words move; quit (or death) restores a plain `drover` — a dead console never haunts the tab bar. Titles are sanitized (control bytes stripped, 200 chars) — an agent's output cannot smuggle escapes into your terminal through the title.
 
 **Mouse works**: click a host in the sidebar, a workflow row, or the `needs you` list; the wheel scrolls the terminal and moves list selections — on the fleet tree it walks host to host (the focus follows), inside copy mode it moves the copy cursor instead. **Right-click a workflow row or a tree row** to aim it and open that view's **command palette** — every command the surface has, one gesture (the tree is not reshaped: no unfold, no dive); the agent's screen keeps its keys. On the agent's screen a drag selects and copies at once (OSC 52), a double-click takes the word under it (a drag from there extends by whole words), and a drag held at the pane's top/bottom edge walks the buffer (in copy mode the same hold walks the copy cursor, so a selection can cross the viewport while held). The screen view says where your input goes (`input ▏ … → ra:opencode.0`) and how far back you are (`scrolled -40 · end/ctrl+e live`).
 
-**The fleet is a tree, not a flat list** (the compozy session-list lesson). A host row collapses by default and opens into the CLIs found on it (`├─` / `└─` rails), each CLI opens into the panes currently running it, and every level carries its own counts (`1 cli · 21 dialogs`, `3 panes`). A pane whose foreground program is no known CLI (a streaming `yes`, `top`) lands in an honest `other` bucket — the map drops nothing the host's agent hosts. Clicking a host opens it; clicking a pane row jumps straight into that pane's live screen. Rows are ordered stably (drivable hosts first, this orchestrator last), so reconnects never shuffle the list under your cursor. A CLI with more than 8 live panes caps them in the tree and tucks the rest behind one row (`… N more · ⏎ show all`); `⏎`/click on it drops the whole list in, so a host with 30 panes stays scannable. Two same-named hosts in one room (a second console's companion, wave 907) tell themselves apart in the words: the sidebar rows, the tree rows, the screen title and the board's dst word carry the host's `(id8)` — but only while the name is ambiguous; a unique name stays clean. On the board a dst that keeps its bare name as `local (ambiguous)` is the dispatch refusing that name — nobody holds the step until the row is armed with the full id.
+**The fleet is a tree, not a flat list** (the session-list lesson). A host row collapses by default and opens into the CLIs found on it (`├─` / `└─` rails), each CLI opens into the panes currently running it, and every level carries its own counts (`1 cli · 21 dialogs`, `3 panes`). A pane whose foreground program is no known CLI (a streaming `yes`, `top`) lands in an honest `other` bucket — the map drops nothing the host's agent hosts. Clicking a host opens it; clicking a pane row jumps straight into that pane's live screen. Rows are ordered stably (drivable hosts first, this orchestrator last), so reconnects never shuffle the list under your cursor. A CLI with more than 8 live panes caps them in the tree and tucks the rest behind one row (`… N more · ⏎ show all`); `⏎`/click on it drops the whole list in, so a host with 30 panes stays scannable. Two same-named hosts in one room (a second console's companion, wave 907) tell themselves apart in the words: the sidebar rows, the tree rows, the screen title and the board's dst word carry the host's `(id8)` — but only while the name is ambiguous; a unique name stays clean. On the board a dst that keeps its bare name as `local (ambiguous)` is the dispatch refusing that name — nobody holds the step until the row is armed with the full id.
 
 **Nothing is manual on the hosts view.** At startup — and whenever a host joins — drover asks each agent for what it already knows: which agent CLIs the host has (`SessionList`/exec over the same E2E-encrypted wire), and the host's full **dialog history index** (the remote agent maintains a BM25 index over every claude/opencode/codex transcript on its host). The console just shows it: pick a dialog and resume it in place (the host continues it with full context, as an autonomous task — drover tracks the queued task, and the F3 journal speaks both its start and its end), or search everything that host ever discussed. The open dialogs picker rides the same cache: a dialog created while you browse (a workflow you just approved) shows up in the still-open list at the next scan, and ⏎ resumes the dialog the cursor names — the cursor follows its session when the rows shift, not its row number.
 
@@ -93,16 +93,30 @@ Drover is a **send-only peer** (`accepts_commands: false`): visible in the room,
 **The local companion stays alive for the session**: `local` — drover's own peer on this machine — is respawned if it dies (same stable identity, the F3 journal speaks the death and the return, `host joined` marks the comeback). A companion that keeps dying (3 crashes in 10 minutes) is left alone with a loud journal line instead of an endless respawn loop. `--no-local-agent` is the off-switch; a killed child is a fault, not a choice. The desktop app carries the same contract: its window's teardown raises the respawn-watch's stop word before killing the child, so the app never brings the companion back and never orphans it at exit. A task that vanished from its host (the peer answers "no autonomous task") ends its workflow `failed` honestly — `follow-up task <id8> vanished on <host>` — instead of waiting forever.
 
 
+## No telemetry
+
+drover sends nothing to anyone. The console and the desktop app make
+exactly one kind of network connection — the **relay room** your fleet
+lives in (and the local agent socket on the host) — and nothing else: no
+HTTP client, no analytics or crash-reporting SDK, no usage counters, no
+update pings to a vendor, no device identifiers. The vendored front's
+only outbound links are the ones you click (the repo, the issues page),
+and they open in your browser. Everything else — the store, the caches,
+the settings, the session history the hosts index — stays on your
+machines. The same holds for Android: the APK talks to the relay and to
+nothing else.
+
 ## Desktop app (`drover-app`)
 
-The GUI is a **Tauri 2** window whose front is **compozy's actual web
-app** (MIT), vendored whole into `crates/drover-app/compozy/` as a bun
-workspace (web + packages/ui + client + brand) and embedded via the
-custom protocol — the host's final call: no self-built fronts. drover
-itself (engine + companion + relay peer) lives in the app process; the
-webview is their view over **drover's transport bridge**
-(`compozy/web/src/integrations/drover-bridge.ts` — the one sanctioned
-integration point): their client resolves `fetch` at call time by
+The GUI is a **Tauri 2** window whose front is a **vendored web app**
+(MIT — its license travels with it at `front/packages/client/LICENSE`),
+embedded whole under `crates/drover-app/front/` as a bun workspace
+(web + packages/ui + client) and served via the custom protocol — the
+host's final call: no self-built fronts. drover itself (engine +
+companion + relay peer) lives in the app process; the webview is the
+front's view over **drover's transport bridge**
+(`front/web/src/integrations/drover-bridge.ts` — the one sanctioned
+integration point): the front's client resolves `fetch` at call time by
 design, so the bridge wraps it and answers every door their chrome
 opens with drover-core's snapshot, spoken in their own envelopes —
 their zod contracts parse our rows. Computers ← hosts, agent-instances
@@ -152,8 +166,8 @@ room = "…"
 token = "…"        # stays on the machine, never logged
 ```
 
-The compozy front builds standalone (`bun run build` in
-`crates/drover-app/compozy/web`) — and by hand only: there is no
+The front builds standalone (`bun run build` in
+`crates/drover-app/front/web`) — and by hand only: there is no
 `beforeBuildCommand`, because the tauri CLI validates `frontendDist`
 before `build.rs` could seed a stub. Without a built dist a bare
 `cargo build` embeds an honest stub page. The crate's own layout,
@@ -363,7 +377,7 @@ messages: queued ──(engine tick: TaskDispatch)──▶ delivered ──(tas
 | --- | --- |
 | `crates/drover-core` | The engine: relay peer (wire protocol), workflow state machine, SQLite store, board model |
 | `crates/drover-tui` | The `drover` binary: ratatui console + CLI subcommands |
-| `crates/drover-app` | Tauri 2 desktop/Android app: drover-core in process, compozy's front over the transport bridge |
+| `crates/drover-app` | Tauri 2 desktop/Android app: drover-core in process, the vendored front over the transport bridge |
 
 ## Relation to remote-agents
 

@@ -190,8 +190,8 @@ jobs:
           front; the tauri CLI validates frontendDist BEFORE cargo's
           build.rs can write the stub itself — found in CI's own first run)
         run: |
-          mkdir -p crates/drover-app/compozy/web/dist
-          printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the compozy front is not built — run <code>cd crates/drover-app/compozy/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/compozy/web/dist/index.html
+          mkdir -p crates/drover-app/front/web/dist
+          printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the drover front is not built — run <code>cd crates/drover-app/front/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/front/web/dist/index.html
       - name: "tauri cli — the CARGO subcommand, pinned to the version that
           generated gen/android (gradle's rust plugin invokes `cargo tauri
           android-studio-script`; the npm binary provides no such

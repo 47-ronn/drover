@@ -1,6 +1,6 @@
 //! Terminal notifications (P1.3): OSC 9 / BEL on NEEDS YOU transitions.
 //!
-//! The compozy/herdr lesson: a workflow parked on a human must not be quiet.
+//! The drover/herdr lesson: a workflow parked on a human must not be quiet.
 //! The in-app toast lives 5 s and the header badge is easy to miss while you
 //! watch a pane on another machine — a *terminal* notification reaches you
 //! wherever you are. This module is the pure decision layer; `ui::note_changes`

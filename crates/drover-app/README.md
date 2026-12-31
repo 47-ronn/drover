@@ -2,10 +2,11 @@
 
 This crate is the room's **full peer with a window**: drover-core (engine,
 companion, relay peer) runs inside the app process, and the webview shows
-**compozy's actual web app**, vendored whole under `compozy/` — similarity
-to compozy is a requirement, not a preference. The one sanctioned
-integration point is the **transport bridge**
-(`compozy/web/src/integrations/drover-bridge.ts`): their client resolves
+a **vendored web app** (MIT — its license travels with it at
+`front/packages/client/LICENSE`), embedded whole under `front/` — the
+front is theirs, not ours; the one sanctioned integration point is the
+**transport bridge** (`front/web/src/integrations/drover-bridge.ts`): the
+front's client resolves
 `fetch` at call time by design, so the bridge wraps it and answers every
 door their chrome opens with drover-core's snapshot, spoken in their own
 envelopes — their zod contracts parse our rows. Their components are not
@@ -22,8 +23,8 @@ this file is the crate's own build, layout, and honesty map.
 | --- | --- |
 | `src/main.rs` | The desktop door — a shim over `drover_app_lib::run()`, nothing to drift between platforms. |
 | `src/lib.rs` | The library both targets load: tauri commands, the bridge state, the room-file ladder (`room.toml`, flag > env > file > default), the mobile entry point, and the Rust-side tests (`cargo test -p drover-app`). |
-| `compozy/` | Their bun workspace, vendored whole (web + packages/ui + client + brand). Our files live ONLY in `compozy/web/src/integrations/`: the bridge entry, one `bridge-*.ts` file per domain, the vitest contracts in `__tests__/`. |
-| `compozy/web/dist/` | Build artifact, **not tracked**. A fresh checkout has no front; `build.rs` seeds an honest stub page that says so. |
+| `front/` | The vendored bun workspace (web + packages/ui + client). Our files live ONLY in `front/web/src/integrations/`: the bridge entry, one `bridge-*.ts` file per domain, the vitest contracts in `__tests__/`. |
+| `front/web/dist/` | Build artifact, **not tracked**. A fresh checkout has no front; `build.rs` seeds an honest stub page that says so. |
 | `gen/android/` | The committed gradle project (`applicationId dev.drover.app`); `MainActivity` is our notification permission integration point. |
 | `build.rs` | Re-embeds the dist when it changes (a stale front inside the binary is a bug, not a cache) and writes the stub when the dist is missing. |
 | `tests/` | The acceptance harnesses: `drover-bridge.test.mjs` — the bridge's pure layer under `node --test` (no bun needed) — and `chrome-session-page.mjs`, the Chrome harness that drives the real dist in a real browser (see Tests). |
@@ -37,7 +38,7 @@ itself in the android job, and so do you if you skip the front:
 
 ```bash
 # 1. the front (tracked sources → untracked dist):
-cd crates/drover-app/compozy/web
+cd crates/drover-app/front/web
 bun install --frozen-lockfile
 bun run build
 
@@ -104,7 +105,7 @@ Four layers, none of them optional:
 cargo test -p drover-app
 
 # Front contracts — the same command the bridge-tests CI job runs:
-cd crates/drover-app/compozy/web
+cd crates/drover-app/front/web
 node node_modules/vitest/vitest.mjs run src/integrations
 
 # The bridge's pure layer without bun (node ≥22 strips the types;

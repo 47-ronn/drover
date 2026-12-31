@@ -1,5 +1,5 @@
 //! The terminal pipeline's pure layer (BACKLOG 0.3, slice 1): the pane
-//! screens the poller already peeks ride to the fronts as compozy
+//! screens the poller already peeks ride to the fronts as drover
 //! terminal-wire **v3 frames** — the OPERATION vocabulary is the wire's
 //! (`output`, `exit`; MIT, copied by the epic's rule), the transport is
 //! front-native (Tauri events, JSON). One truth, every front: the app
@@ -10,7 +10,7 @@ use crate::{board::SharedBoard, panes::PaneCache, UiRequest};
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// A server→front terminal frame (compozy.terminal.v3 server ops, the
+/// A server→front terminal frame (drover.terminal.v3 server ops, the
 /// subset this stage speaks). `output` is a FULL screen every time —
 /// tmux capture is the truth, the front replaces, never merges.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -483,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_word_is_compozy_v3() {
+    fn the_wire_word_is_drover_v3() {
         let f = TerminalFrame::Output {
             target: "ra:0.0".into(),
             data: "x".into(),

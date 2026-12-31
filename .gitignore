@@ -1,9 +1,9 @@
 target/
-# …unless it is a SOURCE directory: compozy's loop-target components sit
+# …unless it is a SOURCE directory: drover's loop-target components sit
 # in a directory of that name, and the rule above kept three of their
 # files out of git — a fresh clone could not build the front (the
 # worktree find, 2026-12-31).
-!crates/drover-app/compozy/web/src/systems/loops/components/target/
+!crates/drover-app/front/web/src/systems/loops/components/target/
 Cargo.lock.orig
 *.log
 .DS_Store
@@ -11,15 +11,15 @@ Cargo.lock.orig
 # Local iteration docs (prompt, wave journal, backlog) — not for the repo.
 /docs/
 
-# The vendored compozy front is COMMITTED — it is this product's front
+# The vendored drover front is COMMITTED — it is this product's front
 # (host decision, 441b37d). ONLY build artifacts are ignored: node_modules
 # and the built dist (rebuilt by beforeBuildCommand). Tailwind v4 drops
 # classes of gitignored sources — ignoring the source tree gutted the CSS
 # (41KB instead of 370KB, no .bg-primary/.text-fg/...): that was the
 # half-dressed GUI.
-crates/drover-app/compozy/**/node_modules/
-crates/drover-app/compozy/web/dist/
-crates/drover-app/compozy/web/.vite/
+crates/drover-app/front/**/node_modules/
+crates/drover-app/front/web/dist/
+crates/drover-app/front/web/.vite/
 
 # Local operator tooling (the waves loop, health check, console boot) —
 # NEVER committed: it names the owner's hosts and rooms. On disk only.
