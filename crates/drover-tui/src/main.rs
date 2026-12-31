@@ -363,7 +363,16 @@ async fn main() -> Result<()> {
             .with_writer(std::sync::Mutex::new(log_gap::GapWatch::new(file)))
             .init();
     } else {
-        tracing_subscriber::fmt().with_env_filter(log_filter).init();
+        // The documented route (the comment above): STDERR, not the fmt()
+        // default. The default writer is STDOUT — a detached daemon's every
+        // warn died in `Broken pipe` the moment its stdout pipe closed (the
+        // wave-1425 live find: the log file stayed empty while tracing
+        // spam filled stderr), and a verb's warn lines leaked into the
+        // stdout a script parses.
+        tracing_subscriber::fmt()
+            .with_env_filter(log_filter)
+            .with_writer(std::io::stderr)
+            .init();
     }
 
     // ANY panic — the console thread, an engine task, a peer task — must

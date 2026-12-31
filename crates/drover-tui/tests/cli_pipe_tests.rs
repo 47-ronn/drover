@@ -185,3 +185,69 @@ fn a_verb_whose_pipe_stays_live_exits_zero_with_its_words() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The boot's documented route (the `main` comment): verbs & headless speak
+/// tracing to STDERR — "a script's stdout stays clean either way", and a
+/// DETACHED daemon's voice must survive its stdout pipe closing. The fmt()
+/// default writer is stdout, so before the wave-1425 fix every headless warn
+/// died in `Broken pipe` the moment the reader went away (the live find: the
+/// daemon's log file stayed empty while tracing's complaint spam filled
+/// stderr). The pin holds the contract on the REAL binary: an unreachable
+/// relay makes the engine warn deterministically (`connect failed`), and the
+/// words must land on stderr while stdout carries nothing at all.
+#[test]
+fn headless_tracing_speaks_stderr_and_keeps_stdout_clean() {
+    let dir = std::env::temp_dir().join(format!(
+        "drover-headless-route-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock is sane")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create the temp dir");
+    let db = dir.join("headless.db");
+    let cfg = dir.join("cfg");
+
+    // A dead port on loopback: the connect refuses in place, the engine
+    // speaks its warn on the first pass — no room, no companion needed
+    // (--no-local-agent keeps the boot free of child processes).
+    let mut child = Command::new(env!("CARGO_BIN_EXE_drover"))
+        .args([
+            "--headless",
+            "--no-local-agent",
+            "--relay",
+            "ws://127.0.0.1:1",
+            "--room",
+            "probe",
+            "--token",
+            "t",
+            "--db",
+        ])
+        .arg(&db)
+        .arg("--config-dir")
+        .arg(&cfg)
+        .env("RUST_LOG", "warn")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the headless daemon");
+
+    // One generous beat for the first dial to refuse and speak; the retry
+    // backoff starts at 1 s, so the first warn is long since out.
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = child.kill();
+    let output = child.wait_with_output().expect("the daemon reaps");
+    let err = String::from_utf8_lossy(&output.stderr);
+    let out = String::from_utf8_lossy(&output.stdout);
+
+    assert!(
+        err.contains("connect failed"),
+        "the engine's warn lands on stderr: {err}"
+    );
+    assert!(
+        out.trim().is_empty(),
+        "a script's stdout stays clean — no tracing on it: {out:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

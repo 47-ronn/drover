@@ -3072,8 +3072,11 @@ pub async fn run(
             }
             for ev in events {
                 // Workflow lifecycle (fires, ends, stalls) → the console
-                // journal, through the same `note` path as scans so the F3
-                // view shows the whole story of the fleet.
+                // journal, through the same `note` path as scans. The
+                // journal is THIS console's own story — its store rows,
+                // its relay link, its peers (the room hears the needs-you
+                // tags, not these lines: `Peer::note` writes the local
+                // journal, the wire carries no journal channel).
                 peer.note(ev.agent, ev.line).await;
             }
             publish(&board, &peer, &store).await;
