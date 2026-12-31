@@ -296,3 +296,41 @@ fn an_unknown_name_refuses_the_ride_without_landing() {
     assert_eq!(err, "ghost is not in the roster");
     assert_eq!(ui.agent_idx, 1, "the pre-aim survives the refusal");
 }
+
+/// Wave 1411: hosts_tree feeds the host rows from the ONE derivation
+/// ([Ui::pane_aggregate]) — the aimed host's word rides its live strip
+/// (the same panes the [1] sidebar speaks), so the tree's word and the
+/// strip's word cannot disagree.
+#[test]
+fn the_hosts_tree_host_row_speaks_the_aimed_panes_word() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = roster(&mut ui, &["kkk", "local"]);
+    ui.agent_idx = 0;
+    ui.panes = vec![pane("ra:ra0.0", "ra0")];
+    // The aimed pane is SEEN and holds a question (the strip's own truth).
+    ui.pane_activity.insert(
+        pane_key("id-kkk", "ra:ra0.0"),
+        PaneActivity {
+            state: AgentState::Waiting,
+            last_text: String::new(),
+        },
+    );
+    let rows = hosts_tree(&board, &ui);
+    let host = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "kkk")
+        .expect("the aimed host's row exists");
+    assert_eq!(
+        host.agg,
+        Some(AgentState::Waiting),
+        "the aimed host's row speaks its strip's word"
+    );
+    let other = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "local")
+        .expect("the neighbor's row exists");
+    assert_eq!(
+        other.agg, None,
+        "a host with no cached list says NOTHING (no fake ✓)"
+    );
+}

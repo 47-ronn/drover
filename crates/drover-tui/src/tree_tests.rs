@@ -9,6 +9,12 @@ use drover_core::remote_agents_shared::{PaneInfo, SessionMeta};
 use drover_core::{AgentInfo, Board, HostSessions};
 use std::collections::{HashMap, HashSet};
 
+/// The empty aggregate map: rows speak nothing when the console has seen
+/// no pane (honest absence) — the fixture for every pre-1411 shape pin.
+fn empty_agg() -> HashMap<String, Option<drover_core::agent_state::AgentState>> {
+    HashMap::new()
+}
+
 fn agent(id: &str, name: &str) -> AgentInfo {
     AgentInfo {
         id: id.into(),
@@ -75,7 +81,7 @@ fn board_fixture() -> Board {
 #[test]
 fn collapsed_by_default_only_hosts() {
     let b = board_fixture();
-    let rows = build_tree(&b, 0, &[], &HashSet::new());
+    let rows = build_tree(&b, 0, &[], &empty_agg(), &HashSet::new());
     assert_eq!(rows.len(), 2, "two hosts, nothing expanded");
     assert!(rows.iter().all(|r| r.kind == TreeKind::Host));
     // A host with CLIs wears a closed caret; one without, none.
@@ -92,7 +98,7 @@ fn collapsed_by_default_only_hosts() {
 fn twin_host_rows_speak_the_id8_and_unique_names_stay_clean() {
     let mut b = board_fixture();
     b.agents.push(agent("a3", "local")); // the second local → ambiguous
-    let rows = build_tree(&b, 0, &[], &HashSet::new());
+    let rows = build_tree(&b, 0, &[], &empty_agg(), &HashSet::new());
     let hosts: Vec<&str> = rows
         .iter()
         .filter(|r| r.kind == TreeKind::Host)
@@ -113,7 +119,7 @@ fn expanding_a_host_drops_its_clis_with_tree_rails() {
     let b = board_fixture();
     let mut open = HashSet::new();
     open.insert("host:a1".to_string());
-    let rows = build_tree(&b, 0, &[], &open);
+    let rows = build_tree(&b, 0, &[], &empty_agg(), &open);
     let clis: Vec<_> = rows.iter().filter(|r| r.kind == TreeKind::Cli).collect();
     assert_eq!(clis.len(), 1);
     assert_eq!(clis[0].label, "opencode");
@@ -139,7 +145,7 @@ fn panes_nest_under_the_cli_that_runs_them() {
     open.insert("host:a1".to_string());
     open.insert("cli:a1:opencode".to_string());
     open.insert("cli:a1:shell".to_string());
-    let rows = build_tree(&b, 0, &panes, &open);
+    let rows = build_tree(&b, 0, &panes, &empty_agg(), &open);
     let labels: Vec<(&str, &str)> = rows
         .iter()
         .map(|r| (r.prefix.as_str(), r.label.as_str()))
@@ -172,13 +178,13 @@ fn panes_of_another_host_never_leak_into_this_one() {
     open.insert("host:a1".to_string());
     open.insert("host:a2".to_string());
     open.insert("cli:a1:opencode".to_string());
-    let rows = build_tree(&b, 1, &panes, &open);
+    let rows = build_tree(&b, 1, &panes, &empty_agg(), &open);
     assert!(
         !rows.iter().any(|r| r.kind == TreeKind::Pane),
         "a2 has no fetched panes: {rows:#?}"
     );
     // And the host that owns them does show them.
-    let rows_own = build_tree(&b, 0, &panes, &open);
+    let rows_own = build_tree(&b, 0, &panes, &empty_agg(), &open);
     assert_eq!(
         rows_own.iter().filter(|r| r.kind == TreeKind::Pane).count(),
         1
@@ -192,7 +198,7 @@ fn detail_counts_group_headers_are_not_rows() {
     let mut open = HashSet::new();
     open.insert("host:a1".to_string());
     open.insert("cli:a1:opencode".to_string());
-    let rows = build_tree(&b, 0, &[pane("opencode", "opencode")], &open);
+    let rows = build_tree(&b, 0, &[pane("opencode", "opencode")], &empty_agg(), &open);
     assert!(rows.iter().all(|r| !r.label.is_empty()));
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for r in &rows {
@@ -231,7 +237,7 @@ fn a_pane_running_no_known_cli_lands_in_the_other_bucket() {
         pane("w08m", "vim"),     // another no-CLI command
         pane("op0", "opencode"), // the detected CLI's own pane
     ];
-    let rows = build_tree(&b, 0, &panes, &open);
+    let rows = build_tree(&b, 0, &panes, &empty_agg(), &open);
     let shell = rows
         .iter()
         .find(|r| r.kind == TreeKind::Cli && r.label == "shell")
@@ -259,7 +265,13 @@ fn over_cap_panes_collapse_behind_a_show_all_row() {
     // P2 #8: a CLI with more than TREE_PANE_CAP panes shows the cap, then a
     // synthetic "… N more · ⏎ show all" row — the tree stays usable at 30 panes.
     let b = board_fixture();
-    let rows = build_tree(&b, 0, &opencode_panes(12), &open_opencode_cli());
+    let rows = build_tree(
+        &b,
+        0,
+        &opencode_panes(12),
+        &empty_agg(),
+        &open_opencode_cli(),
+    );
     let shown = rows.iter().filter(|r| r.kind == TreeKind::Pane).count();
     assert_eq!(shown, 8, "only the cap is shown: {rows:#?}");
     let more = rows
@@ -279,7 +291,7 @@ fn show_all_key_reveals_every_pane_and_drops_the_more_row() {
     let b = board_fixture();
     let mut open = open_opencode_cli();
     open.insert("more:a1:opencode".to_string());
-    let rows = build_tree(&b, 0, &opencode_panes(12), &open);
+    let rows = build_tree(&b, 0, &opencode_panes(12), &empty_agg(), &open);
     assert_eq!(
         rows.iter().filter(|r| r.kind == TreeKind::Pane).count(),
         12,
@@ -295,7 +307,13 @@ fn show_all_key_reveals_every_pane_and_drops_the_more_row() {
 fn at_the_cap_no_show_all_row_appears() {
     // P2 #8: the cap is not a tax on exactly-cap-sized CLIs.
     let b = board_fixture();
-    let rows = build_tree(&b, 0, &opencode_panes(8), &open_opencode_cli());
+    let rows = build_tree(
+        &b,
+        0,
+        &opencode_panes(8),
+        &empty_agg(),
+        &open_opencode_cli(),
+    );
     assert_eq!(rows.iter().filter(|r| r.kind == TreeKind::Pane).count(), 8);
     assert!(!rows.iter().any(|r| r.kind == TreeKind::More));
 }
@@ -312,7 +330,7 @@ use crate::ui::{retarget_tree_idx, tree_key};
 fn two_pane_rows() -> (Vec<TreeRow>, Board) {
     let b = board_fixture();
     let panes = vec![pane("one", "opencode"), pane("two", "opencode")];
-    let rows = build_tree(&b, 0, &panes, &open_opencode_cli());
+    let rows = build_tree(&b, 0, &panes, &empty_agg(), &open_opencode_cli());
     (rows, b)
 }
 
@@ -325,7 +343,13 @@ fn the_tree_cursor_follows_its_pane_row_when_one_above_dies() {
     // The cursor is aimed at `two` (its key).
     let key = tree_key(&rows[two], &b);
     // `one` dies outside: the fresh rows lost it, `two` moved up.
-    let fresh = build_tree(&b, 0, &[pane("two", "opencode")], &open_opencode_cli());
+    let fresh = build_tree(
+        &b,
+        0,
+        &[pane("two", "opencode")],
+        &empty_agg(),
+        &open_opencode_cli(),
+    );
     let (idx, sel) = retarget_tree_idx(&fresh, &b, two, Some(&key));
     assert_eq!(
         fresh[idx].label, "two:opencode",
@@ -348,6 +372,7 @@ fn the_tree_cursor_follows_when_a_pane_starts_above() {
             pane("one", "opencode"),
             pane("two", "opencode"),
         ],
+        &empty_agg(),
         &open_opencode_cli(),
     );
     let (idx, sel) = retarget_tree_idx(&fresh, &b, two, Some(&key));
@@ -370,7 +395,13 @@ fn a_row_that_is_gone_keeps_the_clamped_place_and_rekeys() {
     // roster too, so the clamped place lands on the sibling pane row.
     let mut bare = b.clone();
     bare.agents.pop();
-    let fresh = build_tree(&bare, 0, &[pane("one", "opencode")], &open_opencode_cli());
+    let fresh = build_tree(
+        &bare,
+        0,
+        &[pane("one", "opencode")],
+        &empty_agg(),
+        &open_opencode_cli(),
+    );
     let (idx, sel) = retarget_tree_idx(&fresh, &bare, two, Some(&key));
     assert_eq!(
         idx,
@@ -398,7 +429,7 @@ fn a_subtree_collapse_keeps_the_eye_on_its_host_not_the_neighbor() {
     // row, `a2` follows at the clamped index.
     let mut fresh_b = b.clone();
     fresh_b.agents.push(agent("a2", "neighbor"));
-    let fresh = build_tree(&fresh_b, 0, &[], &HashSet::new());
+    let fresh = build_tree(&fresh_b, 0, &[], &empty_agg(), &HashSet::new());
     assert!(
         fresh
             .iter()
@@ -434,7 +465,7 @@ fn a_host_that_left_still_keeps_the_clamped_place() {
     // so no aimed-host row survives to walk to — the place wins.
     let mut left_b = b.clone();
     left_b.agents = vec![agent("a2", "neighbor")];
-    let fresh = build_tree(&left_b, 0, &[], &HashSet::new());
+    let fresh = build_tree(&left_b, 0, &[], &empty_agg(), &HashSet::new());
     let (idx, sel) = retarget_tree_idx(&fresh, &left_b, two, Some(&key));
     assert_eq!(
         idx,
@@ -458,4 +489,57 @@ fn no_aim_yet_keeps_the_clamped_place() {
     let (idx, sel) = retarget_tree_idx(&rows, &b, 1, None);
     assert_eq!(idx, 1, "nothing aimed: nothing moves");
     assert_eq!(sel, None, "and no aim is invented");
+}
+
+/// Wave 1411: the host row speaks its panes' aggregate word — a held
+/// question is visible on the fleet tree without unfolding (pane rows
+/// render only for the aimed host, so a folded foreign host was silent
+/// even with a question live). The map the console computes rides in as
+/// data; an agent the console has not seen says NOTHING (no fake `✓`).
+#[test]
+fn the_host_row_carries_its_panes_aggregate_word() {
+    use drover_core::agent_state::AgentState;
+    let b = board_fixture();
+    let mut agg: HashMap<String, Option<AgentState>> = HashMap::new();
+    agg.insert("a1".to_string(), Some(AgentState::Waiting));
+    let rows = build_tree(&b, 0, &[], &agg, &HashSet::new());
+    let host = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "kkk")
+        .expect("the a1 host row exists");
+    assert_eq!(
+        host.agg,
+        Some(AgentState::Waiting),
+        "the word the panes say rides the host row"
+    );
+    let other = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "local")
+        .expect("the a2 host row exists");
+    assert_eq!(
+        other.agg, None,
+        "an agent with no seen pane says NOTHING — honest absence"
+    );
+}
+
+/// One slot per kind: pane rows speak their own state (read off the
+/// aimed strip), cli/more rows are furniture — the aggregate is the
+/// HOST row's word alone.
+#[test]
+fn the_aggregate_is_the_host_rows_word_alone() {
+    use drover_core::agent_state::AgentState;
+    let b = board_fixture();
+    let panes = vec![pane("ra0", "bash")];
+    let mut open = HashSet::new();
+    open.insert("host:a1".into());
+    open.insert("cli:a1:shell".into());
+    let mut agg: HashMap<String, Option<AgentState>> = HashMap::new();
+    agg.insert("a1".to_string(), Some(AgentState::Dead));
+    let rows = build_tree(&b, 0, &panes, &agg, &open);
+    let non_host = rows.iter().filter(|r| r.kind != TreeKind::Host);
+    for r in non_host {
+        assert_eq!(r.agg, None, "a {:?} row carries no aggregate", r.kind);
+    }
+    let host = rows.iter().find(|r| r.kind == TreeKind::Host).unwrap();
+    assert_eq!(host.agg, Some(AgentState::Dead), "the host row does");
 }

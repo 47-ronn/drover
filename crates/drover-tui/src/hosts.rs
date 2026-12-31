@@ -64,6 +64,17 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
             Style::new().fg(PAL.subtext)
         };
         let mut spans = vec![Span::styled(format!("{}{}", r.prefix, r.caret), lead_style)];
+        // The host's pane aggregate (wave 1411): the host row speaks the
+        // word its panes already say — folded, cursor elsewhere, it still
+        // answers "does this host hold a question". Same slot as the pane
+        // rows' own glyph (state rides between the caret and the label),
+        // same alphabet, the state's own color.
+        if let Some(st) = r.agg {
+            spans.push(Span::styled(
+                format!("{} ", st.icon()),
+                Style::new().fg(state_color(st)),
+            ));
+        }
         // P1.2: agent-state icon on pane rows (unknown = no marker).
         if r.kind == TreeKind::Pane {
             if let Some(pi) = r.pane_idx {

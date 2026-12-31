@@ -28,6 +28,10 @@ pub(crate) struct TreeRow {
     pub(crate) prefix: String,
     /// Counts shown dim on the right of the label (panes · dialogs).
     pub(crate) detail: String,
+    /// The host's pane AGGREGATE (waves 1410/1411, Host rows only): the
+    /// one word the host's panes speak together — a held question first.
+    /// `None` = nothing seen yet (honest absence, never a fake `✓`).
+    pub(crate) agg: Option<drover_core::agent_state::AgentState>,
     /// Set on the synthetic "… N more" row: the expanded-key that, when added
     /// to `Ui::expanded`, reveals all of the CLI's panes at once (P2 #8).
     pub(crate) more_key: Option<String>,
@@ -122,15 +126,35 @@ fn show_all_key(agent_id: &str, cli_label: &str) -> String {
 
 /// The hosts tree for the console (thin wrapper: the UI's selection state).
 pub(crate) fn hosts_tree(board: &Board, ui: &Ui) -> Vec<TreeRow> {
-    build_tree(board, ui.agent_idx, &ui.panes, &ui.expanded)
+    // The host rows' aggregate words (wave 1411): ONE derivation
+    // ([Ui::pane_aggregate]) per roster agent, computed once per rebuild —
+    // the aimed host's live strip, the fleet cache for the others. The
+    // console's own pty and unseen panes never vote inside.
+    let aimed = board
+        .agents
+        .get(ui.agent_idx)
+        .map(|a| a.id.clone())
+        .unwrap_or_default();
+    let aggregates: std::collections::HashMap<
+        String,
+        Option<drover_core::agent_state::AgentState>,
+    > = board
+        .agents
+        .iter()
+        .map(|a| (a.id.clone(), ui.pane_aggregate(&a.id, &aimed)))
+        .collect();
+    build_tree(board, ui.agent_idx, &ui.panes, &aggregates, &ui.expanded)
 }
 
 /// Build the visible tree rows (only what is expanded). Pure — the console
-/// passes its selection state in, tests pass their own.
+/// passes its selection state in, tests pass their own. `aggregates` maps
+/// an agent's ID to its pane-aggregate word (wave 1411): the tree rows
+/// carry it as data, the renderer paints it.
 pub(crate) fn build_tree(
     board: &Board,
     agent_idx: usize,
     panes_all: &[drover_core::remote_agents_shared::PaneInfo],
+    aggregates: &std::collections::HashMap<String, Option<drover_core::agent_state::AgentState>>,
     expanded: &std::collections::HashSet<String>,
 ) -> Vec<TreeRow> {
     let mut out: Vec<TreeRow> = Vec::new();
@@ -219,6 +243,10 @@ pub(crate) fn build_tree(
             label: crate::screen::row_name(&a.name, &a.id, &board.agents),
             cli: None,
             pane_idx: None,
+            // The host's pane aggregate (wave 1411): the row speaks the
+            // word its panes already say — even folded, even when the
+            // cursor lives on a neighbor.
+            agg: aggregates.get(&a.id).copied().flatten(),
             caret: if has_children {
                 if host_open {
                     "▾ "
@@ -255,6 +283,7 @@ pub(crate) fn build_tree(
             };
             out.push(TreeRow {
                 kind: TreeKind::Cli,
+                agg: None,
                 agent_idx: ai,
                 label: node.label.clone(),
                 cli: node.kind,
@@ -281,6 +310,7 @@ pub(crate) fn build_tree(
                     let rail = if node_last { "     " } else { "  │  " };
                     out.push(TreeRow {
                         kind: TreeKind::Pane,
+                        agg: None,
                         agent_idx: ai,
                         label: format!(
                             "{}:{}",
@@ -299,6 +329,7 @@ pub(crate) fn build_tree(
                     let rail = if node_last { "     " } else { "  │  " };
                     out.push(TreeRow {
                         kind: TreeKind::More,
+                        agg: None,
                         agent_idx: ai,
                         label: format!("… {} more", n_panes - cap),
                         cli: node.kind,

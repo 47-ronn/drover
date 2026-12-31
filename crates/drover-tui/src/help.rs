@@ -210,6 +210,8 @@ drover — the console
               ▸ host → its CLIs → the panes running each CLI
               a pane running no known CLI lands in its own `other`
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
+              a host row carries its panes' aggregate glyph — the
+                word its panes say, folded or not (question first)
               ◉ on a pane row = the pane your screen is watching
               j/k move · PgUp/PgDn page (the page is the tree's height)
               · Home/End ends (the first/last visible row)
@@ -1421,6 +1423,10 @@ mod info_tests {
         assert!(
             HELP.contains("question first) when any pane has been seen"),
             "the aggregate's honest absence is stated"
+        );
+        assert!(
+            HELP.contains("a host row carries its panes' aggregate glyph"),
+            "the wave-1411 tree face is documented where the pane glyphs are"
         );
     }
 

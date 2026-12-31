@@ -57,6 +57,42 @@ impl Ui {
             .get(&pane_key(agent, target))
             .map(|a| a.state)
     }
+
+    /// The agent's aggregate word (waves 1410/1411): the states its panes
+    /// already speak — the AIMED agent's live strip, the fleet cache for
+    /// the others (the same merge the navigator, the sidebar and the tree
+    /// speak — one source of truth per host). The console's own pty never
+    /// votes (the wave-31 rule: the pane you sit in is not a voice — a
+    /// foreign host's cached list may still name it); unseen panes don't
+    /// vote ([`AgentState::aggregate`]); a send-only peer (no list
+    /// anywhere) never grows a glyph. ONE derivation, three faces: the
+    /// screen sidebar's agent rows, the hosts tree's host rows, and any
+    /// future surface that asks "does this host hold a question".
+    pub(crate) fn pane_aggregate(&self, agent_id: &str, aimed_id: &str) -> Option<AgentState> {
+        let own = self.own_session.as_deref().unwrap_or_default();
+        let own_prefix = if own.is_empty() {
+            String::new()
+        } else {
+            format!("{own}:")
+        };
+        let panes = if agent_id == aimed_id {
+            Some(&self.panes)
+        } else {
+            self.fleet.cached_panes().get(agent_id)
+        }?;
+        let states: Vec<Option<AgentState>> = panes
+            .iter()
+            .filter(|p| own_prefix.is_empty() || !p.target.starts_with(&own_prefix))
+            .map(|p| {
+                if p.dead {
+                    Some(AgentState::Dead)
+                } else {
+                    self.pane_state(agent_id, &p.target)
+                }
+            })
+            .collect();
+        AgentState::aggregate(&states)
+    }
     /// Record a freshly read screen for a pane and re-detect its state.
     /// The agent argument is the host's ID (the activity map's key). Waves
     /// 787/789: the transition INTO waiting announces itself quiet, the
