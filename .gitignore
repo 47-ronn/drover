@@ -1,4 +1,9 @@
 target/
+# …unless it is a SOURCE directory: compozy's loop-target components sit
+# in a directory of that name, and the rule above kept three of their
+# files out of git — a fresh clone could not build the front (the
+# worktree find, 2026-12-31).
+!crates/drover-app/compozy/web/src/systems/loops/components/target/
 Cargo.lock.orig
 *.log
 .DS_Store
