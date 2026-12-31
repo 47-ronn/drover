@@ -892,6 +892,18 @@ impl Ui {
         let Ok(list) = panes else {
             return;
         };
+        // BACKLOG #81 (found live in 1397): ONE empty Ok collapsed the
+        // aimed host's whole subtree and the list never recovered — the
+        // same lie as an Err, one door later. While a pending start rides
+        // on THIS host the emptiness is no-news: the strip keeps its last
+        // honest frame and the ask keeps riding (its patience counts
+        // healthy lists — a refused name still speaks its word). With no
+        // ask riding, the emptiness is authoritative: the panes really
+        // died (a kill-session from outside) and the strip follows
+        // reality.
+        if list.is_empty() && pending_host {
+            return;
+        }
         if self.agent_id() == agent {
             // The fleet cache keeps the aimed agent's list too (wave 876):
             // the moment this agent is no longer aimed, its cached targets

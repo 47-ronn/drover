@@ -270,6 +270,107 @@ fn the_tick_poll_enqueues_and_returns_at_once_on_a_stalling_host() {
     );
 }
 
+/// BACKLOG #81 (found live in 1397): ONE empty Ok behind a pending start
+/// collapsed the aimed host's whole subtree and the list never recovered —
+/// the same lie as an Err, one door later. Behind the ask the emptiness is
+/// no-news: the strip keeps its last honest frame, the ask keeps riding
+/// with its patience untouched, and the next HEALTHY list still resolves
+/// the ask.
+#[test]
+fn an_empty_list_behind_a_pending_ask_keeps_the_strip_and_the_ask() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.panes = vec![
+        pane("ra:shell.0", "0"),
+        pane("ra:shell.1", "1"),
+        pane("ra:shell.2", "2"),
+    ];
+    ui.select_pane(1);
+    ui.strip_host = Some("id-local".into());
+    ui.pending_pane = Some(PendingStart {
+        agent: "id-local".into(),
+        name: "3".into(),
+        was_listed: false,
+        polls: 1, // one healthy silent check already spent
+    });
+    ui.drain_panes("id-local".into(), Ok(vec![]));
+    assert_eq!(
+        ui.panes.len(),
+        3,
+        "the empty ok must not flash the strip empty behind the ask"
+    );
+    assert_eq!(
+        ui.pane_sel.as_deref(),
+        Some("ra:shell.1"),
+        "the aim stood through the emptiness"
+    );
+    let p = ui.pending_pane.as_ref().expect("the ask still rides");
+    assert_eq!(
+        p.polls, 1,
+        "the emptiness spent no patience — only healthy lists judge"
+    );
+    // And the ride ends honestly: a healthy list with the pane resolves.
+    ui.apply_pane_list(vec![
+        pane("ra:shell.0", "0"),
+        pane("ra:shell.1", "1"),
+        pane("ra:shell.2", "2"),
+        pane("ra:shell.3", "3"),
+    ]);
+    assert_eq!(
+        ui.pane_sel.as_deref(),
+        Some("ra:shell.3"),
+        "the next healthy list still resolved the ask"
+    );
+}
+
+/// #81, the foreign arm: the pending host answers EMPTY while the
+/// operator aims elsewhere — the verdict consumes foreign lists, so the
+/// emptiness would count toward "never appeared" behind a living pane.
+/// The ask must not spend patience on it.
+#[test]
+fn an_empty_list_for_the_pending_host_while_aimed_elsewhere_spends_no_patience() {
+    let (mut ui, _cap) = ui_with_engine();
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents.push(agent("far"));
+    }
+    ui.agent_idx = 1; // the operator reads the far host
+    ui.strip_host = Some("id-far".into());
+    ui.panes = vec![pane("far:shell.0", "0")];
+    ui.pending_pane = Some(PendingStart {
+        agent: "id-local".into(), // the ask lives on local
+        name: "3".into(),
+        was_listed: false,
+        polls: 0,
+    });
+    ui.drain_panes("id-local".into(), Ok(vec![]));
+    let p = ui.pending_pane.as_ref().expect("the ask still rides");
+    assert_eq!(
+        p.polls, 0,
+        "an empty foreign list must not say 'never appeared' behind a living pane"
+    );
+    assert_eq!(
+        ui.panes.len(),
+        1,
+        "the aimed strip keeps its own host's frame"
+    );
+}
+
+/// #81's honest half: with NO ask riding, an empty Ok is authoritative —
+/// the panes really died (a kill-session from outside) and the strip
+/// follows reality. The guard must not overreach into this case.
+#[test]
+fn an_empty_list_without_an_ask_still_tells_the_truth() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.panes = vec![pane("ra:shell.0", "0"), pane("ra:shell.1", "1")];
+    ui.strip_host = Some("id-local".into());
+    ui.drain_panes("id-local".into(), Ok(vec![]));
+    assert!(
+        ui.panes.is_empty(),
+        "no ask riding — the empty list is the host's honest word"
+    );
+    assert!(ui.pane_sel.is_none(), "the aim let go with the panes");
+}
+
 /// Wave 749 — the LAST keypress that still waited on the wire: PPage
 /// crossing into history re-read with scrollback, and the old inline
 /// read parked the key for the 2-s bg bound on a silent host. Now the
