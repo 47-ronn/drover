@@ -111,8 +111,8 @@ drover — the console
                 older output), n/N repeat the search's way, ⌕ i/n in
                 the footer) ·
                 y or ⏎ yank (OSC52) · o open the link under the
-                cursor (a pane-wrapped link opens WHOLE — the walk
-                rides the wrap seams; xdg-open) · esc or q exit —
+                cursor (a pane-wrapped link opens WHOLE — the pane's
+                capture joins the wraps; xdg-open) · esc or q exit —
                 every yank holds the text inside the console: ctrl+v
                 in the compose line pastes it (see the compose row)
 
@@ -1496,18 +1496,27 @@ mod info_tests {
         );
     }
 
-    /// The o-door's words follow the wave-1154 seam walk: the wrapped
-    /// link opens WHOLE — the old "the row it sits on" workaround is gone.
+    /// The o-door's words follow the capture law (BACKLOG #77): the
+    /// wrapped link opens WHOLE because the pane's capture joins the
+    /// wraps — the old seam-walk words are dead, not a promise.
     #[test]
     fn help_sells_the_whole_wrapped_link() {
         let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             help_flat.contains("a pane-wrapped link opens WHOLE"),
-            "F1 says the seam walk: {help_flat}"
+            "F1 says the whole wrapped link: {help_flat}"
         );
         assert!(
             !help_flat.contains("the row it sits on"),
             "the per-row workaround is dead words"
+        );
+        assert!(
+            !help_flat.contains("rides the wrap seams"),
+            "the seam walk is gone — F1 must not promise it: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("capture joins the wraps"),
+            "F1 names the real mechanism: {help_flat}"
         );
     }
 

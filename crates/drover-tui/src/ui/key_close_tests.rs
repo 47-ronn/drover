@@ -128,8 +128,7 @@ fn o_on_a_linkless_line_says_so_and_copy_mode_stays() {
         crate::copy_mode::link_at(
             &ui.screen.lines().map(str::to_string).collect::<Vec<_>>(),
             cp.cursor.row,
-            cp.cursor.col,
-            200
+            cp.cursor.col
         )
         .as_deref(),
         Some("https://example.com/x"),
