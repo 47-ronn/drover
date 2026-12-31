@@ -247,6 +247,11 @@ export type RouteCtx = {
   key: string;
   query: URLSearchParams;
   rawBody: string | undefined;
+  /** The computer a `/api/computers/{id}/…` proxy read named, when it
+   * named one: the per-computer daemon transport strips to `/api/…`, and
+   * a door that can scope by host reads the label here (the perf find,
+   * 2026-12-31: a paged catalog must page THAT computer's rows). */
+  computer?: string | null;
 };
 
 

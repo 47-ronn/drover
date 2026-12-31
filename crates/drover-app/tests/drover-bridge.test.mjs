@@ -2821,6 +2821,29 @@ test("the history search rides the hosts' engine: the catalog finds dialogs by t
   assert.equal(bounded.truncated, true, "and says so");
 });
 
+test("the catalog is paged by a keyset cursor — and whole when no limit is asked", async () => {
+  // The perf find (2026-12-31): the whole index in one page rendered every
+  // row on every change (~600 ms at 200 dialogs). Their infinite query
+  // pages with `limit` + `cursor`; two pages cover the index exactly once.
+  shell(STATE);
+  const first = await droverFetch("http://local/api/sessions?limit=2").then((r) => r.json());
+  assert.equal(first.sessions.length, 2);
+  assert.equal(first.page.has_more, true);
+  assert.ok(first.page.next_cursor, "the cursor names the page's last place");
+  assert.equal(first.page.total, 4, "the count is the index's");
+  const second = await droverFetch("http://local/api/sessions?limit=2&cursor=" + encodeURIComponent(first.page.next_cursor)).then((r) => r.json());
+  assert.equal(second.sessions.length, 2);
+  assert.equal(second.page.has_more, false);
+  assert.equal(second.page.next_cursor, undefined);
+  const whole = await droverFetch("http://local/api/sessions").then((r) => r.json());
+  assert.equal(whole.sessions.length, 4, "no limit — the whole index, as before");
+  assert.deepEqual(
+    [...first.sessions, ...second.sessions].map((x) => x.id).sort(),
+    whole.sessions.map((x) => x.id).sort(),
+    "two pages cover the index once, no row repeated or skipped",
+  );
+});
+
 test("the live-tail stream is one honest snapshot at open, then quiet", () => {
   const scope = sessionStreamScope("/api/workspaces/drover/sessions/ses_a/stream");
   assert.ok(scope, "the session stream path is the shim's door");

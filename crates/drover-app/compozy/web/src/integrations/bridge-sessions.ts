@@ -8,6 +8,7 @@ import {
   sessionChanged,
   sessionPayloadOf,
   sessionRows,
+  type SessionRow,
   SESSION_PROFILE_ID,
   SESSION_PROFILE_NAME,
   SESSION_WORKSPACE_ID,
@@ -47,15 +48,17 @@ export function mapSessions(
       );
     });
     // Content matches (the fleet's BM25 — `mapSessionsWithContent`) join
-    // AFTER the title matches, in the engine's own order: roster order,
-    // each host's rank. A dialog both roads found stands with the titles.
+    // the title matches; the catalog's ONE order (newest first — a paged
+    // list needs one order for its cursor) arranges them, and a dialog
+    // both roads found stands once.
     const byContent: typeof rows = [];
     for (const id of content) {
       if (byTitle.some((r) => r.id === id)) continue;
       const row = rows.find((r) => r.id === id);
       if (row) byContent.push(row);
     }
-    rows = [...byTitle, ...byContent];
+    const seen = new Set(byTitle.map((r) => r.id));
+    rows = [...byTitle, ...byContent.filter((r) => !seen.has(r.id))];
   }
   if (state) rows = rows.filter((r) => r.state === state);
   // The agent filter is the row's own word (agent_name — the host whose
@@ -83,14 +86,91 @@ export function mapSessions(
   const pinned = query.get("pinned");
   if (pinned === "only") rows = rows.filter((r) => pins?.has(r.id) ?? false);
   else if (pinned === "exclude") rows = rows.filter((r) => !(pins?.has(r.id) ?? false));
+  const { rows: pageRows, page } = pageOf(rows, query, counts);
+  return json(200, { page, sessions: pageRows });
+}
+
+/** The catalog's ONE order — the newest first, ties broken by the host
+ * and the id — so a cursor names a place in it. */
+export type CatalogKey = { updated_at: string; agent_name: string; id: string };
+
+export function catalogKeyOf(row: SessionRow): CatalogKey {
+  return { updated_at: row.updated_at, agent_name: row.agent_name, id: row.id };
+}
+
+/** >0 when `row` comes AFTER `key` in the catalog order (is older, or the
+ * same age further down); <0 before; 0 the same place. */
+export function compareCatalogKey(row: SessionRow, key: CatalogKey): number {
+  if (row.updated_at !== key.updated_at) return row.updated_at < key.updated_at ? 1 : -1;
+  if (row.agent_name !== key.agent_name) return row.agent_name > key.agent_name ? 1 : -1;
+  if (row.id !== key.id) return row.id > key.id ? 1 : -1;
+  return 0;
+}
+
+/** The cursor is a KEYSET — the last row of the page in the catalog
+ * order — so a row inserted or gone above it neither skips nor repeats a
+ * row on the next page (an index cursor would). Opaque on the wire: the
+ * three words, URI-encoded, joined by `|`. */
+export function catalogCursorOf(row: SessionRow): string {
+  const k = catalogKeyOf(row);
+  return [k.updated_at, k.agent_name, k.id].map(encodeURIComponent).join("|");
+}
+
+export function parseCatalogCursor(cursor: string | null): CatalogKey | null {
+  if (!cursor) return null;
+  const parts = cursor.split("|");
+  if (parts.length !== 3) return null;
+  try {
+    const [updated_at, agent_name, id] = parts.map((part) => decodeURIComponent(part));
+    return updated_at && agent_name && id ? { updated_at, agent_name, id } : null;
+  } catch {
+    return null;
+  }
+}
+
+export type CatalogCounts = { needs_you: number; working: number };
+
+/** The most rows one page carries, whatever the ask: their list mounts a
+ * timer, an observer and a scroll target PER ROW (~25 ms a row at mount —
+ * the perf trace of 2026-12-31: 2.8 s to open 100 rows), so the first page
+ * sets the price of every later change too. 25 rows fill a column; the
+ * rest is one scroll away (their infinite query loads on). */
+export const CATALOG_PAGE_CAP = 25;
+
+/**
+ * Their catalog is cursor-paged by contract (`limit`, `has_more` +
+ * `next_cursor`, an infinite query that settles when has_more says so) —
+ * and the bridge used to answer the whole index in one page. The perf
+ * find (2026-12-31): with 200 dialogs their unvirtualized list cost
+ * ~600 ms of main thread per change — one row flipping re-rendered every
+ * row. A page is now `limit` rows of the ordered list; the next page
+ * starts strictly after the cursor's key. No `limit` in the ask — the
+ * whole list, as before (the readers that ask without a page). `total`
+ * counts the filtered index, not the page.
+ */
+export function pageOf(
+  rows: SessionRow[],
+  query: URLSearchParams,
+  counts: CatalogCounts
+): { rows: SessionRow[]; page: Record<string, unknown> } {
+  const ordered = [...rows].sort((a, b) => compareCatalogKey(a, catalogKeyOf(b)));
+  const askedLimit = Number(query.get("limit"));
+  const paged = Number.isFinite(askedLimit) && askedLimit > 0;
+  const limit = paged ? Math.min(askedLimit, CATALOG_PAGE_CAP) : ordered.length;
+  const after = parseCatalogCursor(query.get("cursor"));
+  const rest = after ? ordered.filter((row) => compareCatalogKey(row, after) > 0) : ordered;
+  const pageRows = rest.slice(0, limit);
   const page: Record<string, unknown> = {
-    has_more: false,
-    limit: rows.length,
+    has_more: rest.length > pageRows.length,
+    limit,
     needs_you: counts.needs_you,
     working: counts.working,
   };
-  if (!query.has("skip_total")) page.total = rows.length;
-  return json(200, { page, sessions: rows });
+  if (rest.length > pageRows.length && pageRows.length > 0) {
+    page.next_cursor = catalogCursorOf(pageRows[pageRows.length - 1]!);
+  }
+  if (!query.has("skip_total")) page.total = ordered.length;
+  return { rows: pageRows, page };
 }
 
 // /api/sessions/facets — the tab badges AND the group sidebar. The wire
@@ -299,6 +379,59 @@ export interface HostSearch {
  * no row to be). The engine's silence never empties the title matches.
  * Two characters at least: one character is a keystroke, not a question.
  * With an `agent` filter the ask rides to that one host alone. */
+/** The engine's answers, kept a moment: their catalog has several
+ * observers of the same page (the list, the board, the groups), and each
+ * re-read used to fan the fleet search out again — four fan-outs per
+ * change, every answer thrown away. One ask per (words, host) inside the
+ * window; an ask already riding is joined, not repeated. */
+const SEARCH_TTL_MS = 20_000;
+const SEARCH_CACHE_MAX = 64;
+const searchCache = new Map<string, { hosts: HostSearch[]; at: number }>();
+const searchInFlight = new Map<string, Promise<HostSearch[]>>();
+
+export function searchCacheKey(q: string, agent: string | null): string {
+  return `${agent ?? "*"}\u0000${q.toLowerCase()}`;
+}
+
+/** The tests' and the menu's broom: forget every kept answer. */
+export function clearSearchCache(): void {
+  searchCache.clear();
+}
+
+async function searchHistory(
+  t: Tauri,
+  q: string,
+  agent: string | null
+): Promise<HostSearch[] | null> {
+  const key = searchCacheKey(q, agent);
+  const kept = searchCache.get(key);
+  if (kept && Date.now() - kept.at < SEARCH_TTL_MS) return kept.hosts;
+  const riding = searchInFlight.get(key);
+  if (riding) return riding;
+  const ask = (async () => {
+    try {
+      const hosts = (await t.core.invoke("session_search", {
+        query: q,
+        limit: 20,
+        agent,
+      })) as HostSearch[] | null;
+      const answer = Array.isArray(hosts) ? hosts : [];
+      if (searchCache.size >= SEARCH_CACHE_MAX) {
+        const oldest = searchCache.keys().next();
+        if (!oldest.done) searchCache.delete(oldest.value);
+      }
+      searchCache.set(key, { hosts: answer, at: Date.now() });
+      return answer;
+    } catch {
+      return null;
+    } finally {
+      searchInFlight.delete(key);
+    }
+  })();
+  searchInFlight.set(key, ask);
+  return ask;
+}
+
 export async function mapSessionsWithContent(
   t: Tauri,
   snap: Snapshot,
@@ -309,12 +442,8 @@ export async function mapSessionsWithContent(
   const content = new Set<string>();
   if (q.length >= 2 && query.get("pinned") !== "only") {
     try {
-      const hosts = (await t.core.invoke("session_search", {
-        query: q,
-        limit: 20,
-        agent: query.get("agent"),
-      })) as HostSearch[] | null;
-      for (const host of Array.isArray(hosts) ? hosts : []) {
+      const answer = await searchHistory(t, q, query.get("agent"));
+      for (const host of answer ?? []) {
         const dialogs = snap.agents.find((a) => a.name === host.agent)?.dialogs ?? [];
         for (const hit of host.hits ?? []) {
           if (dialogs.some((d) => d.id === hit.session_id)) content.add(hit.session_id);
@@ -674,15 +803,47 @@ async function sessionPins(): Promise<Set<string>> {
     : new Set();
 }
 
+/** Their empty catalog page — a computer the roster does not know. */
+export function emptyCatalogPage(): Response {
+  return json(200, {
+    page: { has_more: false, limit: 0, needs_you: 0, working: 0, total: 0 },
+    sessions: [],
+  });
+}
+
+/** The query, scoped to the computer's rows: the computer id the proxy
+ * read named → that host's name in the `agent` filter (the row's own
+ * word). null when the roster knows no such computer. */
+export function scopeToComputer(
+  snap: Snapshot,
+  query: URLSearchParams,
+  computer: string
+): { s: Snapshot; query: URLSearchParams } | null {
+  const host = snap.agents.find((a) => a.id === computer);
+  if (!host) return null;
+  const scoped = new URLSearchParams(query);
+  scoped.set("agent", host.name);
+  return { s: snap, query: scoped };
+}
+
 /** The session/dialog route family: catalog, reads, and the composer verbs. */
 export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {  const { method, path, key, query, rawBody } = ctx;
 
   if (method === "GET" && path === "/api/sessions") {
     report(key, "mapped");
+    // A per-computer proxy read (`/api/computers/{id}/api/sessions` —
+    // their multi-computer pagination) arrives with the label on the
+    // context: the page is THAT computer's rows (a paged catalog must
+    // page one host's list, or a host's group stays empty past page one).
+    const computer = ctx.computer ?? null;
     return Promise.all([snapshot(), sessionPins()]).then(([s, pins]) => {
-      const t = tauri();
       if (!s) return errorPayload(503, "drover: no snapshot");
-      return t ? mapSessionsWithContent(t, s, query, pins) : mapSessions(s, query, pins);
+      const scoped = computer ? scopeToComputer(s, query, computer) : { s, query };
+      if (!scoped) return emptyCatalogPage();
+      const t = tauri();
+      return t
+        ? mapSessionsWithContent(t, s, scoped.query, pins)
+        : mapSessions(s, scoped.query, pins);
     });
   }
   // The palette's per-computer catalog search (their list-computer-filter
@@ -695,17 +856,12 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {  
     report(key, "mapped");
     return Promise.all([snapshot(), sessionPins()]).then(([s, pins]) => {
       if (!s) return errorPayload(503, "drover: no snapshot");
-      const host = s.agents.find((a) => a.id === computer);
-      if (!host) {
-        return json(200, {
-          page: { has_more: false, limit: 0, needs_you: 0, working: 0 },
-          sessions: [],
-        });
-      }
-      const scoped = new URLSearchParams(query);
-      scoped.set("agent", host.name);
+      const scoped = scopeToComputer(s, query, computer);
+      if (!scoped) return emptyCatalogPage();
       const t = tauri();
-      return t ? mapSessionsWithContent(t, s, scoped, pins) : mapSessions(s, scoped, pins);
+      return t
+        ? mapSessionsWithContent(t, s, scoped.query, pins)
+        : mapSessions(s, scoped.query, pins);
     });
   }
   const sessionCreate = /^\/(?:c\/[^/]+\/)?api\/sessions$/.exec(path);

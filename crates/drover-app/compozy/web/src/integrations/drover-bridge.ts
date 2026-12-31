@@ -118,7 +118,7 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   // The dispatch table (0.11 slice 2): the moved domains answer first. The
   // doors are exact-path disjoint across domains, so handler order is free;
   // the contract grid pins the answers either way.
-  const ctx: RouteCtx = { method, path, key, query, rawBody };
+  const ctx: RouteCtx = { method, path, key, query, rawBody, computer: computerProxy?.[1] ?? null };
   for (const route of [routeAccount, routeSessions, routeObserve, routePalette, routeFleet, routeTerminals, routeDock, routeSettings, routeFiles, routeDaemon, routeTasks, routeVault]) {
     const answered = await route(ctx);
     if (answered) return answered;

@@ -368,7 +368,10 @@ describe("drover-bridge domain contracts", () => {
     bridge.installDroverBridge();
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    // The history search keeps its answers a moment; a test starts with
+    // a swept cache so its own fake answers are the ones read.
+    bridge.clearSearchCache();
     tauri.state.reports.length = 0;
     tauri.state.throwOnState = false;
     tauri.state.snap = null;
@@ -4131,23 +4134,27 @@ describe("drover-bridge domain contracts", () => {
     const res = await api("/api/sessions?q=flake");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { sessions: Array<{ id: string }>; page: { total: number } };
-    expect(body.sessions.map((r) => r.id)).toEqual(["d-old", "d-dead"], "content rows, the engine's order");
+    // One order for the whole catalog — the newest first (a paged list
+    // needs one order for its cursor); the hits only say WHICH rows.
+    expect(body.sessions.map((r) => r.id)).toEqual(["d-dead", "d-old"], "content rows, the catalog's order");
     expect(body.page.total).toBe(2);
     expect(tauri.state.searchAsks).toEqual([{ query: "flake", limit: 20, agent: null }]);
     // A title match stands first even when the engine found the same words.
     tauri.state.searchHits = { kkk: [{ session_id: "d-old" }, { session_id: "d-live" }] };
     const mixed = (await (await api("/api/sessions?q=live")).json()) as { sessions: Array<{ id: string }> };
-    expect(mixed.sessions.map((r) => r.id)).toEqual(["d-live", "d-old"], "the title first, the content hit after");
+    expect(mixed.sessions.map((r) => r.id)).toEqual(["d-live", "d-old"], "a row both roads found stands once");
     // One character is a keystroke, not a question: no ask rides.
     tauri.state.searchAsks.length = 0;
     await api("/api/sessions?q=f");
     expect(tauri.state.searchAsks).toEqual([]);
     // The engine's silence never empties the title matches.
+    bridge.clearSearchCache();
     tauri.state.searchThrow = true;
     const quiet = (await (await api("/api/sessions?q=live")).json()) as { sessions: Array<{ id: string }> };
     expect(quiet.sessions.map((r) => r.id)).toEqual(["d-live"]);
     tauri.state.searchThrow = false;
     // A hit naming a dialog the snapshot does not hold adds no row — and no crash.
+    bridge.clearSearchCache();
     tauri.state.searchHits = { kkk: [{ session_id: "ghost" }] };
     const ghost = (await (await api("/api/sessions?q=ghost")).json()) as { sessions: unknown[] };
     expect(ghost.sessions).toEqual([]);
@@ -4211,6 +4218,95 @@ describe("drover-bridge domain contracts", () => {
     expect((await api("/api/sessions/d-nope/transcript/search?q=x")).status).toBe(404);
     tauri.state.transcript["d-live"] = "throw";
     expect((await api("/api/sessions/d-live/transcript/search?q=x")).status).toBe(503);
+  });
+
+  it("the catalog is paged: a page is `limit` rows, the cursor a keyset that neither skips nor repeats", async () => {
+    // The perf find (2026-12-31): 200 dialogs rendered whole cost ~600 ms
+    // of main thread per change. Their catalog is cursor-paged by contract;
+    // the bridge used to answer the whole index in one page.
+    const base = fleetSnapshot();
+    const probes = Array.from({ length: 60 }, (_, i) => ({
+      provider: "opencode",
+      id: `p${String(i).padStart(2, "0")}`,
+      title: `page probe ${i}`,
+      updated: 1_700_000_000_000 - i * 60_000,
+    }));
+    const many = { ...base, agents: [{ ...base.agents[0]!, dialogs: probes }] };
+    tauri.state.snap = many;
+    type Page = { sessions: Array<{ id: string }>; page: { has_more: boolean; limit: number; total: number; next_cursor?: string } };
+    const first = (await (await api("/api/sessions?limit=50")).json()) as Page;
+    // The page is capped under the ask: their list mounts a timer, an
+    // observer and a scroll target per row, so the first page sets the
+    // price of every change after it.
+    expect(first.sessions).toHaveLength(25);
+    expect(first.sessions[0]!.id).toBe("p00", "newest first");
+    expect(first.page.has_more).toBe(true);
+    expect(first.page.limit).toBe(25);
+    expect(first.page.total).toBe(60, "the count is the index's, not the page's");
+    const cursor = first.page.next_cursor;
+    expect(cursor).toBeTruthy();
+    // A row inserted ABOVE the cursor between the pages: the second page
+    // is still p25..p49 — a keyset never repeats what page one showed and
+    // never skips what was below the cursor.
+    tauri.state.snap = {
+      ...many,
+      agents: [{ ...many.agents[0]!, dialogs: [{ provider: "opencode", id: "pnew", title: "brand new", updated: 1_700_000_000_000 + 5_000 }, ...probes] }],
+    };
+    const second = (await (await api(`/api/sessions?limit=50&cursor=${encodeURIComponent(cursor!)}`)).json()) as Page;
+    expect(second.sessions.map((r) => r.id)).toEqual(
+      Array.from({ length: 25 }, (_, i) => `p${String(25 + i).padStart(2, "0")}`),
+    );
+    expect(second.page.has_more).toBe(true);
+    const third = (await (await api(`/api/sessions?limit=50&cursor=${encodeURIComponent(second.page.next_cursor!)}`)).json()) as Page;
+    expect(third.sessions.map((r) => r.id)).toEqual(Array.from({ length: 10 }, (_, i) => `p${String(50 + i).padStart(2, "0")}`));
+    expect(third.page.has_more).toBe(false);
+    expect(third.page.next_cursor).toBeUndefined();
+    // Without `limit` the whole index answers, as before.
+    const whole = (await (await api("/api/sessions")).json()) as Page;
+    expect(whole.sessions).toHaveLength(61);
+    expect(whole.page.has_more).toBe(false);
+    // Filters run before the cut: the words narrow the index, the page is
+    // cut from what is left, and the count speaks the narrowed index.
+    const narrowed = (await (await api("/api/sessions?limit=5&q=page%20probe%205")).json()) as Page;
+    expect(narrowed.page.total).toBe(11, "probe 5 and the fifty series");
+    expect(narrowed.sessions).toHaveLength(5);
+    expect(narrowed.page.has_more).toBe(true);
+    expect(narrowed.page.limit).toBe(5, "an ask under the cap is honoured as asked");
+  });
+
+  it("the history search asks the engine once per words — every observer of the page joins that answer", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.searchHits = { kkk: [{ session_id: "d-old" }] };
+    tauri.state.searchAsks.length = 0;
+    bridge.clearSearchCache();
+    // Their catalog has several observers (list, board, groups): several
+    // reads of the same page used to fan the fleet out once per read.
+    await Promise.all([api("/api/sessions?q=flake"), api("/api/sessions?q=flake"), api("/api/sessions?q=flake&skip_total=true")]);
+    const one = (await (await api("/api/sessions?q=flake")).json()) as { sessions: Array<{ id: string }> };
+    expect(one.sessions.map((r) => r.id)).toEqual(["d-old"]);
+    expect(tauri.state.searchAsks).toHaveLength(1);
+    // Different words, or another host, are another question.
+    await api("/api/sessions?q=gate");
+    await api("/api/sessions?q=flake&agent=local");
+    expect(tauri.state.searchAsks.map((a) => `${a.agent ?? "*"}:${a.query}`)).toEqual(["*:flake", "*:gate", "local:flake"]);
+    bridge.clearSearchCache();
+    await api("/api/sessions?q=flake");
+    expect(tauri.state.searchAsks).toHaveLength(4, "a swept cache asks again");
+  });
+
+  it("a per-computer proxy read pages that computer's rows", async () => {
+    // Their multi-computer pagination calls /api/computers/{id}/api/sessions;
+    // the proxy strips the label, so the context carries it.
+    tauri.state.snap = fleetSnapshot();
+    const localId = fleetSnapshot().agents[1]!.id;
+    const res = await api(`/api/computers/${localId}/sessions?limit=50`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { sessions: Array<{ id: string; agent_name: string }> };
+    expect(body.sessions.map((r) => r.id)).toEqual(["d-dead"], "the computer's rows only");
+    expect(body.sessions[0]!.agent_name).toBe("local");
+    const nowhere = await api("/api/computers/nope/sessions?limit=50");
+    expect(nowhere.status).toBe(200);
+    expect(((await nowhere.json()) as { sessions: unknown[] }).sessions).toEqual([]);
   });
 
   it("the transcript door serves the host's own conversation, in their entry vocabulary", async () => {

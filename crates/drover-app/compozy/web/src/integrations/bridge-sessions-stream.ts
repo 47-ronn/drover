@@ -211,6 +211,10 @@ export function instanceSignatures(snap: Snapshot | null): Map<string, string> {
   return signatures;
 }
 
+/** The slow lane's window: the updated-stamp frames speak at most this
+ * often (see the socket). */
+export const UPDATED_AT_LANE_MS = 10_000;
+
 export class DroverSessionCatalogSocket {
   onopen: ((event: Event) => void) | null = null;
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
@@ -224,6 +228,14 @@ export class DroverSessionCatalogSocket {
   private unlisten: (() => void) | null = null;
   private lastSessions: SessionRow[] | null = null;
   private lastInstances: Map<string, string> | null = null;
+  // The slow lane: dialogs whose `updated_at` moved (a live session gets a
+  // message, the host bumps the stamp). A frame per bump re-read their
+  // whole catalog and their list re-renders every row on each change — a
+  // busy fleet made the front stutter at 1 Hz. The lane speaks at most
+  // once per window, so a row's new place and time land within seconds
+  // while the steady state stays quiet.
+  private updatedAtLane: SessionRow[] = [];
+  private updatedAtTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(t: Tauri) {
     this.t = t;
@@ -266,13 +278,10 @@ export class DroverSessionCatalogSocket {
     const nextIds = new Set(rows.map((r) => r.id));
     for (const row of rows) {
       const prev = prevById.get(row.id);
-      if (
-        prev === undefined ||
-        prev.name !== row.name ||
-        prev.state !== row.state ||
-        prev.updated_at !== row.updated_at
-      ) {
+      if (prev === undefined || prev.name !== row.name || prev.state !== row.state) {
         this.deliver(sseFrame("session_catalog_changed", sessionChanged(row, "upserted")));
+      } else if (prev.updated_at !== row.updated_at) {
+        this.updatedAtLane.push(row);
       }
     }
     for (const row of this.lastSessions) {
@@ -281,6 +290,15 @@ export class DroverSessionCatalogSocket {
       }
     }
     this.lastSessions = rows;
+    if (this.updatedAtLane.length > 0 && this.updatedAtTimer === null) {
+      this.updatedAtTimer = setTimeout(() => {
+        this.updatedAtTimer = null;
+        const lane = this.updatedAtLane;
+        this.updatedAtLane = [];
+        if (this.closed) return;
+        for (const row of lane) this.deliver(sseFrame("session_catalog_changed", sessionChanged(row, "upserted")));
+      }, UPDATED_AT_LANE_MS);
+    }
     // Instance changes: the badge words (activity, needs_attention, the
     // pause state) moved for that host — one frame, the full row.
     const signatures = instanceSignatures(snap);
@@ -315,6 +333,11 @@ export class DroverSessionCatalogSocket {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.updatedAtTimer !== null) {
+      clearTimeout(this.updatedAtTimer);
+      this.updatedAtTimer = null;
+    }
+    this.updatedAtLane = [];
     this.readyState = 3;
     const unlisten = this.unlisten;
     this.unlisten = null;
