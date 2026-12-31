@@ -26,7 +26,7 @@ this file is the crate's own build, layout, and honesty map.
 | `compozy/web/dist/` | Build artifact, **not tracked**. A fresh checkout has no front; `build.rs` seeds an honest stub page that says so. |
 | `gen/android/` | The committed gradle project (`applicationId dev.drover.app`); `MainActivity` is our notification permission integration point. |
 | `build.rs` | Re-embeds the dist when it changes (a stale front inside the binary is a bug, not a cache) and writes the stub when the dist is missing. |
-| `tests/` | The node harness for the bridge's pure layer — `node --test`, no bun needed. |
+| `tests/` | The acceptance harnesses: `drover-bridge.test.mjs` — the bridge's pure layer under `node --test` (no bun needed) — and `chrome-session-page.mjs`, the Chrome harness that drives the real dist in a real browser (see Tests). |
 
 ## Building
 
@@ -97,7 +97,7 @@ cargo tauri android build --apk --target aarch64 --debug
 
 ## Tests
 
-Three layers, none of them optional:
+Four layers, none of them optional:
 
 ```bash
 # Rust side (room ladder, bridge state, boot hygiene):
@@ -111,7 +111,25 @@ node node_modules/vitest/vitest.mjs run src/integrations
 # their own zod schemas load through the resolver side):
 node --import ./crates/drover-app/tests/ts-ext-register.mjs --test \
   crates/drover-app/tests/drover-bridge.test.mjs
+
+# The Chrome harness — the real dist in a real browser (node ≥24,
+# google-chrome on PATH; exit 0 = pass). Rebuild the dist first: a
+# harness run on a stale front lies (the 1369 find). Run it before
+# accepting any GUI theme, PASS ×2:
+node tests/chrome-session-page.mjs
 ```
+
+The Chrome harness boots the built SPA against a `window.__TAURI__` mock
+(the seam: `state` answers the fleet snapshot, everything else null —
+nothing invented on the bridge side), serves the copy with SPA-fallback,
+and drives it over CDP. Ten standing legs re-prove the surfaces on every
+run — live dialog, the sessions catalog, the desk, a dead dialog's page,
+the tasks board + a task's detail page, settings, the attention toggle,
+the sessions row actions (pin/stop/rename), the dashboard's Reject gate,
+and the launch menu's search — each quoting its probe line
+(`HARNESS <name>Probe=…`) into the wave's record. The cleanup is not
+skippable: the kill waits for chrome's exit event (SIGKILL after 2 s)
+and the tmpdir goes with it — an orphaned head was the 1369/1371 find.
 
 CI keeps three gates green on every push: the rust workspace
 (`drover-app` excluded on musl targets — tauri cannot target musl),
@@ -123,11 +141,15 @@ deb bundle on tags.
 
 ## Honesty ledger (deliberate holes, not gaps)
 
-- Settings *writes* stay unmapped — config lives in `config.toml`, not in
-  the webview; the bridge answers in their error envelope.
-- The SSE transcript stream is refused on principle: the fleet has no
-  structured conversation — the dialog lives on the host's pane screen,
-  and the terminal doors already speak it.
+- Settings *writes* land in the app's own store
+  (`<config-dir>/settings-overrides.json`; the PATCH door answers their
+  SettingsApplyResponse from it). The consciously unmapped residue is
+  the migration-notice dismiss — unreachable on an empty roster, and
+  the roster is always exactly one fleet.
+- The dialog's history *reads* are mapped (`session_transcript` — the
+  hosts' SessionGet). What stays unmapped is the SSE live-tail
+  (`…/stream?frames=transcript`): a native EventSource that fails
+  honestly keeps their fallback poll beat.
 - A door nothing serves logs one registry line to the app log — the
   unmapped tail is inventory, measured live, never zero-by-silence.
 - Model keys are the hosts' own (`provider@host` rows), masked in the
