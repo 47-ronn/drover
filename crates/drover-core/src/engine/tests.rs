@@ -2511,6 +2511,49 @@ async fn a_healed_host_fires_and_the_cooldown_dies_with_the_success() {
     );
 }
 
+/// The letters' half of the pacing law (the fire's is pinned next door):
+/// a failed delivery knocks the host ONCE, then waits the house
+/// cooldown — silent inside the window, knocking again past it. ONE map
+/// across the passes — the run loop's own shape: its only production
+/// carrier holds the map for the whole process (wave 1400's find — a
+/// map rebuilt per pass knocked the wedged host every ~2 s again, and
+/// no tick-level pin could see it).
+#[tokio::test]
+async fn a_failed_letter_waits_the_house_cooldown_before_the_next_knock() {
+    let s = tmp_store("letter-cooldown");
+    s.queue_envelope("wedged", "w1400", "the letter's words", "drover")
+        .unwrap();
+    let fleet = WedgedThenHealedFleet::new(usize::MAX); // refuses forever, counts knocks
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Knock 1: the letter rides and fails; the envelope stays queued.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.knocks(), 1, "the first knock rides at once");
+    let queued = s.queued_envelopes().unwrap();
+    assert_eq!(queued.len(), 1, "a failed delivery stays queued");
+
+    // Inside the window: no knock — the wedged host gets its breath.
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.knocks(), 1, "the cooldown holds between the passes");
+
+    // Past the window: the knock rides again.
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(
+        fleet.knocks(),
+        2,
+        "past the cooldown the letter knocks again"
+    );
+}
+
 #[test]
 fn age_formats_human_units() {
     assert_eq!(fmt_age(45 * 60_000), "45m");

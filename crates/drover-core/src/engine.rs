@@ -487,7 +487,7 @@ pub(crate) async fn tick_at<F: Fleet>(
     // ones. Same tick, after the workflows — delivery IS a TaskDispatch, so
     // a message reaches a WORKING agent mid-flight (Herdr's report-in-input),
     // and its answer comes back as the task result.
-    deliver_envelopes(store, fleet, initiator, cooldown).await;
+    deliver_envelopes(store, fleet, initiator, cooldown, now).await;
     collect_replies(store, fleet).await;
     // Resume-tasks (BACKLOG #29): the same end-to-end honesty a fired task
     // gets — the journal speaks the start (once) and the end (status + tail);
@@ -549,6 +549,7 @@ async fn deliver_envelopes<F: Fleet>(
     fleet: &F,
     initiator: &str,
     cooldown: &mut DeliveryCooldown,
+    now: u64,
 ) {
     let queued = match store.queued_envelopes() {
         Ok(q) => q,
@@ -560,9 +561,11 @@ async fn deliver_envelopes<F: Fleet>(
     for env in queued {
         // The pacing: a failed destination is not knocked every tick —
         // the serial tick would starve behind each frozen wire call
-        // (the wave-24 residual, softened here).
+        // (the wave-24 residual, softened here). The TICK's own clock
+        // judges the window — the same injected `now` the fires and the
+        // stall sweep ride (one clock per tick, the family's law).
         let earliest = cooldown.get(&env.id).copied().unwrap_or(0);
-        if crate::now_ms() < earliest {
+        if now < earliest {
             continue;
         }
         // The ROSTER-PROVABLE impossibility dies before the wire: a
@@ -621,7 +624,7 @@ async fn deliver_envelopes<F: Fleet>(
                 // ONLY on a still-queued envelope: a withdrawn letter's
                 // trail must not end with "retrying" (a promise nothing
                 // keeps; the live find in wave 898).
-                cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
+                cooldown.insert(env.id.clone(), now + DELIVERY_RETRY_COOLDOWN_MS);
                 if store.envelope_is_queued(&env.id).unwrap_or(false) {
                     let _ = store.record_new_only(
                         "message",
@@ -639,7 +642,7 @@ async fn deliver_envelopes<F: Fleet>(
                 // zero words — the operator could not tell "queued" from
                 // "stuck"). ONE honest line, deduped like the Err branch
                 // — and, same 898 rule, only on a still-queued envelope.
-                cooldown.insert(env.id.clone(), crate::now_ms() + DELIVERY_RETRY_COOLDOWN_MS);
+                cooldown.insert(env.id.clone(), now + DELIVERY_RETRY_COOLDOWN_MS);
                 if store.envelope_is_queued(&env.id).unwrap_or(false) {
                     let _ = store.record_new_only(
                         "message",
@@ -2596,6 +2599,14 @@ pub async fn run(
     // still news when the link returns.
     let mut ends_seen: EndsSeen = std::collections::HashMap::new();
     seed_seen_ends(&store, &mut ends_seen);
+    // The pacing map lives for the WHOLE PROCESS, beside `ends_seen`: the
+    // letters' and the fires' house cooldown only holds if the same map
+    // rides pass after pass. Declared inside the pass loop it was rebuilt
+    // every tick — the #83 law pinned at `tick_at` (whose tests pass ONE
+    // map across passes) was dead in this, its only production carrier:
+    // the wedged host was knocked every ~2 s again. Per-process pacing,
+    // not durability (a restart forgets; the store trail still speaks).
+    let mut cooldown: DeliveryCooldown = DeliveryCooldown::default();
     // The offline arc's memory (wave 1307): the LAST connect failure's
     // word. The journal speaks it only when it CHANGES — a steady backoff
     // retry must not flood F3 (one word per cause, not one per attempt),
@@ -2763,7 +2774,6 @@ pub async fn run(
                     .await;
                 break;
             }
-            let mut cooldown: DeliveryCooldown = DeliveryCooldown::default();
             // Wave 1040: the board paints what the store knows WHEN the
             // store knows it — the verify exec rides inside the tick, and
             // the `verifying` state reaches the board while it runs (the
