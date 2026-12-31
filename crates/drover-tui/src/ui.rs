@@ -204,6 +204,7 @@ const QUIT: &str = "__drover_quit__";
 /// is gone — that is the terminal telling us it is gone. Death = the
 /// same clean quit as ctrl+q (the caller's teardown kills the
 /// companion; never a zombie).
+#[cfg(unix)]
 fn stdin_revents() -> i16 {
     let mut fds = [libc::pollfd {
         fd: 0, // stdin — the pane's pty slave (the fd the diagnosis showed "(deleted)")
@@ -217,8 +218,25 @@ fn stdin_revents() -> i16 {
 
 /// HUP/ERR/NVAL are the terminal's death; POLLIN alone is just input
 /// waiting to be read (the poll in the loop consumes it as usual).
+#[cfg(unix)]
 fn stdin_dead(revents: i16) -> bool {
     revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
+/// Windows: no poll(2) on a console's stdin and no pty to hang up — the
+/// terminal's death arrives as a Close event through the stop flag
+/// instead (signals.rs), so the loop's own tick is all this asks. (The
+/// release find of 2026-12-31: the zombie detector's libc constants do
+/// not exist in libc for Windows, and the console's Windows build — a
+/// Release-only job — died on them.)
+#[cfg(not(unix))]
+fn stdin_revents() -> i16 {
+    0
+}
+
+#[cfg(not(unix))]
+fn stdin_dead(_revents: i16) -> bool {
+    false
 }
 
 fn is_quit(e: &anyhow::Error) -> bool {

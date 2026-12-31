@@ -416,6 +416,9 @@ async fn main() -> Result<()> {
             // `wait`, whatever the log-routing heuristic above decided.
             // (`drover --help | head` stays clap's own contract — the parse
             // exits inside clap before this route.)
+            // POSIX only: Windows has no SIGPIPE to restore (the pipe
+            // verbs there simply end when the reader goes).
+            #[cfg(unix)]
             unsafe {
                 libc::signal(libc::SIGPIPE, libc::SIG_DFL);
             }
