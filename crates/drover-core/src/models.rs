@@ -850,10 +850,57 @@ fn read_toml_opt<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<toml::Value
     })
 }
 
+/// The fresh-host contract: a config's parent directory may not exist yet
+/// (a fresh companion has no `config/opencode/`), and the peer's WriteFile
+/// does NOT create parents — the write died with "No such file or
+/// directory (os error 2)" while the toast wore the whole honest chain
+/// (found live, wave 1414: `m` on a fresh host refused every write). One
+/// idempotent `mkdir -p` rides ahead of every write; model/key writes are
+/// operator-initiated (rare, never a tick path), so the extra bounded call
+/// costs nothing and an existing dir makes it a no-op.
+fn ensure_parent_dir<C: Cmd>(cmd: &C, agent: &str, path: &str) -> Result<()> {
+    let Some(dir) = std::path::Path::new(path).parent() else {
+        return Ok(());
+    };
+    if dir.as_os_str().is_empty() {
+        // A bare filename has nothing to prepare — the write speaks for
+        // itself; the wire call would be spent for nothing.
+        return Ok(());
+    }
+    let dir = dir.to_string_lossy();
+    let out = cmd
+        .run(
+            agent,
+            Command::Exec {
+                command: format!("mkdir -p '{dir}'"),
+                timeout_ms: Some(15_000),
+                cwd: None,
+            },
+        )
+        .with_context(|| format!("prepare config dir {dir} on {agent}"))?;
+    let CommandResult::Exec {
+        exit_code, stderr, ..
+    } = out
+    else {
+        bail!("prepare config dir {dir} on {agent}: unexpected answer");
+    };
+    if exit_code != 0 {
+        let why = stderr.trim();
+        let why = if why.is_empty() {
+            String::new()
+        } else {
+            format!(": {why}")
+        };
+        bail!("prepare config dir {dir} on {agent}: exit {exit_code}{why}");
+    }
+    Ok(())
+}
+
 fn write_text<C: Cmd>(cmd: &C, agent: &str, path: &str, content: &str) -> Result<()> {
     if path.is_empty() {
         bail!("no config path for this agent");
     }
+    ensure_parent_dir(cmd, agent, path)?;
     cmd.run(
         agent,
         Command::WriteFile {
@@ -1190,28 +1237,39 @@ mod tests {
         files: RefCell<HashMap<String, String>>,
         detect_out: String,
         write_err: Option<String>,
+        /// Every command the code under test rode, in order ("exec", "read",
+        /// "write") with the shape's payload word — the order pins read it
+        /// (the fresh-host mkdir rides AHEAD of the write, wave 1414).
+        calls: RefCell<Vec<String>>,
     }
 
     impl Cmd for Fake {
         fn run(&self, _agent: &str, cmd: Command) -> Result<CommandResult> {
             match cmd {
-                Command::Exec { .. } => Ok(CommandResult::Exec {
-                    stdout: self.detect_out.clone(),
-                    stderr: String::new(),
-                    exit_code: 0,
-                    duration_ms: None,
-                    timed_out: None,
-                }),
-                Command::ReadFile { path } => self.files.borrow().get(&path).map_or_else(
-                    || bail_mock_read(&path),
-                    |c| {
-                        Ok(CommandResult::File {
-                            content: c.clone(),
-                            size: c.len() as u64,
-                        })
-                    },
-                ),
+                Command::Exec { command, .. } => {
+                    self.calls.borrow_mut().push(format!("exec {command}"));
+                    Ok(CommandResult::Exec {
+                        stdout: self.detect_out.clone(),
+                        stderr: String::new(),
+                        exit_code: 0,
+                        duration_ms: None,
+                        timed_out: None,
+                    })
+                }
+                Command::ReadFile { path } => {
+                    self.calls.borrow_mut().push(format!("read {path}"));
+                    self.files.borrow().get(&path).map_or_else(
+                        || bail_mock_read(&path),
+                        |c| {
+                            Ok(CommandResult::File {
+                                content: c.clone(),
+                                size: c.len() as u64,
+                            })
+                        },
+                    )
+                }
                 Command::WriteFile { path, content, .. } => {
+                    self.calls.borrow_mut().push(format!("write {path}"));
                     if let Some(e) = &self.write_err {
                         bail!("{e}");
                     }
@@ -1800,6 +1858,109 @@ mod tests {
         assert!(
             err.contains("plan mode"),
             "error tells the operator what to do: {err}"
+        );
+    }
+
+    #[test]
+    fn the_fresh_host_write_prepares_the_config_dir_first() {
+        // Wave 1414, found live: a fresh companion has no
+        // `config/opencode/` under its private config root, and the peer's
+        // WriteFile does NOT create parents — `m` on a fresh host refused
+        // with "No such file or directory (os error 2)" while the toast
+        // honestly wore the chain. The contract the codex leg's comment
+        // already declared ("callers create the config on write") now
+        // rides for real: one idempotent `mkdir -p` AHEAD of the write,
+        // on every kind whose write door is write_text.
+        let f = Fake {
+            detect_out: "home=/home/fresh\nhas=opencode\n".into(),
+            ..Default::default()
+        };
+        let d = detected(AgentKind::Opencode);
+        set_model(&f, "web-1", &d, "gpt-5").expect("the fresh-host write lands");
+        let calls = f.calls.borrow();
+        let mkdirs: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.starts_with("exec mkdir -p "))
+            .collect();
+        assert_eq!(
+            mkdirs,
+            vec!["exec mkdir -p '/home/op/.config/opencode'"],
+            "exactly one mkdir -p, quoting the exact parent dir"
+        );
+        let write_at = calls
+            .iter()
+            .position(|c| c.starts_with("write "))
+            .expect("the write rode");
+        let mkdir_at = calls
+            .iter()
+            .position(|c| c.starts_with("exec mkdir -p "))
+            .expect("the mkdir rode");
+        assert!(
+            mkdir_at < write_at,
+            "the dir is prepared BEFORE the write: {calls:?}"
+        );
+        assert!(
+            calls[write_at].starts_with("write /home/op/.config/opencode/opencode.json"),
+            "the write targets the announced file: {:?}",
+            calls[write_at]
+        );
+    }
+
+    #[test]
+    fn a_failed_dir_preprefusal_stops_the_write_and_names_the_dir() {
+        // The mkdir's own refusal (host read-only, disk full) must stop
+        // the write BEFORE it rides and speak its own words — the chain
+        // names the dir and the host, not a bare os error.
+        struct MkdirFails;
+        impl Cmd for MkdirFails {
+            fn run(&self, _agent: &str, cmd: Command) -> Result<CommandResult> {
+                match cmd {
+                    Command::Exec { .. } => Ok(CommandResult::Exec {
+                        stdout: String::new(),
+                        stderr: "read-only file system".into(),
+                        exit_code: 1,
+                        duration_ms: None,
+                        timed_out: None,
+                    }),
+                    // The fresh-host read: the config does not exist yet
+                    // (the 896 words) — read_json_opt takes the empty doc.
+                    Command::ReadFile { path } => bail!("read {path}: not found"),
+                    Command::WriteFile { .. } => {
+                        panic!("the write must not ride past a failed mkdir")
+                    }
+                    _ => bail!("unexpected command"),
+                }
+            }
+        }
+        let d = detected(AgentKind::Opencode);
+        let err = set_model(&MkdirFails, "web-1", &d, "gpt-5")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("prepare config dir /home/op/.config/opencode on web-1")
+                && err.contains("read-only file system"),
+            "the refusal names dir and host and the root word: {err}"
+        );
+    }
+
+    #[test]
+    fn a_bare_filename_skips_the_dir_call() {
+        // A path with no parent (a fabricated detection) spends no wire
+        // round trip on a dir that cannot exist — the write speaks alone.
+        let f = Fake {
+            detect_out: "home=/home/op\nhas=opencode\n".into(),
+            ..Default::default()
+        };
+        let wrote = super::write_text(&f, "web-1", "flat.json", "{}");
+        assert!(wrote.is_ok(), "the bare write lands: {wrote:?}");
+        let calls = f.calls.borrow();
+        assert!(
+            calls.iter().all(|c| !c.starts_with("exec mkdir")),
+            "no mkdir rode for a parentless path: {calls:?}"
+        );
+        assert!(
+            calls.iter().any(|c| c == "write flat.json"),
+            "the write rode alone: {calls:?}"
         );
     }
 

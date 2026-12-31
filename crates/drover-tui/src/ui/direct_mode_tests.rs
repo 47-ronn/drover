@@ -291,6 +291,20 @@ pub(crate) fn ui_with_engine() -> (
                                         None => Ok(drover_core::remote_agents_shared::CommandResult::Ok),
                                     }
                                 }
+                                // An Exec answers IN ITS SHAPE (wave 1414):
+                                // the fresh-host mkdir rides ahead of the
+                                // config writes and reads a bare `Ok` as a
+                                // protocol lie — the honest default is an
+                                // exited-clean Exec with no output.
+                                drover_core::remote_agents_shared::Command::Exec { .. } => {
+                                    Ok(drover_core::remote_agents_shared::CommandResult::Exec {
+                                        stdout: String::new(),
+                                        stderr: String::new(),
+                                        exit_code: 0,
+                                        duration_ms: None,
+                                        timed_out: None,
+                                    })
+                                }
                                 _ => Ok(drover_core::remote_agents_shared::CommandResult::Ok),
                             }
                     };
