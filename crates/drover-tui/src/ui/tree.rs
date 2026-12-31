@@ -62,10 +62,13 @@ pub(crate) fn tree_key(row: &TreeRow, board: &Board) -> String {
 /// bare `tree_idx` points at a PLACE — a pane dying above or a host joining
 /// slides the cursor onto a neighbor, and the card and the verbs speak a
 /// row nobody aimed at. The re-aim finds the aimed row's key. A row that is
-/// GONE (killed outside, pruned, its host left) keeps the cursor's PLACE,
-/// clamped — the eye keeps its row — and the place's key becomes the new
-/// aim (the last word is the operator's). No aim yet (boot): the cursor
-/// stays clamped where it is.
+/// GONE (killed outside, pruned) keeps the cursor's PLACE, clamped — the
+/// eye keeps its row — and the place's key becomes the new aim (the last
+/// word is the operator's) — UNLESS the place names a FOREIGN host: a
+/// subtree collapse must not hand the card to a neighbor the operator
+/// never walked to, so the eye walks up to its own host row (the 1397
+/// live find). A host that LEFT has no row: the place wins, as before.
+/// No aim yet (boot): the cursor stays clamped where it is.
 pub(crate) fn retarget_tree_idx(
     rows: &[TreeRow],
     board: &Board,
@@ -80,6 +83,34 @@ pub(crate) fn retarget_tree_idx(
         return (i, Some(key.to_string()));
     }
     let i = clamp(idx);
+    // The 1397 live find — the 784 law's own sentence, kept honest: the
+    // place can name a FOREIGN host. A transient empty pane list blinks a
+    // whole CLI+panes subtree away; the row that slides into the aimed
+    // row's place belongs to a neighbor the operator never walked to, and
+    // the card, the cursor and the verbs start speaking THAT host (the
+    // screen aim rides along — the console hands the operator to a
+    // send-only peer they were never on). The eye keeps its HOST: walk up
+    // to the aimed host's own row — a live host always has one. A host
+    // that LEFT the roster has no row to walk to: the place wins (the 784
+    // host-departure word stands), and a same-host place (a sibling pane
+    // after one pane died) never fires this arm — the 784 pin holds.
+    let aimed_host = key.split(':').nth(1).unwrap_or_default();
+    let place_host = rows
+        .get(i)
+        .and_then(|r| board.agents.get(r.agent_idx))
+        .map(|a| a.id.as_str());
+    if !aimed_host.is_empty() && place_host.is_some_and(|h| h != aimed_host) {
+        let ancestor = rows.iter().position(|r| {
+            r.kind == TreeKind::Host
+                && board
+                    .agents
+                    .get(r.agent_idx)
+                    .is_some_and(|a| a.id == aimed_host)
+        });
+        if let Some(h) = ancestor {
+            return (h, Some(format!("host:{aimed_host}")));
+        }
+    }
     (i, rows.get(i).map(|r| tree_key(r, board)))
 }
 

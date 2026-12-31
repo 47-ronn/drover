@@ -641,3 +641,162 @@ fn the_tree_lead_glow_is_the_cursor_and_only_the_cursor() {
         "the neighbor dims when the cursor leaves"
     );
 }
+
+/// Wave 1397 (the 1395 law made total): the glow pin held HOST rows only,
+/// but the tree renders more row shapes — a CLI row (rails + fold caret),
+/// pane rows (rails + the ◉ aim), the `… N more` synthetic row — none
+/// pinned. The lead (prefix + caret) glows on EVERY row kind the cursor
+/// holds, and only there: one glowing lead per frame, every other lead
+/// furniture-dim.
+/// Reversal: a row-kind lead left always-subtext reds its glow leg; a
+/// lead glowing on a non-cursor row reds the dim legs.
+#[test]
+fn the_glow_law_holds_on_every_tree_row_kind() {
+    use ratatui::style::Modifier;
+    let mut b = Board {
+        agents: vec![agent("a1", "kkk", true), agent("a2", "far", true)],
+        ..Default::default()
+    };
+    b.detected.insert(
+        "a1".into(),
+        vec![drover_core::models::Detected {
+            kind: drover_core::AgentKind::Opencode,
+            home: "/home/kkk".into(),
+            config_root: String::new(),
+            data_root: String::new(),
+        }],
+    );
+    b.detected.insert("a2".into(), Vec::new());
+    let pane = |i: usize| drover_core::remote_agents_shared::PaneInfo {
+        target: format!("ra:bash.{i}"),
+        pane_id: format!("%{i}"),
+        session: "ra".into(),
+        window: "bash".into(),
+        command: "bash".into(),
+        dead: false,
+    };
+    let mut ui = super::key_close_tests::bare_ui();
+    *ui.board.blocking_write() = b.clone();
+    ui.view = View::Hosts;
+    ui.panes = vec![pane(0), pane(1), pane(2), pane(3)];
+    // bash panes bucket into the auto `shell` CLI node (no CLI owns them):
+    // the panes render only while THAT node is expanded (opencode above it
+    // carries no panes and stays a blank-caret leaf).
+    ui.expanded.insert("host:a1".into());
+    ui.expanded.insert("cli:a1:shell".into());
+    ui.agent_idx = 0;
+    // Rows: [0] `▾ kkk` · [1] `  ├─   opencode 0 dialogs` · [2] `  └─ ▾
+    // shell 4 panes` · [3..6] pane rows · [7] `  far` (4 ≤ cap 8 — no
+    // more-row here; it has its own pin).
+    let rows = crate::ui::hosts_tree(&b, &ui);
+    assert_eq!(
+        rows.len(),
+        8,
+        "host + opencode + shell + 4 panes + neighbor: {rows:?}"
+    );
+    let (w, h) = (110u16, 24u16);
+    let leads_of = |ui: &mut Ui, b: &Board| {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        term.draw(|f| crate::hosts::render_hosts(f, b, ui, ratatui::layout::Rect::new(0, 0, w, h)))
+            .unwrap();
+        let buf = term.backend().buffer();
+        (1..h - 1).map(|y| buf[(1, y)].style()).collect::<Vec<_>>()
+    };
+    // The CLI row under the cursor: its rails + fold caret glow, the host
+    // above and every pane row below stay furniture-dim.
+    ui.tree_idx = 2;
+    let leads = leads_of(&mut ui, &b);
+    assert_eq!(leads[2].fg, Some(PAL.accent), "the CLI row's lead glows");
+    assert!(leads[2].add_modifier.contains(Modifier::BOLD));
+    assert_eq!(leads[0].fg, Some(PAL.subtext), "the host dims");
+    assert_eq!(leads[1].fg, Some(PAL.subtext), "the leaf CLI dims");
+    for lead in leads.iter().take(8).skip(3) {
+        assert_eq!(
+            lead.fg,
+            Some(PAL.subtext),
+            "pane rows dim while the CLI row holds the cursor"
+        );
+    }
+    // A pane row under the cursor: its rails glow and the ◉ aim rides the
+    // same row (two devices, one row — the 1108 aim law untouched).
+    ui.tree_idx = 3;
+    ui.pane_idx = 0;
+    let leads = leads_of(&mut ui, &b);
+    assert_eq!(leads[3].fg, Some(PAL.accent), "the pane row's rails glow");
+    assert_eq!(leads[2].fg, Some(PAL.subtext), "the CLI row dims");
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| {
+        crate::hosts::render_hosts(f, &b, &mut ui, ratatui::layout::Rect::new(0, 0, w, h))
+    })
+    .unwrap();
+    let s: String = (0..h)
+        .map(|y| {
+            (0..40u16)
+                .map(|x| term.backend().buffer()[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<String>();
+    assert!(s.contains('◉'), "the aim rides the aimed pane row: {s}");
+}
+
+/// The `… N more` row is a real row the cursor can hold (P2 #8): its lead
+/// glows like every other kind — and its ⏎ verb survives the glow (the
+/// detail stays on the row).
+#[test]
+fn the_more_row_glow_is_the_cursor_too() {
+    let mut b = Board {
+        agents: vec![agent("a1", "kkk", true)],
+        ..Default::default()
+    };
+    b.detected.insert(
+        "a1".into(),
+        vec![drover_core::models::Detected {
+            kind: drover_core::AgentKind::Opencode,
+            home: "/home/kkk".into(),
+            config_root: String::new(),
+            data_root: String::new(),
+        }],
+    );
+    let pane = |i: usize| drover_core::remote_agents_shared::PaneInfo {
+        target: format!("ra:bash.{i}"),
+        pane_id: format!("%{i}"),
+        session: "ra".into(),
+        window: "bash".into(),
+        command: "bash".into(),
+        dead: false,
+    };
+    let mut ui = super::key_close_tests::bare_ui();
+    *ui.board.blocking_write() = b.clone();
+    ui.view = View::Hosts;
+    ui.panes = (0..9).map(pane).collect();
+    ui.expanded.insert("host:a1".into());
+    ui.expanded.insert("cli:a1:shell".into());
+    ui.agent_idx = 0;
+    let rows = crate::ui::hosts_tree(&b, &ui);
+    let more = rows
+        .iter()
+        .position(|r| r.kind == crate::ui::TreeKind::More)
+        .expect("9 panes over the cap 8: the more-row is in the tree");
+    ui.tree_idx = more;
+    let (w, h) = (110u16, 24u16);
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| {
+        crate::hosts::render_hosts(f, &b, &mut ui, ratatui::layout::Rect::new(0, 0, w, h))
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    // The more-row's lead cell glows; the row keeps its ⏎ verb.
+    assert_eq!(
+        buf[(1, 1 + more as u16)].style().fg,
+        Some(PAL.accent),
+        "the more-row's lead glows under the cursor"
+    );
+    let s: String = (0..h)
+        .map(|y| (0..34u16).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<String>();
+    assert!(s.contains("… 1 more"), "the more-row keeps its word: {s}");
+    assert!(s.contains("⏎ show all"), "the more-row keeps its verb: {s}");
+}

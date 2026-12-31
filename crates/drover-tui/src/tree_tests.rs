@@ -355,21 +355,101 @@ fn the_tree_cursor_follows_when_a_pane_starts_above() {
     assert_eq!(sel.as_deref(), Some(key.as_str()));
 }
 
+/// The 784 word, same-host form (amended 1397): the aimed pane is gone
+/// entirely and the row that slides into its place belongs to the SAME
+/// host (a sibling pane) — the cursor keeps its clamped PLACE (the eye
+/// keeps its row among the siblings) and the place's row becomes the new
+/// aim. The FOREIGN-host landing is its own pin below (the 1397 live
+/// find): there the eye walks to its host.
 #[test]
 fn a_row_that_is_gone_keeps_the_clamped_place_and_rekeys() {
     let (rows, b) = two_pane_rows();
     let two = rows.iter().position(|r| r.label == "two:opencode").unwrap();
     let key = tree_key(&rows[two], &b);
-    // The aimed pane is gone entirely: the cursor keeps its PLACE (the eye
-    // keeps its row) and the place's row becomes the new aim.
-    let fresh = build_tree(&b, 0, &[pane("one", "opencode")], &open_opencode_cli());
-    let (idx, sel) = retarget_tree_idx(&fresh, &b, two, Some(&key));
+    // The aimed pane is gone entirely; the neighbor host is OUT of the
+    // roster too, so the clamped place lands on the sibling pane row.
+    let mut bare = b.clone();
+    bare.agents.pop();
+    let fresh = build_tree(&bare, 0, &[pane("one", "opencode")], &open_opencode_cli());
+    let (idx, sel) = retarget_tree_idx(&fresh, &bare, two, Some(&key));
     assert_eq!(
         idx,
         two.min(fresh.len() - 1),
         "clamped, no jump to the ends"
     );
-    assert_eq!(sel.as_deref(), Some(tree_key(&fresh[idx], &b).as_str()));
+    assert_eq!(sel.as_deref(), Some(tree_key(&fresh[idx], &bare).as_str()));
+}
+
+/// The 1397 live find (the 784 law's blind spot): the aimed row's whole
+/// SUBTREE collapsed (a transient empty pane list blinked the shell CLI
+/// and its panes away) and the row that slid into the place belonged to a
+/// NEIGHBOR host — the card, the cursor and the screen aim started
+/// speaking a host the operator never walked to. The eye keeps its HOST:
+/// the re-aim walks up to the aimed host's own row. A same-host place
+/// (the 784 pin above) never fires this arm; a host that LEFT has no row
+/// and still keeps the place (the next pin).
+#[test]
+fn a_subtree_collapse_keeps_the_eye_on_its_host_not_the_neighbor() {
+    let (rows, b) = two_pane_rows();
+    let two = rows.iter().position(|r| r.label == "two:opencode").unwrap();
+    let key = tree_key(&rows[two], &b);
+    // The aimed host's subtree is GONE (its pane list answered empty) and
+    // a neighbor host's row slid into the place: `a1` keeps only its host
+    // row, `a2` follows at the clamped index.
+    let mut fresh_b = b.clone();
+    fresh_b.agents.push(agent("a2", "neighbor"));
+    let fresh = build_tree(&fresh_b, 0, &[], &HashSet::new());
+    assert!(
+        fresh
+            .iter()
+            .any(|r| r.agent_idx == 1 && r.kind == TreeKind::Host),
+        "the neighbor's host row is in the fresh tree: {fresh:?}"
+    );
+    let (idx, sel) = retarget_tree_idx(&fresh, &fresh_b, two, Some(&key));
+    assert_eq!(
+        fresh[idx].kind,
+        TreeKind::Host,
+        "the eye landed on a host row, not mid-neighbor"
+    );
+    assert_eq!(
+        fresh[idx].agent_idx, 0,
+        "the eye keeps ITS host (a1), never the neighbor"
+    );
+    assert_eq!(
+        sel.as_deref(),
+        Some("host:a1"),
+        "the aim re-keys to the host"
+    );
+}
+
+/// The 784 host-departure word stands: the aimed host LEFT the roster —
+/// no row of its survives to walk to — and the place wins (clamped,
+/// re-keyed to whatever row now lives there).
+#[test]
+fn a_host_that_left_still_keeps_the_clamped_place() {
+    let (rows, b) = two_pane_rows();
+    let two = rows.iter().position(|r| r.label == "two:opencode").unwrap();
+    let key = tree_key(&rows[two], &b);
+    // The aimed host a1 left entirely: the board holds only the neighbor,
+    // so no aimed-host row survives to walk to — the place wins.
+    let mut left_b = b.clone();
+    left_b.agents = vec![agent("a2", "neighbor")];
+    let fresh = build_tree(&left_b, 0, &[], &HashSet::new());
+    let (idx, sel) = retarget_tree_idx(&fresh, &left_b, two, Some(&key));
+    assert_eq!(
+        idx,
+        two.min(fresh.len() - 1),
+        "no ancestor to walk to: clamped, no jump to the ends"
+    );
+    let want = fresh
+        .get(idx)
+        .map(|r| tree_key(r, &left_b))
+        .map(|k| k.to_string());
+    assert_eq!(
+        sel.as_deref(),
+        want.as_deref(),
+        "the place's row becomes the new aim (the 784 law)"
+    );
 }
 
 #[test]
