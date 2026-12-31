@@ -206,9 +206,11 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
     // `fired` poll. Only on a live `fired` row — a terminal row's stale word
     // is history, the note and the log already tell it. The machine says
     // `fired` (the 1359 reader law): any machine-legal spelling rides, an
-    // exact-byte compare dropped the word off a machine-fired row.
+    // exact-byte compare dropped the word off a machine-fired row. The
+    // row's why slot speaks the SAME word through the same derivation
+    // (`fired_host_word` — one read, no drift).
     if matches!(w.state_of(), Some(drover_core::workflow::WfState::Fired)) {
-        if let Some(word) = &w.fired_task_status {
+        if let Some(word) = crate::workflows::fired_host_word(w) {
             lines.push(Line::from(format!(
                 "task    {word} on {}",
                 crate::workflows::dst_word(&w.dst_agent, &board.agents)

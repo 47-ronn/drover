@@ -293,7 +293,16 @@ pub(crate) fn wf_items(
             // WHY the row waits, one mouth: offline, a BLANK note on a
             // pending state is the wire's word; a store note is the
             // engine's last word and wins (the 969 witness stays).
-            if let Some(n) = row_why(&w.state, w.note.as_deref(), connected) {
+            if let Some(n) = row_why(&w.state, w.note.as_deref(), connected).or_else(|| {
+                // The slot's quiet mouth (the 735 honesty completing on the
+                // board): a healthy fired row holds no note — the engine
+                // cleared it (the healed-poll law) — and without the host's
+                // own word a QUEUED task read as a STUCK one. Same words the
+                // detail's `task` line speaks; the note and the wire-word
+                // outrank it (the row keeps one mouth per slot).
+                fired_host_word(w)
+                    .map(|word| format!("{word} on {}", dst_word(&w.dst_agent, roster)))
+            }) {
                 let slice = shorten(&n, budget);
                 spans.push(Span::styled(
                     format!("  {slice}"),
@@ -936,6 +945,24 @@ pub(crate) fn row_why(state: &str, note: Option<&str>, connected: bool) -> Optio
         .or_else(|| note.filter(|n| !n.trim().is_empty()).map(note_oneline))
 }
 
+/// The HOST's own word for the fired task (`queued`/`running` — the 735
+/// honesty): the board's `fired` is OUR word, this is what the host said
+/// at the last poll — a serialized companion reads as WAITING, not stuck.
+/// Only a live fired row speaks (a terminal row's word is history — the
+/// 1359 reader law, the same match the detail's `task` line rides); an
+/// empty word is no word. The row speaks it in the QUIET why slot only:
+/// the engine's note and the offline wire-word both outrank it.
+#[must_use]
+pub(crate) fn fired_host_word(w: &Workflow) -> Option<&str> {
+    if !matches!(w.state_of(), Some(drover_core::workflow::WfState::Fired)) {
+        return None;
+    }
+    w.fired_task_status
+        .as_deref()
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+}
+
 /// `drover list` are both single-line surfaces, but notes are multi-line (a
 /// failure note is `follow-up failed: ` + newline + the runner's output).
 /// Collapse every whitespace run — newlines included — into one space. The
@@ -1172,6 +1199,110 @@ mod tests {
         assert!(
             !left.contains("waiting: the join"),
             "the why dropped per the 717 law: {left}"
+        );
+    }
+
+    /// The row's quiet why slot speaks the HOST's word (the 735 honesty
+    /// completing on the board): the board's `fired` is OUR word — a healthy
+    /// fired row holds no note (the healed-poll law cleared it) — and
+    /// without the host's own word a QUEUED task read as a STUCK one. Same
+    /// words the detail's `task` line speaks (`queued on local`), one
+    /// derivation, no drift.
+    #[test]
+    fn the_row_says_the_hosts_word_when_the_slot_is_quiet() {
+        let mut queued = test_wf("w-host");
+        queued.state = "fired".into();
+        queued.iterations = 1;
+        queued.fired_task = Some("t-1".into());
+        queued.fired_task_status = Some("queued".into());
+        let b = Board {
+            workflows: vec![queued],
+            connected: true,
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(
+            left.contains("queued on local"),
+            "the host's word rides the quiet slot: {left}"
+        );
+
+        let mut running = test_wf("w-host");
+        running.state = "fired".into();
+        running.iterations = 1;
+        running.fired_task = Some("t-1".into());
+        running.fired_task_status = Some("running".into());
+        let b = Board {
+            workflows: vec![running],
+            connected: true,
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(
+            left.contains("running on local"),
+            "the started task reads started: {left}"
+        );
+    }
+
+    /// The slot keeps ONE mouth: the engine's note (its last word) and the
+    /// offline wire-word both outrank the host's word; a terminal row's
+    /// stale word is history and never rides.
+    #[test]
+    fn the_note_and_the_wire_outrank_the_hosts_word_and_a_corpse_stays_quiet() {
+        let mut noted = test_wf("w-noted");
+        noted.state = "fired".into();
+        noted.iterations = 1;
+        noted.note = Some("tick error: the wire held the poll".into());
+        noted.fired_task_status = Some("queued".into());
+        let b = Board {
+            workflows: vec![noted],
+            connected: true,
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(
+            left.contains("tick error: the wire held the poll"),
+            "the engine's word wins the slot: {left}"
+        );
+        assert!(
+            !left.contains("queued on"),
+            "the host's word does not crowd the note: {left}"
+        );
+
+        let mut offline = test_wf("w-off");
+        offline.state = "fired".into();
+        offline.iterations = 1;
+        offline.fired_task_status = Some("running".into());
+        let b = Board {
+            workflows: vec![offline],
+            connected: false,
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(
+            left.contains("waiting for the wire"),
+            "offline, the wire word wins: {left}"
+        );
+        assert!(
+            !left.contains("running on"),
+            "the host's word stays quiet behind the wire word: {left}"
+        );
+
+        let mut corpse = test_wf("w-corpse");
+        corpse.state = "ended:done".into();
+        corpse.fired_task_status = Some("queued".into());
+        let b = Board {
+            workflows: vec![corpse],
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(
+            !left.contains("queued on"),
+            "a terminal row's stale word is history: {left}"
         );
     }
 
