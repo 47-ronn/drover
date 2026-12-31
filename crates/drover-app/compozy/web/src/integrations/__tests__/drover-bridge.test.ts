@@ -20,11 +20,24 @@ const nativeFetch = vi.hoisted(() => vi.fn(async () => new Response("native-ok")
 // The shell seam: `state` returns the fleet snapshot, `front_report`
 // collects the registry lines (mapped/unmapped) for assertion.
 const tauri = vi.hoisted(() => {
-  const state: { snap: unknown; throwOnState: boolean; reports: string[]; stateCalls: number } = {
+  const state: {
+    snap: unknown;
+    throwOnState: boolean;
+    reports: string[];
+    stateCalls: number;
+    pins: string[];
+    pinLog: Array<{ id: string; pinned: boolean }>;
+    terminates: string[];
+    terminateFails: boolean;
+  } = {
     snap: null,
     throwOnState: false,
     reports: [],
     stateCalls: 0,
+    pins: [],
+    pinLog: [],
+    terminates: [],
+    terminateFails: false,
   };
   const shell = {
     core: {
@@ -36,6 +49,22 @@ const tauri = vi.hoisted(() => {
         }
         if (cmd === "front_report") {
           state.reports.push(String(args?.detail ?? ""));
+          return null;
+        }
+        // The app's own pin store (0.18 piece 4) and the row Stop's
+        // wire verb — the bridge treats both as app commands.
+        if (cmd === "session_pins") return [...state.pins];
+        if (cmd === "session_pin_set") {
+          const id = String(args?.id ?? "");
+          const pinned = args?.pinned === true;
+          state.pinLog.push({ id, pinned });
+          if (pinned && !state.pins.includes(id)) state.pins.push(id);
+          if (!pinned) state.pins = state.pins.filter((p) => p !== id);
+          return [...state.pins];
+        }
+        if (cmd === "session_terminate") {
+          if (state.terminateFails) throw new Error("host went away");
+          state.terminates.push(`${String(args?.agent ?? "")}:${String(args?.id ?? "")}`);
           return null;
         }
         return null;
@@ -166,6 +195,10 @@ describe("drover-bridge contracts", () => {
     tauri.state.throwOnState = false;
     tauri.state.stateCalls = 0;
     tauri.state.snap = null;
+    tauri.state.pins.length = 0;
+    tauri.state.pinLog.length = 0;
+    tauri.state.terminates.length = 0;
+    tauri.state.terminateFails = false;
   });
 
   it("hands non-API traffic to the native fetch untouched", async () => {
@@ -461,16 +494,16 @@ describe("drover-bridge contracts", () => {
     expect(((await archived.json()) as { page: { total: number } }).page.total).toBe(0);
   });
 
-  it("keeps the Pinned section honest: the fleet persists no pins", async () => {
+  it("keeps the Pinned section fed from the app's own pins (0.18 piece 4)", async () => {
     tauri.state.snap = fleetSnapshot();
     // Their list reads pins apart: pinned=only IS the Pinned section's
-    // own catalog, pinned=exclude keeps the groups pin-free. The fleet
-    // has no pin store — no dialog was ever pinned, the pin button
-    // refuses — so the pins read is honestly empty (their empty read
-    // renders no section, no badge: the live find, 2026-12-30 — the
-    // ignored filter answered all rows and the desk's Pinned section
-    // claimed every dialog was pinned), and the exclusion is the whole
-    // population, unchanged.
+    // own catalog, pinned=exclude keeps the groups pin-free. The pins
+    // are the APP'S OWN state (the owner's word, 2026-12-31: "Pin =
+    // local application state, persisted in the config dir" — the wave
+    // 1376 refusal answered a store the fleet never had): the doors
+    // ride the app's `session_pin_set`, the catalog reads ride
+    // `session_pins`, and a fleet with no pins yet still reads honestly
+    // empty (no section, no badge — the 1376 fabrication law holds).
     const pins = await api("/api/sessions?pinned=only");
     expect(pins.status).toBe(200);
     const pinsBody = (await pins.json()) as { sessions: unknown[]; page: { total: number } };
@@ -485,18 +518,113 @@ describe("drover-bridge contracts", () => {
     expect(excludedBody.page.total).toBe(3);
     expect(excludedBody.sessions.map((s) => s.id).sort()).toEqual(["d-dead", "d-live", "d-old"]);
 
-    // The pin button refuses with its word — the sentence their dialog
-    // renders verbatim (the 1082 slot law); unpin refuses the same way:
-    // nothing was ever pinned.
+    // The pin button PINS: the id rides to the app's store, the ack is
+    // their SessionResponse (the row's own words), and the Pinned
+    // section's read now carries the row — while the groups read
+    // (exclude) drops it there.
     const pin = await api("/api/workspaces/drover/sessions/d-live/pin", { method: "PUT" });
-    expect(pin.status).toBe(503);
-    const pinBody = (await pin.json()) as { error: string };
-    expect(pinBody.error).toBe(
-      "drover: the fleet keeps no pins — a pinned row would not survive the next list of sessions; dialogs are born on their hosts' panes",
-    );
+    expect(pin.status).toBe(200);
+    const pinBody = (await pin.json()) as { session: { id: string } };
+    expect(pinBody.session.id).toBe("d-live");
+    expect(tauri.state.pinLog).toEqual([{ id: "d-live", pinned: true }]);
+    const only = await api("/api/sessions?pinned=only");
+    const onlyBody = (await only.json()) as { sessions: Array<{ id: string }>; page: { total: number } };
+    expect(onlyBody.page.total).toBe(1);
+    expect(onlyBody.sessions.map((s) => s.id)).toEqual(["d-live"]);
+    const gone = await api("/api/sessions?pinned=exclude");
+    const goneBody = (await gone.json()) as { sessions: Array<{ id: string }> };
+    expect(goneBody.sessions.map((s) => s.id)).not.toContain("d-live");
+
+    // Unpin removes it the same way; a pin on a dialog the fleet cannot
+    // see refuses with their session_not_found BEFORE the store.
     const unpin = await api("/api/workspaces/drover/sessions/d-live/pin", { method: "DELETE" });
-    expect(unpin.status).toBe(503);
-    expect(((await unpin.json()) as { error: string }).error).toBe(pinBody.error);
+    expect(unpin.status).toBe(200);
+    expect(tauri.state.pinLog).toEqual([
+      { id: "d-live", pinned: true },
+      { id: "d-live", pinned: false },
+    ]);
+    const after = await api("/api/sessions?pinned=only");
+    expect(((await after.json()) as { page: { total: number } }).page.total).toBe(0);
+    const ghost = await api("/api/workspaces/drover/sessions/d-ghost/pin", { method: "PUT" });
+    expect(ghost.status).toBe(404);
+    expect(tauri.state.pinLog).toEqual([
+      { id: "d-live", pinned: true },
+      { id: "d-live", pinned: false },
+    ]);
+  });
+
+  it("stops a dialog's session on its host — the row's Stop is SessionTerminate (0.18 piece 4)", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The settled stop: their SessionStopPayload — the host's Ok is the
+    // protocol's kill-confirmed word, so `verified` rides true.
+    const stop = await api("/api/workspaces/drover/sessions/d-live/stop", { method: "POST" });
+    expect(stop.status).toBe(200);
+    expect((await stop.json()) as Record<string, unknown>).toEqual({
+      session_id: "d-live",
+      state: "stopped",
+      status: "stopped",
+      escalated: false,
+      verified: true,
+    });
+    expect(tauri.state.terminates).toEqual(["kkk:d-live"]);
+
+    // A dialog the fleet cannot see: their session_not_found, no wire.
+    tauri.state.terminates.length = 0;
+    const ghost = await api("/api/workspaces/drover/sessions/d-ghost/stop", { method: "POST" });
+    expect(ghost.status).toBe(404);
+    expect(tauri.state.terminates).toEqual([]);
+
+    // A send-only host is never asked — the door edition's guard, the
+    // refusal rides BEFORE the wire (the resume door's own class). The
+    // fixture's send-only peer carries no dialogs, so this snapshot
+    // gives it one — the row exists, the wire must not.
+    const snap = fleetSnapshot() as {
+      agents: Array<{ send_only: boolean; dialogs?: Array<Record<string, unknown>> }>;
+    };
+    snap.agents[2].dialogs = [
+      { provider: "opencode", id: "d-so", title: "so chat", updated: 3_000 },
+    ];
+    tauri.state.snap = snap;
+    const so = await api("/api/workspaces/drover/sessions/d-so/stop", { method: "POST" });
+    expect(so.status).toBe(409);
+    expect(((await so.json()) as { error: { message: string } }).error.message).toBe(
+      "drover: drover is send-only (it runs nothing)",
+    );
+    expect(tauri.state.terminates).toEqual([]);
+
+    // A host that does not answer the terminate: their 503, the word
+    // says what failed — never a fabricated verified stop.
+    tauri.state.terminateFails = true;
+    const dead = await api("/api/workspaces/drover/sessions/d-live/stop", { method: "POST" });
+    expect(dead.status).toBe(503);
+    expect(((await dead.json()) as { message: string }).message).toContain("session stop failed");
+    tauri.state.terminateFails = false;
+  });
+
+  it("refuses the rename with the host's ownership word (0.18 piece 4)", async () => {
+    tauri.state.snap = fleetSnapshot();
+    // The verb is not ours while the protocol carries no rename word:
+    // the name lives on the host, the fleet only carries the host's
+    // title. Honest 409, their envelope, our word — the sentence their
+    // dialog renders verbatim (the 1082 slot law).
+    const rename = await api("/api/workspaces/drover/sessions/d-live", {
+      method: "PATCH",
+      body: JSON.stringify({ name: "renamed" }),
+    });
+    expect(rename.status).toBe(409);
+    const body = (await rename.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("rename_not_ours");
+    expect(body.error.message).toContain("kkk owns the title");
+
+    // An unknown dialog: their session_not_found, like every door.
+    const ghost = await api("/api/workspaces/drover/sessions/d-ghost", {
+      method: "PATCH",
+      body: JSON.stringify({ name: "renamed" }),
+    });
+    expect(ghost.status).toBe(404);
+    expect(((await ghost.json()) as { error: { code: string } }).error.code).toBe(
+      "session_not_found",
+    );
   });
 
   it("counts the fleet's lanes and live dialogs", () => {

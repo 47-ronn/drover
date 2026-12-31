@@ -182,6 +182,44 @@ pub async fn dialog_cancel(
     }
 }
 
+/// `session_terminate` — the session page's row Stop door (0.18 piece 4,
+/// the owner's functional pass 2026-12-31): their Stop on a catalog row
+/// ends the live provider session on its host — `SessionTerminate` over
+/// the UiRequest channel, the protocol's own kill-its-process verb (a
+/// task cancel ends what the app QUEUED; the row's stop ends the session
+/// itself, which may not be ours). The guards are the door edition's
+/// verbatim: a send-only host is never asked (roster check, no wire),
+/// the reply bound is the console's user-verb 30 s, and the host's `Ok`
+/// is the only honest answer — the process was killed (or was already
+/// gone, which the host's terminate treats the same way).
+pub async fn session_terminate(
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    agent: &str,
+    session_id: &str,
+) -> Result<(), String> {
+    {
+        let b = board.read().await;
+        if let Some(words) = send_only_refusal(&b.agents, agent) {
+            return Err(words);
+        }
+    }
+    match crate::models::run_bounded_async(
+        req,
+        agent,
+        crate::remote_agents_shared::Command::SessionTerminate {
+            id: session_id.to_string(),
+        },
+        crate::models::CMD_REPLY_TIMEOUT,
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::Ok) => Ok(()),
+        Ok(other) => Err(format!("unexpected answer: {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// `dialog_steer` (0.6 slice 19, the queue strip's steer verb): their
 /// "promote queued input to steering" injects a line into the RUNNING
 /// turn — the fleet's word for that is `TaskInput`, a line to the stdin
@@ -901,6 +939,83 @@ mod tests {
             }
         });
         let e = dialog_cancel(&b, &tx, "local", "task-9").await.unwrap_err();
+        assert!(
+            e.contains("unexpected answer"),
+            "a stop door answered with something else: {e}"
+        );
+    }
+
+    // --- the row Stop door (0.18 piece 4): end the session itself ---------
+
+    async fn expect_session_terminate(
+        mut rx: tokio::sync::mpsc::Receiver<UiRequest>,
+        want_id: &str,
+        reply: CommandResult,
+    ) {
+        let req = rx.recv().await.expect("the wire call must arrive");
+        match req {
+            UiRequest::Cmd {
+                agent,
+                cmd,
+                reply: back,
+            } => {
+                assert_eq!(agent, "local", "the stop rides to the dialog's host");
+                match cmd {
+                    Command::SessionTerminate { id } => assert_eq!(id, want_id),
+                    other => panic!("expected SessionTerminate, got {other:?}"),
+                }
+                let _ = back.send(Ok(reply));
+            }
+            _other => panic!("expected a Cmd, not another request kind"),
+        }
+    }
+
+    #[tokio::test]
+    async fn session_terminate_carries_the_hosts_ok_as_the_stop() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        // The host's Ok IS the stop: its terminate killed the session's
+        // process (or found it already gone — the same verdict).
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::spawn(expect_session_terminate(rx, "ses-9", CommandResult::Ok));
+        session_terminate(&b, &tx, "local", "ses-9")
+            .await
+            .expect("the host's Ok is the stop");
+        reader.await.expect("the responder must not panic");
+    }
+
+    #[tokio::test]
+    async fn session_terminate_refuses_a_send_only_host_before_the_wire() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-id", "so", false));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = session_terminate(&b, &tx, "so", "ses-9").await.unwrap_err();
+        assert!(err.contains("send-only"), "{err}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    #[tokio::test]
+    async fn session_terminate_carries_a_mismatched_reply_as_an_honest_error() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("local-id", "local", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(async move {
+            if let Some(UiRequest::Cmd { reply, .. }) = rx.recv().await {
+                let _ = reply.send(Ok(CommandResult::TaskQueued { id: "t".into() }));
+            }
+        });
+        let e = session_terminate(&b, &tx, "local", "ses-9")
+            .await
+            .unwrap_err();
         assert!(
             e.contains("unexpected answer"),
             "a stop door answered with something else: {e}"

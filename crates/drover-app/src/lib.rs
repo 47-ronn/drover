@@ -766,6 +766,74 @@ async fn session_transcript(
     Ok(messages)
 }
 
+/// `session_terminate` — the session page's row Stop door (0.18 piece 4,
+/// the owner's functional pass 2026-12-31): end the live provider session
+/// on its host (`SessionTerminate` over the UiRequest channel — the row's
+/// stop ends the SESSION itself, where the composer's stop cancels the
+/// task this app queued). The core refuses a send-only host before the
+/// wire. The log carries the host and the dialog id — never words.
+#[tauri::command]
+async fn session_terminate(
+    fleet: tauri::State<'_, Fleet>,
+    agent: String,
+    id: String,
+) -> Result<(), String> {
+    drover_core::tasks::session_terminate(&fleet.board, &fleet.req, &agent, &id).await?;
+    tracing::info!(
+        agent = %agent,
+        dialog = %id,
+        "session_terminate — the host killed the session's process"
+    );
+    Ok(())
+}
+
+/// The session catalog's pins — APP-LOCAL state (0.18 piece 4, the
+/// owner's word: "Pin = local application state, persisted in the config
+/// dir"). The fleet itself keeps no pins (the host owns the dialogs);
+/// the list lives in `<config-dir>/session-pins.json`, one JSON array of
+/// dialog ids in pin order. Every failure degrades to the empty list /
+/// a rewrite — a pin is a comfort, never a crash.
+fn pins_file() -> std::path::PathBuf {
+    drover_core::config::config_dir().join("session-pins.json")
+}
+
+fn pins_read() -> Vec<String> {
+    std::fs::read_to_string(pins_file())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn pins_write(pins: &[String]) -> Vec<String> {
+    let pins = pins.to_vec();
+    if let Ok(body) = serde_json::to_string(&pins) {
+        let _ = std::fs::write(pins_file(), body); // best-effort: a pin never fails the door
+    }
+    pins
+}
+
+/// `session_pins` — the pinned list, in pin order (the bridge reads it
+/// for the `pinned=only` catalog and the doors' merge).
+#[tauri::command]
+fn session_pins() -> Vec<String> {
+    pins_read()
+}
+
+/// `session_pin_set` — pin or unpin one dialog, returning the whole
+/// ordered list (add appends at the tail — pin order is pin time).
+#[tauri::command]
+fn session_pin_set(id: String, pinned: bool) -> Vec<String> {
+    let mut pins = pins_read();
+    if pinned {
+        if !pins.contains(&id) {
+            pins.push(id);
+        }
+    } else {
+        pins.retain(|p| p != &id);
+    }
+    pins_write(&pins)
+}
+
 /// `dialog_task_state` — the queue strip's truth door: the store's own
 /// status word for the tracked resume task (BACKLOG #29), `None` when the
 /// id is untracked. The store IS the poll's truth — the engine keeps the
@@ -1658,6 +1726,9 @@ pub fn run() {
             dialog_resume,
             dialog_cancel,
             session_transcript,
+            session_terminate,
+            session_pins,
+            session_pin_set,
             dialog_steer,
             dialog_task_state,
             provider_catalog,

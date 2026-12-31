@@ -23,7 +23,11 @@ export * from "./bridge-sessions-stream";
 // name) and state filter exactly; filters that talk about concepts the
 // fleet has no rows for (agent definitions, session types) honestly
 // match nothing.
-export function mapSessions(snap: Snapshot, query: URLSearchParams): Response {
+export function mapSessions(
+  snap: Snapshot,
+  query: URLSearchParams,
+  pins?: ReadonlySet<string>
+): Response {
   const counts = fleetCounts(snap);
   const q = (query.get("q") ?? "").trim().toLowerCase();
   const state = query.get("state");
@@ -58,14 +62,16 @@ export function mapSessions(snap: Snapshot, query: URLSearchParams): Response {
   if (query.get("archive") === "only") rows = [];
   // The Pinned section reads its population apart: pinned=only IS the
   // section's own catalog (their pinned read), pinned=exclude keeps the
-  // groups pin-free. The fleet persists no pins — a pin is the daemon's
-  // store word, no dialog here was ever pinned, and the pin button
-  // refuses (the doors next door) — so the pins read is honestly EMPTY:
-  // their empty read renders no section, no badge, no fabricated count
-  // (the live find, wave 1376: the ignored filter answered all rows,
-  // and the desk's Pinned section claimed every dialog was pinned).
-  // exclude/include are the unpinned population: every row, unchanged.
-  if (query.get("pinned") === "only") rows = [];
+  // groups pin-free. Pins are APP-LOCAL state (0.18 piece 4, the owner's
+  // word — the app's config dir carries the ordered list; wave 1376's
+  // refusal answered a store the fleet never had). The set arrives from
+  // the route (the app's `session_pins` door): `only` keeps the pinned
+  // rows for their section, `exclude` keeps the groups pin-free (a
+  // pinned row lives in the section, not the groups), no param is the
+  // whole population unchanged.
+  const pinned = query.get("pinned");
+  if (pinned === "only") rows = rows.filter((r) => pins?.has(r.id) ?? false);
+  else if (pinned === "exclude") rows = rows.filter((r) => !(pins?.has(r.id) ?? false));
   const page: Record<string, unknown> = {
     has_more: false,
     limit: rows.length,
@@ -550,14 +556,26 @@ export function processesLeftRunningEmpty(): Record<string, unknown> {
   return { groups: [], scanned_at: BOOTED_AT, supported: true };
 }
 
+// The app's own pin list (0.18 piece 4): the ids the operator pinned,
+// read from the app's config dir through `session_pins`. No shell (the
+// vitest-less seam, a dead invoke) degrades to the empty set — a pin is
+// a comfort, never a read failure.
+async function sessionPins(): Promise<Set<string>> {
+  const t = tauri();
+  if (!t) return new Set();
+  const pins = await t.core.invoke("session_pins").catch(() => null);
+  return Array.isArray(pins)
+    ? new Set(pins.filter((p): p is string => typeof p === "string"))
+    : new Set();
+}
+
 /** The session/dialog route family: catalog, reads, and the composer verbs. */
-export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
-  const { method, path, key, query, rawBody } = ctx;
+export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {  const { method, path, key, query, rawBody } = ctx;
 
   if (method === "GET" && path === "/api/sessions") {
     report(key, "mapped");
-    return snapshot().then((s) =>
-      s ? mapSessions(s, query) : errorPayload(503, "drover: no snapshot"),
+    return Promise.all([snapshot(), sessionPins()]).then(([s, pins]) =>
+      s ? mapSessions(s, query, pins) : errorPayload(503, "drover: no snapshot"),
     );
   }
   const sessionCreate = /^\/(?:c\/[^/]+\/)?api\/sessions$/.exec(path);
@@ -582,19 +600,79 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
   }
   const sessionPin = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/pin$/.exec(path);
   if (sessionPin && (method === "PUT" || method === "DELETE")) {
-    // Their pin button (the row's pin mark, the Pinned section's order).
-    // The fleet keeps no pin store: a pinned row would not survive the
-    // next catalog read, so the door refuses — and the refusal's word
-    // is what their dialog renders VERBATIM (throwSessionRequestError →
-    // body.error, the 1082 slot law; the spawn refusal's family).
-    // DELETE refuses with the same word: nothing here was ever pinned.
-    report(key, "mapped");
-    return Promise.resolve(
-      json(503, {
-        error:
-          "drover: the fleet keeps no pins — a pinned row would not survive the next list of sessions; dialogs are born on their hosts' panes",
-      }),
-    );
+    const sid = decodeURIComponent(sessionPin[2] ?? "");
+    return snapshot().then(async (s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      if (!findDialog(s, sid)) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      // Their pin button, the APP'S OWN word now (0.18 piece 4, the
+      // owner's verdict that supersedes wave 1376's refusal: "Pin = local
+      // application state, persisted in the config dir"). The fleet
+      // itself keeps no pins — the host owns the dialogs — so the list
+      // lives in the app's config dir (`session-pin_set` reads and
+      // writes it); the ack is their SessionResponse (the row's own
+      // words), and the Pinned section reads the same list through the
+      // catalog's pinned=only read.
+      const t = tauri();
+      if (!t) return Promise.resolve(errorPayload(503, "drover: no shell"));
+      await t.core
+        .invoke("session_pin_set", { id: sid, pinned: method === "PUT" })
+        .catch(() => null);
+      report(key, "mapped");
+      return mapSessionById(s, sid);
+    });
+  }
+  // The row's Stop (0.18 piece 4): the live provider session ENDS on its
+  // host — `SessionTerminate` over the wire (the protocol's own
+  // kill-its-process verb), a different verb from the composer's stop
+  // next door (that one cancels the task THIS app queued; the row's
+  // stop ends the session itself, which may not be ours). Their
+  // SessionStopPayload: the settled stop, `verified` as far as the wire
+  // can say it — the host's Ok.
+  const sessionStop = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)\/stop$/.exec(path);
+  if (sessionStop && method === "POST") {
+    const sid = decodeURIComponent(sessionStop[2] ?? "");
+    return snapshot().then(async (s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      const found = findDialog(s, sid);
+      if (!found) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      const hostAgent = s.agents.find((a) => a.name === found.agentName);
+      if (hostAgent?.send_only) {
+        return json(409, {
+          error: {
+            code: "dialog_send_only",
+            message: `drover: ${found.agentName} is send-only (it runs nothing)`,
+          },
+        });
+      }
+      const t = tauri();
+      if (!t) return Promise.resolve(errorPayload(503, "drover: no shell"));
+      return t.core
+        .invoke("session_terminate", { agent: found.agentName, id: sid })
+        .then(() => {
+          report(key, "mapped");
+          return json(200, {
+            session_id: sid,
+            state: "stopped",
+            status: "stopped",
+            escalated: false,
+            verified: true,
+          });
+        })
+        .catch((e) =>
+          errorPayload(
+            503,
+            `drover: session stop failed: ${e instanceof Error ? e.message : String(e)}`,
+          ),
+        );
+    });
   }
   const sessionProcesses =
     /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/processes$/.exec(path);
@@ -625,6 +703,30 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
   // (…/stream?frames=transcript) stays unmapped this slice: a native
   // EventSource that fails honestly keeps their fallback poll beat.
   const wsSessionDetail = /^\/api\/workspaces\/([^/]+)\/sessions\/([^/]+)$/.exec(path);
+  if (wsSessionDetail && method === "PATCH") {
+    const sid = decodeURIComponent(wsSessionDetail[2] ?? "");
+    return snapshot().then((s) => {
+      if (!s) return errorPayload(503, "drover: no snapshot");
+      const found = findDialog(s, sid);
+      if (!found) {
+        return json(404, {
+          error: { code: "session_not_found", message: `drover: no dialog ${sid}` },
+        });
+      }
+      // Their rename dialog (0.18 piece 4, the owner's word): the verb
+      // is not ours while the protocol carries no rename word — the
+      // NAME lives on the host, the fleet only carries the host's
+      // title, so a rename here would not survive the next read.
+      // Honest 409, their envelope, our word.
+      report(key, "mapped");
+      return json(409, {
+        error: {
+          code: "rename_not_ours",
+          message: `drover: the dialog's name is the host's word — ${found.agentName} owns the title, the fleet has no rename verb for it`,
+        },
+      });
+    });
+  }
   if (wsSessionDetail && method === "GET") {
     const sid = decodeURIComponent(wsSessionDetail[2] ?? "");
     report(key, "mapped");

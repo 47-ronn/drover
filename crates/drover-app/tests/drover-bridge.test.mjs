@@ -266,6 +266,31 @@ test("counts are the fleet's own words, each with its source", () => {
   assert.equal(c.instances_needing_attention, 1);
 });
 
+test("the pinned read rides the app's own pin set (0.18 piece 4)", async () => {
+  // pinned=only IS the Pinned section's own catalog: the set arrives
+  // from the app's config store, `only` keeps its rows, `exclude`
+  // keeps the groups pin-free (a pinned row lives in the section, not
+  // the groups), and no param is the whole population. The pure law —
+  // the route feeds the set, the mapping filters by it.
+  const pins = new Set(["ses_b", "ses_d"]);
+  const only = await mapSessions(STATE, new URLSearchParams("pinned=only"), pins);
+  const onlyBody = await only.json();
+  // Catalog order — the pins' own order is their hook's client-side
+  // word (`useSessionPinnedOrder`); the read only says WHO is pinned.
+  assert.deepEqual(onlyBody.sessions.map((s) => s.id), ["ses_d", "ses_b"]);
+  assert.equal(onlyBody.page.total, 2);
+  const exclude = await mapSessions(STATE, new URLSearchParams("pinned=exclude"), pins);
+  const excludeBody = await exclude.json();
+  assert.equal(excludeBody.page.total, 2);
+  assert.deepEqual(excludeBody.sessions.map((s) => s.id), ["ses_a", "ses_c"]);
+  const all = await mapSessions(STATE, SP, pins);
+  assert.equal((await all.json()).page.total, 4);
+  // An empty set reads the same store honestly: `only` empty (no
+  // section, no badge — the 1376 fabrication law), `exclude` whole.
+  const none = await mapSessions(STATE, new URLSearchParams("pinned=only"), new Set());
+  assert.equal((await none.json()).page.total, 0);
+});
+
 test("the catalog page carries the whole index in one honest page", async () => {
   const res = mapSessions(STATE, SP);
   assert.equal(res.status, 200);

@@ -165,7 +165,7 @@ fs.cpSync(DIST, root, { recursive: true });
 // readout a wave quotes.
 const index = path.join(root, "index.html");
 const html = fs.readFileSync(index, "utf8");
-const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
+const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI_PINS=[];window.__TAURI_TERMINATED=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");if(cmd==="session_pins")return Promise.resolve([...window.__TAURI_PINS]);if(cmd==="session_pin_set"){const id=String(args&&args.id);const p=(args&&args.pinned)===true;if(p&&!window.__TAURI_PINS.includes(id))window.__TAURI_PINS.push(id);if(!p)window.__TAURI_PINS=window.__TAURI_PINS.filter(x=>x!==id);return Promise.resolve([...window.__TAURI_PINS]);}if(cmd==="session_terminate"){window.__TAURI_TERMINATED.push(String(args&&args.agent)+":"+String(args&&args.id));return Promise.resolve(null);}return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
 const moduleAt = html.indexOf("<script");
 if (moduleAt < 0) throw new Error("no <script> in dist/index.html — is this the built SPA?");
 fs.writeFileSync(index, html.slice(0, moduleAt) + mock + html.slice(moduleAt));
@@ -239,6 +239,7 @@ let dead = { leg: "not-run" };
 let tasks = { leg: "not-run" };
 let taskDetail = { leg: "not-run" };
 let settings = { leg: "not-run" };
+let actions = { leg: "not-run" };
 try {
   await drive();
 } catch (e) {
@@ -464,6 +465,58 @@ async function drive() {
   const liveOk =
     onSessionPage && noticeHits.length === 0 && clickWord !== "NO-ROW-LINK" && composerSpeaking && sendLanded;
 
+  // The row-actions leg (0.18 piece 4): the doors their row verbs drive,
+  // verified FROM the page (their origin, their session ids): pin rides
+  // the app's own store (the mock keeps it like the config dir does),
+  // the pinned=only read feeds their Pinned section, exclude drops the
+  // row from the groups, the row's Stop rides SessionTerminate to the
+  // host, and the rename says the host's ownership word. A fetch from
+  // the page is the operator's exact round trip.
+  actions = await evaluate(`(async () => JSON.stringify(await (async () => {
+    const pin = await fetch('/api/workspaces/drover/sessions/d-live/pin', { method: 'PUT' });
+    const pinAck = pin.ok ? (await pin.json()).session : null;
+    const only = await (await fetch('/api/sessions?pinned=only')).json();
+    const excludeHasLive = (await (await fetch('/api/sessions?pinned=exclude')).json()).sessions.some((s) => s.id === 'd-live');
+    const unpin = await fetch('/api/workspaces/drover/sessions/d-live/pin', { method: 'DELETE' });
+    const onlyAfter = (await (await fetch('/api/sessions?pinned=only')).json()).page.total;
+    const stop = await fetch('/api/workspaces/drover/sessions/d-live/stop', { method: 'POST' });
+    const stopBody = await stop.json();
+    const ghost = await fetch('/api/workspaces/drover/sessions/d-ghost/stop', { method: 'POST' });
+    const rename = await fetch('/api/workspaces/drover/sessions/d-live', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'renamed' }) });
+    const renameBody = await rename.json();
+    return {
+      pin: pin.status,
+      pinAckId: pinAck ? pinAck.id : null,
+      onlyIds: only.sessions.map((s) => s.id),
+      excludeHasLive,
+      unpin: unpin.status,
+      onlyAfter,
+      stop: stop.status,
+      stopState: stopBody.state,
+      stopVerified: stopBody.verified,
+      ghostStop: ghost.status,
+      rename: rename.status,
+      renameCode: renameBody.error ? renameBody.error.code : null,
+      terminated: window.__TAURI_TERMINATED || [],
+    };
+  })()))()`).then((s) => JSON.parse(s));
+
+  const actionsOk =
+    actions.pin === 200 &&
+    actions.pinAckId === "d-live" &&
+    JSON.stringify(actions.onlyIds) === JSON.stringify(["d-live"]) &&
+    actions.excludeHasLive === false &&
+    actions.unpin === 200 &&
+    actions.onlyAfter === 0 &&
+    actions.stop === 200 &&
+    actions.stopState === "stopped" &&
+    actions.stopVerified === true &&
+    actions.ghostStop === 404 &&
+    actions.rename === 409 &&
+    actions.renameCode === "rename_not_ours" &&
+    JSON.stringify(actions.terminated) === JSON.stringify(["kkk:d-live"]);
+  console.log(`HARNESS actionsProbe=${JSON.stringify(actions)}`);
+
   // The desk leg: their chrome's front door — the surface the owner
   // sees first every day. The shell boots on the fleet snapshot; the
   // acceptance is the inventory law ("0 unmapped" is the inventory of
@@ -617,7 +670,7 @@ async function drive() {
     dead.rendered === true &&
     Array.isArray(dead.notices) && dead.notices.length === 0 &&
     Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
-  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk;
+  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk && actionsOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
