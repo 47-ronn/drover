@@ -338,6 +338,12 @@ export function installEventSourceShim(): void {
         pathname === "/api/logs/stream" &&
         new URL(raw, "http://drover.local").searchParams.get("component") !== "profile";
       const sessionStream = pathname !== null ? sessionStreamScope(pathname) : null;
+      // The task detail's own stream. Its door (eventSourceDoor, piece Д)
+      // has been written since 1073 — but this router never named it, so
+      // every task page opened a NATIVE EventSource, got the SPA's HTML
+      // back ("MIME type text/html… Aborting") and sat on "Loading
+      // activity" forever (the live find, 2026-12-31).
+      const taskStream = pathname !== null && /^\/api\/tasks\/[^/]+\/stream$/.test(pathname);
       if (
         pathname !== null &&
         shell !== null &&
@@ -345,6 +351,7 @@ export function installEventSourceShim(): void {
           pathname === "/api/account/stream" ||
           pathname === "/api/cmd-palette/stream" ||
           sessionStream !== null ||
+          taskStream ||
           logsVariant)
       ) {
         report(`ES ${pathname}`, "mapped");

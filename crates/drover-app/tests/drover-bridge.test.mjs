@@ -590,7 +590,9 @@ test("terminal rows are the fleet's panes, the desk as workspace", async () => {
     title: "bash",
     shell: "bash",
     cwd: "",
-    mode: "pipe", // a tmux pane, not a spawned PTY — the honest mode
+    // "pty": their window body takes the keyboard only in this mode —
+    // "pipe" is the read-only log (the Terminal could not be typed into).
+    mode: "pty", // a tmux pane, not a spawned PTY — the honest mode
     state: "running",
     viewers: 0,
     bound_run: null,
@@ -1092,7 +1094,10 @@ test("the socket is the pane: snapshot, live events, typing, detach", async () =
   assert.equal(frames.length, 3);
   const attached = JSON.parse(decoder.decode(frames[0].subarray(1)));
   assert.equal(frames[0][0], 0x02);
-  assert.deepEqual(attached, { seq: 0, truncated: true, cols: 180, rows: 45, mode: "pipe" });
+  // the from-zero branch of an interactive pane: `truncated: true` is
+  // their client's RESYNC branch (a replay it waits for and this bridge
+  // never sends), and "pipe" is the read-only log the keyboard cannot reach
+  assert.deepEqual(attached, { seq: 0, truncated: false, cols: 180, rows: 45, mode: "pty" });
   assert.equal(frames[1][0], 0x05);
   // the title frame speaks the pane's CATALOG word, not the target —
   // the target was the exact stand-in their own rule refuses (dbb81bf)
@@ -1125,6 +1130,44 @@ test("the socket is the pane: snapshot, live events, typing, detach", async () =
   assert.equal(closed, true);
   fire({ payload: { op: "output", target: "kkk:bash.0", data: "after close" } });
   assert.equal(frames.length, 5); // closed sockets hear nothing
+});
+
+// The pty client (2026-12-31, the live find): it awaits between
+// `new WebSocket` and its first `onopen = …`, and its first call on the
+// socket is `addEventListener`. A shim that spoke into the void left the
+// Terminal on "Connecting…" forever; a shim without EventTarget died in
+// "n.addEventListener is not a function".
+test("a late handler still gets the attach, through on* or addEventListener", async () => {
+  const quietShell = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "pane_scrollback") return Promise.resolve("the screen");
+        return Promise.resolve(null);
+      },
+    },
+    event: { listen: () => Promise.resolve(() => {}) },
+  };
+  const path = "ws://local/api/workspaces/kkk/terminals/kkk%3Abash.0/stream?ticket=tok-x";
+  const attach = [0x02, 0x05, 0x01]; // attached, title, the snapshot as OUTPUT
+
+  const late = new DroverTerminalSocket(path, quietShell);
+  await flush(); await flush(); await flush(); // everything already happened
+  assert.equal(typeof late.addEventListener, "function");
+  const viaListener = [];
+  late.addEventListener("message", (e) => viaListener.push(new Uint8Array(e.data)[0]));
+  assert.deepEqual(viaListener, attach);
+
+  const later = new DroverTerminalSocket(path, quietShell);
+  await flush(); await flush(); await flush();
+  let opened = 0;
+  later.onopen = () => { opened += 1; };
+  const viaProperty = [];
+  later.onmessage = (e) => viaProperty.push(new Uint8Array(e.data)[0]);
+  assert.equal(opened, 1);
+  assert.deepEqual(viaProperty, attach);
+  late.close();
+  later.close();
 });
 
 test("a stream path with no terminal refuses before it opens", async () => {
@@ -1533,6 +1576,13 @@ test("the shim only takes mapped stream paths — the rest stay native", async (
       !(viaPaletteShim instanceof Native),
       "the palette's catalog stream rides the shim too — the 710 stale-options root"
     );
+    // The task detail's own stream (the live find, 2026-12-31): its door
+    // existed since 1073, but this router never named it — every task
+    // page opened the NATIVE EventSource, got HTML for an event stream and
+    // sat on "Loading activity" forever.
+    const viaTaskShim = new EventSource("/api/tasks/w2/stream?after_sequence=0&profile=default");
+    assert.ok(!(viaTaskShim instanceof Native), "the task detail's stream rides the shim");
+    viaTaskShim.close?.();
     viaShim.close?.();
     viaPaletteShim.close?.();
     assert.deepEqual(constructed, ["/api/observe/tasks/dashboard/stream"]);
