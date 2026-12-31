@@ -3,16 +3,110 @@
 //! selections. Live-proven with raw SGR injections (the wave-84 pass).
 
 use crate::board::Board;
-use crate::ui::{board_rows, hosts_tree, toast, tree_key, Modal, TreeKind, Ui, View};
+use crate::ui::{board_rows, hosts_tree, toast, tree_key, Detail, Modal, TreeKind, Ui, View};
 use crossterm::event::{KeyModifiers, MouseEvent};
+
+/// The wheel over a READING surface scrolls it in place — the same rows its
+/// keys move, at the same currency: the transcript, the help and the
+/// contract detail step 3 LINES (the screen's wheel twin), the journal's
+/// list steps ONE cursor notch (the ↑↓ twin, the hosts-tree law). The paint
+/// clamps every surface against what it actually drew (the 868 family), so
+/// the wheel can never run past the ends. A form, a picker, the palette and
+/// Settings keep their contracts: the wheel is nothing there — Settings
+/// closes on any KEY, and the wheel must not close a surface, so it acts
+/// only where reading is the point.
+fn modal_wheel(ui: &mut Ui, up: bool) {
+    match ui.modal.as_mut() {
+        // The transcript (the 1225 ride law): an up-move into history
+        // unpins the reader — the tail stops dragging them; a down-move
+        // leaves the verdict to the paint, which re-derives tail
+        // visibility every frame. usize::MAX (End) saturates in place.
+        Some(Modal::TaskTranscript {
+            scroll, at_tail, ..
+        }) => {
+            if up {
+                *scroll = scroll.saturating_sub(3);
+                *at_tail = false;
+            } else {
+                *scroll = scroll.saturating_add(3);
+            }
+        }
+        // Help / host cards / job results: the body window clamps at
+        // render (body_budget), the wheel just walks.
+        Some(Modal::Info { scroll, .. }) => {
+            if up {
+                *scroll = scroll.saturating_sub(3);
+            } else {
+                *scroll = scroll.saturating_add(3);
+            }
+        }
+        // The journal's list: the SAME cursor ↑↓ drives, with the SAME
+        // truth recompute (wave 773 — the footer's X/T follow the row).
+        Some(Modal::Journal {
+            entries,
+            query,
+            cursor,
+            can_stop,
+            can_read,
+            ..
+        }) => {
+            let n = crate::journal::visible(entries, query.as_str()).len();
+            *cursor = crate::journal::move_cursor(*cursor, n, if up { -1 } else { 1 });
+            let sel = crate::journal::visible(entries, query.as_str())
+                .get(*cursor)
+                .copied();
+            let (s, r) = crate::journal::row_verbs(&ui.store, sel);
+            *can_stop = s;
+            *can_read = r;
+        }
+        _ => {}
+    }
+    // The contract detail under the board: the SAME scroll j/k drives,
+    // clamped the SAME way (bounds recomputed against the board's live
+    // lines — the 860 law).
+    if ui.modal.is_none() && ui.detail.is_some() {
+        let (total, visible) = {
+            let total = ui
+                .detail
+                .as_ref()
+                .map(|d| match d {
+                    Detail::Workflow(id) => {
+                        let b = ui.board.blocking_read();
+                        b.workflows
+                            .iter()
+                            .find(|w| w.id == *id)
+                            .map(|w| crate::detail::wf_detail(w, &b).lines.len())
+                            .unwrap_or(0)
+                    }
+                })
+                .unwrap_or(0);
+            (total, usize::from(ui.detail_h.max(1)))
+        };
+        ui.detail_scroll = if up {
+            ui.detail_scroll.saturating_sub(3)
+        } else {
+            crate::transcript::clamp_scroll(ui.detail_scroll + 3, total, visible)
+        };
+    }
+}
 
 /// Mouse: direct manipulation (herdr-style). Click a host to select it, click
 /// a workflow row to focus it, click "needs you" to jump there, wheel to
-/// scroll the terminal. Modals keep the keyboard contract (Esc), so clicks
-/// are ignored while one is open.
+/// scroll the terminal. A modal keeps the keyboard contract (Esc): clicks are
+/// ignored while one is open — but a READING surface answers its wheel (the
+/// transcript, the help, the journal, the contract detail scroll in place,
+/// [`modal_wheel`]); a form or a picker stays silent, its keys are its own.
 pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
     use crossterm::event::{MouseButton, MouseEventKind};
     if ui.modal.is_some() || ui.detail.is_some() {
+        // The wheel over a reading surface is that surface's scroll — not a
+        // dead click (the transcript is where task output is read; the wheel
+        // scrolled the console BEHIND it by a whole class of nothing).
+        if let MouseEventKind::ScrollUp = m.kind {
+            modal_wheel(ui, true);
+        } else if let MouseEventKind::ScrollDown = m.kind {
+            modal_wheel(ui, false);
+        }
         return;
     }
     // The link gesture (herdr's link_hover law): ctrl is drover's modifier
@@ -2295,7 +2389,6 @@ mod link_hover_tests {
 
     use super::*;
     use crate::ui::direct_mode_tests::ui_with_engine;
-    use crate::ui::handle_key;
     use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
     use ratatui::layout::Rect;
 
@@ -2427,7 +2520,7 @@ mod link_hover_tests {
         let b = board_of(&ui);
         handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 35, 2, true));
         assert!(ui.link_hover.is_some());
-        handle_key(
+        crate::ui::handle_key(
             &mut ui,
             &b,
             KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
@@ -2649,5 +2742,209 @@ mod scrollbar_drag_tests {
             ui.mouse_sel.is_some(),
             "the press falls through to the selection anchor"
         );
+    }
+
+    // === wave 1392: the wheel over a reading modal scrolls THAT surface ===
+
+    fn mwheel(kind: MouseEventKind) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: 40,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn transcript_modal() -> Modal {
+        Modal::TaskTranscript {
+            wf_name: "w1392".into(),
+            agent: "a".into(),
+            task: None,
+            scroll: 40,
+            hx: 0,
+            at_tail: true,
+            verify: vec![],
+            wf_id: None,
+            verify_ts: 0,
+            receipt: None,
+            job: None,
+            restore: None,
+            filter: None,
+            applied: String::new(),
+            history: vec![],
+            hcur: 0,
+        }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_open_transcript_and_up_unpins_the_ride() {
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        ui.modal = Some(transcript_modal());
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        if let Some(Modal::TaskTranscript {
+            scroll, at_tail, ..
+        }) = &ui.modal
+        {
+            assert_eq!(*scroll, 37, "three lines up — the screen's wheel currency");
+            assert!(!*at_tail, "an up-move into history unpins the ride (1225)");
+        } else {
+            panic!("the transcript stays open under the wheel");
+        }
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        if let Some(Modal::TaskTranscript {
+            scroll, at_tail, ..
+        }) = &ui.modal
+        {
+            assert_eq!(*scroll, 40, "the walk is symmetric");
+            assert!(
+                !*at_tail,
+                "a down-move leaves the verdict to the paint — up's unpin stands"
+            );
+        }
+        // End's usize::MAX saturates in place — the wheel cannot wrap it.
+        if let Some(Modal::TaskTranscript { scroll, .. }) = ui.modal.as_mut() {
+            *scroll = usize::MAX;
+        }
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        if let Some(Modal::TaskTranscript { scroll, .. }) = &ui.modal {
+            assert_eq!(*scroll, usize::MAX, "End's last-page word survives");
+        }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_open_help_but_not_a_form_contract() {
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        ui.modal = Some(Modal::Info {
+            title: "keys".into(),
+            body: "a\nb\nc".into(),
+            scroll: 5,
+            filter: None,
+            applied: String::new(),
+        });
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        if let Some(Modal::Info { scroll, .. }) = &ui.modal {
+            assert_eq!(*scroll, 2, "the help reads the wheel too");
+        }
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        if let Some(Modal::Info { scroll, .. }) = &ui.modal {
+            assert_eq!(*scroll, 5);
+        }
+        // A form keeps its contract: the wheel is nothing there — and it
+        // must not CLOSE anything (Settings closes on any KEY, not a wheel).
+        ui.modal = Some(Modal::Settings);
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        assert!(
+            matches!(ui.modal, Some(Modal::Settings)),
+            "the wheel opens, closes and recreates nothing on a non-reading modal"
+        );
+    }
+
+    #[test]
+    fn the_wheel_walks_the_journals_cursor_and_the_row_truth_follows() {
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        // A task row the store keeps: the footer's truth must follow the
+        // cursor (wave 773), not stay whatever the opening row spoke.
+        let wf = drover_core::Workflow {
+            id: "w1392".into(),
+            name: "wheel".into(),
+            sources: vec![],
+            join: drover_core::workflow::Join::All,
+            dst_agent: "dst".into(),
+            prompt: "do it".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: drover_core::now_ms(),
+            state_changed_at: drover_core::now_ms(),
+            wake_at: None,
+            fired_task_status: None,
+        };
+        ui.store.insert(&wf).expect("seed");
+        ui.store.set_fired("w1392", "t-1392", 1).expect("fired");
+        let line = |s: &str| drover_core::board::JournalLine {
+            t: 0,
+            agent: None,
+            line: s.to_string(),
+        };
+        ui.modal = Some(Modal::Journal {
+            entries: vec![line("relay noise"), line("fired task t-1392 → Running")],
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        });
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        if let Some(Modal::Journal {
+            cursor, can_read, ..
+        }) = &ui.modal
+        {
+            assert_eq!(*cursor, 1, "one cursor notch per wheel — the ↑↓ currency");
+            assert!(
+                *can_read,
+                "the truth recomputed for the row the wheel landed on (773)"
+            );
+        }
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        if let Some(Modal::Journal {
+            cursor, can_read, ..
+        }) = &ui.modal
+        {
+            assert_eq!(*cursor, 0, "and back");
+            assert!(!*can_read, "noise speaks of nothing — recomputed again");
+        }
+        // The cursor never leaves the list (the walk clamps, like ↑↓).
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        if let Some(Modal::Journal { cursor, .. }) = &ui.modal {
+            assert_eq!(*cursor, 0, "clamped at the top");
+        }
+    }
+
+    #[test]
+    fn the_wheel_leaves_the_esc_contract_intact_on_the_real_handler() {
+        // The invisible-modal class: a wheel must not bend the keyboard
+        // contract. Wheel the open transcript, then the REAL key handler
+        // gets Esc — the modal clears, exactly as it does without the wheel.
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        ui.modal = Some(transcript_modal());
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        assert!(ui.modal.is_some());
+        crate::ui::handle_key(
+            &mut ui,
+            &b,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        )
+        .expect("esc");
+        assert!(
+            ui.modal.is_none(),
+            "esc closes the wheeled transcript — the contract survives the wheel"
+        );
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_contract_detail_clamped_by_its_board() {
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        ui.detail = Some(Detail::Workflow("w1392".into()));
+        ui.detail_h = 5;
+        ui.detail_scroll = 9;
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        assert_eq!(ui.detail_scroll, 6, "the contract reads the wheel");
+        // Down: the workflow is not in the board — total 0 clamps the walk
+        // (the bounds recomputed against the live board, the 860 law).
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        assert_eq!(ui.detail_scroll, 0, "an empty board clamps to the top");
     }
 }
