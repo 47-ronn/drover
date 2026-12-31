@@ -25,7 +25,12 @@ import { overviewOf, taskDashboardOf } from "../bridge-observe";
 // Their own composer gate predicate — the pin reads the REAL gate, not a copy.
 import { canPromptSession } from "../../systems/session/lib/session-running";
 import { DroverUsageSocket } from "../bridge-fleet";
-import { DroverQuietSocket, DroverTerminalSocket, TERMINAL_SERVER_OP } from "../bridge-terminals";
+import {
+  DroverQuietSocket,
+  DroverTerminalSocket,
+  TERMINAL_CLIENT_OP,
+  TERMINAL_SERVER_OP,
+} from "../bridge-terminals";
 import { chromeCommands, DOCK_APPS, paletteRevisionOf } from "../bridge-palette";
 import { DroverEventSource } from "../bridge-ws-seam";
 
@@ -90,6 +95,8 @@ const tauri = vi.hoisted(() => {
     nextTask: "task-strip-1",
     catalogRefreshed: null,
     refreshCalls: 0,
+    // The keyboard's way out: every input frame's pane_send.
+    sends: [] as Array<{ target: string; text: string }>,
   };
   // The app's own event bus: the streams' source (`t.event.listen`).
   // `push` is the test's hand on the bus; `unlistens` counts the
@@ -128,6 +135,10 @@ const tauri = vi.hoisted(() => {
           const target = String(args?.target ?? "");
           if (target in state.scrollback) return state.scrollback[target];
           throw new Error(`no pane ${target}`);
+        }
+        if (cmd === "pane_send") {
+          state.sends.push({ target: String(args?.target ?? ""), text: String(args?.text ?? "") });
+          return null;
         }
         if (cmd === "dialog_task_state") {
           state.truthCalls += 1;
@@ -3191,7 +3202,7 @@ describe("drover-bridge domain contracts", () => {
       profile_name: "default",
       title: "shell",
       shell: "bash",
-      mode: "pipe",
+      mode: "pty",
       state: "running",
       viewers: 0,
       bound_run: null,
@@ -3342,6 +3353,83 @@ describe("drover-bridge domain contracts", () => {
     ghost.close();
     // A closed stream stops listening (the teardown law).
     expect(tauri.state.unlistens).toBeGreaterThanOrEqual(2);
+  });
+
+  it("the attach is the from-zero branch of an interactive pane", async () => {
+    // Their pty client: `truncated: true` is the RESYNC branch (the client
+    // asks the daemon to replay from a byte offset and waits for an answer
+    // this bridge never sends — "Connecting…" forever); `false` lets it
+    // clear the screen itself and take the keyboard at once. The mode is
+    // "pty" because their window body draws xterm and captures keys only
+    // there — "pipe" is the read-only log (the live find, 2026-12-31: the
+    // Terminal window could not take a single keystroke).
+    tauri.state.snap = fleetSnapshot();
+    const frames: Uint8Array[] = [];
+    const socket = new DroverTerminalSocket("/api/terminals/kkk%3Aask.1/stream", tauri.shell);
+    socket.onmessage = (e: MessageEvent<unknown>) => frames.push(e.data as Uint8Array);
+    await flush();
+    const attached = JSON.parse(new TextDecoder().decode(frames[0]!.subarray(1))) as {
+      truncated: boolean;
+      mode: string;
+      cols: number;
+      rows: number;
+    };
+    expect(attached.truncated).toBe(false);
+    expect(attached.mode).toBe("pty");
+    expect(attached.cols).toBeGreaterThan(0);
+    expect(attached.rows).toBeGreaterThan(0);
+    socket.close();
+  });
+
+  it("a client that wires its handlers late still gets its attach, in either dialect", async () => {
+    // Their pty-mode client awaits between `new WebSocket` and its first
+    // `onopen = …`; a shim that spoke into the void left it "Connecting…".
+    // Its first call is `socket.addEventListener` — a shim without it died
+    // in "n.addEventListener is not a function".
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.scrollback["kkk:ask.1"] = "screen words";
+    const expected = [
+      TERMINAL_SERVER_OP.attached,
+      TERMINAL_SERVER_OP.title,
+      TERMINAL_SERVER_OP.output,
+    ];
+    const viaProperty: number[] = [];
+    const late = new DroverTerminalSocket("/api/terminals/kkk%3Aask.1/stream", tauri.shell);
+    await flush(); // everything already happened; nobody was listening
+    late.onmessage = (e: MessageEvent<unknown>) => viaProperty.push((e.data as Uint8Array)[0]!);
+    expect(viaProperty).toEqual(expected);
+    let opened = false;
+    late.onopen = () => {
+      opened = true;
+    };
+    expect(opened).toBe(true);
+    late.close();
+
+    const viaListener: number[] = [];
+    const later = new DroverTerminalSocket("/api/terminals/kkk%3Aask.1/stream", tauri.shell);
+    await flush();
+    later.addEventListener("message", (e: Event) => {
+      viaListener.push((e as MessageEvent<Uint8Array>).data[0]!);
+    });
+    expect(viaListener).toEqual(expected);
+    later.close();
+  });
+
+  it("the keyboard reaches the pane: an input frame is pane_send on the target", async () => {
+    tauri.state.snap = fleetSnapshot();
+    const socket = new DroverTerminalSocket("/api/terminals/kkk%3Aask.1/stream", tauri.shell);
+    socket.onmessage = () => {};
+    await flush();
+    const typed = new TextEncoder().encode("ls");
+    socket.send(new Uint8Array([TERMINAL_CLIENT_OP.input, ...typed]));
+    // tmux owns the pane's size: a resize proposal is honestly ignored.
+    socket.send(new Uint8Array([TERMINAL_CLIENT_OP.resize, 0]));
+    await Promise.resolve();
+    expect(tauri.state.sends).toEqual([{ target: "kkk:ask.1", text: "ls" }]);
+    socket.close();
+    // Nothing leaves after the attach ended.
+    socket.send(new Uint8Array([TERMINAL_CLIENT_OP.input, 0x61]));
+    expect(tauri.state.sends).toHaveLength(1);
   });
 
   it("keeps the input queue honest and the sub-path words uneaten", async () => {

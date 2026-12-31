@@ -66,7 +66,7 @@ export function terminalRows(snap: Snapshot): TerminalRow[] {
         title: p.window,
         shell: p.command,
         cwd: "",
-        mode: "pipe",
+        mode: "pty",
         state: dead ? "exited" : "running",
         viewers: 0,
         bound_run: null,
@@ -121,11 +121,18 @@ export function terminalControlFrame(op: number, payload: unknown): Uint8Array {
 }
 
 export type TerminalEventPayload = { op: string; target: string; data?: string };
-export class DroverTerminalSocket {
-  onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent<unknown>) => void) | null = null;
-  onclose: ((event: CloseEvent) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
+type SocketHandler = ((event: Event) => void) | null;
+type SocketKind = "open" | "message" | "close" | "error";
+
+export class DroverTerminalSocket extends EventTarget {
+  // The handlers are accessors on purpose: a handler set AFTER an event
+  // arrived (their pty-mode client awaits between `new WebSocket` and its
+  // first `onopen = …`) gets everything that waited for it, in order.
+  private _open: SocketHandler = null;
+  private _message: SocketHandler = null;
+  private _close: SocketHandler = null;
+  private _error: SocketHandler = null;
+  private readonly waiting = new Map<SocketKind, Event[]>();
   // The socket rides the app's event bus: once constructed it is open.
   readyState = 1;
 
@@ -136,14 +143,79 @@ export class DroverTerminalSocket {
   private closed = false;
 
   constructor(path: string, t: Tauri) {
+    super();
     this.t = t;
     const m = /\/terminals\/([^/]+)\/stream/.exec(path);
     this.target = m?.[1] ? decodeURIComponent(m[1]) : "";
-    // The caller attaches its handlers right after `new` — the same beat
-    // their protocol client does (openTerminalStream returns, then the
-    // client wires onmessage). Opening on a microtask keeps every early
-    // frame (attached, title, snapshot) after the wiring, not before it.
+    // Opening on a microtask keeps the early frames (attached, title,
+    // snapshot) after a caller that wires its handlers right after `new`;
+    // a caller that wires them later is covered by the waiting queue.
     queueMicrotask(() => void this.open());
+  }
+
+  get onopen(): SocketHandler {
+    return this._open;
+  }
+
+  set onopen(handler: SocketHandler) {
+    this._open = handler;
+    this.release("open", handler);
+  }
+
+  get onmessage(): SocketHandler {
+    return this._message;
+  }
+
+  set onmessage(handler: SocketHandler) {
+    this._message = handler;
+    this.release("message", handler);
+  }
+
+  get onclose(): SocketHandler {
+    return this._close;
+  }
+
+  set onclose(handler: SocketHandler) {
+    this._close = handler;
+    this.release("close", handler);
+  }
+
+  get onerror(): SocketHandler {
+    return this._error;
+  }
+
+  set onerror(handler: SocketHandler) {
+    this._error = handler;
+    this.release("error", handler);
+  }
+
+  override addEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ): void {
+    super.addEventListener(type, listener, options);
+    if (listener === null) return;
+    const queued = this.waiting.get(type as SocketKind);
+    if (!queued || queued.length === 0) return;
+    this.waiting.delete(type as SocketKind);
+    const call = typeof listener === "function" ? listener : (event: Event) => listener.handleEvent(event);
+    for (const event of queued) {
+      try {
+        call(event);
+      } catch {
+        // a listener's throw is that listener's own news
+      }
+    }
+  }
+
+  /** A late handler hears everything that waited for it, in arrival order. */
+  private release(kind: SocketKind, handler: SocketHandler): void {
+    if (handler === null) return;
+    const queued = this.waiting.get(kind);
+    if (!queued || queued.length === 0) return;
+    this.waiting.delete(kind);
+    for (const event of queued) handler(event);
   }
 
   private async open(): Promise<void> {
@@ -156,16 +228,18 @@ export class DroverTerminalSocket {
       this.refuse("drover: the shell exposes no event bus");
       return;
     }
-    this.fire(this.onopen, new Event("open"));
-    // The snapshot marker: history before it is truncated; the mode is the
-    // pane's truth (a tmux pane, not a spawned PTY).
+    this.fire("open", this._open, new Event("open"));
+    // The attach frame — the from-zero branch: their client clears the
+    // retained screen itself and enables input at once. (`truncated: true`
+    // is the resync branch: the client asks the daemon to replay from a
+    // byte offset and waits for an answer this bridge never sends.)
     this.deliver(
       terminalControlFrame(TERMINAL_SERVER_OP.attached, {
         seq: this.seq,
-        truncated: true,
+        truncated: false,
         cols: TERMINAL_COLS,
         rows: TERMINAL_ROWS,
-        mode: "pipe",
+        mode: "pty",
       }),
     );
     // The title speaks the CATALOG's word — the pane's window name, the
@@ -225,11 +299,24 @@ export class DroverTerminalSocket {
   }
 
   private deliver(bytes: Uint8Array): void {
-    this.fire(this.onmessage as ((event: Event) => void) | null, new MessageEvent("message", { data: bytes }));
+    this.fire("message", this._message, new MessageEvent("message", { data: bytes }));
   }
 
-  private fire(handler: ((event: Event) => void) | null, event: Event): void {
+  // Both listener dialects hear every event: the on* properties (the
+  // pipe-mode readers) and addEventListener (the pty-mode client — its
+  // first call is `socket.addEventListener`, and a shim without it died
+  // in "Reconnecting… n.addEventListener is not a function"). An event
+  // with no listener yet waits (bounded: the oldest give way) — a client
+  // that wires late still gets its attach.
+  private fire(kind: SocketKind, handler: SocketHandler, event: Event): void {
     if (handler !== null) handler(event);
+    else {
+      const queued = this.waiting.get(kind) ?? [];
+      if (queued.length >= 500) queued.shift();
+      queued.push(event);
+      this.waiting.set(kind, queued);
+    }
+    this.dispatchEvent(event);
   }
 
   private refuse(message: string): void {
@@ -237,7 +324,7 @@ export class DroverTerminalSocket {
       typeof ErrorEvent === "function"
         ? new ErrorEvent("error", { message })
         : Object.assign(new Event("error"), { message });
-    this.fire(this.onerror, event);
+    this.fire("error", this._error, event);
     this.close();
   }
 
@@ -262,7 +349,8 @@ export class DroverTerminalSocket {
     this.unlisten = null;
     if (unlisten !== null) unlisten();
     this.fire(
-      this.onclose,
+      "close",
+      this._close,
       typeof CloseEvent === "function"
         ? new CloseEvent("close")
         : (new Event("close") as CloseEvent),
@@ -293,7 +381,7 @@ export function terminalCatalogScope(pathname: string): { workspaceId: string | 
   return null;
 }
 
-export class DroverCatalogSocket {
+export class DroverCatalogSocket extends EventTarget {
   onopen: ((event: Event) => void) | null = null;
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
@@ -308,6 +396,7 @@ export class DroverCatalogSocket {
   private last: TerminalRow[] | null = null;
 
   constructor(workspaceId: string | null, t: Tauri) {
+    super();
     this.workspaceId = workspaceId;
     this.t = t;
     queueMicrotask(() => void this.open());
@@ -387,8 +476,13 @@ export class DroverCatalogSocket {
     );
   }
 
+  // Both listener dialects hear every event: the on* properties (the
+  // pipe-mode readers) and addEventListener (the pty-mode client — its
+  // first call is `socket.addEventListener`, and a shim without it died
+  // in "Reconnecting… n.addEventListener is not a function").
   private fire(handler: ((event: Event) => void) | null, event: Event): void {
     if (handler !== null) handler(event);
+    this.dispatchEvent(event);
   }
 
   private refuse(message: string): void {
@@ -593,7 +687,7 @@ export function isWorktreeCatalogStreamUrl(url: string): boolean {
 
 // A socket that only opens: the bus carries no profile news, and their
 // daemon's own stream would say nothing here either.
-export class DroverQuietSocket {
+export class DroverQuietSocket extends EventTarget {
   onopen: ((event: Event) => void) | null = null;
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
@@ -604,6 +698,7 @@ export class DroverQuietSocket {
   private closed = false;
 
   constructor() {
+    super();
     queueMicrotask(() => this.open());
   }
 
@@ -612,8 +707,13 @@ export class DroverQuietSocket {
     this.fire(this.onopen, new Event("open"));
   }
 
+  // Both listener dialects hear every event: the on* properties (the
+  // pipe-mode readers) and addEventListener (the pty-mode client — its
+  // first call is `socket.addEventListener`, and a shim without it died
+  // in "Reconnecting… n.addEventListener is not a function").
   private fire(handler: ((event: Event) => void) | null, event: Event): void {
     if (handler !== null) handler(event);
+    this.dispatchEvent(event);
   }
 
   close(): void {

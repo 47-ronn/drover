@@ -519,21 +519,24 @@ describe("drover-bridge contracts", () => {
     expect(detail.workspace).toMatchObject({ id: "drover", name: "drover" });
   });
 
-  it("lists terminals as the fleet's panes in pipe mode", async () => {
+  it("lists terminals as the fleet's interactive panes", async () => {
     tauri.state.snap = fleetSnapshot();
     const res = await api("/api/terminals");
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       terminals: Array<{ id: string; mode: string; state: string; profile_name: string }>;
     };
-    // A tmux pane is not a PTY we spawned — the honest mode is "pipe".
+    // "pty": their window body draws xterm and takes the keyboard only in
+    // this mode ("pipe" is the read-only log — the pane could not be typed
+    // into, the live find of 2026-12-31). The pane IS drivable through
+    // pane_send; what stays with tmux is its size.
     expect(body.terminals).toHaveLength(2);
     const deadPane = body.terminals.find((t) => t.id === "kkk:shell.0");
     // The profile word is the REGISTRY'S ("default" — the word their
     // terminal consumers profile-filter by; the 1051 law, the 1057
     // precedent). The pin carried the HOST'S name and pinned the lie.
     // The host word rides the id — the pane's own address.
-    expect(deadPane).toMatchObject({ mode: "pipe", state: "running", profile_name: "default" });
+    expect(deadPane).toMatchObject({ mode: "pty", state: "running", profile_name: "default" });
   });
 
   it("reads the terminal read door as the tail view only", async () => {
