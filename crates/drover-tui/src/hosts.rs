@@ -50,10 +50,20 @@ pub(crate) fn render_hosts(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect
         } else {
             Style::new().fg(PAL.text)
         };
-        let mut spans = vec![Span::styled(
-            format!("{}{}", r.prefix, r.caret),
-            Style::new().fg(PAL.subtext),
-        )];
+        // The lead (rails + caret) glows on the cursor row — the house's
+        // one-glyph law ([2] rows, the journal, the palette, the navigator
+        // all draw the pointer as an accent `▸ ` at the row's head): a
+        // glowing caret IS the cursor, a dim ▸/▾ is only the fold. The
+        // 1394 live lesson: the tree's caret sat exactly where every other
+        // surface paints its pointer and never glowed — two drivers read
+        // the fold mark as the cursor and went looking for the truth in
+        // the card.
+        let lead_style = if selected {
+            base
+        } else {
+            Style::new().fg(PAL.subtext)
+        };
+        let mut spans = vec![Span::styled(format!("{}{}", r.prefix, r.caret), lead_style)];
         // P1.2: agent-state icon on pane rows (unknown = no marker).
         if r.kind == TreeKind::Pane {
             if let Some(pi) = r.pane_idx {

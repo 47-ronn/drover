@@ -206,6 +206,8 @@ drover — the console
               the tree's shape follows the focus: a host's pane rows
               render only while the cursor is inside that host, and a
               step across hosts lands on the neighbor's host row
+              the row the cursor holds glows its caret — a dim ▸/▾ is
+              only the fold (a glowing caret is the cursor, everywhere)
               ←/→ or h/l (or space) fold/unfold · click opens a branch ·
               right-click aims a row + its palette (no unfold)
               g/G scroll the host card to its top/end (a tall card on a
@@ -1537,6 +1539,32 @@ mod info_tests {
         assert!(
             help_flat.contains("capture joins the wraps"),
             "F1 names the real mechanism: {help_flat}"
+        );
+    }
+
+    /// The tree's caret speaks the house's one-glyph law (wave 1395, the
+    /// 1394 live lesson): the row the cursor holds glows its caret — a
+    /// dim ▸/▾ is only the fold. F1 and README sell it where the
+    /// operator reads the tree.
+    #[test]
+    fn help_sells_the_glowing_caret() {
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("the row the cursor holds glows its caret"),
+            "F1 names the glow: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("a dim ▸/▾ is only the fold"),
+            "F1 names the fold's dimness: {help_flat}"
+        );
+        let readme = include_str!("../../../README.md");
+        assert!(
+            readme.contains("the cursor row's caret glows"),
+            "README names the glow"
+        );
+        assert!(
+            readme.contains("a dim `▸`/`▾` is only the fold"),
+            "README names the fold's dimness"
         );
     }
 

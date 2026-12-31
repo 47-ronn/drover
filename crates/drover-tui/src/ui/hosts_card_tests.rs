@@ -557,3 +557,87 @@ fn a_host_card_keeps_its_place_across_a_host_round_trip() {
     assert_eq!(ui.card_scroll_of(&b.agents[0].id), 0, "g heads a1's card");
     assert_eq!(ui.card_scroll_of(&b.agents[1].id), 0);
 }
+
+/// The lead column's painted styles: column 1 (the tree's first cell) of
+/// every inner row of the fleet block.
+fn lead_styles(ui: &mut Ui, b: &Board, w: u16, h: u16) -> Vec<ratatui::style::Style> {
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    let mut term = ratatui::Terminal::new(backend).unwrap();
+    term.draw(|f| crate::hosts::render_hosts(f, b, ui, ratatui::layout::Rect::new(0, 0, w, h)))
+        .unwrap();
+    let buf = term.backend().buffer();
+    (1..h - 1).map(|y| buf[(1, y)].style()).collect()
+}
+
+/// Wave 1395 (the 1394 live lesson): the tree's caret sat exactly where
+/// every other surface paints its pointer ([2]'s accent `▸ `, the
+/// journal, the palette, the navigator) and never glowed — two drivers
+/// read the fold mark as the cursor and went to the card for the truth.
+/// The lead now obeys the house's one-glyph law: a glowing caret IS the
+/// cursor (accent + bold, unique), a dim ▸/▾ is only the fold.
+/// Reversal: painting every lead accent reds the uniqueness leg; the
+/// old always-subtext lead reds the glow leg.
+#[test]
+fn the_tree_lead_glow_is_the_cursor_and_only_the_cursor() {
+    use ratatui::style::Modifier;
+    let mut b = Board {
+        agents: vec![agent("a1", "kkk", true), agent("a2", "far", true)],
+        ..Default::default()
+    };
+    let cli = |id: &str| drover_core::models::Detected {
+        kind: drover_core::AgentKind::Opencode,
+        home: format!("/home/{id}"),
+        config_root: String::new(),
+        data_root: String::new(),
+    };
+    b.detected.insert("a1".into(), vec![cli("kkk")]);
+    b.detected.insert("a2".into(), vec![cli("far")]);
+    let mut ui = super::key_close_tests::bare_ui();
+    *ui.board.blocking_write() = b.clone();
+    ui.view = View::Hosts;
+    ui.expanded.insert("host:a1".into());
+    ui.agent_idx = 0;
+    // Rows: [0] `▾ kkk` (expanded, under the cursor) · [1] its CLI row ·
+    // [2] `▸ far` (the collapsed neighbor).
+    ui.tree_idx = 0;
+    let (w, h) = (110u16, 20u16);
+    let leads = lead_styles(&mut ui, &b, w, h);
+    // The cursor row's caret glows — the same device as [2]'s `▸ `.
+    assert_eq!(
+        leads[0].fg,
+        Some(PAL.accent),
+        "the caret of the row the cursor holds glows"
+    );
+    assert!(
+        leads[0].add_modifier.contains(Modifier::BOLD),
+        "the glow rides the row's own weight"
+    );
+    // The collapsed neighbor's ▸ stays furniture — a dim caret is the
+    // fold, never the cursor.
+    assert_eq!(
+        leads[2].fg,
+        Some(PAL.subtext),
+        "the neighbor's fold caret stays dim"
+    );
+    // The glow is unique: exactly one tree row carries the accent lead.
+    assert_eq!(
+        leads.iter().filter(|s| s.fg == Some(PAL.accent)).count(),
+        1,
+        "one glowing lead — the cursor is one place"
+    );
+    // Step onto the collapsed host: ITS ▸ glows now, the expanded one
+    // dims — the caret you sit on is the caret that glows (the 1394
+    // confusion case itself, now honest from both sides).
+    ui.tree_idx = 2;
+    let leads = lead_styles(&mut ui, &b, w, h);
+    assert_eq!(
+        leads[2].fg,
+        Some(PAL.accent),
+        "the folded row under the cursor glows its ▸"
+    );
+    assert_eq!(
+        leads[0].fg,
+        Some(PAL.subtext),
+        "the neighbor dims when the cursor leaves"
+    );
+}
