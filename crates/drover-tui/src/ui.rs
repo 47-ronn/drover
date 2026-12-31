@@ -1431,6 +1431,13 @@ pub(crate) enum Action {
         id: String,
         name: String,
     },
+    /// The board's batch cancel (compozy's selection verbs): the selection's
+    /// ACTIVE rows die in ONE confirm — the ask names its own count, the
+    /// outcome is ONE summary toast, not N refusals. Each item carries its
+    /// name so the summary speaks names-adjacent words, not raw ids.
+    CancelWorkflows {
+        items: Vec<(String, String)>,
+    },
     /// The journal's `X` on a live resumed task (wave 770): cancel it on
     /// the host — the waves-767/769 pain (a hanging resume was stopped
     /// with kill -9 OUTSIDE the product) closes here.
@@ -1706,6 +1713,13 @@ pub(crate) struct Ui {
     /// publish (state sections move), so the tick re-aims by id, not by
     /// place (the agents' sel_name lesson, board edition).
     pub(crate) wf_sel_id: String,
+    /// The board's multi-select (compozy's selection bar): workflow ids the
+    /// operator marked for a BATCH verb (`X` cancels the selection in one
+    /// confirm). Rows re-sort on every publish, so the set holds ids, not
+    /// places (the `wf_sel_id` lesson); `Space` toggles the row under the
+    /// cursor, `A` selects the SHOWN rows (a narrowed board selects its own),
+    /// `Esc` clears. Not a cursor: `j/k` and the place pin never touch it.
+    pub(crate) wf_multi: Vec<String>,
     /// P2 #6 live filter on the workflows board (`/` to type, Esc to clear).
     pub(crate) wf_filter: crate::wf_filter::WfFilter,
     /// Last seen workflow states — the console turns transitions into
@@ -2134,6 +2148,7 @@ fn app(
         ticks: 0,
         wf_idx: 0,
         wf_sel_id: String::new(),
+        wf_multi: Vec::new(),
         wf_filter: crate::wf_filter::WfFilter::default(),
         seen_wf: std::collections::HashMap::new(),
         wf_boot_seeded: false,
@@ -4431,6 +4446,8 @@ mod tree_cursor_tests;
 mod watchdog_tests;
 #[cfg(test)]
 mod wf_detail_tests;
+#[cfg(test)]
+mod wf_multi_tests;
 #[cfg(test)]
 mod wf_reaim_tests;
 #[cfg(test)]

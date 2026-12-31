@@ -31,6 +31,12 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         (area, None)
     };
     let rows = wf_rows(board, ui);
+    let sel_n = ui.wf_multi.len();
+    let board_title = if sel_n > 0 {
+        format!(" workflows — the board · {sel_n} selected ")
+    } else {
+        " workflows — the board ".to_string()
+    };
     let (items, item_of) = wf_items(
         &rows,
         ui.wf_idx,
@@ -39,9 +45,13 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         crate::ui::board_rows(board).is_empty(),
         &board.agents,
         &board.foreign_needs,
+        &ui.wf_multi,
     );
     let block = if ui.wf_filter.is_off() {
-        simple_block(" workflows — the board ")
+        // The selection's count rides the title (the filter's `N of M`
+        // honesty): the marks on the rows say WHERE, the title says HOW
+        // MANY — one read answers both.
+        simple_block(&board_title)
     } else {
         // The filter line lives in the title: the editor's viewport with
         // the caret at its position, and `shown of total` keeping its
@@ -51,13 +61,21 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         let total = crate::ui::board_rows(board).len();
         let shown = rows.len();
         let inner_w = list_area.width.saturating_sub(2);
+        // The selection keeps speaking under a filter: the suffix grows the
+        // count only when marks exist. The counter keeps its OWN gap (the
+        // 795 family's suffix — `  ·  N of M`): glued to the query it read
+        // `w98· 0 of 0` (the live find — one word, the query and the
+        // counter); the editor is the flexible part, the counter keeps its
+        // columns (the 792 law).
+        let suffix = if sel_n > 0 {
+            format!("  ·  {shown} of {total} · {sel_n} sel ")
+        } else {
+            format!("  ·  {shown} of {total} ")
+        };
         let spans = crate::filter_line::filter_line_spans(
             " filter · ",
             &ui.wf_filter.edit,
-            // The counter keeps its OWN gap (the 795 family's suffix —
-            // `  ·  N of M`): glued to the query it read `w98· 0 of 0`
-            // (the live find — one word, the query and the counter).
-            &format!("  ·  {shown} of {total} "),
+            &suffix,
             inner_w,
             ui.wf_filter.typing,
         );
@@ -131,6 +149,7 @@ pub(crate) use drover_core::workflow::holder;
 /// The board's list items + a map from workflow index to item index (group
 /// headers are items as well, so the two index spaces differ). `width` is
 /// the list pane's width — the note slice takes what the row has left.
+#[allow(clippy::too_many_arguments)] // the board's full read (rows, cursor, width, truth, roster, foreign words, marks)
 pub(crate) fn wf_items(
     rows: &[(Workflow, &'static str)],
     sel: usize,
@@ -139,6 +158,7 @@ pub(crate) fn wf_items(
     board_empty: bool,
     roster: &[drover_core::AgentInfo],
     foreign: &[drover_core::board::ForeignNeeds],
+    multi: &[String],
 ) -> (Vec<ListItem<'static>>, Vec<usize>) {
     if rows.is_empty() {
         // The empty line says WHICH list is empty (the 153/154 honesty
@@ -176,6 +196,10 @@ pub(crate) fn wf_items(
             ))));
         }
         let selected = i == sel;
+        // The mark is a GLYPH, not a colour (the 1394/1395 dictionary: one
+        // meaning per signal): `+` rides the lead beside the cursor's `▸`,
+        // so a marked row reads marked in a monochrome terminal too.
+        let marked = multi.iter().any(|id| id == &w.id);
         let name_style = if selected {
             Style::new().fg(PAL.accent).bold()
         } else if *group == "NEEDS YOU" {
@@ -190,7 +214,12 @@ pub(crate) fn wf_items(
         // first-line-only hid the why; collapse the whole note instead.
         let mut spans = vec![
             Span::styled(
-                if selected { "▸ " } else { "  " },
+                match (selected, marked) {
+                    (true, true) => "▸+",
+                    (true, false) => "▸ ",
+                    (false, true) => " +",
+                    (false, false) => "  ",
+                },
                 Style::new().fg(PAL.accent),
             ),
             Span::styled(w.name.clone(), name_style),
@@ -322,6 +351,13 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
         ui.record_wf_sel(board, 0);
         return Ok(());
     }
+    // The selection is the layer BETWEEN the filter and the view: Esc peels
+    // it before `esc_home` walks out of the board (the help/inbox peel law —
+    // the way out never jumps past a layer the user built).
+    if code == KeyCode::Esc && !ui.wf_multi.is_empty() {
+        ui.wf_multi.clear();
+        return Ok(());
+    }
 
     let rows = wf_rows(board, ui);
     let n = rows.len();
@@ -331,6 +367,97 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
             ui.wf_filter.typing = true;
             ui.wf_filter.edit.clear();
             ui.record_wf_sel(board, 0);
+        }
+        // The board's multi-select (compozy's selection bar): `Space` marks
+        // the row under the cursor, `A` marks every SHOWN row (a narrowed
+        // board selects its own — the filter's `hiddenByFilter` honesty),
+        // `X` cancels the selection in one confirm. The set rides ids, so a
+        // re-sort between ticks cannot move the marks (the `wf_sel_id`
+        // lesson, set edition).
+        KeyCode::Char(' ') => {
+            if let Some((wf, _)) = rows.get(ui.wf_idx) {
+                let id = wf.id.clone();
+                match ui.wf_multi.iter().position(|x| x == &id) {
+                    Some(pos) => {
+                        ui.wf_multi.remove(pos);
+                    }
+                    None => ui.wf_multi.push(id),
+                }
+            } else {
+                toast(ui, row_missing_words(board), true);
+            }
+        }
+        KeyCode::Char('A') => {
+            let shown: Vec<String> = rows.iter().map(|(w, _)| w.id.clone()).collect();
+            let all_marked =
+                !shown.is_empty() && shown.iter().all(|id| ui.wf_multi.iter().any(|x| x == id));
+            if all_marked {
+                // Everything shown already carries a mark: the press is the
+                // "Clear selection" side of the checkbox (the selection may
+                // hold rows the filter hides — it clears WHOLE).
+                ui.wf_multi.clear();
+            } else {
+                for id in shown {
+                    if !ui.wf_multi.contains(&id) {
+                        ui.wf_multi.push(id);
+                    }
+                }
+            }
+        }
+        // The batch cancel: ONE confirm for the ACTIVE rows of the selection
+        // (the 919 law — a doomed outcome is never asked), the verdict is
+        // ONE summary toast (honest counts, no max(1)-clamps).
+        KeyCode::Char('X') => {
+            if ui.wf_multi.is_empty() {
+                toast(ui, MULTI_EMPTY_WORDS.to_string(), true);
+            } else {
+                let mut items: Vec<(String, String)> = Vec::new();
+                let mut ended = 0usize;
+                let mut off_board = 0usize;
+                for id in &ui.wf_multi {
+                    match rows.iter().find(|(w, _)| w.id == *id) {
+                        Some((w, _)) if w.is_active() => items.push((w.id.clone(), w.name.clone())),
+                        Some((_w, _)) => ended += 1,
+                        None => off_board += 1,
+                    }
+                }
+                if items.is_empty() {
+                    // The ask is refused where the outcome is predetermined
+                    // (the 919 law, batch edition): the words NAME the
+                    // counts instead of opening a confirm whose yes is a
+                    // no-op. Nothing is consumed — the marks stay until Esc.
+                    let mut words = format!("nothing active among {} selected", ui.wf_multi.len());
+                    if ended > 0 {
+                        words.push_str(&format!(" — {ended} already ended"));
+                    }
+                    if off_board > 0 {
+                        words.push_str(&format!(" · {off_board} not on the board"));
+                    }
+                    toast(ui, words, true);
+                } else {
+                    let mut q = format!(
+                        "cancel {} workflow{}?",
+                        items.len(),
+                        if items.len() == 1 { "" } else { "s" }
+                    );
+                    let names: Vec<String> = items.iter().map(|(_, n)| n.clone()).collect();
+                    let joined = names.join(", ");
+                    // The confirm is one line: a burst of long names gets a
+                    // count-honest clip (the marks on the rows ARE the full
+                    // list — the ask never pretends fewer die than asked).
+                    let clip = 160;
+                    if q.chars().count() + joined.chars().count() + 2 > clip {
+                        q.push_str(&format!(" {} …", names[0]));
+                    } else {
+                        q.push_str(&format!(" {joined}"));
+                    }
+                    ui.modal = Some(Modal::Confirm {
+                        question: q,
+                        then_do: Box::new(Action::CancelWorkflows { items }),
+                        restore: None,
+                    });
+                }
+            }
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if n > 0 {
@@ -619,6 +746,12 @@ pub(crate) const FILTER_HIDES_EVERY_ROW: &str = "the filter hides every row — 
 /// every read of the frame's top).
 pub(crate) const BOARD_EMPTY_WORDS: &str = "no workflows — a to arm one";
 
+/// The batch verbs' refusal when the selection is empty (`X` with no
+/// marks): the words teach the grammar (the 153/154 honesty — a verb
+/// never swallows, and a silent no-op reads as a hang).
+pub(crate) const MULTI_EMPTY_WORDS: &str =
+    "nothing selected — Space marks a row, A marks the shown rows";
+
 /// The words a row verb speaks when its row is missing (the 841 rule —
 /// an advertised verb never swallows silently): the footer names
 /// `y approve · x cancel · ⏎ details · t transcript · R re-arm`, and on an
@@ -865,7 +998,7 @@ mod tests {
     #[test]
     fn a_quiet_room_paints_no_foreign_section() {
         assert!(foreign_lines(&[], 150).is_empty());
-        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &[]);
+        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &[], &[]);
         assert_eq!(item_of.len(), 1, "the local map is untouched");
         assert_eq!(
             items.len(),
@@ -883,7 +1016,7 @@ mod tests {
     fn the_section_is_display_only_the_map_stays_local() {
         let f = vec![foreign("drover-a", 2, &[("a1b2c3d4", "w9 other")])];
         let local = foreign_lines(&f, 150).len();
-        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &f);
+        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &f, &[]);
         assert_eq!(item_of.len(), 1, "foreign rows are not aims: {item_of:?}");
         assert_eq!(
             items.len(),
@@ -892,7 +1025,7 @@ mod tests {
             items.len()
         );
         // An empty local board: the words + the section, nothing aimable.
-        let (items, item_of) = wf_items(&[], 0, 150, true, true, &[], &f);
+        let (items, item_of) = wf_items(&[], 0, 150, true, true, &[], &f, &[]);
         assert!(item_of.is_empty(), "nothing local is aimable");
         assert_eq!(items.len(), 1 + local, "the words + the section");
     }

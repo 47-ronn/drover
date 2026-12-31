@@ -123,6 +123,9 @@ drover — the console
               a narrowed board walks its own;
               landing is the feedback, y then approves) · y approve ·
               x cancel · a arm ·
+              Space marks a row; A marks the SHOWN rows, again it
+              clears all; X cancels the selection (one confirm,
+              the summary names the counts); esc clears the marks ·
               R re-arm an ENDED workflow (pre-fills the arm form;
               the prompt's rows ride verbatim, verify host included) ·
               s message — the form refuses an empty payload/to (an empty

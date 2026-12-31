@@ -282,6 +282,7 @@ pub(crate) fn ui_on_engine(
         ticks: 0,
         wf_idx: 0,
         wf_sel_id: String::new(),
+        wf_multi: Vec::new(),
         wf_filter: crate::wf_filter::WfFilter::default(),
         seen_wf: std::collections::HashMap::new(),
         wf_boot_seeded: false,

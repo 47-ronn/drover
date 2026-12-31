@@ -431,6 +431,22 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 let item = (row.saturating_sub(ui.hit.wf_list.y + 1)) as usize;
                 if let Some(idx) = ui.wf_item_of.iter().position(|&x| x == item) {
                     ui.record_wf_sel(board, idx);
+                    // ctrl+click is the checkbox (compozy's row-click
+                    // selection): the click aims AND toggles the mark — the
+                    // same set Space drives, so keyboard and mouse can never
+                    // disagree about what dies together.
+                    if m.modifiers.contains(KeyModifiers::CONTROL) {
+                        let rows = crate::workflows::wf_rows(board, ui);
+                        if let Some((wf, _)) = rows.get(idx) {
+                            let id = wf.id.clone();
+                            match ui.wf_multi.iter().position(|x| x == &id) {
+                                Some(pos) => {
+                                    ui.wf_multi.remove(pos);
+                                }
+                                None => ui.wf_multi.push(id),
+                            }
+                        }
+                    }
                 }
                 return;
             }
@@ -1041,6 +1057,50 @@ mod stale_sidebar_tests {
         assert_eq!(ui.agent_idx, 0, "no invisible agent select");
         assert_eq!(ui.wf_idx, 0, "the board selection did not move");
         assert_eq!(ui.view, View::Workflows);
+    }
+
+    #[test]
+    fn ctrl_click_on_a_board_row_toggles_its_mark() {
+        // The checkbox (compozy's row-click selection): ctrl+click aims AND
+        // toggles — the same `wf_multi` set Space drives, so mouse and
+        // keyboard can never disagree about what dies together. A plain
+        // click stays aim-only.
+        let (mut ui, b) = board_after_tab_from_screen(View::Workflows);
+        handle_mouse(
+            &mut ui,
+            &b,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 10,
+                row: 3,
+                modifiers: KeyModifiers::CONTROL,
+            },
+        );
+        assert_eq!(ui.wf_idx, 0, "the click still aims");
+        assert_eq!(ui.wf_multi, vec!["a".to_string()], "m729 is marked");
+        handle_mouse(
+            &mut ui,
+            &b,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 10,
+                row: 3,
+                modifiers: KeyModifiers::CONTROL,
+            },
+        );
+        assert!(ui.wf_multi.is_empty(), "the second ctrl+click unmarks");
+        // The other row joins the set on its own ctrl+click (item 3 → row 5).
+        handle_mouse(
+            &mut ui,
+            &b,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 10,
+                row: 5,
+                modifiers: KeyModifiers::CONTROL,
+            },
+        );
+        assert_eq!(ui.wf_multi, vec!["b".to_string()]);
     }
 
     #[test]

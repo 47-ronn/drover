@@ -62,6 +62,39 @@ pub(crate) fn approve_words(res: &anyhow::Result<bool>, name: &str) -> String {
     }
 }
 
+/// The operator's cancel lands in the JOURNAL (the 884 lifecycle family,
+/// live find, wave 1015): the engine's own endings speak there (`end_line` —
+/// "did it fire, how did it end"), but the operator's cancel bypasses the
+/// engine — a direct store write — and the F3 journal never heard the end.
+/// The narrowed J-door then showed a life that never ended: the store knew
+/// `ended:cancelled — cancelled by operator`, the journal kept the workflow
+/// parked forever. One row, the engine's own words, the console's own
+/// decision (agent `None`, the stall precedent): the toast is instant, the
+/// journal is durable, and both say the same thing. The single `x` and the
+/// batch `X` speak through this one mouth.
+fn cancel_note_in_journal(ui: &mut Ui, name: &str) {
+    let mut b = ui.board.blocking_write();
+    // Same law as the peer's push (board::distinct_t): the operator's end
+    // line gets a free identity against the rows the journal already holds.
+    let line_text =
+        drover_core::engine::end_line(name, drover_core::workflow::Ending::Cancelled.as_str());
+    let row = crate::board::JournalLine {
+        t: drover_core::board::distinct_t(
+            b.journal.iter(),
+            None,
+            &line_text,
+            drover_core::now_ms(),
+        ),
+        agent: None,
+        line: line_text,
+    };
+    b.journal = drover_core::board::merge_journal(
+        &b.journal,
+        &[row],
+        drover_core::board::JOURNAL_BOARD_CAP,
+    );
+}
+
 /// Execute the action the user just confirmed. `KillPane` rides the wire
 /// DETACHED (wave 745, its sibling PaneSend's way): the keypress returns at
 /// once, the single send worker parks on the reply bound, and the ack
@@ -103,40 +136,9 @@ fn do_action(ui: &mut Ui, action: Action) {
                     ui.locally_cancelled_wf.push(id.clone());
                     let _ = ui.wake.try_send(());
                     // The verdict lands in the JOURNAL too (the 884
-                    // lifecycle family, live find, wave 1015): the engine's
-                    // own endings speak there (`end_line` — "did it fire, how
-                    // did it end"), but the operator's cancel bypasses the
-                    // engine — a direct store write — and the F3 journal
-                    // never heard the end. The narrowed J-door then showed a
-                    // life that never ended: the store knew
-                    // `ended:cancelled — cancelled by operator`, the journal
-                    // kept the workflow parked forever. One row, the engine's
-                    // own words, the console's own decision (agent `None`,
-                    // the stall precedent): the toast is instant, the journal
-                    // is durable, and both say the same thing.
-                    let mut b = ui.board.blocking_write();
-                    // Same law as the peer's push (board::distinct_t): the
-                    // operator's end line gets a free identity against the
-                    // rows the journal already holds.
-                    let line_text = drover_core::engine::end_line(
-                        &name,
-                        drover_core::workflow::Ending::Cancelled.as_str(),
-                    );
-                    let row = crate::board::JournalLine {
-                        t: drover_core::board::distinct_t(
-                            b.journal.iter(),
-                            None,
-                            &line_text,
-                            drover_core::now_ms(),
-                        ),
-                        agent: None,
-                        line: line_text,
-                    };
-                    b.journal = drover_core::board::merge_journal(
-                        &b.journal,
-                        &[row],
-                        drover_core::board::JOURNAL_BOARD_CAP,
-                    );
+                    // lifecycle family, live find, wave 1015) — the same
+                    // mouth the batch cancel speaks through.
+                    cancel_note_in_journal(ui, &name);
                 }
                 Ok(false) if gone => toast(
                     ui,
@@ -159,6 +161,53 @@ fn do_action(ui: &mut Ui, action: Action) {
                 }
                 Err(e) => toast(ui, format!("cancel failed: {e:#}"), true),
             }
+        }
+        Action::CancelWorkflows { items } => {
+            // The selection's batch cancel (compozy's selection verbs): the
+            // store decides each row on its own (rows ended between the ask
+            // and the yes refuse honestly — the 919 law asked only about the
+            // ACTIVE ones, but the world moves), and ONE summary toast says
+            // what happened — honest counts, no max(1)-clamps, red only when
+            // nothing moved. The quiet set joins per cancelled id (the 962
+            // twin), the journal speaks per cancelled name (the 884
+            // lifecycle), the wake fires once, and the marks are consumed:
+            // the selection's verb is spent.
+            let mut ok = 0usize;
+            let mut ended = 0usize;
+            let mut gone = 0usize;
+            let mut failed = 0usize;
+            let mut first_err: Option<String> = None;
+            for (id, name) in &items {
+                let missing = matches!(ui.store.get(id), Ok(None));
+                match ui.store.cancel(id) {
+                    Ok(true) => {
+                        ok += 1;
+                        ui.locally_cancelled_wf.push(id.clone());
+                        cancel_note_in_journal(ui, name);
+                    }
+                    Ok(false) if missing => gone += 1,
+                    Ok(false) => ended += 1,
+                    Err(e) => {
+                        failed += 1;
+                        first_err.get_or_insert(format!("{e:#}"));
+                    }
+                }
+            }
+            ui.wf_multi.clear();
+            if ok > 0 {
+                let _ = ui.wake.try_send(());
+            }
+            let mut words = format!("cancelled {ok}");
+            if ended > 0 {
+                words.push_str(&format!(" · {ended} already ended"));
+            }
+            if gone > 0 {
+                words.push_str(&format!(" · {gone} gone from the store"));
+            }
+            if let Some(e) = &first_err {
+                words.push_str(&format!(" · {failed} failed: {e}"));
+            }
+            toast(ui, words, ok == 0);
         }
         Action::StopResumeTask { task, host } => {
             // The stop DETACHES like its wire siblings (wave 745): the
@@ -277,6 +326,61 @@ mod behavior_tests {
             !ui.toasts.iter().any(|t| t.text().contains("confirm-wf")),
             "the raw id never rides the toast: {:?}",
             ui.toasts
+        );
+    }
+
+    /// The batch cancel (the board's `X`, compozy's selection verbs): the
+    /// store decides each row on its own, ONE summary toast names the
+    /// counts (honest — no clamps, no red when something moved), the quiet
+    /// set joins per cancelled id (the 962 twin), and the marks are
+    /// consumed — the selection's verb is spent.
+    #[test]
+    fn the_batch_cancel_speaks_one_summary_and_consumes_the_marks() {
+        let (mut ui, _cap) = ui_with_engine();
+        let mut a = wf();
+        a.id = "batch-a".into();
+        a.name = "alpha".into();
+        let mut b = wf();
+        b.id = "batch-b".into();
+        b.name = "beta".into();
+        b.state = "ended:done".into();
+        ui.store.insert(&a).unwrap();
+        ui.store.insert(&b).unwrap();
+        ui.wf_multi = vec!["batch-a".into(), "batch-b".into()];
+        confirm_key(
+            &mut ui,
+            Action::CancelWorkflows {
+                items: vec![
+                    ("batch-a".into(), "alpha".into()),
+                    ("batch-b".into(), "beta".into()),
+                ],
+            },
+            None,
+            &key('y'),
+        )
+        .unwrap();
+        assert_eq!(
+            ui.store.get("batch-a").unwrap().unwrap().state,
+            "ended:cancelled",
+            "the active row cancelled"
+        );
+        assert_eq!(
+            ui.store.get("batch-b").unwrap().unwrap().state,
+            "ended:done",
+            "a standing verdict is not rewritten"
+        );
+        assert!(
+            ui.toasts
+                .iter()
+                .any(|t| t.text() == "cancelled 1 · 1 already ended"),
+            "one summary, honest counts: {:?}",
+            ui.toasts
+        );
+        assert!(ui.wf_multi.is_empty(), "the marks are consumed");
+        assert_eq!(
+            ui.locally_cancelled_wf,
+            vec!["batch-a".to_string()],
+            "the quiet set joins per cancelled id"
         );
     }
 
