@@ -1676,6 +1676,104 @@ fn a_life_born_and_ended_between_passes_speaks_its_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The birth half of the 1016 machine (the 1420 live observation): a
+/// workflow armed OUTSIDE the console — the CLI's `arm`, a declared file —
+/// speaks its birth once, in the board's arrow grammar, and never again.
+#[test]
+fn a_foreign_arm_speaks_once_and_only_once() {
+    let s = tmp_store("foreign-arm-once");
+    let mut wf = wf_all(&[]);
+    wf.name = "w1422".into();
+    s.insert(&wf).unwrap();
+    let mut seen: ArmsSeen = ArmsSeen::new();
+    let notes = foreign_arm_notes(&s, &mut seen);
+    assert_eq!(notes.len(), 1, "the birth speaks once: {notes:?}");
+    assert_eq!(notes[0].line, "workflow w1422 armed → dst");
+    assert!(notes[0].agent.is_none(), "the operator's own column");
+    // The next pass has the memory: the same life is not re-announced.
+    assert!(foreign_arm_notes(&s, &mut seen).is_empty());
+}
+
+/// Boot history is not news for births either (the 983 rule): every row
+/// alive at boot is seeded — the first pass is silent about them, while a
+/// NEW arm after the boot speaks.
+#[test]
+fn boot_history_is_not_news_for_arms() {
+    let s = tmp_store("foreign-arm-boot");
+    let mut wf = wf_all(&[]);
+    wf.name = "w1422b".into();
+    s.insert(&wf).unwrap();
+    let mut seen: ArmsSeen = ArmsSeen::new();
+    seed_seen_arms(&s, &mut seen);
+    assert!(foreign_arm_notes(&s, &mut seen).is_empty());
+    // A later arm is still news: fresh id, fresh voice.
+    let mut late = wf_all(&[]);
+    late.name = "w1422b-late".into();
+    late.id = "w1422b-late-id".into();
+    s.insert(&late).unwrap();
+    let notes = foreign_arm_notes(&s, &mut seen);
+    assert_eq!(
+        notes,
+        vec![WfNote {
+            agent: None,
+            line: super::arm_line("w1422b-late", "dst"),
+        }],
+        "the late birth speaks: {notes:?}"
+    );
+}
+
+/// Born-dead keeps its birth silent: a life armed and ended between two
+/// passes never had an alive sighting — the verdict is the row's only
+/// voice (the 983 born-dead rule). The end speaks, the arm does not —
+/// the same store against BOTH diff halves, as the real passes read it.
+#[test]
+fn a_life_born_and_ended_between_passes_keeps_its_birth_silent() {
+    let s = tmp_store("foreign-arm-born-dead");
+    let mut wf = wf_all(&[]);
+    wf.name = "w1422c".into();
+    s.insert(&wf).unwrap();
+    s.cancel(&wf.id).unwrap();
+    let mut seen: ArmsSeen = ArmsSeen::new();
+    let mut ends: EndsSeen = std::collections::HashMap::new();
+    assert!(
+        foreign_arm_notes(&s, &mut seen).is_empty(),
+        "the birth had no alive sighting: silence"
+    );
+    let ends_notes = foreign_end_notes(&s, &mut ends, &[]);
+    assert_eq!(
+        ends_notes.len(),
+        1,
+        "the verdict is the row's only voice: {ends_notes:?}"
+    );
+    assert_eq!(ends_notes[0].line, "workflow w1422c ended cancelled");
+}
+
+/// The prune's mercy, the births' half: a row gone from the store leaves
+/// the memory (the retain), so a FRESH arm — a re-arm with the same name,
+/// a new id — speaks its birth again. No word-guard: the same words are a
+/// new life's honest voice (1418 — twins are legal), not a twin verdict.
+#[test]
+fn a_row_gone_from_the_store_leaves_the_memory_and_a_fresh_arm_speaks() {
+    let s = tmp_store("foreign-arm-prune");
+    let mut wf = wf_all(&[]);
+    wf.name = "w1422d".into();
+    s.insert(&wf).unwrap();
+    let mut seen: ArmsSeen = ArmsSeen::new();
+    assert_eq!(foreign_arm_notes(&s, &mut seen).len(), 1);
+    // The life ends and the broom takes the row: the memory drops it.
+    s.cancel(&wf.id).unwrap();
+    s.clear_ended().unwrap();
+    assert!(foreign_arm_notes(&s, &mut seen).is_empty());
+    // The re-arm (same name, fresh id) speaks again — the journal's story
+    // of the SECOND life starts at ITS birth.
+    let mut re = wf_all(&[]);
+    re.name = "w1422d".into();
+    s.insert(&re).unwrap();
+    let notes = foreign_arm_notes(&s, &mut seen);
+    assert_eq!(notes.len(), 1, "the fresh id speaks: {notes:?}");
+    assert_eq!(notes[0].line, "workflow w1422d armed → dst");
+}
+
 #[tokio::test]
 async fn all_join_waits_for_every_source() {
     let s = tmp_store("alljoin");

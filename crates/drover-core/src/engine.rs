@@ -2248,6 +2248,77 @@ pub(crate) fn foreign_end_notes(
     notes
 }
 
+/// The birth half of the 1016 machine (the 1420 live observation): a
+/// workflow armed OUTSIDE this console — the CLI's `arm`, a declared file
+/// the loader picked up, another hand — lands in the store between passes.
+/// The board paints it within a tick, but the F3 journal stayed silent
+/// about the birth, and the lifecycle the journal promised ("fired → …,
+/// ended …, stalled") began mid-story. The memory is the edge detector
+/// ([`ArmsSeen`]): an id speaks on its FIRST alive sighting — a row
+/// already ended at its first sighting is born-dead (the 983 rule: the
+/// verdict is the row's only voice) and its end speaks via
+/// [`foreign_end_notes`] alone. Deliberately NO word-guard (the ends'
+/// `spoken` half): a re-arm is a NEW life with the same words (1418 —
+/// twins are legal, the newest serves), and the board journal's history
+/// would swallow every legitimate repeat — the id memory is the honest
+/// dedup for births. Boot seeds the memory (`seed_seen_arms` — history is
+/// not news), and the memory lives across reconnects beside `ends_seen`:
+/// an arm that lands while the link is down is still news when the link
+/// returns.
+pub(crate) type ArmsSeen = std::collections::HashSet<String>;
+
+/// Journal row for a birth the console did not cause — the board's arrow
+/// grammar (the holder word the operator already reads). Pure (unit-tested).
+#[must_use]
+pub fn arm_line(name: &str, dst: &str) -> String {
+    format!("workflow {name} armed → {dst}")
+}
+
+/// Boot memory for births: every row ALREADY in the store when this engine
+/// starts is history, not news (the 983 rule beside [`seed_seen_ends`]).
+pub(crate) fn seed_seen_arms(store: &Store, arms_seen: &mut ArmsSeen) {
+    let Ok(rows) = store.list() else {
+        return;
+    };
+    for wf in rows {
+        arms_seen.insert(wf.id);
+    }
+}
+
+/// Arms this console did NOT cause, announced once — the 1016 diff
+/// machine's birth half. A row the store gained between passes speaks
+/// [`arm_line`] once; the store is the only input (no roster, no wire),
+/// so a row born and recovered inside one tick window still speaks its
+/// birth if the recovery has not ended it yet. Rows the store pruned
+/// (history cap, the broom) drop out of the memory — a re-armed life
+/// gets a fresh id anyway, and a fresh id speaks.
+pub(crate) fn foreign_arm_notes(store: &Store, arms_seen: &mut ArmsSeen) -> Vec<WfNote> {
+    let rows = match store.list() {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let mut notes = Vec::new();
+    let mut ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for wf in &rows {
+        ids.insert(wf.id.clone());
+        // A row already ended at its first sighting is born-dead: the
+        // verdict is the row's only voice (the 983 rule) — the end speaks
+        // through foreign_end_notes, the birth stays silent.
+        if wf.state_of().is_some_and(|s| s.is_ended()) {
+            continue;
+        }
+        let line = arm_line(&wf.name, &wf.dst_agent);
+        if arms_seen.insert(wf.id.clone()) {
+            // agent None — the operator's word, like the verdict's
+            // column: no host holds a birth that has not touched the
+            // wire yet.
+            notes.push(WfNote { agent: None, line });
+        }
+    }
+    arms_seen.retain(|id| ids.contains(id));
+    notes
+}
+
 /// The sweep's own verdicts are remembered, not re-spoken. Every stalled
 /// row in this store was ended by THIS engine's sweep (the only writer
 /// of `Ending::Stalled`), and its carrier already spoke — the online
@@ -2777,6 +2848,12 @@ pub async fn run(
     // still news when the link returns.
     let mut ends_seen: EndsSeen = std::collections::HashMap::new();
     seed_seen_ends(&store, &mut ends_seen);
+    // The births' memory beside the ends' (the 1016 machine's birth half,
+    // the 1420 observation): same 983 seed, same edge detector, kept
+    // ACROSS reconnects — an arm that lands while the link is down is
+    // still news when the link returns.
+    let mut arms_seen: ArmsSeen = std::collections::HashSet::new();
+    seed_seen_arms(&store, &mut arms_seen);
     // The pacing map lives for the WHOLE PROCESS, beside `ends_seen`: the
     // letters' and the fires' house cooldown only holds if the same map
     // rides pass after pass. Declared inside the pass loop it was rebuilt
@@ -2985,6 +3062,12 @@ pub async fn run(
             // grammars (see remember_own_stalls).
             remember_own_stalls(&store, &mut ends_seen);
             for ev in foreign_end_notes(&store, &mut ends_seen, &spoken) {
+                peer.note(ev.agent, ev.line).await;
+            }
+            // Births this console did not cause (the CLI's arm, a declared
+            // file) speak once here — the F3 lifecycle story starts at the
+            // beginning, not at the first fire.
+            for ev in foreign_arm_notes(&store, &mut arms_seen) {
                 peer.note(ev.agent, ev.line).await;
             }
             for ev in events {

@@ -284,12 +284,11 @@ ctrl+o        jump back — the previous place (agent + pane) you came
 F3 event journal (from any view): what the engine/peer observed — the
               connection, hosts joining/leaving, task transitions,
               auto-scans,
-              each workflow's lifecycle (fired → task on the host, ended
-              <ending>, stalled), and each resumed dialog's autonomous
-              task
-              (resumed → task on the host, ended <status> — its end
-              lands
-              here). Live: follows events while the modal is open.
+              each workflow's lifecycle (armed → dst, fired → task on
+              the host, ended <ending>, stalled), and each resumed
+              dialog's autonomous task (resumed → task on the host,
+              ended <status> — its end lands here). Live: follows events
+              while the modal is open.
               Type to filter — a real editor: ←/→ move the caret (they
               hscroll only while the query is empty), ctrl+a/e ends,
               ctrl+u/k/w/d kill/delete · the letters type from the first
