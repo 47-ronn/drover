@@ -17,7 +17,17 @@ impl Ui {
             view: self.view.title().to_string(),
             agent_id: self.sel_id.clone(),
             agent_name: self.sel_name.clone(),
-            pane: self.pane().map(|p| p.target.clone()),
+            // The pin speaks while the strip has not landed (the boot
+            // window, wave 1420): the cursor's pane reads empty before the
+            // roster seats the agent, and a flush in that window would
+            // rewrite the file's pin to nothing — the saved pane lost
+            // before the strip ever had its say. In the steady state the
+            // pin and the cursor agree (or the pin is gone — the unpin is
+            // the honest word), so the fallback only fires in the window.
+            pane: self
+                .pane()
+                .map(|p| p.target.clone())
+                .or_else(|| self.pane_sel.clone()),
             wf_id: self.wf_sel_id.clone(),
             draft: self.input.as_str().to_string(),
             lines: self.hist.lines(),

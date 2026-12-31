@@ -19,7 +19,18 @@ impl Ui {
         if id.is_empty() {
             self.panes.clear();
             self.pane_idx = 0;
-            self.pane_sel = None;
+            // The boot window (wave 1420, live): a restored place aims by
+            // ADDRESS before the roster seats the index, so the empty id
+            // here is "no seat YET", not "no aim" — the pin must ride the
+            // window or it can never land when the strip arrives (the
+            // restart landed on the roster's first pane, and the flush
+            // then wrote that wrong pane over the file: the place a
+            // restart keeps was lost by the restart itself). A genuinely
+            // empty address (never aimed; a roster loss clears sel_id
+            // before this can run) still unpins.
+            if self.sel_id.is_empty() {
+                self.pane_sel = None;
+            }
             self.screen.clear();
             return;
         }

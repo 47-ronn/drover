@@ -171,6 +171,65 @@ fn the_pane_pin_lands_when_the_strip_arrives() {
 }
 
 #[test]
+fn the_boot_window_keeps_the_restored_pin_until_the_strip_speaks() {
+    // Wave 1420, live: a restart landed on the roster's FIRST pane and the
+    // flush wrote that wrong pane over the file — the place a restart
+    // keeps was lost by the restart itself. The root: the boot's first
+    // paint runs before the roster seats the restored agent, the id reads
+    // empty, and the empty-id path treated the window as "no aim",
+    // clearing the pin apply_restored had just planted (the strip's
+    // landing then had nothing to land).
+    let mut ui = bare_ui();
+    ui.apply_restored(&place("screen", "id-kkk", "kkk", Some("ra:0.1")));
+    ui.refresh_panes(); // the boot's first paint: roster empty, id empty
+    assert_eq!(
+        ui.pane_sel.as_deref(),
+        Some("ra:0.1"),
+        "the pin rides the boot window — no seat yet is not no aim"
+    );
+    // The window closes honestly: the roster seats the agent, the strip
+    // arrives, the pin lands on its pane (the standing pin law above).
+    join(
+        &mut ui,
+        vec![agent("id-local", "local"), agent("id-kkk", "kkk")],
+    );
+    let board = ui.board.blocking_read().clone();
+    ui.retarget_agent(&board);
+    assert_eq!(ui.agent_id(), "id-kkk", "the address seats");
+    ui.strip_host = Some("id-kkk".into());
+    ui.apply_pane_list(vec![
+        drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:0.0".into(),
+            pane_id: "%0".into(),
+            session: "ra".into(),
+            window: "0".into(),
+            command: "bash".into(),
+            dead: false,
+        },
+        drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:0.1".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        },
+    ]);
+    assert_eq!(ui.pane_idx, 1, "the pin lands when the strip arrives");
+}
+
+#[test]
+fn a_first_paint_with_no_address_at_all_still_unpins() {
+    // The other half of the window's law: sel_id empty means genuinely no
+    // aim (never aimed; a roster loss clears sel_id before this runs) —
+    // the unpin stays, a stray pin must not survive it.
+    let mut ui = bare_ui();
+    ui.pane_sel = Some("ra:0.1".into());
+    ui.refresh_panes();
+    assert!(ui.pane_sel.is_none(), "no aim — no pin");
+}
+
+#[test]
 fn a_pane_gone_since_the_last_run_unpins_honestly() {
     let mut ui = bare_ui();
     ui.apply_restored(&place("screen", "id-kkk", "kkk", Some("ra:9.9")));
@@ -205,4 +264,32 @@ fn the_capture_reads_the_standing_fields() {
     assert_eq!(p.draft, "fix the ");
     assert_eq!(p.lines, vec!["echo one"]);
     assert_eq!(p.pane, None, "no panes held — no pane in the place");
+}
+
+#[test]
+fn the_capture_speaks_the_pin_while_the_strip_has_not_landed() {
+    // Wave 1420's second face: the flush runs every ~2 s, the strip lands
+    // seconds after a boot — a flush inside that window captured no pane
+    // and rewrote the file's saved pin to nothing. The capture falls back
+    // to the held pin, so the file's pane survives until the strip has
+    // had its say (and the unpin, when it comes, is the honest word).
+    let mut ui = bare_ui();
+    ui.apply_restored(&place("screen", "id-kkk", "kkk", Some("ra:0.1")));
+    assert!(
+        ui.pane().is_none(),
+        "the boot window: the strip is empty, the cursor reads no pane"
+    );
+    let p = ui.capture_place();
+    assert_eq!(
+        p.pane.as_deref(),
+        Some("ra:0.1"),
+        "the held pin rides the capture in the boot window"
+    );
+    // The steady state stays honest: a dead pin with no panes held
+    // captures no pane (the standing law, untouched).
+    let mut ui = bare_ui();
+    ui.sel_id = "id-kkk".into();
+    ui.sel_name = "kkk".into();
+    let p = ui.capture_place();
+    assert_eq!(p.pane, None, "no pin, no panes — no pane in the place");
 }
