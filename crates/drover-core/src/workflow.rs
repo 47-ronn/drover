@@ -616,7 +616,26 @@ pub fn holder(w: &Workflow, roster: &[crate::AgentInfo]) -> String {
             // TERMINAL here — that is why the row parked and was approved;
             // they hold nothing. Only a world that moved under the
             // approval re-parks, and the park line speaks when it does.
-            dst_word(&w.dst_agent, roster)
+            //
+            // ONE exception the pacing aged into existence (the 1193
+            // family): the approved re-resolve can sit UNANSWERED on the
+            // wire — the row bails "waiting for the wire" every pass, the
+            // dispatch never rides, and the host holds nothing yet. The
+            // row's own note speaks that state (the tick-error carrier
+            // writes the bail word; the recovery erases it — the dispatch
+            // landing's clear_stale_break_word), and a row wearing it is
+            // held by its SOURCES' answers, not by the dst. The prefix is
+            // narrow on purpose: a dispatch-failure tick-error ("dst X
+            // …") still names the dst as the holder — there the host
+            // really does hold the retry.
+            if w.note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("tick error: waiting for the wire"))
+            {
+                "sources".into()
+            } else {
+                dst_word(&w.dst_agent, roster)
+            }
         }
         Some(WfState::Fired) => dst_word(&w.dst_agent, roster),
         Some(WfState::Verifying) => "verify".into(),
@@ -679,6 +698,63 @@ mod tests {
         assert_eq!(holder(&wf("verifying", false, None), &[]), "verify");
         assert_eq!(holder(&wf("ended:done", false, None), &[]), "done");
         assert_eq!(holder(&wf("ended:failed", false, None), &[]), "failed");
+    }
+
+    #[test]
+    fn the_wire_held_approval_names_its_sources_as_the_holder() {
+        // The pacing aged the 1045 assumption: an approved row's sources
+        // are no longer always terminal — the re-resolve can sit
+        // UNANSWERED on the wire (the row bails "waiting for the wire"
+        // every pass). The row's own bail word flips the holder to
+        // sources; the healthy and dispatch-failed words keep the dst.
+        let now = crate::now_ms();
+        let mk = |note: Option<&str>| Workflow {
+            id: "6c85dafb-f2f1-4a34-ae20-4e900039e396".into(),
+            name: "w".into(),
+            sources: vec![SourceRef {
+                agent: "ghost".into(),
+                task: "11111111111111111111111111111111".into(),
+            }],
+            join: Join::All,
+            dst_agent: "local".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: true,
+            state: "approved".into(),
+            iterations: 0,
+            fired_task: None,
+            note: note.map(|n| n.to_string()),
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        assert_eq!(
+            holder(
+                &mk(Some(
+                    "tick error: waiting for the wire — the room judges when it returns \
+                     (src ghost unreachable: no route)"
+                )),
+                &[],
+            ),
+            "sources",
+            "the wire holds the approved row — not the dst"
+        );
+        assert_eq!(
+            holder(&mk(Some("tick error: dst local exploded (probe)")), &[]),
+            "local",
+            "a dispatch failure names the dst — there the host holds the retry"
+        );
+        assert_eq!(
+            holder(&mk(Some("waiting: 0/1 sources terminal")), &[]),
+            "local"
+        );
+        assert_eq!(
+            holder(&mk(None), &[]),
+            "local",
+            "the healthy word keeps dst"
+        );
     }
 
     #[test]

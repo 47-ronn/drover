@@ -963,6 +963,40 @@ impl Store {
         r
     }
 
+    /// The note dies WITHOUT a replacement — a recovery erasing the break
+    /// word it survived (`set_fired`/`redispatch` already ride `note =
+    /// NULL` in their own UPDATEs; this is the same law for recoveries
+    /// that change no state, like a healed poll answering Running). NULL,
+    /// never an empty string — the house law is "no note", and the board
+    /// and `drover list` read the absence, not a blank. The SAME verdict
+    /// border as [`Self::set_note`]: an ended row keeps its WHY.
+    pub fn clear_note(&self, id: &str) -> Result<()> {
+        let r = (|| -> Result<()> {
+            let conn = self.db();
+            let cur: Option<String> = conn
+                .query_row("SELECT state FROM workflows WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .context("clear workflow note")?;
+            if cur
+                .as_deref()
+                .and_then(WfState::parse)
+                .is_some_and(|s| s.is_ended())
+            {
+                return Ok(());
+            }
+            conn.execute(
+                "UPDATE workflows SET note = NULL WHERE id = ?1 AND state = ?2",
+                rusqlite::params![id, cur.as_deref().unwrap_or("")],
+            )
+            .context("clear workflow note")?;
+            Ok(())
+        })();
+        self.note_write("clear note", &r);
+        r
+    }
+
     /// Append one recorded event (the run journal — every fire, verify,
     /// ending, delivery; `drover log` prints it). `reference` is the workflow
     /// or envelope id it belongs to.

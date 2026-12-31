@@ -238,6 +238,12 @@ impl SplitHostFleet {
         self.dead_ok
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+    /// Break the host again (the re-break witness: the word the recovery
+    /// erased must ride again when the break returns).
+    pub(crate) fn break_dead(&self) {
+        self.dead_ok
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 impl Fleet for SplitHostFleet {
     async fn task_get(&self, agent: &str, _t: &str) -> Result<Option<AutonomousTask>> {
@@ -3102,6 +3108,63 @@ async fn the_wake_fires_through_the_window() {
     );
     let row = s.get("w1").unwrap().unwrap();
     assert!(row.fired_task.is_some(), "the follow-up rode");
+}
+
+/// The recovery erases the break word it survived — the fired poll's own
+/// arc (the 1404 law): a probe failure lands "dst dead unreachable: …" on
+/// the row; the WINDOW's skip (no fresh ask) must keep the word; the
+/// healed poll answers Running — the word dies (NULL, set_fired's own
+/// law: a running task is not unreachable, and nothing else would ever
+/// clear it — the poll success changes no state and writes no word); the
+/// break returns — the word rides again (honest again).
+#[tokio::test]
+async fn the_poll_word_lives_and_dies_with_the_break_itself() {
+    let s = tmp_store("poll-word-arc");
+    let mut wf = wf_all(&[]);
+    wf.name = "w1404a".into();
+    wf.state = "fired".into();
+    wf.dst_agent = "dead".into();
+    wf.fired_task = Some("99999999999999999999999999999999".into());
+    wf.iterations = 1;
+    s.insert(&wf).unwrap();
+    let fleet = SplitHostFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: the poll fails — the plain dst word lands, the window arms.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    let note1 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        note1.starts_with("dst dead unreachable: fake-dead-host"),
+        "the poll's word: {note1}"
+    );
+
+    // Tick 2, inside the window: no fresh ask — the word STANDS (a held
+    // knock is not a recovery; the truth is "we have not asked since").
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    let note2 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert_eq!(note1, note2, "the window skip keeps the word");
+
+    // Tick 3, healed: the poll answers Running — the word dies (NULL).
+    fleet.heal_dead();
+    tick_at(&s, &fleet, "drover", now + 6_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(state(&s, "w1").await, WfState::Fired, "still running");
+    let row = s.get("w1").unwrap().unwrap();
+    assert_eq!(row.fired_task_status.as_deref(), Some("running"));
+    assert!(
+        row.note.is_none(),
+        "the healed poll killed the stale word: {:?}",
+        row.note
+    );
+
+    // Tick 4, broken again: the word rides again — honest about the break.
+    fleet.break_dead();
+    tick_at(&s, &fleet, "drover", now + 7_000, STALL_AFTER_MS, &mut cd).await;
+    let note4 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert_eq!(
+        note1, note4,
+        "the word lives and dies with the break itself"
+    );
 }
 
 #[test]

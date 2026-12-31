@@ -1747,6 +1747,21 @@ async fn step_fired<F: Fleet>(
             if wf.fired_task_status.as_deref() != Some(word) {
                 store.set_fired_task_status(&wf.id, word)?;
             }
+            // The poll SUCCEEDED — the wire to dst works NOW: a break
+            // word the row still wears ("dst X unreachable: …" from the
+            // failed poll, a tick-error from a failed re-fire) is stale —
+            // it lies about a RUNNING task, and it would outlive its own
+            // contradicting answer forever (the poll success changes no
+            // state and writes no word, so nothing else clears it). NULL
+            // like every recovery (set_fired's own law). The failed poll's
+            // pacing skip never reaches this: a held knock is not a
+            // recovery, the word stands while we have not asked since.
+            if wf.note.as_deref().is_some_and(|n| {
+                n.starts_with("tick error: ")
+                    || n.starts_with(&format!("dst {} unreachable: ", wf.dst_agent))
+            }) {
+                store.clear_note(&wf.id)?;
+            }
             Ok(())
         }
     }
