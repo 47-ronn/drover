@@ -239,6 +239,14 @@ fn the_backward_search_commits_up_and_the_repeat_rides_its_direction() {
 }
 
 pub(crate) fn bare_ui() -> Ui {
+    bare_ui_at(std::env::temp_dir().join("drover-keys.db"))
+}
+
+/// The bare console over a NAMED store: tests that assert store CONTENT
+/// (counts, rows) need isolation — the shared `drover-keys.db` is a
+/// parallel-test hazard (a name a sibling test armed flips a plain
+/// receipt into a twin receipt; wave 1418's pin flaked exactly so).
+pub(crate) fn bare_ui_at(db: std::path::PathBuf) -> Ui {
     let (wake, _wr) = mpsc::channel::<()>(1);
     let (req, _rr) = mpsc::channel::<UiRequest>(1);
     let (job_tx, jobs) = std::sync::mpsc::channel::<JobDone>();
@@ -247,7 +255,7 @@ pub(crate) fn bare_ui() -> Ui {
     Ui {
         own_session: None,
         board: drover_core::board::shared(),
-        store: Arc::new(Store::load(std::env::temp_dir().join("drover-keys.db"))),
+        store: Arc::new(Store::load(db)),
         wake,
         locally_failed_mail: Vec::new(),
         locally_cancelled_wf: Vec::new(),

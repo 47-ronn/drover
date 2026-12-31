@@ -756,6 +756,19 @@ pub(crate) async fn manage(
             let id = wf.id.clone();
             store.insert(&wf).context("arm workflow")?;
             println!("armed workflow {id}");
+            // The name-ambiguity snapshot (wave 1418, the 1416 class): the
+            // natural RE-ARM carries the same name — the receipt says so
+            // when older rows ride it, or the first verb-by-name greets
+            // the operator with "2 workflows named" as news. The 909
+            // contract's saying leg (approve/cancel/log) reaches the arm
+            // door; twins stay legal, the newest serves.
+            let named = store
+                .list()
+                .map(|rows| rows.iter().filter(|w| w.name == wf.name).count())
+                .unwrap_or(1);
+            if let Some(note) = ambiguity_note(&wf.name, named) {
+                println!("{note}");
+            }
             println!(
                 "  join {} over {} {} → {}",
                 wf.join.as_str(),

@@ -651,7 +651,30 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
                 };
                 match ui.store.insert(&wf) {
                     Ok(true) => {
-                        toast(ui, format!("armed '{}'", wf.name), false);
+                        // The name-ambiguity snapshot (wave 1418, the 1416
+                        // class): the natural RE-ARM carries the same name —
+                        // the receipt says so when older rows ride it, or
+                        // every later verb-by-name greets the operator with
+                        // "2 workflows named" as news (the 909 contract's
+                        // saying leg reaches the arm door). A snapshot word,
+                        // not a refusal: twins are legal, the newest serves.
+                        let named = ui
+                            .store
+                            .list()
+                            .map(|rows| rows.iter().filter(|w| w.name == wf.name).count())
+                            .unwrap_or(1);
+                        if named > 1 {
+                            toast(
+                                ui,
+                                format!(
+                                    "armed '{}' ({named} workflows named '{}' — the newest chosen)",
+                                    wf.name, wf.name
+                                ),
+                                false,
+                            );
+                        } else {
+                            toast(ui, format!("armed '{}'", wf.name), false);
+                        }
                         // The roster's EARLY words (wave 1041): a PROVEN
                         // send-only dst or verifier says so HERE — before
                         // the wire burns a follow-up on a contract that
@@ -2733,6 +2756,69 @@ mod rows_tests {
             "a known receiver earns no suspicion: {:?}",
             ui.toasts
         );
+    }
+
+    /// Wave 1418 (the 1416 class on the arm door): the natural RE-ARM
+    /// carries the same name — the receipt says so when older rows ride
+    /// it, or every later verb-by-name greets the operator with "2
+    /// workflows named" as news (the 909 contract's saying leg). Twins
+    /// stay legal: a snapshot word, not a refusal.
+    #[test]
+    fn the_arm_receipt_names_a_twin_name() {
+        // An ISOLATED store: the shared drover-keys.db survives runs and
+        // parallel siblings — a pre-existing w1417 there would flip the
+        // first receipt into a twin before this test typed anything.
+        let db = std::env::temp_dir().join(format!(
+            "drover-twin-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        let mut ui = crate::ui::key_close_tests::bare_ui_at(db.clone());
+        // Arm once: the unique-name receipt stays plain.
+        let mut f = spine("w1417");
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        assert!(
+            ui.toasts.iter().any(|t| t.text() == "armed 'w1417'"),
+            "the unique-name receipt: {:?}",
+            ui.toasts
+        );
+        // Submit again with the SAME name (the re-arm shape): the
+        // receipt names the twins and the way the verbs resolve them.
+        let mut f = spine("w1417");
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        assert!(
+            ui.toasts.iter().any(|t| {
+                t.text().contains("armed 'w1417'")
+                    && t.text().contains("2 workflows named 'w1417'")
+                    && t.text().contains("the newest chosen")
+            }),
+            "the twin receipt: {:?}",
+            ui.toasts
+        );
+        assert_eq!(
+            ui.store
+                .list()
+                .unwrap()
+                .iter()
+                .filter(|w| w.name == "w1417")
+                .count(),
+            2,
+            "twins stay legal — both rows armed"
+        );
+        let _ = std::fs::remove_file(&db);
     }
 
     #[test]
