@@ -1590,7 +1590,7 @@ impl Store {
         let r = (|| -> Result<Vec<crate::envelope::Envelope>> {
             let conn = self.db();
             let mut stmt = conn.prepare(&format!(
-                "SELECT {ENV_COLS} FROM envelopes ORDER BY created_at DESC"
+                "SELECT {ENV_COLS} FROM envelopes ORDER BY created_at DESC, rowid DESC"
             ))?;
             let rows = stmt.query_map([], row_to_env)?;
             let mut out = Vec::new();
@@ -2891,6 +2891,25 @@ mod tests {
             wake_at: None,
             fired_task_status: None,
         }
+    }
+
+    /// Two letters queued back-to-back share a millisecond on a fast
+    /// machine; "newest first" must still put the LATER one first — the tie
+    /// falls to the row's own insertion order. (The release-profile flake of
+    /// 2026-12-31: the console's inbox opened the OLDER letter under the
+    /// cursor and `x` withdrew it — "withdrawn" where the test read "already
+    /// answered".) With distinct stamps the order is the same; this pins
+    /// the tie.
+    #[test]
+    fn envelopes_tied_on_the_stamp_put_the_later_letter_first() {
+        let store = tmp_store("env-tie");
+        let first = store.queue_envelope("local", "one", "p", "me").unwrap();
+        let second = store.queue_envelope("local", "two", "p", "me").unwrap();
+        let rows = store.envelopes().unwrap();
+        let ids: Vec<&str> = rows.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], second.id, "the later letter is the newest");
+        assert_eq!(ids[1], first.id);
     }
 
     #[test]
