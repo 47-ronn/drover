@@ -474,7 +474,12 @@ fn p_on_src_field_opens_the_picker_for_the_dst_host() {
     let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(arm_form("local"));
-    handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
     // The wire read is detached (wave 747): the answer lands in the drain.
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     let p = picker(&mut ui);
@@ -522,7 +527,12 @@ fn tab_in_the_picker_cycles_hosts_and_keeps_picks() {
     }
     ui.modal = Some(arm_form("local"));
     let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     {
         let p = picker(&mut ui);
@@ -572,7 +582,12 @@ fn p_on_src_without_dst_opens_on_the_first_command_capable_host() {
     }
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(arm_form(""));
-    handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
     // The wire read is detached: the answer lands in the drain.
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     let p = picker(&mut ui);
@@ -611,7 +626,12 @@ fn enter_toggles_and_g_merges_for_real() {
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(arm_form("local"));
     // Open the picker, toggle two tasks (⏎ / ⏎ with j between).
-    handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
     handle_key(&mut ui, &board, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
@@ -648,7 +668,12 @@ fn toggling_the_same_task_twice_removes_it() {
     let (mut ui, _cap) = super::direct_mode_tests::ui_with_engine();
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(arm_form("local"));
-    handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
     handle_key(&mut ui, &board, key(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
@@ -684,7 +709,12 @@ fn esc_on_src_picker_returns_to_the_arm_form() {
     for _ in 0..7 {
         handle_key(&mut ui, &board, key(KeyCode::Tab, KeyModifiers::NONE)).unwrap();
     }
-    handle_key(&mut ui, &board, key(KeyCode::Char('p'), KeyModifiers::NONE)).unwrap();
+    handle_key(
+        &mut ui,
+        &board,
+        key(KeyCode::Char('p'), KeyModifiers::CONTROL),
+    )
+    .unwrap();
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     assert!(
         matches!(ui.modal, Some(Modal::SrcPicker(_))),

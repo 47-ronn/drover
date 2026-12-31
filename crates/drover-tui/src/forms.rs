@@ -214,11 +214,16 @@ pub(crate) fn send_form_key(
 
     let mut fields: [&mut TextEditor; 3] = [&mut t, &mut tp, &mut pl];
     // Wave 953 (the 807 rule completed): the `to` row sees the fleet —
-    // `p` picks the receiver from the command-capable roster (a send-only
-    // peer runs nothing, so it is not a receiver — the same rule the
-    // submit's 808 refusal speaks). The 807 trade applies here too: on
-    // the `to` row `p` does not type.
-    if f == 0 && key.code == KeyCode::Char('p') {
+    // ctrl+p picks the receiver from the command-capable roster (a
+    // send-only peer runs nothing, so it is not a receiver — the same rule
+    // the submit's 808 refusal speaks). The 807 trade rode plain `p` and
+    // traded away TYPING: a receiver named `peach` could never be typed —
+    // the first `p` opened the picker, the rest of the name dropped, and
+    // Enter picked the stale highlight (a silent wrong recipient, live
+    // repro wave 1415). The chord moves to ctrl+p: `p` is a typing char
+    // and always types (the replace_on_type law holds on every row), the
+    // picker keeps a chord that can never collide with a name.
+    if f == 0 && key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('p') {
         crate::host_picker::open_host_picker(
             ui,
             crate::ui::PickerTarget::Send {
@@ -369,7 +374,8 @@ pub(crate) fn send_form_key(
 }
 
 /// The arm form: the ten-field contract editor. Tab cycles, ctrl+n jumps
-/// to the gate row, `p` opens the src picker, space toggles the
+/// to the gate row, ctrl+p opens the src picker (from the src row) and
+/// the host picker (from the dst row), space toggles the
 /// join/gate rows, Enter submits with the CLI-parity validation (the
 /// max-iter/wake-in parse; the garbage stays in the form honestly).
 pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> Result<()> {
@@ -408,10 +414,13 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
         KeyCode::Char(' ') if fld == 9 => {
             g = !g;
         }
-        // Wave 807: the dst row sees the fleet — `p` picks the host the
+        // Wave 807: the dst row sees the fleet — ctrl+p picks the host the
         // workflow runs on (command-capable peers only; a send-only peer
-        // runs nothing and is not a destination).
-        KeyCode::Char('p') if fld == 1 => {
+        // runs nothing and is not a destination). Plain `p` types (wave
+        // 1415: the 807 trade traded away typing — a host named `peach`
+        // could never be typed, the first `p` opened the picker and the
+        // name dropped); the pick rides ctrl+p on every pickable row.
+        KeyCode::Char('p') if ctrl && fld == 1 => {
             crate::host_picker::open_host_picker(
                 ui,
                 crate::ui::PickerTarget::Arm(ArmFormData {
@@ -435,8 +444,9 @@ pub(crate) fn arm_form_key(ui: &mut Ui, f: &mut ArmFormData, key: &KeyEvent) -> 
         // ANY command-capable host (Tab cycles them), so with an empty dst
         // the picker simply starts on the first one (the header names it);
         // the submit's spine check still refuses an empty contract with
-        // words.
-        KeyCode::Char('p') if fld == 8 => {
+        // words. Wave 1415: the pick rides ctrl+p — plain `p` types (an
+        // agent named `pilot` was untypable under the old steal).
+        KeyCode::Char('p') if ctrl && fld == 8 => {
             let dst = ds.trim().to_string();
             crate::ui::open_src_picker(
                 ui,
@@ -1088,7 +1098,10 @@ pub(crate) fn arm_form_rows(
             Style::new().fg(PAL.text),
         ),
         cursor_mark(src_focused),
-        Span::styled("  (p pick · type agent:task)", Style::new().fg(PAL.subtext)),
+        Span::styled(
+            "  (ctrl+p pick · type agent:task)",
+            Style::new().fg(PAL.subtext),
+        ),
     ]);
     let dst_focused = *field == 1;
     let (dst_vis, _) = dst.viewport(20);
@@ -1115,7 +1128,7 @@ pub(crate) fn arm_form_rows(
         ),
         cursor_mark(dst_focused),
         Span::styled(
-            "  (p pick host · type the name)",
+            "  (ctrl+p pick host · type the name)",
             Style::new().fg(PAL.subtext),
         ),
     ]);
@@ -1404,7 +1417,8 @@ pub(crate) fn send_form_rows(
 ) -> (&'static str, Vec<Line<'static>>, usize) {
     let lines = payload_lines(payload.as_str(), payload.cursor());
     // The `to` row hand-built (the dst row's 807 shape): the row carries
-    // its own hint — `p` picks the receiver from the fleet (wave 953).
+    // its own hint — ctrl+p picks the receiver from the fleet (wave 953;
+    // the chord moved off plain `p` in wave 1415 — p types).
     let to_line = Line::from(vec![
         Span::styled(
             "to        ",
@@ -1428,7 +1442,7 @@ pub(crate) fn send_form_rows(
         ),
         cursor_mark(field == 0),
         Span::styled(
-            "  (p pick receiver · type the name)",
+            "  (ctrl+p pick receiver · type the name)",
             Style::new().fg(PAL.subtext),
         ),
     ]);
@@ -1920,6 +1934,69 @@ mod rows_tests {
         }
     }
 
+    /// Wave 1415 (the 807 trade's correction on the arm form): plain `p`
+    /// is a letter on the dst/src rows — the old steal made a host named
+    /// `peach` untypable (the first `p` opened the picker, the name
+    /// dropped, Enter picked the stale highlight); ctrl+p opens the
+    /// pickers.
+    #[test]
+    fn the_arm_form_p_types_and_ctrl_p_picks() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        {
+            let capable = crate::ui::direct_mode_tests::agent("local");
+            ui.board.blocking_write().agents = vec![capable];
+        }
+        // The dst row (field 1): plain `p` REPLACES the prefill (the
+        // replace_on_type law holds where the old world picked instead).
+        // The form's truth is ui.modal — arm_form_key re-stores there,
+        // not into the passed struct (the taken editors ride the modal).
+        let mut f = spine("w1415p");
+        f.field = 1;
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        )
+        .expect("key");
+        let mut f = match ui.modal.take() {
+            Some(Modal::ArmForm(f)) => f,
+            other => panic!("the form stays, got {other:?}"),
+        };
+        assert_eq!(f.dst.as_str(), "p", "the letter lands on the dst row");
+        // ctrl+p on the dst row: the host picker opens over the live form.
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        )
+        .expect("key");
+        assert!(
+            matches!(ui.modal, Some(Modal::HostPicker(_))),
+            "ctrl+p picks the host, got {:?}",
+            ui.modal
+        );
+        // The src row (field 8): plain `p` is a letter there too.
+        ui.modal = None;
+        let mut f = spine("w1415s");
+        f.field = 8;
+        arm_form_key(
+            &mut ui,
+            &mut f,
+            &KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        )
+        .expect("key");
+        let f = match ui.modal.take() {
+            Some(Modal::ArmForm(f)) => f,
+            other => panic!("the form stays, got {other:?}"),
+        };
+        assert_eq!(f.src.as_str(), "p", "the letter lands on the src row");
+        assert!(
+            ui.src_pending.is_none() && ui.toasts.is_empty(),
+            "a typed letter asks no host: {:?}",
+            ui.toasts
+        );
+    }
+
     /// Wave 1041: the roster's EARLY words ride the arm receipt — a
     /// PROVEN send-only verifier says so AT the submit (before a
     /// follow-up burns on a contract that cannot complete; the live
@@ -2016,7 +2093,7 @@ mod rows_tests {
             .collect();
         assert_eq!(
             painted[1],
-            "dst     gatekeeper▏  (p pick host · type the name)"
+            "dst     gatekeeper▏  (ctrl+p pick host · type the name)"
         );
         assert_eq!(focus, 1, "the dst row's focus survives the word row below");
         assert!(
@@ -2592,7 +2669,8 @@ mod rows_tests {
     }
 
     /// Wave 953 (the 807 shape on the letter): the `to` row carries its
-    /// own hint — `p` picks the receiver from the fleet, the value row
+    /// own hint — ctrl+p picks the receiver from the fleet (the chord
+    /// moved off plain `p` in wave 1415: p types), the value row
     /// speaks its empty state.
     #[test]
     fn the_to_row_names_its_picker() {
@@ -2604,7 +2682,7 @@ mod rows_tests {
         );
         let to = rows[0].to_string();
         assert!(
-            to.contains("(p pick receiver · type the name)"),
+            to.contains("(ctrl+p pick receiver · type the name)"),
             "the hint: {to}"
         );
         assert!(to.contains("(none yet)"), "the empty state: {to}");

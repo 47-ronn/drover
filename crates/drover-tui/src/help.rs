@@ -181,15 +181,17 @@ drover — the console
               contract's rows verbatim — the form arms what it shows)
               a refused submit lands the caret on the row
               that refused (empty name/dst/prompt, bad max-iter/wake-in)
-              dst row (p) = pick the host the workflow runs on —
+              dst row (ctrl+p) = pick the host the workflow runs on —
               command-capable peers only (send-only runs nothing);
+              plain p types (the pick chord never collides with a name);
               / filters by name — a real editor, esc returns the form;
               the list follows the fleet live (a join/leave under the
               open picker lands in it, the cursor rides its host)
-              to row (p) = pick the receiver from the fleet —
+              to row (ctrl+p) = pick the receiver from the fleet —
               the same command-capable rule (a send-only peer gets
-              no letter); M → s opens the form, the caret leads
-              src row (p) = pick LIVE tasks — starts on dst,
+              no letter); plain p types; M → s opens the form,
+              the caret leads
+              src row (ctrl+p) = pick LIVE tasks — starts on dst,
               Tab cycles all command-capable hosts
               / filter (a real editor — prompt/id) ·
               ⏎ toggle · g merge into the workflow · esc cancel ·

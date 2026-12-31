@@ -712,7 +712,7 @@ fn host_tasks_open_lands_the_picker_and_drops_when_the_form_is_gone() {
     ui.record_sel(0);
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(arm_form("local"));
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     let Some(Modal::SrcPicker(p)) = &ui.modal else {
         unreachable!()
@@ -724,7 +724,7 @@ fn host_tasks_open_lands_the_picker_and_drops_when_the_form_is_gone() {
     let (mut ui, _cap) = ui_with_engine();
     ui.modal = Some(arm_form("local"));
     let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     ui.modal = None;
     std::thread::sleep(std::time::Duration::from_millis(150));
     ui.drain_jobs();
@@ -1680,7 +1680,7 @@ fn a_repeat_p_speaks_instead_of_re_asking_the_host() {
     ui.board.blocking_write().agents = vec![agent("t314a")];
     ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
     let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert_eq!(
         ui.src_pending.as_deref(),
         Some("t314a"),
@@ -1695,7 +1695,7 @@ fn a_repeat_p_speaks_instead_of_re_asking_the_host() {
             .count()
     };
     let before = count();
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert_eq!(count(), before, "the repeat must not re-ask the host");
     let t = ui.toasts.last().expect("the repeat spoke").text.clone();
     assert!(
@@ -1717,7 +1717,7 @@ fn the_task_answer_clears_the_wait_wherever_it_lands() {
     ui.board.blocking_write().agents = vec![agent("t314e")];
     ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
     let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert!(ui.src_pending.is_some(), "the ask is pending");
     // A wire ERROR is still an answer: the wait clears, the words speak,
     // the LIVE form stays (the modal never left — wave 1316).
@@ -1743,7 +1743,7 @@ fn the_task_answer_clears_the_wait_wherever_it_lands() {
     // A stale answer (the form went away since) clears ITS wait too —
     // the ask finished, its result drops, the surface stays what it is.
     ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert!(ui.src_pending.is_some(), "fixture honesty: pending again");
     ui.modal = Some(Modal::Settings);
     ui.job_tx
@@ -1771,7 +1771,7 @@ fn a_changed_dst_fires_a_fresh_ask() {
     ui.board.blocking_write().agents = vec![agent("t314b"), agent("t314c")];
     ui.modal = Some(Modal::ArmForm(src_form_1314("t314b", 8)));
     let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert_eq!(
         ui.src_pending.as_deref(),
         Some("t314b"),
@@ -1780,7 +1780,7 @@ fn a_changed_dst_fires_a_fresh_ask() {
     // The operator retypes the dst (another question's host) and fires
     // again — a new question, a new ask.
     ui.modal = Some(Modal::ArmForm(src_form_1314("t314c", 8)));
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert_eq!(
         ui.src_pending.as_deref(),
         Some("t314c"),
@@ -2049,7 +2049,7 @@ fn the_picker_tab_shares_the_src_wait_with_the_form() {
     let board = ui.board.blocking_read().clone();
     // p opens the picker on the first host; the answer lands (the drain
     // clears the wait), then Tab cycles to the second and fires ITS ask.
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     assert!(ui.src_pending.is_none(), "the first ask is finished");
     handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
@@ -2071,7 +2071,7 @@ fn the_picker_tab_shares_the_src_wait_with_the_form() {
     // whose list is STILL on the wire — the press speaks, no re-fire.
     handle_key(&mut ui, &board, press(KeyCode::Char('g'))).unwrap();
     ui.modal = Some(Modal::ArmForm(src_form_1314("t315b", 8)));
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert_eq!(count(), before, "the cross-door repeat must not re-ask");
     let t = ui
         .toasts
@@ -2101,7 +2101,7 @@ fn the_picker_lands_on_the_editors_the_operator_is_typing() {
     ui.board.blocking_write().agents = vec![agent("t316a")];
     ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
     let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert!(ui.src_pending.is_some(), "the ask flies");
     // The operator keeps typing while the wire flies: the src editor
     // (field 8) takes the letters — the LIVE form drifts from the
@@ -2131,7 +2131,7 @@ fn a_submitted_form_ends_the_wait_for_good() {
     // A fillable contract: the fixture's name/dst/prompt submit as-is.
     ui.modal = Some(Modal::ArmForm(src_form_1314("t316b", 8)));
     let board = ui.board.blocking_read().clone();
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert!(ui.src_pending.is_some(), "the ask flies");
     // Submit: the workflow arms, the form closes, the wait ends.
     handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
@@ -2146,7 +2146,7 @@ fn a_submitted_form_ends_the_wait_for_good() {
         ui.modal
     );
     // And the fresh form asks fresh — no inherited wait speaks.
-    handle_key(&mut ui, &board, press(KeyCode::Char('p'))).unwrap();
+    handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert!(ui.src_pending.is_some(), "the fresh ask rides the pending");
     ui.drain_until(&|ui| matches!(ui.modal, Some(Modal::SrcPicker(_))));
     assert!(

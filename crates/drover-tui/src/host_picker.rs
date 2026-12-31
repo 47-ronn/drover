@@ -347,6 +347,13 @@ mod tests {
         KeyEvent::new(c, KeyModifiers::NONE)
     }
 
+    /// The pick chord (wave 1415): ctrl+p opens the pickers — plain `p`
+    /// types (the 807 trade traded away typing; a `peach` host was
+    /// untypable under the old steal).
+    fn ctrl_key(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::CONTROL)
+    }
+
     fn agent(id: &str, name: &str, cmds: bool) -> AgentInfo {
         AgentInfo {
             id: id.into(),
@@ -408,7 +415,7 @@ mod tests {
         let mut form = arm_form();
         form.field = 1; // the dst row
         ui.modal = Some(Modal::ArmForm(form));
-        crate::ui::handle_key(&mut ui, &board, key(KeyCode::Char('p'))).unwrap();
+        crate::ui::handle_key(&mut ui, &board, ctrl_key(KeyCode::Char('p'))).unwrap();
         let Some(Modal::HostPicker(p)) = &ui.modal else {
             panic!("expected HostPicker, got {:?}", ui.modal)
         };
@@ -915,7 +922,7 @@ mod tests {
         form.name = crate::text_editor::TextEditor::new("w864keep", true);
         form.prompt = crate::text_editor::TextEditor::new("say ok", true);
         ui.modal = Some(Modal::ArmForm(form));
-        crate::ui::handle_key(&mut ui, &board, key(KeyCode::Char('p'))).unwrap();
+        crate::ui::handle_key(&mut ui, &board, ctrl_key(KeyCode::Char('p'))).unwrap();
         let Some(Modal::ArmForm(f)) = &ui.modal else {
             panic!("the form stays, got {:?}", ui.modal)
         };
@@ -949,7 +956,7 @@ mod tests {
         form.name = crate::text_editor::TextEditor::new("w864keep", true);
         form.src = crate::text_editor::TextEditor::new("kkk:t1", true);
         ui.modal = Some(Modal::ArmForm(form));
-        crate::ui::handle_key(&mut ui, &board, key(KeyCode::Char('p'))).unwrap();
+        crate::ui::handle_key(&mut ui, &board, ctrl_key(KeyCode::Char('p'))).unwrap();
         let Some(Modal::ArmForm(f)) = &ui.modal else {
             panic!("the form stays, got {:?}", ui.modal)
         };
@@ -1166,12 +1173,18 @@ mod tests {
     /// own key path; on the topic row `p` TYPED (the field owns the
     /// letter 'p' — the verb lives on its row only, the 890 rule).
     #[test]
-    fn p_on_the_to_row_opens_the_picker_and_p_on_the_topic_row_types() {
+    /// Wave 1415 (the 807 trade's correction): ctrl+p opens the receiver
+    /// picker; plain `p` is a LETTER on every row of the mail form — the
+    /// old steal made a receiver named `peach` untypable (the first `p`
+    /// opened the picker, the name dropped, Enter picked the stale
+    /// highlight — a silent wrong recipient).
+    fn ctrl_p_opens_the_receiver_picker_and_plain_p_types_on_the_to_row() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
         {
             let mut b = ui.board.blocking_write();
             b.agents = vec![agent("l1", "local", true)];
         }
+        // Plain `p` on the to-row: the letter lands (the trap killed).
         ui.modal = Some(Modal::SendForm {
             field: 0,
             to: crate::text_editor::TextEditor::new("", true),
@@ -1198,11 +1211,64 @@ mod tests {
             )
             .unwrap();
         }
+        let Some(Modal::SendForm { to, .. }) = &ui.modal else {
+            panic!("the form stays, got {:?}", ui.modal)
+        };
+        assert_eq!(to.as_str(), "p", "the letter 'p' types on the to row");
+        assert!(
+            !matches!(ui.modal, Some(Modal::HostPicker(_))),
+            "no picker opens on a typed letter"
+        );
+        // The prefill case: typing replaces (the replace_on_type law
+        // holds on the to-row too — the old world stole the first `p`).
+        if let Some(Modal::SendForm {
+            field,
+            to,
+            topic,
+            payload,
+            inbox_return,
+        }) = ui.modal.take()
+        {
+            crate::forms::send_form_key(
+                &mut ui,
+                field,
+                to,
+                topic,
+                payload,
+                inbox_return,
+                &key(KeyCode::Char('e')),
+            )
+            .unwrap();
+        }
+        let Some(Modal::SendForm { to, .. }) = &ui.modal else {
+            panic!("the form stays, got {:?}", ui.modal)
+        };
+        assert_eq!(to.as_str(), "pe", "the name grows: {to:?}");
+        // ctrl+p on the to-row: the picker opens over the live editors.
+        if let Some(Modal::SendForm {
+            field,
+            to,
+            topic,
+            payload,
+            inbox_return,
+        }) = ui.modal.take()
+        {
+            crate::forms::send_form_key(
+                &mut ui,
+                field,
+                to,
+                topic,
+                payload,
+                inbox_return,
+                &ctrl_key(KeyCode::Char('p')),
+            )
+            .unwrap();
+        }
         let Some(Modal::HostPicker(p)) = &ui.modal else {
             panic!("the picker opens, got {:?}", ui.modal)
         };
         assert_eq!(p.hosts, vec!["local".to_string()], "the roster's receivers");
-        // The topic row: `p` is a letter there.
+        // The topic row: `p` is a letter there too.
         ui.modal = Some(Modal::SendForm {
             field: 1,
             to: crate::text_editor::TextEditor::from("kkk"),
@@ -1267,7 +1333,7 @@ mod tests {
                 topic,
                 payload,
                 inbox_return,
-                &key(KeyCode::Char('p')),
+                &ctrl_key(KeyCode::Char('p')),
             )
             .unwrap();
         }
