@@ -126,6 +126,13 @@ jobs:
           ver="${GITHUB_REF_NAME#v}"
           sed -i -E "0,/^version = \".*\"/s//version = \"$ver\"/" Cargo.toml
 
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the front (the real one - a release is the worst moment for a stub)
+        run: |
+          cd crates/drover-app/front
+          bun install --frozen-lockfile
+          cd web
+          bun run build
       - name: Bundle the app (deb)
         run: |
           cargo install tauri-cli --locked
@@ -186,12 +193,13 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: accept SDK licenses (compileSdk may auto-download)
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-      - name: seed the honest stub dist (a fresh checkout has no vendored
-          front; the tauri CLI validates frontendDist BEFORE cargo's
-          build.rs can write the stub itself — found in CI's own first run)
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the front (the real one - a release is the worst moment for a stub)
         run: |
-          mkdir -p crates/drover-app/front/web/dist
-          printf '<!doctype html><html><body style="background:#131313;color:#bababa;font-family:monospace;padding:2em">the drover front is not built — run <code>cd crates/drover-app/front/web \&\& npx vite build</code></body></html>\n' > crates/drover-app/front/web/dist/index.html
+          cd crates/drover-app/front
+          bun install --frozen-lockfile
+          cd web
+          bun run build
       - name: "tauri cli — the CARGO subcommand, pinned to the version that
           generated gen/android (gradle's rust plugin invokes `cargo tauri
           android-studio-script`; the npm binary provides no such
