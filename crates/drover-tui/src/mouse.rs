@@ -7,15 +7,49 @@ use crate::ui::{board_rows, hosts_tree, toast, tree_key, Detail, Modal, TreeKind
 use crossterm::event::{KeyModifiers, MouseEvent};
 
 /// The wheel over a READING surface scrolls it in place — the same rows its
-/// keys move, at the same currency: the transcript, the help and the
-/// contract detail step 3 LINES (the screen's wheel twin), the journal's
-/// list steps ONE cursor notch (the ↑↓ twin, the hosts-tree law). The paint
-/// clamps every surface against what it actually drew (the 868 family), so
-/// the wheel can never run past the ends. A form, a picker, the palette and
-/// Settings keep their contracts: the wheel is nothing there — Settings
+/// keys move, at the same currency: the transcript, the help, the envelope
+/// detail and the contract detail step 3 LINES (the screen's wheel twin);
+/// the journal's list and every modal LIST (dialogs, hits, inbox, palette,
+/// navigator, the model/src/host pickers) step ONE cursor notch — routed
+/// through the surface's OWN handler, so its clamp and its truth are the
+/// law. The paint clamps every surface against what it actually drew (the
+/// 868 family), so the wheel can never run past the ends. A form, Confirm
+/// and Settings keep their contracts: the wheel is nothing there — Settings
 /// closes on any KEY, and the wheel must not close a surface, so it acts
-/// only where reading is the point.
-fn modal_wheel(ui: &mut Ui, up: bool) {
+/// only where reading or walking is the point.
+fn modal_wheel(ui: &mut Ui, board: &Board, up: bool) {
+    // The LIST surfaces: the wheel walks the SAME cursor the surface's own
+    // ↑↓ walks — routed through its OWN handler (`modal_key` with a
+    // synthesized arrow): the clamp, the shown-set repair and the truth
+    // recompute stay the handler's laws, the wheel adds nothing of its own.
+    // One wheel notch = one ↑↓ step (the hosts-tree law; the reading
+    // surfaces below keep the 3-line screen currency).
+    if matches!(
+        ui.modal,
+        Some(
+            Modal::DialogPicker { .. }
+                | Modal::SearchHits { .. }
+                | Modal::FleetHits { .. }
+                | Modal::Inbox { .. }
+                | Modal::Palette { .. }
+                | Modal::Navigator { .. }
+                | Modal::ModelPicker(_)
+                | Modal::SrcPicker(_)
+                | Modal::HostPicker(_)
+        )
+    ) {
+        let key = crossterm::event::KeyEvent::new(
+            if up {
+                crossterm::event::KeyCode::Up
+            } else {
+                crossterm::event::KeyCode::Down
+            },
+            crossterm::event::KeyModifiers::NONE,
+        );
+        let m = ui.modal.clone().expect("the match above");
+        let _ = crate::ui::modal_key(ui, board, m, &key);
+        return;
+    }
     match ui.modal.as_mut() {
         // The transcript (the 1225 ride law): an up-move into history
         // unpins the reader — the tail stops dragging them; a down-move
@@ -34,6 +68,15 @@ fn modal_wheel(ui: &mut Ui, up: bool) {
         // Help / host cards / job results: the body window clamps at
         // render (body_budget), the wheel just walks.
         Some(Modal::Info { scroll, .. }) => {
+            if up {
+                *scroll = scroll.saturating_sub(3);
+            } else {
+                *scroll = scroll.saturating_add(3);
+            }
+        }
+        // The envelope read whole (the inbox's ⏎): the same reading twin
+        // as the help — the body window clamps at render (the 862 family).
+        Some(Modal::EnvelopeDetail { scroll, .. }) => {
             if up {
                 *scroll = scroll.saturating_sub(3);
             } else {
@@ -93,9 +136,10 @@ fn modal_wheel(ui: &mut Ui, up: bool) {
 /// Mouse: direct manipulation (herdr-style). Click a host to select it, click
 /// a workflow row to focus it, click "needs you" to jump there, wheel to
 /// scroll the terminal. A modal keeps the keyboard contract (Esc): clicks are
-/// ignored while one is open — but a READING surface answers its wheel (the
-/// transcript, the help, the journal, the contract detail scroll in place,
-/// [`modal_wheel`]); a form or a picker stays silent, its keys are its own.
+/// ignored while one is open — but the wheel answers the surfaces that read
+/// or walk: reading surfaces scroll in place and LIST surfaces walk their
+/// cursor ([`modal_wheel`]); forms, Confirm and Settings stay silent, their
+/// keys are their own.
 pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
     use crossterm::event::{MouseButton, MouseEventKind};
     if ui.modal.is_some() || ui.detail.is_some() {
@@ -103,9 +147,9 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
         // dead click (the transcript is where task output is read; the wheel
         // scrolled the console BEHIND it by a whole class of nothing).
         if let MouseEventKind::ScrollUp = m.kind {
-            modal_wheel(ui, true);
+            modal_wheel(ui, board, true);
         } else if let MouseEventKind::ScrollDown = m.kind {
-            modal_wheel(ui, false);
+            modal_wheel(ui, board, false);
         }
         return;
     }
@@ -2931,6 +2975,105 @@ mod scrollbar_drag_tests {
             ui.modal.is_none(),
             "esc closes the wheeled transcript — the contract survives the wheel"
         );
+    }
+
+    #[test]
+    fn the_wheel_walks_the_model_picker_within_its_shown_set() {
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        ui.modal = Some(Modal::ModelPicker(crate::model_picker::ModelPickerState {
+            agent: "local".into(),
+            kind: drover_core::models::AgentKind::Opencode,
+            models: vec!["m1".into(), "m2".into(), "m3".into()],
+            current: None,
+            cursor: 0,
+            job: None,
+            query: crate::text_editor::TextEditor::default(),
+            typing: false,
+            path: String::new(),
+            win: 0,
+        }));
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        if let Some(Modal::ModelPicker(p)) = &ui.modal {
+            assert_eq!(p.cursor, 2, "one shown-row per wheel — the picker's own ↑↓");
+        }
+        // The clamp is the handler's law: the wheel saturates at the shown end.
+        for _ in 0..5 {
+            handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        }
+        if let Some(Modal::ModelPicker(p)) = &ui.modal {
+            assert_eq!(p.cursor, 2, "the shown set's end holds");
+        }
+        // And back up past the top — saturates at 0.
+        for _ in 0..4 {
+            handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        }
+        if let Some(Modal::ModelPicker(p)) = &ui.modal {
+            assert_eq!(p.cursor, 0, "the shown set's top holds");
+        }
+    }
+
+    #[test]
+    fn the_wheel_walks_the_palette_cursor_and_clamps_the_ends() {
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        let cmd = |label| crate::palette::Cmd {
+            label,
+            hint: "test",
+            key: crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('x'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        };
+        ui.modal = Some(Modal::Palette {
+            items: vec![cmd("one"), cmd("two"), cmd("three")],
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 1,
+        });
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        if let Some(Modal::Palette { cursor, .. }) = &ui.modal {
+            assert_eq!(*cursor, 2, "one command per wheel notch");
+        }
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        if let Some(Modal::Palette { cursor, .. }) = &ui.modal {
+            assert_eq!(*cursor, 0, "the top clamps, like ↑↓");
+        }
+    }
+
+    #[test]
+    fn the_wheel_scrolls_the_envelope_detail_like_the_help() {
+        let (mut ui, _cap) = ui_with_engine();
+        let b = board_of(&ui);
+        let env = drover_core::envelope::Envelope {
+            id: "e1394".into(),
+            to_agent: "local".into(),
+            topic: "handoff".into(),
+            payload: "body".into(),
+            from: "peer".into(),
+            state: "queued".into(),
+            task_id: None,
+            reply: None,
+            created_at: 0,
+            delivered_at: None,
+            delivery_note: None,
+        };
+        ui.modal = Some(Modal::EnvelopeDetail {
+            env,
+            scroll: 9,
+            hx: 0,
+            row: 0,
+            query: crate::text_editor::TextEditor::default(),
+        });
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollUp));
+        if let Some(Modal::EnvelopeDetail { scroll, .. }) = &ui.modal {
+            assert_eq!(*scroll, 6, "the reading twin of the help: 3 lines a notch");
+        }
+        handle_mouse(&mut ui, &b, mwheel(MouseEventKind::ScrollDown));
+        if let Some(Modal::EnvelopeDetail { scroll, .. }) = &ui.modal {
+            assert_eq!(*scroll, 9, "and back");
+        }
     }
 
     #[test]

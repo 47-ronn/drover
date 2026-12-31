@@ -312,7 +312,9 @@ r            forces a tick on the list views ([2]/[3]): the engine
              filter is typing (letters belong to it)
 mouse:       click a host / a workflow / needs-you · wheel scrolls,
              on [3] the wheel walks the tree (focus follows)
-             (copy mode: the wheel moves the cursor) · drag
+             (copy mode: the wheel moves the cursor) · over a
+             modal the wheel works too: readers scroll in place,
+             lists walk their cursor — a form never moves · drag
              selects + copies · double-click a word (drag from
              it extends by whole words) · hold an edge to scroll ·
              the scrollbar thumb drags — press the track to park the
@@ -1285,6 +1287,21 @@ mod info_tests {
         assert!(
             HELP.contains("aims a row + its palette (no unfold)"),
             "the [3] section names the aim-without-reshape difference"
+        );
+    }
+
+    #[test]
+    fn help_sells_the_modal_wheel() {
+        // Waves 1392+1394: the wheel answers reading modals (scroll in
+        // place) and list modals (walk the cursor) — forms stay silent.
+        // The mouse hub must sell it where the operator reads gestures.
+        assert!(
+            HELP.contains("over a\n             modal the wheel works too"),
+            "the mouse hub sells the modal wheel"
+        );
+        assert!(
+            HELP.contains("lists walk their cursor — a form never moves"),
+            "the hub names both currencies and the form's silence"
         );
     }
 

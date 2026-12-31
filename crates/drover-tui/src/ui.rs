@@ -3843,7 +3843,7 @@ fn surface_verb_over_reading(ui: &mut Ui, board: &Board, key: &KeyEvent) -> bool
     }
 }
 
-fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
+pub(crate) fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent) -> Result<()> {
     match modal {
         Modal::EnvelopeDetail {
             env,
