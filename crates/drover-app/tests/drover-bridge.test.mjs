@@ -2659,6 +2659,65 @@ test("the transcript door reads the host once, and a silent host is a 503 — ne
   assert.ok(mapSessionTranscript, "the fetch door");
 });
 
+test("the history search rides the hosts' engine: the catalog finds dialogs by their words", async () => {
+  // The owner's ask (2026-12-31): the BM25 engine lived on the hosts and
+  // only the console used it. Title matches first, content hits after in
+  // the engine's order; the palette's per-computer search rides the same
+  // door; their find-in-conversation speaks literal matches.
+  const asks = [];
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "session_search") {
+          asks.push(args);
+          return Promise.resolve([
+            { agent: "kkk", hits: [{ session_id: "ses_c", snippet: "the gate" }], error: null },
+            { agent: "host-b", hits: [], error: "no reply within 3000ms" },
+          ]);
+        }
+        if (cmd === "session_transcript") {
+          return Promise.resolve([
+            { role: "user", text: "what blocks the release?" },
+            { role: "assistant", text: "the gate and the flake" },
+          ]);
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const byWords = await droverFetch("http://local/api/sessions?q=flake").then((r) => r.json());
+  assert.deepEqual(byWords.sessions.map((x) => x.id), ["ses_c"],
+    "a dialog whose WORDS matched, though its title does not; a failed host drops nothing");
+  assert.deepEqual(asks, [{ query: "flake", limit: 20, agent: null }], "one fleet ask, the words and the bound");
+  // One character is a keystroke, not a question: no ask rides.
+  asks.length = 0;
+  await droverFetch("http://local/api/sessions?q=g");
+  assert.deepEqual(asks, []);
+  // The palette's per-computer door: that computer's rows only, one ask
+  // to that host alone (unmapped, it was a 503 and the palette found
+  // nothing by words).
+  asks.length = 0;
+  const scoped = await droverFetch("http://local/c/bbbb2222/api/sessions?q=mirror&search_fields=title_agent").then((r) => r.json());
+  assert.deepEqual(scoped.sessions.map((x) => x.id), ["ses_d"], "the computer's rows only");
+  assert.deepEqual(asks, [{ query: "mirror", limit: 20, agent: "host-b" }]);
+  const nowhere = await droverFetch("http://local/c/nope/api/sessions?q=mirror");
+  assert.equal(nowhere.status, 200, "an unknown computer: their empty page");
+  assert.deepEqual((await nowhere.json()).sessions, []);
+  // Their find-in-conversation: literal, case-insensitive, the host's
+  // order, the transcript entry's own number as the sequence.
+  const found = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/transcript/search?q=FLAKE&limit=10").then((r) => r.json());
+  assert.equal(found.truncated, false);
+  assert.deepEqual(found.matches.map((m) => m.sequence), [2]);
+  assert.equal(found.matches[0].role, "assistant");
+  assert.equal(found.matches[0].turn_id, "ses_a-m2");
+  assert.match(found.matches[0].snippet, /flake/);
+  const bounded = await droverFetch("http://local/api/sessions/ses_a/transcript/search?q=the&limit=1").then((r) => r.json());
+  assert.equal(bounded.matches.length, 1, "their limit caps the list");
+  assert.equal(bounded.truncated, true, "and says so");
+});
+
 test("the live-tail stream is one honest snapshot at open, then quiet", () => {
   const scope = sessionStreamScope("/api/workspaces/drover/sessions/ses_a/stream");
   assert.ok(scope, "the session stream path is the shim's door");

@@ -37,7 +37,9 @@ const SESS_NAMES = [
   "mapSessionFacets",
   "mapSessionOwner",
   "mapSessions",
+  "mapSessionsWithContent",
   "mapSessionTranscript",
+  "mapSessionTranscriptSearch",
   "paletteStreamScope",
   "promptTextOf",
   "queuedPromptEnvelopeOf",
@@ -49,6 +51,7 @@ const SESS_NAMES = [
   "sessionStreamScope",
   "sessionStreamSnapshotFrame",
   "transcriptEntriesOf",
+  "transcriptMatchesOf",
   "transcriptPageOf",
 ];
 const SESS_NEEDS_CORE = ["instanceRows", "iso", "json", "sseFrame"];

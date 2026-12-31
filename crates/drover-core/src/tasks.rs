@@ -305,6 +305,132 @@ pub async fn session_transcript(
     }
 }
 
+/// How long the fleet history search waits for ONE host: a search box
+/// cannot sit on the console's 30 s user-verb bound — a host still silent
+/// here speaks its word on its own row, and the other hosts still answer.
+pub const SEARCH_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// One host's answer to the fleet history search. A BM25 score belongs to
+/// its host's own index and is never compared across hosts — the rows stay
+/// grouped by host in roster order; a failed host speaks its word instead
+/// of vanishing (the console's fleet search law, wave 786).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HostSearch {
+    /// The host's roster name — the word the dialog rows speak.
+    pub agent: String,
+    pub hits: Vec<crate::remote_agents_shared::SessionSearchHit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `session_search` — ONE host's own history index (BM25 over the provider
+/// transcripts it holds — `SessionSearch`; the console's `/`). The owner's
+/// ask of 2026-12-31: the engine lived on the hosts and only the console
+/// used it. The guards are the door edition's verbatim (an empty query is
+/// refused BEFORE the wire, a send-only host is never asked); the reply
+/// bound is the search's own short one.
+pub async fn session_search(
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    agent: &str,
+    query: &str,
+    providers: &[String],
+    limit: u32,
+) -> Result<Vec<crate::remote_agents_shared::SessionSearchHit>, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err("query is empty — what should the host look for?".to_string());
+    }
+    {
+        let b = board.read().await;
+        if let Some(words) = send_only_refusal(&b.agents, agent) {
+            return Err(words);
+        }
+    }
+    match crate::models::run_bounded_async(
+        req,
+        agent,
+        crate::remote_agents_shared::Command::SessionSearch {
+            query: query.to_string(),
+            providers: providers.to_vec(),
+            limit: Some(limit),
+        },
+        SEARCH_REPLY_TIMEOUT,
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::SessionSearch { hits }) => Ok(hits),
+        Ok(other) => Err(format!("unexpected answer: {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The fleet history search: every drivable host's index at once — or one
+/// named host when `agent` is given. The pieces come back in roster order
+/// (the ask order), each host keeping its own hits' rank; a failed or
+/// silent host is a row with its word, never a silent drop. An empty query
+/// asks nobody. Same-named twins are asked once: the peer resolves a name
+/// to one host, and a second ask would repeat the same answer.
+pub async fn fleet_session_search(
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    query: &str,
+    providers: &[String],
+    limit: u32,
+    agent: Option<&str>,
+) -> Vec<HostSearch> {
+    let query = query.trim().to_string();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    {
+        let b = board.read().await;
+        for a in &b.agents {
+            if !crate::panes::pollable(a.accepts_commands) {
+                continue;
+            }
+            if let Some(one) = agent {
+                if a.name != one && a.id != one {
+                    continue;
+                }
+            }
+            if !hosts.iter().any(|h| h == &a.name) {
+                hosts.push(a.name.clone());
+            }
+        }
+    }
+    if let Some(one) = agent {
+        if hosts.is_empty() {
+            // A named host the roster does not know (or cannot drive) is
+            // said, not skipped: the caller asked for THAT host.
+            return vec![HostSearch {
+                agent: one.to_string(),
+                hits: Vec::new(),
+                error: Some(format!("no drivable host '{one}' in the roster")),
+            }];
+        }
+    }
+    let pieces = futures::future::join_all(hosts.into_iter().map(|host| {
+        let providers = providers.to_vec();
+        let query = query.clone();
+        async move {
+            let outcome = session_search(board, req, &host, &query, &providers, limit).await;
+            HostSearch {
+                agent: host,
+                hits: outcome
+                    .as_ref()
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[])
+                    .to_vec(),
+                error: outcome.err(),
+            }
+        }
+    }))
+    .await;
+    pieces
+}
+
 /// The verify journal's pure layer (P1.4 dobór): every recorded verify
 /// pass of the workflow's run journal as rendered lines — the blank
 /// separator, the `── verify journal ──` header, then each pass's
@@ -574,6 +700,154 @@ mod tests {
         assert_eq!(messages[0].text, "what blocks the release?");
         assert_eq!(messages[1].role, "assistant");
         assert_eq!(messages[1].ts, Some(1_700_000_001_000));
+    }
+
+    fn search_hit(session: &str, seq: u32) -> crate::remote_agents_shared::SessionSearchHit {
+        crate::remote_agents_shared::SessionSearchHit {
+            provider: "opencode".into(),
+            session_id: session.into(),
+            title: "the release".into(),
+            role: "assistant".into(),
+            snippet: "the flake is in the debug profile".into(),
+            ts: None,
+            seq,
+            score: 2.5,
+            match_count: 1,
+            cwd: None,
+        }
+    }
+
+    /// The owner's ask (2026-12-31): the app never used the hosts' BM25
+    /// engine. The one-host read rides with the operator's words, the
+    /// provider filter and the bound — and the host's own rank comes back.
+    #[tokio::test]
+    async fn session_search_rides_with_the_query_and_comes_back_ranked() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("sr-id", "sr-host", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::spawn(async move {
+            let req = rx.recv().await.expect("the wire call must arrive");
+            match req {
+                UiRequest::Cmd { agent, cmd, reply } => {
+                    assert_eq!(agent, "sr-host");
+                    match cmd {
+                        Command::SessionSearch {
+                            query,
+                            providers,
+                            limit,
+                        } => {
+                            assert_eq!(query, "the flake");
+                            assert_eq!(providers, vec!["opencode".to_string()]);
+                            assert_eq!(limit, Some(7));
+                        }
+                        other => panic!("expected SessionSearch, got {other:?}"),
+                    }
+                    let _ = reply.send(Ok(CommandResult::SessionSearch {
+                        hits: vec![search_hit("s1", 4), search_hit("s2", 9)],
+                    }));
+                }
+                _other => panic!("expected a Cmd request on the wire"),
+            }
+        });
+        let hits = session_search(
+            &b,
+            &tx,
+            "sr-host",
+            "  the flake ",
+            &["opencode".to_string()],
+            7,
+        )
+        .await
+        .expect("the host's hits come back");
+        reader.await.unwrap();
+        assert_eq!(
+            hits.iter().map(|h| h.seq).collect::<Vec<_>>(),
+            vec![4, 9],
+            "the host's rank, verbatim"
+        );
+        // An empty query is refused BEFORE the wire.
+        let err = session_search(&b, &tx, "sr-host", "   ", &[], 7)
+            .await
+            .unwrap_err();
+        assert!(err.contains("query is empty"), "{err}");
+        let (tx2, mut rx2) = tokio::sync::mpsc::channel(2);
+        let _ = session_search(&b, &tx2, "sr-host", "   ", &[], 7).await;
+        assert!(rx2.try_recv().is_err(), "nothing rode for an empty query");
+    }
+
+    /// The fleet search keeps the roster order (a BM25 score belongs to
+    /// one host's index), a failed host speaks instead of vanishing, and a
+    /// send-only host is never asked.
+    #[tokio::test]
+    async fn fleet_session_search_keeps_roster_order_and_a_failed_host_speaks() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("fs-a", "fs-a", true));
+            w.agents.push(agent("fs-b", "fs-b", true));
+            w.agents.push(agent("fs-so", "fs-so", false));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let reader = tokio::spawn(async move {
+            for _ in 0..2 {
+                let UiRequest::Cmd { agent, cmd, reply } =
+                    rx.recv().await.expect("two asks arrive")
+                else {
+                    panic!("expected a Cmd request on the wire");
+                };
+                let Command::SessionSearch { query, .. } = cmd else {
+                    panic!("expected SessionSearch on the wire");
+                };
+                assert_eq!(query, "gate", "both hosts hear the same words");
+                if agent == "fs-a" {
+                    let _ = reply.send(Ok(CommandResult::SessionSearch {
+                        hits: vec![search_hit("s-a", 1)],
+                    }));
+                } else {
+                    assert_eq!(agent, "fs-b", "send-only is never addressed");
+                    let _ = reply.send(Err("peer silent, call abandoned".to_string()));
+                }
+            }
+            assert!(rx.try_recv().is_err(), "the send-only host was never asked");
+        });
+        let pieces = fleet_session_search(&b, &tx, "gate", &[], 20, None).await;
+        reader.await.unwrap();
+        let names: Vec<&str> = pieces.iter().map(|p| p.agent.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["fs-a", "fs-b"],
+            "roster order, the send-only host absent"
+        );
+        assert_eq!(pieces[0].hits.len(), 1);
+        assert!(pieces[0].error.is_none());
+        assert!(pieces[1].hits.is_empty());
+        assert_eq!(
+            pieces[1].error.as_deref(),
+            Some("peer silent, call abandoned"),
+            "a failed host speaks"
+        );
+
+        // An empty query asks nobody; a named host that is not drivable is
+        // said by name, not skipped.
+        let (tx2, mut rx2) = tokio::sync::mpsc::channel(2);
+        assert!(fleet_session_search(&b, &tx2, "  ", &[], 20, None)
+            .await
+            .is_empty());
+        let one = fleet_session_search(&b, &tx2, "gate", &[], 20, Some("fs-so")).await;
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].agent, "fs-so");
+        assert!(one[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("no drivable host"));
+        assert!(
+            rx2.try_recv().is_err(),
+            "nothing rode for the undrivable name"
+        );
     }
 
     /// The wave-909 rule in the door edition: the twins share one name and

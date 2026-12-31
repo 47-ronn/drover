@@ -766,6 +766,41 @@ async fn session_transcript(
     Ok(messages)
 }
 
+/// `session_search` — the fleet's history search (the owner's ask,
+/// 2026-12-31: the hosts' BM25 engine existed and only the console used
+/// it). Every drivable host's index at once — or one named host — the
+/// pieces grouped by host in roster order; a host that fails or stays
+/// silent past the search's own bound speaks its word on its row. The log
+/// carries the query's length and the counts — never the words.
+#[tauri::command]
+async fn session_search(
+    fleet: tauri::State<'_, Fleet>,
+    query: String,
+    providers: Option<Vec<String>>,
+    limit: Option<u32>,
+    agent: Option<String>,
+) -> Result<Vec<drover_core::tasks::HostSearch>, String> {
+    let providers = providers.unwrap_or_default();
+    let limit = limit.unwrap_or(20);
+    let hosts = drover_core::tasks::fleet_session_search(
+        &fleet.board,
+        &fleet.req,
+        &query,
+        &providers,
+        limit,
+        agent.as_deref(),
+    )
+    .await;
+    tracing::info!(
+        chars = query.trim().len(),
+        hosts = hosts.len(),
+        hits = hosts.iter().map(|h| h.hits.len()).sum::<usize>(),
+        failed = hosts.iter().filter(|h| h.error.is_some()).count(),
+        "session_search — the fleet's history, by host"
+    );
+    Ok(hosts)
+}
+
 /// `session_terminate` — the session page's row Stop door (0.18 piece 4,
 /// the owner's functional pass 2026-12-31): end the live provider session
 /// on its host (`SessionTerminate` over the UiRequest channel — the row's
@@ -832,6 +867,57 @@ fn session_pin_set(id: String, pinned: bool) -> Vec<String> {
         pins.retain(|p| p != &id);
     }
     pins_write(&pins)
+}
+
+/// The Settings pages' writes — APP-LOCAL state (0.18 piece 6, the
+/// owner's design: "store it in the app — JSON in the config dir, GET
+/// merges"). The fleet's own config lives in config.toml and the engine
+/// never reads this store; it holds what their toggles saved, one JSON
+/// object of section → the saved body, in
+/// `<config-dir>/settings-overrides.json`. Every failure degrades to an
+/// empty read / a rewrite — a toggle is a comfort, never a crash.
+fn settings_file() -> std::path::PathBuf {
+    drover_core::config::config_dir().join("settings-overrides.json")
+}
+
+fn settings_read() -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(settings_file())
+        .ok()
+        .and_then(|raw| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).ok()
+        })
+        .unwrap_or_default()
+}
+
+fn settings_write(store: &serde_json::Map<String, serde_json::Value>) {
+    if let Ok(body) = serde_json::to_string(store) {
+        let _ = std::fs::write(settings_file(), body); // best-effort: a toggle never fails the door
+    }
+}
+
+/// `settings_overrides` — the whole saved map (section → body), plus the
+/// `#rev` generation word. The bridge merges it into the GET sections.
+#[tauri::command]
+fn settings_overrides() -> serde_json::Map<String, serde_json::Value> {
+    settings_read()
+}
+
+/// `settings_override_set` — save one section's body (replace, not merge:
+/// the body their PATCH sent IS the section's new word; the GET merges),
+/// bump the generation, and return the whole map. The generation MOVES on
+/// every write — their save bar renders "active generation N", and a
+/// number that stands still while the store changed would be a lie.
+#[tauri::command]
+fn settings_override_set(
+    section: String,
+    body: serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut store = settings_read();
+    store.insert(section, body);
+    let rev = store.get("#rev").and_then(|v| v.as_u64()).unwrap_or(0) + 1;
+    store.insert("#rev".to_string(), serde_json::Value::from(rev));
+    settings_write(&store);
+    store
 }
 
 /// `dialog_task_state` — the queue strip's truth door: the store's own
@@ -1726,9 +1812,12 @@ pub fn run() {
             dialog_resume,
             dialog_cancel,
             session_transcript,
+            session_search,
             session_terminate,
             session_pins,
             session_pin_set,
+            settings_overrides,
+            settings_override_set,
             dialog_steer,
             dialog_task_state,
             provider_catalog,

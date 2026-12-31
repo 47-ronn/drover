@@ -81,6 +81,12 @@ const tauri = vi.hoisted(() => {
     // the host's messages; "throw" = a silent host; missing = no history.
     transcript: Record<string, Array<Record<string, unknown>> | "throw">;
     transcriptReads: Array<{ agent: string; provider: string; id: string }>;
+    // The history search's truth (`session_search`): host name → its hits
+    // (the host's own rank); "throw" = the engine is silent; the asks
+    // record what rode (query, the one host when the filter named one).
+    searchHits: Record<string, Array<{ session_id: string; snippet?: string }>>;
+    searchThrow: boolean;
+    searchAsks: Array<{ query: string; limit: number; agent: string | null }>;
   } = {
     snap: null,
     throwOnState: false,
@@ -103,6 +109,9 @@ const tauri = vi.hoisted(() => {
     sends: [] as Array<{ target: string; text: string }>,
     transcript: {},
     transcriptReads: [],
+    searchHits: {},
+    searchThrow: false,
+    searchAsks: [],
   };
   // The app's own event bus: the streams' source (`t.event.listen`).
   // `push` is the test's hand on the bus; `unlistens` counts the
@@ -141,6 +150,19 @@ const tauri = vi.hoisted(() => {
           const target = String(args?.target ?? "");
           if (target in state.scrollback) return state.scrollback[target];
           throw new Error(`no pane ${target}`);
+        }
+        if (cmd === "session_search") {
+          const ask = {
+            query: String(args?.query ?? ""),
+            limit: Number(args?.limit ?? 0),
+            agent: typeof args?.agent === "string" ? args.agent : null,
+          };
+          state.searchAsks.push(ask);
+          if (state.searchThrow) throw new Error("drover engine is gone (no reply)");
+          const hosts = ask.agent
+            ? [{ agent: ask.agent, hits: state.searchHits[ask.agent] ?? [] }]
+            : Object.entries(state.searchHits).map(([agent, hits]) => ({ agent, hits }));
+          return hosts.map((h) => ({ ...h, error: null }));
         }
         if (cmd === "session_transcript") {
           const ask = {
@@ -3948,6 +3970,102 @@ describe("drover-bridge domain contracts", () => {
     expect(againBody.catalog_revision).toContain("gate of the hour");
     const approveAgain = againBody.commands.find((c) => c.id === "drover.workflow.approve");
     expect(approveAgain?.arguments[0]?.options).toEqual(["gate of the hour · w-gate"]);
+  });
+
+  it("the catalog's search finds dialogs by their WORDS, after the titles", async () => {
+    // The owner's ask (2026-12-31): the hosts' BM25 engine existed and only
+    // the console used it. Title matches answer as before; content matches
+    // join after them in the engine's own order (roster order, each host's
+    // rank — never resorted across hosts).
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.searchHits = {
+      kkk: [{ session_id: "d-old", snippet: "…the flake is in the debug profile…" }],
+      local: [{ session_id: "d-dead", snippet: "flake" }],
+    };
+    tauri.state.searchAsks.length = 0;
+    const res = await api("/api/sessions?q=flake");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { sessions: Array<{ id: string }>; page: { total: number } };
+    expect(body.sessions.map((r) => r.id)).toEqual(["d-old", "d-dead"], "content rows, the engine's order");
+    expect(body.page.total).toBe(2);
+    expect(tauri.state.searchAsks).toEqual([{ query: "flake", limit: 20, agent: null }]);
+    // A title match stands first even when the engine found the same words.
+    tauri.state.searchHits = { kkk: [{ session_id: "d-old" }, { session_id: "d-live" }] };
+    const mixed = (await (await api("/api/sessions?q=live")).json()) as { sessions: Array<{ id: string }> };
+    expect(mixed.sessions.map((r) => r.id)).toEqual(["d-live", "d-old"], "the title first, the content hit after");
+    // One character is a keystroke, not a question: no ask rides.
+    tauri.state.searchAsks.length = 0;
+    await api("/api/sessions?q=f");
+    expect(tauri.state.searchAsks).toEqual([]);
+    // The engine's silence never empties the title matches.
+    tauri.state.searchThrow = true;
+    const quiet = (await (await api("/api/sessions?q=live")).json()) as { sessions: Array<{ id: string }> };
+    expect(quiet.sessions.map((r) => r.id)).toEqual(["d-live"]);
+    tauri.state.searchThrow = false;
+    // A hit naming a dialog the snapshot does not hold adds no row — and no crash.
+    tauri.state.searchHits = { kkk: [{ session_id: "ghost" }] };
+    const ghost = (await (await api("/api/sessions?q=ghost")).json()) as { sessions: unknown[] };
+    expect(ghost.sessions).toEqual([]);
+  });
+
+  it("the palette's per-computer catalog search rides the same door, the computer's rows only", async () => {
+    // Unmapped, /c/{computer}/api/sessions answered 503 and the palette
+    // found no session by its words (the live find, 2026-12-31).
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.searchHits = {
+      kkk: [{ session_id: "d-old" }],
+      local: [{ session_id: "d-dead" }],
+    };
+    tauri.state.searchAsks.length = 0;
+    const kkkId = fleetSnapshot().agents[0]!.id;
+    const res = await api("/c/" + kkkId + "/api/sessions?all_workspaces=true&search_fields=title_agent&skip_total=true&q=flake&limit=50");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { sessions: Array<{ id: string; agent_name: string }> };
+    expect(body.sessions.map((r) => r.id)).toEqual(["d-old"], "the computer's rows only");
+    expect(body.sessions[0]!.agent_name).toBe("kkk");
+    expect(tauri.state.searchAsks).toEqual([{ query: "flake", limit: 20, agent: "kkk" }], "one ask, to that host alone");
+    // A computer the roster does not know: their empty page, no ask.
+    tauri.state.searchAsks.length = 0;
+    const unknown = await api("/c/nope/api/sessions?q=flake");
+    expect(unknown.status).toBe(200);
+    expect(((await unknown.json()) as { sessions: unknown[] }).sessions).toEqual([]);
+    expect(tauri.state.searchAsks).toEqual([]);
+  });
+
+  it("their find-in-conversation speaks literal matches over the host's transcript", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.transcript["d-live"] = [
+      { role: "user", text: "what blocks the release?" },
+      { role: "assistant", text: "two things — the gate and the flake in the debug profile, plus a long tail of words after the match so the snippet has to be bounded on the right side of it" },
+      { role: "user", text: "show me" },
+      { role: "assistant", text: "the FLAKE again, in caps" },
+    ];
+    const res = await api("/api/workspaces/drover/sessions/d-live/transcript/search?q=flake&limit=50");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      matches: Array<{ role: string; sequence: number; snippet: string; turn_id: string; part_index: number }>;
+      truncated: boolean;
+    };
+    expect(body.truncated).toBe(false);
+    expect(body.matches.map((m) => m.sequence)).toEqual([2, 4], "case-insensitive, the host's order");
+    expect(body.matches[0]).toMatchObject({ role: "assistant", sequence: 2, turn_id: "d-live-m2", part_index: 0 });
+    expect(body.matches[0]!.snippet).toContain("flake");
+    expect(body.matches[0]!.snippet.endsWith("…")).toBe(true);
+    expect(body.matches[0]!.snippet.length).toBeLessThan(200);
+    // The bound is theirs: limit caps the list and says so.
+    const one = (await (await api("/api/sessions/d-live/transcript/search?q=flake&limit=1")).json()) as {
+      matches: unknown[];
+      truncated: boolean;
+    };
+    expect(one.matches).toHaveLength(1);
+    expect(one.truncated).toBe(true);
+    // Nothing asked, nothing found; no such dialog and a silent host keep
+    // the transcript door's own words.
+    const none = (await (await api("/api/sessions/d-live/transcript/search")).json()) as { matches: unknown[] };
+    expect(none.matches).toEqual([]);
+    expect((await api("/api/sessions/d-nope/transcript/search?q=x")).status).toBe(404);
+    tauri.state.transcript["d-live"] = "throw";
+    expect((await api("/api/sessions/d-live/transcript/search?q=x")).status).toBe(503);
   });
 
   it("the transcript door serves the host's own conversation, in their entry vocabulary", async () => {
