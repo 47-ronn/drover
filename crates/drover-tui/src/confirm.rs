@@ -62,22 +62,21 @@ pub(crate) fn approve_words(res: &anyhow::Result<bool>, name: &str) -> String {
     }
 }
 
-/// The operator's cancel lands in the JOURNAL (the 884 lifecycle family,
-/// live find, wave 1015): the engine's own endings speak there (`end_line` —
-/// "did it fire, how did it end"), but the operator's cancel bypasses the
-/// engine — a direct store write — and the F3 journal never heard the end.
-/// The narrowed J-door then showed a life that never ended: the store knew
-/// `ended:cancelled — cancelled by operator`, the journal kept the workflow
-/// parked forever. One row, the engine's own words, the console's own
-/// decision (agent `None`, the stall precedent): the toast is instant, the
-/// journal is durable, and both say the same thing. The single `x` and the
-/// batch `X` speak through this one mouth.
-fn cancel_note_in_journal(ui: &mut Ui, name: &str) {
+/// One operator line into the F3 journal (the 884 lifecycle family, live
+/// find, wave 1015): the engine's own endings speak there (`end_line` —
+/// "did it fire, how did it end"), but the operator's decisions bypass the
+/// engine — direct store writes — and the F3 journal would never hear
+/// them. The narrowed J-door on a cancelled life showed a life that never
+/// ended: the store knew `ended:cancelled — cancelled by operator`, the
+/// journal kept the workflow parked forever. One row, the engine's own
+/// words, the console's own decision (agent `None`, the stall precedent):
+/// the toast is instant, the journal is durable, and both say the same
+/// thing. The single `x`, the batch `X` and the board's broom speak
+/// through this one mouth.
+fn push_journal_line(ui: &mut Ui, line_text: String) {
     let mut b = ui.board.blocking_write();
-    // Same law as the peer's push (board::distinct_t): the operator's end
-    // line gets a free identity against the rows the journal already holds.
-    let line_text =
-        drover_core::engine::end_line(name, drover_core::workflow::Ending::Cancelled.as_str());
+    // Same law as the peer's push (board::distinct_t): the operator's line
+    // gets a free identity against the rows the journal already holds.
     let row = crate::board::JournalLine {
         t: drover_core::board::distinct_t(
             b.journal.iter(),
@@ -92,6 +91,13 @@ fn cancel_note_in_journal(ui: &mut Ui, name: &str) {
         &b.journal,
         &[row],
         drover_core::board::JOURNAL_BOARD_CAP,
+    );
+}
+
+fn cancel_note_in_journal(ui: &mut Ui, name: &str) {
+    push_journal_line(
+        ui,
+        drover_core::engine::end_line(name, drover_core::workflow::Ending::Cancelled.as_str()),
     );
 }
 
@@ -208,6 +214,33 @@ fn do_action(ui: &mut Ui, action: Action) {
                 words.push_str(&format!(" · {failed} failed: {e}"));
             }
             toast(ui, words, ok == 0);
+        }
+        Action::SweepEnded => {
+            // The board's broom (compozy's archived-cleanup parity): the
+            // store deletes every ended row (active rows are untouchable by
+            // the same predicate) and its OWN count answers — the board was
+            // a 2-s snapshot, the store is the truth. The marks drop with
+            // their rows (a swept id holds no mark), one journal line says
+            // the operator swept, and the wake moves the board at once.
+            // Zero means the ask answered a pile that ended before the
+            // yes — the words say so, silence never.
+            match ui.store.clear_ended() {
+                Ok(0) => toast(ui, "nothing ended to clear".into(), true),
+                Ok(n) => {
+                    toast(ui, format!("cleared {n} ended"), false);
+                    push_journal_line(ui, format!("swept {n} ended workflows off the board"));
+                    let _ = ui.wake.try_send(());
+                }
+                Err(e) => toast(ui, format!("clear failed: {e:#}"), true),
+            }
+            // The marks drop with their rows: a swept id holds no mark (the
+            // title's count stays honest without waiting for a tick).
+            ui.wf_multi = ui
+                .wf_multi
+                .iter()
+                .filter(|id| !matches!(ui.store.get(id), Ok(None)))
+                .cloned()
+                .collect();
         }
         Action::StopResumeTask { task, host } => {
             // The stop DETACHES like its wire siblings (wave 745): the

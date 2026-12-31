@@ -919,6 +919,24 @@ impl Store {
         Ok(n == 1)
     }
 
+    /// The operator's broom (compozy's archived-cleanup parity): delete
+    /// EVERY ended row at once — the manual trigger of the same hygiene
+    /// the history cap performs silently (the newest-100 prune; see
+    /// [`WORKFLOW_HISTORY_CAP`], the same `ended:%` predicate). Active
+    /// rows are never touched: their engine poll is the only thing
+    /// watching them. Returns the number of rows deleted — the summary
+    /// toast speaks the STORE's count, not the board snapshot's. The
+    /// trails stop resolving in `drover log`: the name and the handle die
+    /// with the row (only a remembered full id still reaches the events
+    /// window) — the sweep clears the BOARD, and the ask's words say so.
+    pub fn clear_ended(&self) -> Result<usize> {
+        let conn = self.db();
+        let n = conn
+            .execute("DELETE FROM workflows WHERE state LIKE 'ended:%'", [])
+            .context("clear ended workflows")?;
+        Ok(n)
+    }
+
     /// Set a workflow's status note. The verdict border (§5 spine, the
     /// 884 rule's workflow twin): an ENDED row's note is its verdict's WHY
     /// ("cancelled by operator", the verify verdict, the stall reason) —
@@ -3026,6 +3044,52 @@ mod tests {
         assert!(
             events.iter().any(|e| e.kind == "armed"),
             "drover log <id> still works after the prune"
+        );
+    }
+
+    /// The operator's broom (`c`, compozy's archived-cleanup parity): one
+    /// call deletes EVERY ended row (the prune's own predicate) and
+    /// reports the STORE's count; active rows are never touched, and the
+    /// evidence stays in the events journal (`drover log <id>` still
+    /// answers after a sweep). The second sweep is an honest zero.
+    #[test]
+    fn the_broom_sweeps_every_ended_row_and_spares_the_live_ones() {
+        let s = tmp_store("broom");
+        for (i, state) in ["ended:done", "ended:cancelled", "ended:failed"]
+            .iter()
+            .enumerate()
+        {
+            let mut w = wf(&format!("ended-{i}"));
+            w.state = (*state).into();
+            w.created_at = i as u64;
+            assert!(s.insert(&w).unwrap());
+        }
+        let mut g = wf("gated-1");
+        g.state = "needs_human:gate".into();
+        assert!(s.insert(&g).unwrap());
+        let mut f = wf("fired-1");
+        f.state = "fired".into();
+        assert!(s.insert(&f).unwrap());
+        assert_eq!(s.clear_ended().unwrap(), 3, "the count is the store's own");
+        let left = s.list().unwrap();
+        assert_eq!(left.len(), 2, "only the live rows survive");
+        assert!(left.iter().all(|w| !w.state.starts_with("ended:")));
+        assert!(s.get("ended-0").unwrap().is_none(), "the board is swept");
+        assert!(s.get("gated-1").unwrap().is_some(), "the park survives");
+        // The events survive in the journal (reachable by the FULL id via
+        // the store; the name and the handle die with the row — the ask's
+        // words say exactly that).
+        assert!(
+            s.events("ended-1")
+                .unwrap()
+                .iter()
+                .any(|e| e.kind == "armed"),
+            "the events outlive the row"
+        );
+        assert_eq!(
+            s.clear_ended().unwrap(),
+            0,
+            "the second sweep is an honest zero"
         );
     }
 

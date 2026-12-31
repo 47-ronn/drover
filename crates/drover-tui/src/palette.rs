@@ -73,6 +73,16 @@ pub fn workflow_cmds() -> Vec<Cmd> {
             hint: "x",
             key: k(KeyCode::Char('x')),
         },
+        // The board's broom (compozy's archived-cleanup parity): the sweep
+        // is a discovery-shaped verb — an operator who never read F1 asks
+        // the palette "clear" and finds it. It rides the slot the help row
+        // yielded (the 878 rule): the header names `F1 help` on EVERY
+        // frame, the broom is named nowhere else but here and F1.
+        Cmd {
+            label: "clear ended workflows",
+            hint: "c",
+            key: k(KeyCode::Char('c')),
+        },
         Cmd {
             label: "filter the board",
             hint: "/",
@@ -131,11 +141,10 @@ pub fn workflow_cmds() -> Vec<Cmd> {
         // The engine nudge rides BOTH catalogs (the verb is global on the
         // management views) — an asymmetric catalog is the 985 hole class.
         crate::palette::force_tick_cmd(),
-        Cmd {
-            label: "help",
-            hint: "?",
-            key: k(KeyCode::Char('?')),
-        },
+        // The board's `help` row YIELDED its slot to the broom (the 878
+        // rule): the header names `F1 help` on every frame — the verb that
+        // is always hinted does not spend the one-screen budget. The hosts
+        // catalog keeps its help row (its budget has room).
     ]
 }
 
@@ -857,8 +866,8 @@ mod render_smoke_tests {
             );
         });
         assert!(
-            s.contains("▸ help"),
-            "the folded row is painted and highlighted:\n{s}"
+            s.contains("▸ force a tick"),
+            "the folded row is painted and highlighted (the board's help row yielded its slot to the broom — the 878 rule):\n{s}"
         );
         assert!(
             !s.contains("arm workflow"),
@@ -912,10 +921,10 @@ mod render_smoke_tests {
             for label in [
                 "arm workflow",
                 "re-arm ended workflow",
+                "clear ended workflows",
                 "this workflow's journal",
                 "force a tick",
                 "jump to screen",
-                "help",
             ] {
                 assert!(
                     s.contains(label),
@@ -1176,9 +1185,13 @@ mod tests {
     }
 
     /// The blind-Enter healing, driven through the REAL handler: at the
-    /// narrow body the cursor walks onto the folded "help" row and Enter
-    /// still opens help. (The render pins above hold the window; this
-    /// holds the dispatch — the old world ran the command invisibly.)
+    /// narrow body the cursor walks onto the folded row and Enter still
+    /// runs ITS verb. (The render pins above hold the window; this holds
+    /// the dispatch — the old world ran the command invisibly.) The folded
+    /// row is the board's own tail — since the broom rode the help row's
+    /// slot (the 878 yield), the tail row is the engine nudge: its verb is
+    /// NOT a modal — the palette CLOSES and the console reacts (the old
+    /// world kept the palette open on a silent no-op).
     #[test]
     fn enter_on_a_folded_row_runs_its_verb() {
         let (mut ui, _cap) = crate::ui::direct_mode_tests::ui_with_engine();
@@ -1202,8 +1215,8 @@ mod tests {
         }
         feed_key(&mut ui, &board, &k(KeyCode::Enter));
         assert!(
-            matches!(ui.modal, Some(Modal::Info { .. })),
-            "the folded row's verb ran for real"
+            ui.modal.is_none(),
+            "the folded row's verb ran for real (the palette closed)"
         );
     }
 

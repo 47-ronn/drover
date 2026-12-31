@@ -1438,6 +1438,11 @@ pub(crate) enum Action {
     CancelWorkflows {
         items: Vec<(String, String)>,
     },
+    /// The board's broom (`c`, compozy's archived-cleanup parity): delete
+    /// EVERY ended row at once. The ask names the count the operator saw;
+    /// the store's own count answers in the toast (the board is a 2-s
+    /// snapshot — the store is the truth). Active rows are never touched.
+    SweepEnded,
     /// The journal's `X` on a live resumed task (wave 770): cancel it on
     /// the host — the waves-767/769 pain (a hanging resume was stopped
     /// with kill -9 OUTSIDE the product) closes here.

@@ -126,6 +126,11 @@ drover — the console
               Space marks a row; A marks the SHOWN rows, again it
               clears all; X cancels the selection (one confirm,
               the summary names the counts); esc clears the marks ·
+              c sweeps the ENDED rows off the board (one confirm;
+              active rows are never touched; the trails stop
+              resolving in `drover log` — names and handles die
+              with the row, the recent lines stay in the F3 feed
+              until they roll off) ·
               R re-arm an ENDED workflow (pre-fills the arm form;
               the prompt's rows ride verbatim, verify host included) ·
               s message — the form refuses an empty payload/to (an empty

@@ -238,6 +238,72 @@ fn x_refuses_honestly_when_nothing_selected_is_active() {
 }
 
 #[test]
+fn c_with_no_ended_rows_speaks_and_asks_nothing() {
+    let mut ui = three_rows();
+    // A live board (two parks + the done row rewired to armed) refuses the
+    // sweep honestly.
+    {
+        let mut b = ui.board.blocking_write();
+        b.workflows[2].state = "armed".into();
+    }
+    let board = board_of(&ui);
+    handle_key(&mut ui, &board, press(KeyCode::Char('c'))).unwrap();
+    assert!(ui.modal.is_none(), "no confirm on an empty pile");
+    assert_eq!(
+        ui.toasts.last().map(crate::ui::Toast::text),
+        Some("nothing ended to clear")
+    );
+}
+
+#[test]
+fn c_asks_once_about_the_whole_pile_and_the_yes_sweeps_the_store() {
+    let mut ui = three_rows();
+    let board = board_of(&ui);
+    // A mark rides an ended row: the sweep drops it with its row (the
+    // title's count stays honest without waiting for a tick).
+    handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Char('j'))).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Char(' '))).unwrap();
+    assert_eq!(ui.wf_multi, vec!["w-c".to_string()]);
+    handle_key(&mut ui, &board, press(KeyCode::Char('c'))).unwrap();
+    let Some(Modal::Confirm { question, .. }) = &ui.modal else {
+        panic!("the sweep confirm opened");
+    };
+    assert!(
+        question.starts_with("clear 1 ended workflows?"),
+        "the ask names the count: {question}"
+    );
+    assert!(
+        question.contains("drover log"),
+        "the ask names where the trails stay"
+    );
+    handle_key(&mut ui, &board, press(KeyCode::Char('y'))).unwrap();
+    assert!(ui.modal.is_none(), "the confirm closed");
+    assert!(
+        ui.store.get("w-c").unwrap().is_none(),
+        "the ended row is swept"
+    );
+    assert!(
+        ui.store.get("w-a").is_ok() && ui.store.get("w-a").unwrap().is_some(),
+        "the parked rows are never in the broom's path"
+    );
+    assert_eq!(
+        ui.toasts.last().map(crate::ui::Toast::text),
+        Some("cleared 1 ended"),
+        "the store's own count answers"
+    );
+    assert!(ui.wf_multi.is_empty(), "the mark dropped with its row");
+    // The sweep speaks in the F3 journal too (the operator's decision —
+    // the 884 mouth).
+    let j = ui.board.blocking_read().journal.clone();
+    assert!(
+        j.iter().any(|l| l.line.contains("swept 1 ended workflows")),
+        "the journal says the sweep: {:?}",
+        j.iter().map(|l| &l.line).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn the_help_sells_the_selection_grammar() {
     assert!(
         crate::help::HELP.contains("Space marks a row"),
@@ -246,5 +312,9 @@ fn the_help_sells_the_selection_grammar() {
     assert!(
         crate::help::HELP.contains("X cancels the selection"),
         "F1 names the batch verb"
+    );
+    assert!(
+        crate::help::HELP.contains("c sweeps the ENDED rows"),
+        "F1 names the broom"
     );
 }

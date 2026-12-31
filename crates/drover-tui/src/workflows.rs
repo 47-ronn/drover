@@ -646,6 +646,33 @@ pub(crate) fn workflow_keys(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result
                 inbox_return: None,
             });
         }
+        // The board's broom (compozy's archived-cleanup parity): `c` asks
+        // ONCE about every ended row on the board (the count from the FULL
+        // board, not the filtered view — the sweep clears what the operator
+        // does not see too, so the ask names that bigger truth). Active
+        // rows are never in the question (the 919 law — the store refuses
+        // them anyway). Zero ended speaks; silence never sweeps.
+        KeyCode::Char('c') => {
+            let ended = crate::ui::board_rows(board)
+                .iter()
+                // The machine-legal read (the 1359 law's reader half): a
+                // row the machine cannot parse holds NO verdict — it is
+                // never in the ask (the store's sweep would not take it
+                // either; the count never promises what the store won't do).
+                .filter(|(w, _)| w.state_of().is_some_and(|s| s.is_ended()))
+                .count();
+            if ended == 0 {
+                toast(ui, "nothing ended to clear".into(), true);
+            } else {
+                ui.modal = Some(Modal::Confirm {
+                    question: format!(
+                        "clear {ended} ended workflows? (their trails stop resolving in drover log)"
+                    ),
+                    then_do: Box::new(Action::SweepEnded),
+                    restore: None,
+                });
+            }
+        }
         KeyCode::Char('?') => {
             ui.modal = Some(Modal::Info {
                 title: " help ".into(),
