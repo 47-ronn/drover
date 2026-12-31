@@ -2366,6 +2366,151 @@ async fn needs_human_never_auto_stalls() {
     assert!(s.approve("w1").unwrap());
 }
 
+// === the fire's knock pacing (BACKLOG #83, found live in 1398) ===========
+
+/// A dst that refuses the first N dispatches with the wedged queue's own
+/// word, then heals — and counts every knock that reached the wire.
+pub(crate) struct WedgedThenHealedFleet {
+    pub(crate) refuse_left: std::sync::atomic::AtomicUsize,
+    pub(crate) knocks: std::sync::atomic::AtomicUsize,
+}
+impl WedgedThenHealedFleet {
+    pub(crate) fn new(refuse_first: usize) -> Self {
+        Self {
+            refuse_left: std::sync::atomic::AtomicUsize::new(refuse_first),
+            knocks: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+    pub(crate) fn knocks(&self) -> usize {
+        self.knocks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl Fleet for WedgedThenHealedFleet {
+    async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+        Ok(None)
+    }
+    async fn task_list(&self, _a: &str) -> Result<Vec<AutonomousTask>> {
+        Ok(Vec::new())
+    }
+    async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+        let n = self
+            .knocks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self
+            .refuse_left
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+            > 0
+        {
+            Err(anyhow::anyhow!(
+                "fake-wedged-host: too many pending requests"
+            ))
+        } else {
+            Ok(format!("ft-{}", n + 1))
+        }
+    }
+    async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+        Err(anyhow::anyhow!("nothing runs here"))
+    }
+    async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+        Err(anyhow::anyhow!("nothing cancels here"))
+    }
+}
+
+/// THE pin: a failed fire knocked the host EVERY tick (~2 s) — against a
+/// wedged host the retries THEMSELVES kept the queue saturated and the row
+/// sat approved forever. The knock now waits the letters' own house
+/// cooldown (`DELIVERY_RETRY_COOLDOWN_MS`) before it rides again: silent
+/// inside the window (the row keeps the real error's note), knocking again
+/// past it.
+#[tokio::test]
+async fn a_failed_fire_waits_the_house_cooldown_before_the_next_knock() {
+    let s = tmp_store("fire-cooldown");
+    let mut wf = wf_all(&[]); // vacuous join: an approved row fires at once
+    wf.state = "approved".into();
+    wf.dst_agent = "wedged".into();
+    s.insert(&wf).unwrap();
+    let fleet = WedgedThenHealedFleet::new(usize::MAX); // refuses forever
+    let now = crate::now_ms();
+    // ONE map across the ticks — the run loop's own shape (the pacing
+    // lives in the loop, not in the tick).
+    let mut cd = DeliveryCooldown::default();
+
+    // Knock 1: the fire goes out and fails; the row stays approved with
+    // the real error's words (the honest carrier, unchanged).
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.knocks(), 1, "the first knock rides at once");
+    assert_eq!(state(&s, "w1").await, WfState::Approved);
+    let note = s.get("w1").unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        note.contains("too many pending requests"),
+        "the row keeps the host's own error: {note}"
+    );
+
+    // Inside the window: NO knock — the wedged host gets its breath, the
+    // row waits silently (the note does not flip to a pacing word).
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(
+        fleet.knocks(),
+        1,
+        "the cooldown holds — the wedged host is not knocked again"
+    );
+    let note2 = s.get("w1").unwrap().unwrap().note.unwrap_or_default();
+    assert_eq!(
+        note2, note,
+        "the silent wait does not overwrite the real error's words"
+    );
+
+    // Past the window: the knock rides again (the host may have healed).
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(fleet.knocks(), 2, "past the cooldown the knock rides again");
+}
+
+/// The recovery arm: when the host answers, the fire goes through, the row
+/// moves on, and the cooldown entry dies with the success — a later retry
+/// (the verify loop's re-fire) never inherits a stale wait.
+#[tokio::test]
+async fn a_healed_host_fires_and_the_cooldown_dies_with_the_success() {
+    let s = tmp_store("fire-cooldown-heal");
+    let mut wf = wf_all(&[]);
+    wf.state = "approved".into();
+    wf.dst_agent = "wedged".into();
+    s.insert(&wf).unwrap();
+    let fleet = WedgedThenHealedFleet::new(1); // one refusal, then it heals
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Knock 1 fails — the pacing arms.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.knocks(), 1);
+    assert!(cd.contains_key("w1"), "the failed fire arms the pacing");
+
+    // The host healed: past the window the fire goes through and the row
+    // moves to fired — the wait is spent, not kept.
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(fleet.knocks(), 2, "the healed host took the knock");
+    assert_eq!(state(&s, "w1").await, WfState::Fired);
+    assert!(
+        !cd.contains_key("w1"),
+        "the success clears the wait — no stale pacing for the next leg"
+    );
+}
+
 #[test]
 fn age_formats_human_units() {
     assert_eq!(fmt_age(45 * 60_000), "45m");

@@ -191,6 +191,18 @@ pub const DELIVERY_RETRY_COOLDOWN_MS: u64 = 5_000;
 /// envelope id -> the earliest next delivery attempt (`now_ms`).
 pub type DeliveryCooldown = std::collections::HashMap<String, u64>;
 
+/// What every step holds beyond its own row — the tick's shared hands:
+/// the journal mouth, the fire pacing (the letters' cooldown map, keyed
+/// by workflow id for fires) and the tick's clock (real ms in the run
+/// loop, injected in tests — the stall sweep's clock family). One struct
+/// keeps the step signatures under the lint's seven while the pacing
+/// rides them all (BACKLOG #83).
+pub(crate) struct TickHands<'a> {
+    pub(crate) events: &'a mut Vec<WfNote>,
+    pub(crate) cooldown: &'a mut DeliveryCooldown,
+    pub(crate) now: u64,
+}
+
 /// One engine pass over the active workflows. Each workflow moves at most one
 /// step (verify included — it runs inline, same tick). Errors are notes, not
 /// aborts: one unreachable host must not stall the other workflows.
@@ -318,16 +330,25 @@ pub(crate) async fn tick_at<F: Fleet>(
             let _ = store.set_note(&wf.id, "state unreadable — ignored by the engine");
             continue;
         };
+        // The tick's shared hands: the journal mouth, the fire pacing and
+        // the clock — rebuilt per row from the tick's own locals (the
+        // map's entries SURVIVE rows: the pacing lives in the run loop's
+        // map, this is only a fresh borrow each pass).
+        let mut hands = TickHands {
+            events: &mut events,
+            cooldown: &mut *cooldown,
+            now,
+        };
 
         let res = match state {
-            WfState::Armed => step_armed(store, fleet, &wf, initiator, now, &mut events).await,
-            WfState::Approved => step_approved(store, fleet, &wf, initiator, &mut events).await,
-            WfState::Fired => step_fired(store, fleet, &wf, initiator, &mut events).await,
+            WfState::Armed => step_armed(store, fleet, &wf, initiator, &mut hands).await,
+            WfState::Approved => step_approved(store, fleet, &wf, initiator, &mut hands).await,
+            WfState::Fired => step_fired(store, fleet, &wf, initiator, &mut hands).await,
             WfState::Verifying => {
                 // Resumed verify: the follow-up's own verdict is not in
                 // hand here (no TaskGet on this path) — the note stays
                 // silent about it rather than guessing.
-                step_verify(store, fleet, &wf, initiator, None, &mut events, false).await
+                step_verify(store, fleet, &wf, initiator, None, &mut hands, false).await
             }
             WfState::NeedsHuman { .. } => Ok(()), // a human holds the next step
             WfState::Ended { .. } => Ok(()),      // filtered out, kept exhaustive
@@ -346,7 +367,7 @@ pub(crate) async fn tick_at<F: Fleet>(
             // speaks from scratch).
             let note = format!("tick error: {e:#}");
             if wf.note.as_deref() != Some(note.as_str()) {
-                events.push(WfNote {
+                hands.events.push(WfNote {
                     agent: Some(wf.dst_agent.clone()),
                     line: tick_error_line(&wf.name, &format!("{e:#}")),
                 });
@@ -743,9 +764,13 @@ async fn step_armed<F: Fleet>(
     fleet: &F,
     wf: &Workflow,
     initiator: &str,
-    now: u64,
-    events: &mut Vec<WfNote>,
+    hands: &mut TickHands<'_>,
 ) -> Result<()> {
+    // The tick's hands, borrowed apart: the body keeps its own
+    // dialect (events, cooldown, now) and `hands` rides onward.
+    let TickHands { events, now, .. } = &mut *hands;
+    let now = *now;
+
     if wf.sources.is_empty() {
         // Nothing to wait for — an empty join is vacuously met. A gated
         // workflow still parks (a human may want to check first). An
@@ -782,7 +807,7 @@ async fn step_armed<F: Fleet>(
                 );
             }
         }
-        return join_met(store, fleet, wf, &[], false, initiator, events).await;
+        return join_met(store, fleet, wf, &[], false, initiator, hands).await;
     }
 
     let mut joined: Vec<(SourceRef, String, String)> = Vec::new();
@@ -958,7 +983,7 @@ async fn step_armed<F: Fleet>(
                     tracing::info!("drover: workflow {} blocked: {note}", wf.id);
                     return Ok(());
                 }
-                return join_met(store, fleet, wf, &joined, false, initiator, events).await;
+                return join_met(store, fleet, wf, &joined, false, initiator, hands).await;
             }
             // Woken: fire with whatever finished; failed/pending rows ride along.
             let _ = store.record(
@@ -985,7 +1010,7 @@ async fn step_armed<F: Fleet>(
             for src in pending {
                 ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
             }
-            join_met(store, fleet, wf, &ctx, true, initiator, events).await
+            join_met(store, fleet, wf, &ctx, true, initiator, hands).await
         }
         (crate::workflow::Join::Any, true) => {
             // First terminal source wins. A failed source counts as terminal
@@ -998,7 +1023,7 @@ async fn step_armed<F: Fleet>(
                 },
                 |s| vec![s],
             );
-            join_met(store, fleet, wf, &ctx, false, initiator, events).await
+            join_met(store, fleet, wf, &ctx, false, initiator, hands).await
         }
         // Deadline passed with the join NOT met: fire anyway — every pending
         // source is an explicit `timeout` row in the context (drover wake).
@@ -1024,7 +1049,7 @@ async fn step_armed<F: Fleet>(
             for src in pending {
                 ctx.push((src, "timeout".into(), "(not terminal at wake)".into()));
             }
-            join_met(store, fleet, wf, &ctx, true, initiator, events).await
+            join_met(store, fleet, wf, &ctx, true, initiator, hands).await
         }
         (_, false) => {
             // progress note: how far the barrier is, when the wake fires,
@@ -1103,8 +1128,12 @@ async fn join_met<F: Fleet>(
     sources: &[(SourceRef, String, String)],
     woke: bool,
     initiator: &str,
-    events: &mut Vec<WfNote>,
+    hands: &mut TickHands<'_>,
 ) -> Result<()> {
+    // The tick's hands, borrowed apart: this leg speaks the park and
+    // hands the fire onward — the pacing rides with `hands`.
+    let TickHands { events, .. } = &mut *hands;
+
     if wf.require_gate {
         // The honest reasons: an empty join is vacuously met — nothing is
         // being waited for, so the old `.max(1)` clamp lied ("1 source"
@@ -1140,7 +1169,7 @@ async fn join_met<F: Fleet>(
         }
         return Ok(());
     }
-    step_dispatch(store, fleet, wf, sources, initiator, events).await
+    step_dispatch(store, fleet, wf, sources, initiator, hands).await
 }
 
 /// `approved`: the gate is released — re-resolve the sources (they were
@@ -1154,9 +1183,13 @@ async fn step_approved<F: Fleet>(
     fleet: &F,
     wf: &Workflow,
     initiator: &str,
-    events: &mut Vec<WfNote>,
+    hands: &mut TickHands<'_>,
 ) -> Result<()> {
-    let now = crate::now_ms();
+    // The tick's hands, borrowed apart: the body keeps its own
+    // dialect (events, cooldown, now) and `hands` rides onward.
+    let TickHands { events, now, .. } = &mut *hands;
+    let now = *now;
+
     let mut sources: Vec<(SourceRef, String, String)> = Vec::new();
     let mut pending: Vec<SourceRef> = Vec::new();
     // The outage witness (BACKLOG #46): a probe that got NO answer (Err)
@@ -1247,7 +1280,7 @@ async fn step_approved<F: Fleet>(
             &format!("deadline passed with {pending_n} source(s) pending at approve — firing"),
         )?;
     }
-    step_dispatch(store, fleet, wf, &sources, initiator, events).await
+    step_dispatch(store, fleet, wf, &sources, initiator, hands).await
 }
 
 /// First dispatch (`armed`/`approved` via the join or the gate): sends the
@@ -1259,8 +1292,17 @@ async fn step_dispatch<F: Fleet>(
     wf: &Workflow,
     sources: &[(SourceRef, String, String)],
     initiator: &str,
-    events: &mut Vec<WfNote>,
+    hands: &mut TickHands<'_>,
 ) -> Result<()> {
+    // The tick's hands, borrowed apart: the pacing judges the fire
+    // here, the journal speaks the verdict, `now` is the tick's clock.
+    let TickHands {
+        events,
+        cooldown,
+        now,
+    } = &mut *hands;
+    let now = *now;
+
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, sources, iteration, None);
     // The letters' two-layer honesty, second carrier (wave 1005): a
@@ -1286,16 +1328,39 @@ async fn step_dispatch<F: Fleet>(
         }
         return Ok(());
     }
+    // The letters' pacing at the fire (BACKLOG #83, found live in 1398):
+    // a FAILED fire knocked the host every tick (~2 s) — against a wedged
+    // host ("too many pending requests") the retries THEMSELVES kept the
+    // queue saturated and the row sat approved forever. The knock now
+    // waits the house DELIVERY_RETRY_COOLDOWN_MS (no new policy — the
+    // letters' own constant) and the wait is SILENT: the row keeps the
+    // real error's note, the journal already spoke it once per reason.
+    // The clock is the TICK's injected now — the same wall-clock fact the
+    // stall sweep judges (tests inject; the run loop passes real ms).
+    let earliest = cooldown.get(&wf.id).copied().unwrap_or(0);
+    if now < earliest {
+        return Ok(());
+    }
     // BOUNDED: a frozen dst cannot park the serial tick on the wire
-    // timeout — the fire fails in probe time and retries next tick
-    // (the wave-104 pattern, applied to the fire path).
+    // timeout — the fire fails in probe time and retries after the
+    // pacing (the wave-104 pattern, applied to the fire path).
     let fire = fleet.dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()));
     let task_id = match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fire).await {
-        Ok(r) => r?,
-        Err(_) => bail!(
-            "fire dispatch to {} timed out (probe) — retrying next tick",
-            wf.dst_agent
-        ),
+        Ok(Ok(id)) => {
+            cooldown.remove(&wf.id);
+            id
+        }
+        Ok(Err(e)) => {
+            cooldown.insert(wf.id.clone(), now + DELIVERY_RETRY_COOLDOWN_MS);
+            return Err(e);
+        }
+        Err(_) => {
+            cooldown.insert(wf.id.clone(), now + DELIVERY_RETRY_COOLDOWN_MS);
+            bail!(
+                "fire dispatch to {} timed out (probe) — retrying after the pacing",
+                wf.dst_agent
+            );
+        }
     };
     if store.set_fired(&wf.id, &task_id, iteration)? {
         events.push(WfNote {
@@ -1412,15 +1477,19 @@ async fn step_fired<F: Fleet>(
     fleet: &F,
     wf: &Workflow,
     initiator: &str,
-    events: &mut Vec<WfNote>,
+    hands: &mut TickHands<'_>,
 ) -> Result<()> {
+    // The tick's hands, borrowed apart: this leg only speaks —
+    // the pacing rides onward with `hands`.
+    let TickHands { events, .. } = &mut *hands;
+
     let Some(task_id) = wf.fired_task.clone() else {
         // Corrupt row (fired without task id): recover by re-dispatching.
         tracing::warn!(
             "drover: workflow {}: fired without task id — re-dispatching",
             wf.id
         );
-        return step_redispatch(store, fleet, wf, initiator, None, events).await;
+        return step_redispatch(store, fleet, wf, initiator, None, hands).await;
     };
     let task = probe(fleet, &wf.dst_agent, &task_id);
     let task = match task.await {
@@ -1486,7 +1555,7 @@ async fn step_fired<F: Fleet>(
                     wf,
                     initiator,
                     Some(&output),
-                    events,
+                    hands,
                     task.status == TaskStatus::Failed,
                 )
                 .await
@@ -1545,9 +1614,12 @@ async fn step_verify<F: Fleet>(
     wf: &Workflow,
     initiator: &str,
     prev_output: Option<&str>,
-    events: &mut Vec<WfNote>,
+    hands: &mut TickHands<'_>,
     followup_failed: bool,
 ) -> Result<()> {
+    // The tick's hands, borrowed apart: this leg speaks the verify and
+    // hands the re-fire onward — the pacing rides with `hands`.
+    let TickHands { events, .. } = &mut *hands;
     let Some(verify) = &wf.verify else {
         // No verify step recorded but we are verifying: treat as done.
         store.set_ended(&wf.id, Ending::Done, Some("verified (no verify step)"))?;
@@ -1661,7 +1733,7 @@ async fn step_verify<F: Fleet>(
     // Re-dispatch with the previous failure as context. Sources are already
     // terminal (the join happened) — their output rode along in iteration 1;
     // the verify tail explains this retry.
-    step_redispatch(store, fleet, wf, initiator, Some(&tail), events).await
+    step_redispatch(store, fleet, wf, initiator, Some(&tail), hands).await
 }
 
 /// Re-dispatch a follow-up iteration: `fired|verifying → fired` with a fresh
@@ -1675,8 +1747,17 @@ async fn step_redispatch<F: Fleet>(
     wf: &Workflow,
     initiator: &str,
     previous: Option<&str>,
-    events: &mut Vec<WfNote>,
+    hands: &mut TickHands<'_>,
 ) -> Result<()> {
+    // The tick's hands, borrowed apart: the pacing judges the fire
+    // here, the journal speaks the verdict, `now` is the tick's clock.
+    let TickHands {
+        events,
+        cooldown,
+        now,
+    } = &mut *hands;
+    let now = *now;
+
     let iteration = wf.iterations + 1;
     let prompt = follow_up_prompt(wf, &[], iteration, previous);
     // The letters' two-layer honesty at the re-fire (wave 1007): the
@@ -1698,15 +1779,34 @@ async fn step_redispatch<F: Fleet>(
         }
         return Ok(());
     }
+    // The SAME pacing the first fire rides (BACKLOG #83): a failed re-fire
+    // waits the house cooldown instead of knocking the wedged host every
+    // tick — silent (the row's note already carries the real error), and a
+    // success clears the wait. The tick's injected clock judges the wait
+    // (the stall sweep's clock family).
+    let earliest = cooldown.get(&wf.id).copied().unwrap_or(0);
+    if now < earliest {
+        return Ok(());
+    }
     // BOUNDED (the wave-104 pattern): the re-fire fails in probe time on
-    // a frozen dst and the verify loop retries next tick.
+    // a frozen dst and the verify loop retries after the pacing.
     let fire = fleet.dispatch(&wf.dst_agent, &prompt, Some(initiator.to_string()));
     let task_id = match tokio::time::timeout(crate::peer::PROBE_TIMEOUT, fire).await {
-        Ok(r) => r?,
-        Err(_) => bail!(
-            "re-fire dispatch to {} timed out (probe) — retrying next tick",
-            wf.dst_agent
-        ),
+        Ok(Ok(id)) => {
+            cooldown.remove(&wf.id);
+            id
+        }
+        Ok(Err(e)) => {
+            cooldown.insert(wf.id.clone(), now + DELIVERY_RETRY_COOLDOWN_MS);
+            return Err(e);
+        }
+        Err(_) => {
+            cooldown.insert(wf.id.clone(), now + DELIVERY_RETRY_COOLDOWN_MS);
+            bail!(
+                "re-fire dispatch to {} timed out (probe) — retrying after the pacing",
+                wf.dst_agent
+            );
+        }
     };
     if store.redispatch(&wf.id, &task_id, iteration)? {
         events.push(WfNote {
