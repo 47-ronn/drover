@@ -210,6 +210,15 @@ pub(crate) fn poll_failed(cooldown: &mut DeliveryCooldown, key: &str, now: u64) 
     cooldown.insert(key.to_string(), now + DELIVERY_RETRY_COOLDOWN_MS);
 }
 
+/// The source probe's pacing key: the workflow AND the host. Hosts are
+/// independent (one dead source host must never pace another source's
+/// join detection), and the workflow owns its window (two workflows on
+/// one host pace separately) — the whole id is never the key (BACKLOG
+/// #84, the fourth poll carrier).
+pub(crate) fn source_poll_key(wf_id: &str, agent: &str) -> String {
+    format!("{wf_id}|{agent}")
+}
+
 /// What every step holds beyond its own row — the tick's shared hands:
 /// the journal mouth, the fire pacing (the letters' cooldown map, keyed
 /// by workflow id for fires) and the tick's clock (real ms in the run
@@ -805,7 +814,11 @@ async fn step_armed<F: Fleet>(
 ) -> Result<()> {
     // The tick's hands, borrowed apart: the body keeps its own
     // dialect (events, cooldown, now) and `hands` rides onward.
-    let TickHands { events, now, .. } = &mut *hands;
+    let TickHands {
+        events,
+        cooldown,
+        now,
+    } = &mut *hands;
     let now = *now;
 
     if wf.sources.is_empty() {
@@ -885,6 +898,9 @@ async fn step_armed<F: Fleet>(
                                                       // source never was (its executor is the remote host's business).
     let reap = store.last_boot_reap()?;
     let mut corpses: Vec<SourceRef> = Vec::new();
+    // The pacing's own witness: did ANY probe ride this pass? The all-held
+    // pass is the window's silence — the row keeps its note as it stands.
+    let mut probed_any = false;
     for src in &wf.sources {
         if let Some(why) = fleet.delivery_refusal(&src.agent).await {
             pending.push(src.clone());
@@ -893,6 +909,20 @@ async fn step_armed<F: Fleet>(
             }
             continue;
         }
+        // The pacing (BACKLOG #84, the fourth poll carrier): a source
+        // host that FAILED the wire waits the house window before the
+        // next knock — each probe stands the serial tick still for its
+        // whole bound, so a dead source must not be re-asked every pass
+        // (the same law the letters, the fires and the task polls ride).
+        // A held knock is no news: the source rides pending, the
+        // witnesses keep their first-FRESH-fact order — a skip is not an
+        // unreachable and speaks no word.
+        let key = source_poll_key(&wf.id, &src.agent);
+        if !poll_knocks(cooldown, &key, now) {
+            pending.push(src.clone());
+            continue;
+        }
+        probed_any = true;
         match lookup_source(fleet, &src.agent, &src.task).await {
             Ok(SrcHit::Task(t)) => match t.status {
                 TaskStatus::Done => {
@@ -939,11 +969,27 @@ async fn step_armed<F: Fleet>(
             }
             Err(e) => {
                 pending.push(src.clone());
+                // The wire failed: the window arms for THIS workflow's
+                // probe on THIS host (the key independence law).
+                poll_failed(cooldown, &key, now);
                 if unreachable.is_none() {
                     unreachable = Some((src.agent.clone(), e));
                 }
             }
         }
+    }
+
+    // The pacing's silent law, the source arm: when the window held
+    // EVERY probe, the pass learned nothing new — the row's note already
+    // carries its honest word (the first fact spoke when the probe
+    // failed), and a rewrite would drop the witness for a bare
+    // "waiting". The row holds. Two doors stay open: a fresh refusal is
+    // a roster fact learned WITHOUT a probe (it must speak), and the
+    // wake deadline keeps its escape (a woken row falls through and
+    // fires with its timeout rows — pacing never delays the wake, the
+    // 150 invariant).
+    if !probed_any && refused.is_none() && !wf.wake_at.is_some_and(|t| now >= t) {
+        return Ok(());
     }
 
     // The fifth hand's verdict — only where the wait is proven FOREVER.
@@ -1224,7 +1270,11 @@ async fn step_approved<F: Fleet>(
 ) -> Result<()> {
     // The tick's hands, borrowed apart: the body keeps its own
     // dialect (events, cooldown, now) and `hands` rides onward.
-    let TickHands { events, now, .. } = &mut *hands;
+    let TickHands {
+        events,
+        cooldown,
+        now,
+    } = &mut *hands;
     let now = *now;
 
     let mut sources: Vec<(SourceRef, String, String)> = Vec::new();
@@ -1243,6 +1293,16 @@ async fn step_approved<F: Fleet>(
         // The SAME lookup the armed wait rode (the short-token fix): an
         // approval of a short-id source must not re-park because the
         // exact probe cannot see what the list resolves.
+        //
+        // The pacing rides it too (BACKLOG #84): a host that failed the
+        // wire waits the house window. A held knock is PACING silence —
+        // no fresh fact: no proven change, no unreachable word (the
+        // skip must never read as the world moving).
+        let key = source_poll_key(&wf.id, &src.agent);
+        if !poll_knocks(cooldown, &key, now) {
+            pending.push(src.clone());
+            continue;
+        }
         match lookup_source(fleet, &src.agent, &src.task).await {
             Ok(SrcHit::Task(t)) => match t.status {
                 TaskStatus::Done => {
@@ -1266,6 +1326,9 @@ async fn step_approved<F: Fleet>(
             }
             Err(e) => {
                 pending.push(src.clone());
+                // The wire failed: the window arms (the key independence
+                // law — THIS workflow's probe on THIS host).
+                poll_failed(cooldown, &key, now);
                 if unreachable.is_none() {
                     unreachable = Some((src.agent.clone(), e));
                 }
@@ -1286,6 +1349,14 @@ async fn step_approved<F: Fleet>(
                 if let Some((agent, e)) = &unreachable {
                     bail!("waiting for the wire — the room judges when it returns (src {agent} unreachable: {e})");
                 }
+                // The window held EVERY probe this pass: pacing silence,
+                // not wire silence — no fresh fact to name and no word to
+                // speak. The approval survives the window untouched: no
+                // re-park (the skip must never read as "sources changed" —
+                // that would void an approval the world never moved), no
+                // bail (nothing new happened). The next pass past the
+                // window re-probes.
+                return Ok(());
             }
             // A source changed shape while we sat at the gate (task vanished,
             // host dropped). Don't fire blind — park back at the gate FOR

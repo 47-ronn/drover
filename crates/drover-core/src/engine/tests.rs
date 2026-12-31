@@ -202,6 +202,77 @@ impl Fleet for CountingSilentFleet {
     }
 }
 
+/// Two sources on two hosts (the #84 key-independence witness): the
+/// `dead` host answers every probe with the wire's silence and counts;
+/// the `live` host answers its task's true status and counts — until
+/// the test flips it Done.
+pub(crate) struct SplitHostFleet {
+    dead_probes: std::sync::atomic::AtomicUsize,
+    live_probes: std::sync::atomic::AtomicUsize,
+    live_done: std::sync::atomic::AtomicBool,
+    pub(crate) dispatched: Mutex<Vec<(String, String)>>,
+}
+impl SplitHostFleet {
+    pub(crate) fn new() -> Self {
+        Self {
+            dead_probes: std::sync::atomic::AtomicUsize::new(0),
+            live_probes: std::sync::atomic::AtomicUsize::new(0),
+            live_done: std::sync::atomic::AtomicBool::new(false),
+            dispatched: Mutex::new(Vec::new()),
+        }
+    }
+    pub(crate) fn dead_probes(&self) -> usize {
+        self.dead_probes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub(crate) fn live_probes(&self) -> usize {
+        self.live_probes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    pub(crate) fn finish_live(&self) {
+        self.live_done
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl Fleet for SplitHostFleet {
+    async fn task_get(&self, agent: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+        if agent == "dead" {
+            self.dead_probes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(anyhow::anyhow!(
+                "fake-dead-host: the wire dropped the reply"
+            ));
+        }
+        self.live_probes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let status = if self.live_done.load(std::sync::atomic::Ordering::SeqCst) {
+            TaskStatus::Done
+        } else {
+            TaskStatus::Running
+        };
+        Ok(Some(task("live output", status)))
+    }
+    async fn task_list(&self, agent: &str) -> Result<Vec<AutonomousTask>> {
+        if agent == "dead" {
+            return Err(anyhow::anyhow!(
+                "fake-dead-host: the wire dropped the reply"
+            ));
+        }
+        Ok(Vec::new())
+    }
+    async fn dispatch(&self, agent: &str, prompt: &str, _i: Option<String>) -> Result<String> {
+        self.dispatched
+            .lock()
+            .unwrap()
+            .push((agent.into(), prompt.into()));
+        Ok("ft-split-0001".to_string())
+    }
+    async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+        Err(anyhow::anyhow!("nothing runs here"))
+    }
+    async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+        Err(anyhow::anyhow!("nothing cancels here"))
+    }
+}
+
 /// The REAL peer's not-found: an ERROR carrying its session id and the
 /// exact words `no autonomous task '<id>'` (a store-backed peer never
 /// answers Ok(None) — found live, wave 824: the vanished path was
@@ -2719,6 +2790,169 @@ async fn a_resume_poll_waits_the_house_window_before_the_next_probe() {
     .await;
     assert_eq!(fleet.probes(), 2, "past the window the poll rides again");
     assert_eq!(s.live_resume_tasks().unwrap().len(), 1, "still live");
+}
+
+/// The SOURCE probe's half of the pacing law (BACKLOG #84, the fourth
+/// poll carrier): an armed row's join probe on a host that failed the
+/// wire waits the house window between knocks — each probe stands the
+/// serial tick still for its whole bound, so a dead source host must
+/// not be re-asked every pass. The first probe rides at once; the note
+/// HOLDS its honest witness through the window (the silent law: a
+/// rewrite would drop the witness for a bare "waiting").
+#[tokio::test]
+async fn a_source_poll_waits_the_house_window_before_the_next_probe() {
+    let s = tmp_store("source-poll-pacing");
+    // A FULL id (≥32 chars): the exact TaskGet road.
+    let mut wf = wf_all(&[("silent", "11111111111111111111111111111111")]);
+    wf.name = "w1402a".into();
+    s.insert(&wf).unwrap();
+    let fleet = CountingSilentFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: the first source probe rides at once and fails — the
+    // note speaks the unreachable witness, the window arms.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the first source probe rides at once");
+    let note1 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        note1.contains("src silent unreachable"),
+        "the witness speaks: {note1}"
+    );
+    assert_eq!(state(&s, "w1").await, WfState::Armed, "the row still waits");
+
+    // Inside the window: no probe — and the note KEEPS its witness.
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the window holds between the passes");
+    let note2 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert_eq!(
+        note1, note2,
+        "the silent law: the note holds its witness during the window"
+    );
+
+    // Past the window: the probe knocks again (the host may have healed).
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1_000 + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(fleet.probes(), 2, "past the window the probe rides again");
+    assert_eq!(state(&s, "w1").await, WfState::Armed, "the row still waits");
+}
+
+/// The key-independence law (#84): one dead source host never paces
+/// ANOTHER source's detection, and pacing never delays a met join. The
+/// dead host sits in its window while the live host is probed at FULL
+/// cadence — and when the live task finishes, the Any join fires even
+/// though the dead source's window still holds.
+#[tokio::test]
+async fn a_dead_source_never_paces_a_live_one_and_never_delays_the_join() {
+    let s = tmp_store("source-key-independence");
+    let mut wf = wf_all(&[
+        ("dead", "11111111111111111111111111111111"),
+        ("live", "22222222222222222222222222222222"),
+    ]);
+    wf.name = "w1402b".into();
+    wf.join = Join::Any;
+    s.insert(&wf).unwrap();
+    let fleet = SplitHostFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: both probes ride; the dead one arms only ITS OWN key.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.dead_probes(), 1, "the dead host is asked once");
+    assert_eq!(fleet.live_probes(), 1, "the live host is asked once");
+    assert_eq!(state(&s, "w1").await, WfState::Armed, "the live task runs");
+
+    // Tick 2, inside the dead source's window: the dead host is not
+    // asked; the live host keeps its FULL cadence.
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.dead_probes(), 1, "the dead source's window holds");
+    assert_eq!(
+        fleet.live_probes(),
+        2,
+        "the live source is never paced by its dead neighbor"
+    );
+
+    // Tick 3, still inside the dead window: the live task finishes →
+    // the Any join fires — pacing never delays a met join.
+    fleet.finish_live();
+    tick_at(&s, &fleet, "drover", now + 2_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.dead_probes(), 1, "the dead window still holds");
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Fired,
+        "the met join fires despite the held window"
+    );
+    assert_eq!(fleet.dispatched.lock().unwrap().len(), 1, "the fire rode");
+}
+
+/// The approved carrier's re-park contract under the window (#84): the
+/// first approved pass probes the dead source and speaks the bail word
+/// (the approval survives the outage, the #46 law); the WINDOW's skip
+/// is pacing silence — no re-park, no new word, the approval untouched;
+/// past the window the probe rides again.
+#[tokio::test]
+async fn an_approved_sources_window_skip_never_parks_the_gate() {
+    let s = tmp_store("approved-source-pacing");
+    let mut wf = wf_all(&[("silent", "11111111111111111111111111111111")]);
+    wf.name = "w1402c".into();
+    wf.state = "approved".into();
+    s.insert(&wf).unwrap();
+    let fleet = CountingSilentFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: the approved re-probe rides at once; the host is dead —
+    // the bail word speaks (silence holds the step, the #46 law).
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the first approved probe rides at once");
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Approved,
+        "the outage never annuls the approval"
+    );
+    let note1 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        note1.contains("waiting for the wire"),
+        "the bail word holds: {note1}"
+    );
+
+    // Inside the window: the pacing skip is SILENT — no re-park (the
+    // window must never read as "sources changed"), no event, the
+    // bail word stands.
+    let ev = tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the window holds");
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Approved,
+        "a pacing skip never parks the gate"
+    );
+    assert!(ev.is_empty(), "the skip speaks no word: {ev:?}");
+    let note2 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        !note2.contains("sources changed"),
+        "the window never voids the approval: {note2}"
+    );
+    assert_eq!(note1, note2, "the bail word stands untouched");
+
+    // Past the window: the probe rides again; the same silence holds.
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1_000 + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(fleet.probes(), 2, "past the window the probe rides again");
+    assert_eq!(state(&s, "w1").await, WfState::Approved, "still approved");
 }
 
 #[test]
