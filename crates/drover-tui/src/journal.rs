@@ -242,9 +242,11 @@ pub(crate) fn row_verbs(
 /// Where a journal row's door leads (wave 879): a resumed dialog's row
 /// names its HOST (the tree), a workflow's row names the BOARD row —
 /// fired/re-fired lines carry the task's short id (the store's book, the
-/// [`workflow_row_target`] truth), and the parked/ended lines carry the
-/// workflow's own uuid — the gate park is the row the operator most wants
-/// to reach (`!! N needs you` and the journal speak of the same thing).
+/// [`workflow_row_target`] truth), and the armed/parked/ended/stalled
+/// lines carry the workflow's NAME (the [`line_workflow_name`] leg, the
+/// name the store resolves — the gate park is the row the operator most
+/// wants to reach, `!! N needs you` and the journal speak of the same
+/// thing; the birth row from wave 1422 opens its row the same way).
 /// Precedence mirrors the `T` door: resume first, then the book, then the
 /// uuid. `None` = the row speaks about nothing a surface holds
 /// (connection noise, scans, roster churn) — ⏎ says so and stays.
@@ -256,9 +258,9 @@ pub enum RowJump {
     Host(String),
 }
 
-/// The workflow NAME a lifecycle line speaks (`workflow N fired/ended/
-/// stalled/parked/tick error …`) — the token up to the next known verb.
-/// The journal rows carry the NAME (the human handle), not the uuid;
+/// The workflow NAME a lifecycle line speaks (`workflow N armed/fired/
+/// ended/stalled/parked/tick error …`) — the token up to the next known
+/// verb. The journal rows carry the NAME (the human handle), not the uuid;
 /// fired lines additionally carry the task's short id (the
 /// [`workflow_row_target`] leg). Pure (unit-tested).
 #[must_use]
@@ -267,6 +269,7 @@ pub fn line_workflow_name(line: &str) -> Option<&str> {
     let cut = [
         " fired",
         " re-fired",
+        " armed",
         " ended",
         " stalled",
         " tick error",
@@ -1388,6 +1391,11 @@ mod tests {
         assert_eq!(line_workflow_name("workflow ship ended done"), Some("ship"));
         assert_eq!(line_workflow_name("workflow ship stalled"), Some("ship"));
         assert_eq!(
+            line_workflow_name("workflow ship armed → prod"),
+            Some("ship"),
+            "the birth line (wave 1422) speaks its name too — the ⏎ door rides the same leg"
+        );
+        assert_eq!(
             line_workflow_name("workflow ship parked at gate: no sources — vacuously met"),
             Some("ship")
         );
@@ -1482,6 +1490,20 @@ mod tests {
         ) {
             Ok(Some(RowJump::Workflow { name, .. })) => assert_eq!(name, "w879-parked"),
             other => panic!("ended row opens the workflow, got {other:?}"),
+        }
+        // An ARMED line (the 1422 birth row): the name leg too — a birth
+        // this console did not cause opens its row, the way a park does
+        // (the operator reads the journal, the board answers where the
+        // row stands).
+        match row_door(
+            &[],
+            &wfs,
+            &ev(Some("relay"), "workflow w879-parked armed → local"),
+        ) {
+            Ok(Some(RowJump::Workflow { id, name })) => {
+                assert_eq!((id.as_str(), name.as_str()), (uuid, "w879-parked"))
+            }
+            other => panic!("armed row opens the workflow, got {other:?}"),
         }
         // A line that NAMES no workflow of ours is no door — even with the
         // prefix (a name the store never held must not jump somewhere).
