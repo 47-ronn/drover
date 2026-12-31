@@ -43,6 +43,29 @@ impl AgentState {
             AgentState::Dead => "dead",
         }
     }
+
+    /// The agent-row aggregate (wave 1410): the one word an agent's panes
+    /// speak together — the `\[1\]` sidebar's agent rows carry it, so a question
+    /// held on ANOTHER agent is visible from the screen view without
+    /// flipping away (herdr's 0.4.2 collapsed-sidebar indicators; the
+    /// deferred live pain "агрегат состояний по агенту в стрипе"). The
+    /// priority is human attention: a held question outranks a death (a
+    /// death spoke loud once — its announce; a question holds until
+    /// answered), a death outranks work, work outranks idle. Panes never
+    /// seen (`None`) don't vote — an agent whose panes are all unseen says
+    /// NOTHING (honest absence, the 153/154 law), never a fake `✓`.
+    pub fn aggregate(states: &[Option<AgentState>]) -> Option<AgentState> {
+        states
+            .iter()
+            .flatten()
+            .min_by_key(|s| match s {
+                AgentState::Waiting => 0,
+                AgentState::Dead => 1,
+                AgentState::Working => 2,
+                AgentState::Idle => 3,
+            })
+            .copied()
+    }
 }
 
 /// How many trailing non-empty lines are inspected.
@@ -916,5 +939,49 @@ kkk@host ~/dev/drover $ ./release-checks
                 "{phrase:?} alone must speak for the human"
             );
         }
+    }
+
+    /// The agent-row aggregate (wave 1410): the held question outranks
+    /// everything — the sidebar glance must answer "who asks me" before
+    /// anything else the host does.
+    #[test]
+    fn the_agent_row_aggregate_puts_the_held_question_first() {
+        use AgentState::{Dead, Idle, Waiting, Working};
+        assert_eq!(
+            AgentState::aggregate(&[Some(Working), Some(Dead), Some(Waiting)]),
+            Some(Waiting)
+        );
+        // A death outranks work (the work a dead pane did is gone), but
+        // not a question.
+        assert_eq!(
+            AgentState::aggregate(&[Some(Working), Some(Dead)]),
+            Some(Dead)
+        );
+        // Work outranks idle.
+        assert_eq!(
+            AgentState::aggregate(&[Some(Idle), Some(Working)]),
+            Some(Working)
+        );
+        // All idle — the honest ✓.
+        assert_eq!(AgentState::aggregate(&[Some(Idle), Some(Idle)]), Some(Idle));
+        // A dead pane + nothing else speaks the death.
+        assert_eq!(AgentState::aggregate(&[Some(Dead)]), Some(Dead));
+    }
+
+    /// Unseen panes don't vote (the 153/154 law): an agent whose panes
+    /// are all unseen says NOTHING — a fake `✓` would promise a calm the
+    /// console has not looked at yet.
+    #[test]
+    fn the_agent_row_aggregate_says_nothing_without_a_seen_pane() {
+        use AgentState::{Dead, Idle, Waiting};
+        assert_eq!(AgentState::aggregate(&[]), None);
+        assert_eq!(AgentState::aggregate(&[None, None]), None);
+        // The seen panes still speak through the unseen ones.
+        assert_eq!(
+            AgentState::aggregate(&[None, Some(Waiting), None]),
+            Some(Waiting)
+        );
+        assert_eq!(AgentState::aggregate(&[Some(Idle), None]), Some(Idle));
+        assert_eq!(AgentState::aggregate(&[None, Some(Dead)]), Some(Dead));
     }
 }

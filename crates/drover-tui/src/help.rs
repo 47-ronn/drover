@@ -24,7 +24,9 @@ drover — the console
                 pane THERE (tmux -c), empty lands wherever the host's
                 agent defaults
               agents strip: ↻ autonomous (acts on its own) · · plain —
-                capability, not state: ● ◐ ✓ ✝ are per-pane glyphs
+                capability, not state: ● ◐ ✓ ✝ are per-pane glyphs;
+                an agent row adds its panes' aggregate glyph (◐ a held
+                question first) when any pane has been seen
               a same-named host carries (id8) on rows, titles and the
                 board's dst word — two `local`s are two hosts; a unique
                 name stays clean. The board's `local (ambiguous)` dst
@@ -1402,7 +1404,8 @@ mod info_tests {
         // Wave 703 (live find): the strip's `↻` must be documented as
         // capability, and the ● ◐ ✓ ✝ alphabet must stay per-pane state —
         // one glyph, one meaning (the strip wore ● as "autonomous" while
-        // HELP taught ● = working).
+        // HELP taught ● = working). Wave 1410 added the agent-row
+        // aggregate glyph — HELP must say it too, in the same words.
         assert!(
             HELP.contains("agents strip: ↻ autonomous"),
             "the strip mark is documented where the states are"
@@ -1410,6 +1413,14 @@ mod info_tests {
         assert!(
             HELP.contains("capability, not state"),
             "the line says ↻ is NOT part of the state language"
+        );
+        assert!(
+            HELP.contains("an agent row adds its panes' aggregate glyph"),
+            "the wave-1410 aggregate slot is documented"
+        );
+        assert!(
+            HELP.contains("question first) when any pane has been seen"),
+            "the aggregate's honest absence is stated"
         );
     }
 

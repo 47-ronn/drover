@@ -33,6 +33,80 @@ pub(crate) fn strip_dot(autonomous: bool) -> &'static str {
 /// speaks the same words through this re-export.
 pub(crate) use drover_core::workflow::row_name;
 
+/// The sidebar's agent row (wave 1410): number, name, the panes' AGGREGATE
+/// state glyph (when any pane has been seen — honest absence otherwise),
+/// the capability dot LAST. Wave 703's law rides untouched: the dot keeps
+/// its `↻`/`·` language and its trailing slot; the aggregate glyph is a
+/// separate slot with the per-pane state alphabet (`● ◐ ✓ ✝`) — one glyph,
+/// one meaning, two slots. `name_w` is the DISPLAY-column budget for the
+/// name: the marks must survive a long host name (a clipped glyph would
+/// make the feature invisible exactly where it matters), so the name
+/// shortens first.
+pub(crate) fn sidebar_agent_row(
+    idx: usize,
+    name: &str,
+    autonomous: bool,
+    agg: Option<AgentState>,
+    selected: bool,
+) -> Vec<Span<'static>> {
+    let glyph_w = if agg.is_some() { 2 } else { 0 };
+    // `NN ` + name + [` ◐`] + ` ↻` inside the 24-column box.
+    let budget = 24usize.saturating_sub(3 + glyph_w + 2);
+    let style = if selected {
+        Style::new().fg(PAL.accent).bold()
+    } else {
+        Style::new().fg(PAL.subtext)
+    };
+    let mut spans = vec![
+        Span::styled(format!("{idx:>2} "), Style::new().fg(PAL.subtext)),
+        Span::styled(crate::ui::shorten(name, budget), style),
+    ];
+    if let Some(st) = agg {
+        spans.push(Span::styled(
+            format!(" {}", st.icon()),
+            Style::new().fg(state_color(st)),
+        ));
+    }
+    spans.push(Span::styled(
+        format!(" {}", strip_dot(autonomous)),
+        Style::new().fg(PAL.subtext),
+    ));
+    spans
+}
+
+/// The agent's aggregate word (wave 1410): the states its panes already
+/// speak — the AIMED agent's live strip, the fleet cache for the others
+/// (the same merge the navigator speaks — one source of truth per host).
+/// The console's own pty never votes (the wave-31 rule: the pane you sit
+/// in is not a voice — a foreign host's cached list may still name it);
+/// unseen panes don't vote ([`AgentState::aggregate`]); a send-only peer
+/// (no list anywhere) never grows a glyph.
+fn sidebar_aggregate(ui: &Ui, agent_id: &str, aimed_id: &str) -> Option<AgentState> {
+    let own = ui.own_session.as_deref().unwrap_or_default();
+    let own_prefix = if own.is_empty() {
+        String::new()
+    } else {
+        format!("{own}:")
+    };
+    let panes = if agent_id == aimed_id {
+        Some(&ui.panes)
+    } else {
+        ui.fleet.cached_panes().get(agent_id)
+    }?;
+    let states: Vec<Option<AgentState>> = panes
+        .iter()
+        .filter(|p| own_prefix.is_empty() || !p.target.starts_with(&own_prefix))
+        .map(|p| {
+            if p.dead {
+                Some(AgentState::Dead)
+            } else {
+                ui.pane_state(agent_id, &p.target)
+            }
+        })
+        .collect();
+    AgentState::aggregate(&states)
+}
+
 /// The hovered row as spans: the link underlined, the rest raw — one
 /// visual device, one meaning (the underline says "ctrl-click opens this").
 /// Char indices, the span's own currency; the caller crops by display
@@ -60,28 +134,31 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
             Layout::vertical([Constraint::Min(3), Constraint::Length(6)]).areas(side);
         ui.hit.agents = agents_area;
         ui.hit.needs = needs_area;
-        let items: Vec<ListItem> = board
-            .agents
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let dot = strip_dot(a.autonomous);
-                let selected = i == ui.agent_idx;
-                let style = if selected {
-                    Style::new().fg(PAL.accent).bold()
-                } else {
-                    Style::new().fg(PAL.subtext)
-                };
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!("{:>2} ", i + 1), Style::new().fg(PAL.subtext)),
-                    Span::styled(
-                        crate::screen::row_name(&a.name, &a.id, &board.agents),
-                        style,
-                    ),
-                    Span::styled(format!(" {dot}"), Style::new().fg(PAL.subtext)),
-                ]))
-            })
-            .collect();
+        let items: Vec<ListItem> = {
+            // The aggregate word per agent (wave 1410): the aimed agent
+            // speaks its live strip, the others their fleet-cache lists.
+            let aimed_id = board
+                .agents
+                .get(ui.agent_idx)
+                .map(|a| a.id.clone())
+                .unwrap_or_default();
+            board
+                .agents
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let name = row_name(&a.name, &a.id, &board.agents);
+                    let agg = sidebar_aggregate(ui, &a.id, &aimed_id);
+                    ListItem::new(Line::from(sidebar_agent_row(
+                        i + 1,
+                        &name,
+                        a.autonomous,
+                        agg,
+                        i == ui.agent_idx,
+                    )))
+                })
+                .collect()
+        };
         let list = List::new(items)
             .block(simple_block(" agents "))
             .highlight_style(Style::new().bg(PAL.subtext));
@@ -932,6 +1009,73 @@ mod render_tests {
                 "one glyph, one meaning: {state_glyph} is a per-pane STATE — the strip must not borrow it"
             );
         }
+    }
+
+    /// Wave 1410: the sidebar's agent row carries the panes' aggregate
+    /// word — the glance that answers "who asks me" without flipping away.
+    /// The glyph rides its own slot BEFORE the capability dot (the 703
+    /// language untouched) and speaks in the state's color.
+    #[test]
+    fn the_sidebar_agent_row_carries_the_panes_aggregate_word() {
+        let spans = sidebar_agent_row(1, "ra2", true, Some(AgentState::Waiting), false);
+        let line: String = spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            line.contains(" ◐"),
+            "the aggregate glyph rides the row: {line}"
+        );
+        assert!(
+            line.ends_with(" ↻"),
+            "the capability dot keeps its trailing slot: {line}"
+        );
+        assert_eq!(
+            line, " 1 ra2 ◐ ↻",
+            "number, name, aggregate, capability — in that order: {line}"
+        );
+        // The glyph speaks in the state's own color (the strip's grammar).
+        let glyph = spans
+            .iter()
+            .find(|s| s.content.contains("◐"))
+            .expect("the glyph span exists");
+        assert_eq!(
+            glyph.style.fg,
+            Some(crate::ui::state_color(AgentState::Waiting))
+        );
+    }
+
+    /// Honest absence (the 153/154 law): an agent with no seen pane says
+    /// NOTHING — no glyph, never a fake `✓`; the capability dot still
+    /// paints (the row keeps its 703 signature).
+    #[test]
+    fn the_sidebar_agent_row_stays_honest_without_a_seen_pane() {
+        let spans = sidebar_agent_row(2, "local", false, None, false);
+        let line: String = spans.iter().map(|s| s.content.clone()).collect();
+        assert_eq!(
+            line, " 2 local ·",
+            "no seen pane — no state glyph, the dot alone: {line}"
+        );
+        for state_glyph in ["●", "◐", "✓", "✝"] {
+            assert!(
+                !line.contains(state_glyph),
+                "honest absence never borrows {state_glyph}: {line}"
+            );
+        }
+    }
+
+    /// The marks survive a long host name: the name shortens to its
+    /// budget so the aggregate glyph and the dot always paint (a clipped
+    /// glyph would hide the question exactly on the hosts that matter).
+    #[test]
+    fn the_sidebar_row_keeps_its_marks_on_a_long_name() {
+        let long = "a-very-long-host-name-beyond-the-box";
+        let spans = sidebar_agent_row(3, long, true, Some(AgentState::Dead), false);
+        let line: String = spans.iter().map(|s| s.content.clone()).collect();
+        assert!(line.contains(" ✝"), "the death glyph survives: {line}");
+        assert!(line.ends_with(" ↻"), "the capability dot survives: {line}");
+        let painted: usize = spans
+            .iter()
+            .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        assert!(painted <= 24, "the row holds the 24-column box: {painted}");
     }
 
     /// Wave 914: twins are tellable apart ON the rows — the row's word
