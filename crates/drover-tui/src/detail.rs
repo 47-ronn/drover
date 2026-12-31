@@ -350,11 +350,26 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
         // where the operator reads the why.
         lines.push(Line::from(format!("note    {word}")));
     }
-    lines.push(Line::from(format!(
-        "age     created {} ago · last transition {} ago",
-        drover_core::engine::fmt_age(board.updated_at.saturating_sub(w.created_at)),
-        drover_core::engine::fmt_age(board.updated_at.saturating_sub(w.state_changed_at)),
-    )));
+    // The age line speaks only facts the row CARRIES (the 1407 derivation,
+    // its third face): a row with no timestamp fact (`== 0` — older than the
+    // field) printed a saturating `99d+` for a moment that never happened —
+    // machinery, not honesty (the 153/154 class). A carried fact keeps the
+    // old grammar; a missing half is silent; both missing — the line is.
+    let now = board.updated_at;
+    let created = crate::workflows::state_age_words(w.created_at, now);
+    let transition = crate::workflows::state_age_words(w.state_changed_at, now);
+    if created.is_some() || transition.is_some() {
+        let mut words = String::from("age     ");
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(a) = created {
+            parts.push(format!("created {a} ago"));
+        }
+        if let Some(a) = transition {
+            parts.push(format!("last transition {a} ago"));
+        }
+        words.push_str(&parts.join(" · "));
+        lines.push(Line::from(words));
+    }
     lines.into()
 }
 

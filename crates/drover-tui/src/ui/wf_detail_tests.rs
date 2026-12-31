@@ -244,3 +244,61 @@ fn a_fired_contract_says_whether_the_host_started_the_task() {
     let text = crate::detail::wf_detail(&w, &board.blocking_read()).to_string();
     assert!(!text.contains("task    "), "no probe, no claim: {text}");
 }
+
+/// The age line speaks only facts the row CARRIES (the 1407 derivation on
+/// its detail face): a row with no timestamp fact (`state_changed_at == 0`
+/// — older than the field) printed a saturating `99d+` for a moment that
+/// never happened (the 153/154 class). The carried half keeps its grammar;
+/// the missing half is silent.
+#[test]
+fn the_age_line_speaks_only_carried_facts() {
+    let now = drover_core::now_ms();
+    let mk = |created_at: u64, state_changed_at: u64| drover_core::workflow::Workflow {
+        id: "w".into(),
+        name: "aged".into(),
+        sources: Vec::new(),
+        join: drover_core::workflow::Join::All,
+        dst_agent: "local".into(),
+        prompt: "p".into(),
+        verify: None,
+        max_iterations: 1,
+        require_gate: false,
+        state: "armed".into(),
+        iterations: 0,
+        fired_task: None,
+        note: None,
+        created_at,
+        state_changed_at,
+        wake_at: None,
+        fired_task_status: None,
+    };
+    let board = drover_core::board::shared();
+    {
+        let mut b = board.blocking_write();
+        b.updated_at = now;
+    }
+
+    // Both facts carried — the old grammar stands.
+    let text = crate::detail::wf_detail(&mk(now - 120_000, now - 180_000), &board.blocking_read())
+        .to_string();
+    assert!(
+        text.contains("age     created 2m ago · last transition 3m ago"),
+        "both halves ride: {text}"
+    );
+
+    // A factless transition (a row older than the field): the half is
+    // silent, the fake 99d+ is gone, the carried fact still speaks.
+    let text = crate::detail::wf_detail(&mk(now - 60_000, 0), &board.blocking_read()).to_string();
+    assert!(
+        text.contains("age     created 1m ago"),
+        "the created half rides: {text}"
+    );
+    assert!(
+        !text.contains("last transition") && !text.contains("99d+"),
+        "no fake age on a factless row: {text}"
+    );
+
+    // Both missing — the line is (no machinery words at all).
+    let text = crate::detail::wf_detail(&mk(0, 0), &board.blocking_read()).to_string();
+    assert!(!text.contains("age     "), "no line, no lie: {text}");
+}

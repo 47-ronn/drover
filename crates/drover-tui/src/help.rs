@@ -167,7 +167,7 @@ drover — the console
               keeps, esc clears) · N of M keeps its place in the header
               other consoles' parks ride here too: a peer console that
               parks announces its word and the board grows a red
-              `── needs you elsewhere ──` section under your rows —
+              `── needs you elsewhere · N ──` section under your rows —
               display-only: the cursor and the mouse cannot aim them
               (the y lives on that console), and n walks YOUR rows —
               with parks on the board it says where they live instead
@@ -1151,8 +1151,8 @@ mod info_tests {
         // A red section that appears on the board must be spoken where
         // the operator reads (F1, `/`-findable).
         assert!(
-            HELP.contains("── needs you elsewhere ──"),
-            "the section's exact glyph line is in HELP"
+            HELP.contains("── needs you elsewhere · N ──"),
+            "the section's exact glyph line is in HELP (the counted form — the header counts its group)"
         );
         assert!(
             HELP.contains("the cursor and the mouse cannot aim them"),

@@ -201,6 +201,17 @@ pub(crate) fn wf_items(
     }
     let mut items: Vec<ListItem> = Vec::new();
     let mut item_of: Vec<usize> = Vec::with_capacity(rows.len());
+    // The header counts what it SHOWS (compozy group-header parity): after a
+    // burst the ended group holds up to the history cap, and `── ended ──`
+    // read the same for 3 rows and for 30 — the count was one sweep-confirm
+    // away, buried in a question nobody opens to learn a number. The filter
+    // narrows the board, so the count is the SHOWN group's (the 1405
+    // honesty: a narrowed board speaks its own; the FULL-board truth stays
+    // where the store speaks — the sweep's confirm names it).
+    let mut group_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (_, g) in rows {
+        *group_counts.entry(g).or_default() += 1;
+    }
     let mut last_group: Option<&str> = None;
     for (i, (w, group)) in rows.iter().enumerate() {
         if last_group != Some(group) {
@@ -212,7 +223,7 @@ pub(crate) fn wf_items(
                 _ => Style::new().fg(PAL.subtext),
             };
             items.push(ListItem::new(Line::from(Span::styled(
-                format!("── {group} ──"),
+                format!("── {group} · {} ──", group_counts[group]),
                 style,
             ))));
         }
@@ -341,8 +352,12 @@ fn foreign_lines(foreign: &[drover_core::board::ForeignNeeds], width: usize) -> 
         return lines;
     }
     lines.push(Line::from(Span::raw("")));
+    // The same counted mouth as the local groups: the section's total is
+    // the peers' own counts (the counts the rows below already speak per
+    // peer — the header says the whole at one read).
+    let total: usize = foreign.iter().map(|f| f.count).sum();
     lines.push(Line::from(Span::styled(
-        "── needs you elsewhere ──",
+        format!("── needs you elsewhere · {total} ──"),
         Style::new().fg(PAL.red),
     )));
     for f in foreign {
@@ -1170,7 +1185,7 @@ mod tests {
         let left = board_left(&b);
         assert!(left.contains("→ you"), "the holder still rides: {left}");
         assert!(
-            !left.contains(" · "),
+            !left.contains("→ you ·"),
             "no fake age on a factless row: {left}"
         );
     }
@@ -1303,6 +1318,48 @@ mod tests {
         assert!(
             !left.contains("queued on"),
             "a terminal row's stale word is history: {left}"
+        );
+    }
+
+    /// The foreign section's counted header: the total is the peers' own
+    /// counts — one read answers how many parks live elsewhere (compozy
+    /// group-header parity; the rows below keep their per-peer counts).
+    #[test]
+    fn the_foreign_header_counts_the_parks() {
+        let lines = foreign_lines(&[foreign("drover-a", 2, &[("a1b2c3d4", "w9 other")])], 150);
+        let texts = line_texts(&lines);
+        assert!(
+            texts[1].contains("── needs you elsewhere · 2 ──"),
+            "the header counts the section: {texts:?}"
+        );
+    }
+
+    /// The group headers carry their SHOWN count (compozy group-header
+    /// parity): after a burst the ended group read the same for 3 rows and
+    /// for 30 — the count was one sweep-confirm away. A narrowed board
+    /// counts its own (the 1405 honesty); the store truth stays in the
+    /// sweep's confirm.
+    #[test]
+    fn the_group_headers_count_their_shown_rows() {
+        let mut ended = test_wf("w-c1");
+        ended.state = "ended:done".into();
+        let mut ended2 = test_wf("w-c2");
+        ended2.state = "ended:failed".into();
+        let needs = needs_wf("w-n1");
+        let b = Board {
+            workflows: vec![needs.0, ended, ended2],
+            connected: true,
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let painted = board_left(&b);
+        assert!(
+            painted.contains("── NEEDS YOU · 1 ──"),
+            "the parked group counts one: {painted}"
+        );
+        assert!(
+            painted.contains("── ended · 2 ──"),
+            "the ended group counts two: {painted}"
         );
     }
 
