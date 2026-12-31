@@ -101,11 +101,14 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         }
         Modal::ResumeForm {
             agent,
+            agent_id,
+            provider,
             title,
             prompt,
             ..
         } => {
-            let (_, rows, _) = crate::forms::resume_form_rows(agent, title, prompt);
+            let note = crate::forms::resume_runner_note(&ui.companion_runner, agent_id, provider);
+            let (_, rows, _) = crate::forms::resume_form_rows(agent, title, prompt, note.as_ref());
             let inner_w = 62usize.min(area.width as usize).saturating_sub(2);
             centered_abs(
                 area,
@@ -662,11 +665,14 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         }
         Modal::ResumeForm {
             agent,
+            agent_id,
+            provider,
             title,
             prompt,
             ..
         } => {
-            let (t, l, f) = crate::forms::resume_form_rows(agent, title, prompt);
+            let note = crate::forms::resume_runner_note(&ui.companion_runner, agent_id, provider);
+            let (t, l, f) = crate::forms::resume_form_rows(agent, title, prompt, note.as_ref());
             (t, l, Some(f))
         }
         Modal::SearchForm { agent, query } => {

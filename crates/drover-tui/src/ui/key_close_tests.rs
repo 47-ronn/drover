@@ -264,6 +264,7 @@ pub(crate) fn bare_ui_at(db: std::path::PathBuf) -> Ui {
         jobs,
         send_tx,
         read_tx,
+        companion_runner: None,
         strip_host: None,
         view: View::Hosts,
         agent_idx: 0,
@@ -1198,6 +1199,7 @@ fn modals() -> Vec<(&'static str, Modal)> {
             "ResumeForm",
             Modal::ResumeForm {
                 agent: "local".into(),
+                agent_id: "aid".into(),
                 provider: "opencode".into(),
                 id: "ses_1".into(),
                 title: "t".into(),

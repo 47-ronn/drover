@@ -108,7 +108,9 @@ struct Cli {
     no_local_agent: bool,
 
     /// Explicit runner for the local agent's autonomous tasks (e.g.
-    /// "opencode run"); default: auto-detect opencode/claude/codex
+    /// "opencode run"); default: auto-detect opencode/claude/codex.
+    /// Dialog resumes are the exception: the host runs the dialog's own
+    /// CLI regardless — the console's resume form says so.
     #[arg(long)]
     local_runner: Option<String>,
 
@@ -594,6 +596,14 @@ async fn run_console(
                 reload,
                 stop: drover_core::signals::install_stop_flag(),
                 liveness: liveness.clone(),
+                // The resume door's truth (wave 1426): the companion's
+                // pinned id + the runner override, when both exist — the
+                // peer's resume leg ignores the override and the door
+                // says so before a token is spent.
+                companion_runner: companion
+                    .as_ref()
+                    .zip(local_runner.map(str::to_string))
+                    .map(|(a, r)| (a.agent_id.clone(), r)),
             },
         );
         engine.abort();

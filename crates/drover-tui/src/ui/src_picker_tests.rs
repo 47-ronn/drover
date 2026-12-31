@@ -2366,6 +2366,7 @@ fn resume_form_refuses_an_empty_prompt_honestly() {
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(Modal::ResumeForm {
         agent: "local".into(),
+        agent_id: "aid".into(),
         provider: "opencode".into(),
         id: "ses-1".into(),
         title: "untitled".into(),

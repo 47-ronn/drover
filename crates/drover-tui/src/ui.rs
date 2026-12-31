@@ -525,8 +525,12 @@ pub(crate) enum Modal {
     },
     /// Continue one existing dialog on its own host (`SessionResume` — the
     /// agent runs it as an autonomous task with the session's context).
+    /// `agent_id` rides the form (the 909 law — the name is display): the
+    /// runner-override word names only THIS console's companion, and a
+    /// foreign host merely named "local" must never inherit it.
     ResumeForm {
         agent: String,
+        agent_id: String,
         provider: String,
         id: String,
         title: String,
@@ -1529,6 +1533,16 @@ pub(crate) struct Ui {
     /// wave 31). `None` = not in tmux (or detection failed): filter no-op.
     pub(crate) own_session: Option<String>,
     pub(crate) wake: mpsc::Sender<()>,
+    /// The local companion's resume truth (the live-walk find, wave 1426):
+    /// the peer's resume leg derives the command from the dialog's PROVIDER
+    /// (`resume_runner` in remote-agent) and ignores the `[autonomous]
+    /// runner` this console pinned in the companion's config — an operator
+    /// who sandboxed dispatched tasks with `--local-runner` still runs the
+    /// host's real CLI from a resume. The door speaks that before the
+    /// token is spent: `(companion agent_id, the override)` — `None` when
+    /// there is no companion or no override (no surprise, no word — the
+    /// conditional-word law).
+    pub(crate) companion_runner: Option<(String, String)>,
     /// Envelope ids the operator JUST withdrew (`x` in the inbox): the row's
     /// ✗ is local truth until the engine's next publish confirms it. The
     /// board is a tick-cadence (`BOARD_TICK_SECS`) snapshot and the live refresh used to clobber
@@ -2057,6 +2071,10 @@ pub(crate) struct ConsoleBoot {
     /// The console loop breathes on this every iteration; the watchdog
     /// reads it. A stalled loop becomes a log line, not archaeology.
     pub liveness: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// The companion fact the resume door speaks (see
+    /// [`Ui::companion_runner`]): the pinned id + the `--local-runner`
+    /// override, when both exist.
+    pub companion_runner: Option<(String, String)>,
 }
 
 /// Has config.toml changed since the last check? Updates the tracker.
@@ -2124,6 +2142,7 @@ fn app(
         jobs,
         send_tx,
         read_tx,
+        companion_runner: boot.companion_runner,
         strip_host: None,
         view: View::Screen,
         agent_idx: 0,
@@ -3914,11 +3933,12 @@ pub(crate) fn modal_key(ui: &mut Ui, board: &Board, modal: Modal, key: &KeyEvent
         ),
         Modal::ResumeForm {
             agent,
+            agent_id,
             provider,
             id,
             title,
             prompt,
-        } => crate::forms::resume_form_key(ui, agent, provider, id, title, prompt, key),
+        } => crate::forms::resume_form_key(ui, agent, agent_id, provider, id, title, prompt, key),
         Modal::SearchForm { agent, query } => crate::forms::search_form_key(ui, agent, query, key),
         Modal::FleetSearchForm { query } => crate::forms::fleet_search_form_key(ui, query, key),
         Modal::FleetHits {

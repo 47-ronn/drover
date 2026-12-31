@@ -203,6 +203,7 @@ fn sample_modal(name: &str) -> Modal {
         },
         "ResumeForm" => Modal::ResumeForm {
             agent: "local".into(),
+            agent_id: "aid".into(),
             provider: "opencode".into(),
             id: "ses_1".into(),
             title: "t".into(),

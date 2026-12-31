@@ -429,6 +429,7 @@ pub(crate) fn ui_with_engine() -> (
         jobs,
         send_tx,
         read_tx,
+        companion_runner: None,
         strip_host: Some("id-local".into()), // the wave-912 keyspace: the fixture roster is agent("local")
         view: View::Screen,
         agent_idx: 0,

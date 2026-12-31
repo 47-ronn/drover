@@ -36,6 +36,7 @@ fn bare_ui() -> Ui {
         jobs,
         send_tx,
         read_tx,
+        companion_runner: None,
         strip_host: None,
         view: View::Workflows,
         agent_idx: 0,

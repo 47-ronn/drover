@@ -171,3 +171,39 @@ fn an_unknown_agent_never_empties_the_open_picker() {
         "the snapshot survives an unknown agent:\n{f}"
     );
 }
+
+/// Wave 1426 (the live walk's find): the peer's resume leg derives the
+/// command from the dialog's PROVIDER and ignores the `--local-runner`
+/// override this console pinned — the form says so, but ONLY for its
+/// own companion (by id): a foreign host merely named "local" reads
+/// clean. Pinned through a REAL frame render, both arms (geometry +
+/// paint) consume the same note.
+#[test]
+fn the_resume_form_speaks_the_runner_override_only_for_its_own_companion() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.companion_runner = Some(("cid-live".into(), "/tmp/opencode/fake-bin/opencode".into()));
+    ui.modal = Some(Modal::ResumeForm {
+        agent: "local".into(),
+        agent_id: "cid-live".into(),
+        provider: "opencode".into(),
+        id: "s1".into(),
+        title: "the dialog".into(),
+        prompt: crate::text_editor::TextEditor::new("", true),
+    });
+    let f = frame(&mut ui);
+    assert!(f.contains("opencode's own CLI"), "what will run:\n{f}");
+    assert!(
+        f.contains("runner override"),
+        "what the override covers:\n{f}"
+    );
+    // A foreign host merely named "local" inherits nothing.
+    if let Some(Modal::ResumeForm { agent_id, .. }) = ui.modal.as_mut() {
+        *agent_id = "stranger".into();
+    }
+    let f = frame(&mut ui);
+    assert!(!f.contains("runner override"), "no inheritance:\n{f}");
+    assert!(
+        f.contains("resume this dialog"),
+        "the form itself stays:\n{f}"
+    );
+}

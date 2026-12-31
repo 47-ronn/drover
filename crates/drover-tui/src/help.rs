@@ -231,6 +231,9 @@ drover — the console
               list by title/provider/cwd · g/G its ends) · on a CLI =
               its model (the picker filters on / too — letters still
               jump, within the SHOWN set; Home/End are the ends)
+              a resume runs the dialog's own CLI on its host — a
+              --local-runner override covers dispatched tasks only
+              (the form says so at the door)
               ⏎ on a pane = jump to it · m model · K key · d re-scan ·
               D diagnostics (one read-only probe — uptime, memory,
               disk, the fleet's own tmux panes — with the wire's

@@ -36,9 +36,11 @@ pub(crate) const WAKE_HINT: &str =
 
 /// The resume form: the prompt to continue with. Enter submits (an
 /// empty prompt refuses honestly — the wave-77 contract).
+#[allow(clippy::too_many_arguments)] // the modal's full state
 pub(crate) fn resume_form_key(
     ui: &mut Ui,
     agent: String,
+    agent_id: String,
     provider: String,
     id: String,
     title: String,
@@ -85,6 +87,7 @@ pub(crate) fn resume_form_key(
             p.handle_key(key);
             ui.modal = Some(Modal::ResumeForm {
                 agent,
+                agent_id,
                 provider,
                 id,
                 title,
@@ -1630,35 +1633,75 @@ pub(crate) fn secret_line(label: &str, value: &TextEditor, focused: bool) -> Lin
     ])
 }
 
+/// The resume door's runner truth (the live-walk find, wave 1426): the
+/// peer's resume leg derives the command from the dialog's PROVIDER
+/// (`resume_runner` in remote-agent) and ignores the `[autonomous] runner`
+/// this console pinned in the companion's config — an operator who
+/// sandboxed dispatched tasks with `--local-runner` still runs the host's
+/// real CLI from a resume. When the form's host IS this console's
+/// companion (the pinned id — a foreign host merely named "local" inherits
+/// nothing, the 909 law) and an override is set, the door says so BEFORE
+/// the operator spends a token: two subtext rows, what will run and what
+/// the override actually covers. `None` = no companion, no override, or a
+/// foreign host — no surprise, no word (the conditional-word law).
+pub(crate) fn resume_runner_note(
+    companion: &Option<(String, String)>,
+    agent_id: &str,
+    provider: &str,
+) -> Option<(String, String)> {
+    let (cid, _) = companion.as_ref()?;
+    if cid != agent_id {
+        return None;
+    }
+    Some((
+        format!("the resume runs {provider}'s own CLI —"),
+        "this console's runner override covers autonomous tasks only".into(),
+    ))
+}
+
 /// The resume form's rows: the dialog title, the focused prompt editor
-/// and the resume hint.
+/// and the resume hint. `runner_note` is the companion truth (see
+/// [`resume_runner_note`]) — `None` keeps the clean geometry.
 pub(crate) fn resume_form_rows(
     agent: &str,
     title: &str,
     prompt: &TextEditor,
+    runner_note: Option<&(String, String)>,
 ) -> (&'static str, Vec<Line<'static>>, usize) {
+    let mut rows = vec![
+        Line::from(Span::styled(
+            "continue in place, with full context:",
+            Style::new().fg(PAL.subtext),
+        )),
+        Line::from(Span::styled(
+            format!("  {}", shorten(crate::dialogs::display_title(title), 60)),
+            Style::new().fg(PAL.text),
+        )),
+        Line::from(""),
+        form_line("prompt", prompt, true),
+    ];
+    if let Some((runs, covers)) = runner_note {
+        rows.push(Line::from(""));
+        rows.push(Line::from(Span::styled(
+            runs.clone(),
+            Style::new().fg(PAL.accent),
+        )));
+        rows.push(Line::from(Span::styled(
+            covers.clone(),
+            Style::new().fg(PAL.subtext),
+        )));
+    }
+    rows.push(Line::from(""));
+    rows.push(Line::from(Span::styled(
+        // The host's word, not a bare "the host" (the 914 dictionary):
+        // the resume dispatches to a NAMED host — on a same-named
+        // fleet the id-word is the honest one.
+        format!("⏎ resumes on {agent} · esc cancel"),
+        Style::new().fg(PAL.subtext),
+    )));
     (
         " resume this dialog ",
-        vec![
-            Line::from(Span::styled(
-                "continue in place, with full context:",
-                Style::new().fg(PAL.subtext),
-            )),
-            Line::from(Span::styled(
-                format!("  {}", shorten(crate::dialogs::display_title(title), 60)),
-                Style::new().fg(PAL.text),
-            )),
-            Line::from(""),
-            form_line("prompt", prompt, true),
-            Line::from(""),
-            Line::from(Span::styled(
-                // The host's word, not a bare "the host" (the 914 dictionary):
-                // the resume dispatches to a NAMED host — on a same-named
-                // fleet the id-word is the honest one.
-                format!("⏎ resumes on {agent} · esc cancel"),
-                Style::new().fg(PAL.subtext),
-            )),
-        ],
+        rows,
         3, // the editor row
     )
 }
@@ -2903,7 +2946,7 @@ mod rows_tests {
             rows[0]
         );
         // Resume: the hint names the host the dialog continues on.
-        let (_, rows, _) = resume_form_rows("kkk", "session s1", &TextEditor::new("", true));
+        let (_, rows, _) = resume_form_rows("kkk", "session s1", &TextEditor::new("", true), None);
         let hint = rows.iter().map(|l| l.to_string()).collect::<String>();
         assert!(
             hint.contains("resumes on kkk"),
@@ -3025,6 +3068,65 @@ mod rows_tests {
             text.matches('•').count(),
             "sk-abc123def456".chars().count(),
             "one bullet per character: {text}"
+        );
+    }
+
+    // --- wave 1426: the resume door speaks the runner truth — the peer's
+    // --- resume leg derives the command from the PROVIDER and ignores the
+    // --- `--local-runner` override (the live walk: the shim ran the
+    // --- workflow tasks, the resume ran the real CLI and spent quota) ---
+
+    #[test]
+    fn the_resume_door_names_the_runner_truth_for_its_own_companion() {
+        let companion = Some(("cid-1".to_string(), "/tmp/shim".to_string()));
+        let (runs, covers) = resume_runner_note(&companion, "cid-1", "opencode")
+            .expect("the companion's door speaks");
+        assert!(runs.contains("opencode"), "what will run, named: {runs}");
+        assert!(runs.contains("CLI"), "runs: {runs}");
+        assert!(
+            covers.contains("runner override") && covers.contains("autonomous"),
+            "what the override covers: {covers}"
+        );
+        // The rows carry the note ABOVE the footer; the prompt row is
+        // unmoved (the note sits below it, the clean editor index).
+        let (_, rows, editor) = resume_form_rows(
+            "local",
+            "session s1",
+            &TextEditor::new("", true),
+            Some(&(runs, covers)),
+        );
+        let texts: Vec<String> = rows.iter().map(line_text).collect();
+        let note_pos = texts
+            .iter()
+            .position(|t| t.contains("opencode's own CLI"))
+            .expect("the runs line renders");
+        let footer_pos = texts
+            .iter()
+            .position(|t| t.contains("esc cancel"))
+            .expect("the footer renders");
+        assert!(note_pos < footer_pos, "the note sits above the footer");
+        assert_eq!(editor, 3, "the prompt row is unmoved");
+    }
+
+    #[test]
+    fn a_foreign_host_named_local_inherits_no_runner_word() {
+        // The 909 law: the name is display, the id is the address — a
+        // host merely NAMED "local" is not this console's companion.
+        let companion = Some(("cid-1".to_string(), "/tmp/shim".to_string()));
+        assert!(resume_runner_note(&companion, "other-id", "opencode").is_none());
+        // No override (the auto-detected CLI is what a resume runs — no
+        // surprise): no word either.
+        assert!(resume_runner_note(&None, "cid-1", "opencode").is_none());
+    }
+
+    #[test]
+    fn the_clean_geometry_keeps_when_no_override_is_set() {
+        let (_, rows, _) =
+            resume_form_rows("local", "session s1", &TextEditor::new("", true), None);
+        let joined = rows.iter().map(line_text).collect::<String>();
+        assert!(
+            !joined.contains("runner override"),
+            "no surprise, no word: {joined}"
         );
     }
 
@@ -3267,7 +3369,7 @@ mod form_window_tests {
             "key: {}",
             rows.last().unwrap()
         );
-        let (_, rows, _) = resume_form_rows("kkk", "session s1", &TextEditor::new("", true));
+        let (_, rows, _) = resume_form_rows("kkk", "session s1", &TextEditor::new("", true), None);
         assert!(
             rows.last().unwrap().to_string().contains("esc cancel"),
             "resume: {}",

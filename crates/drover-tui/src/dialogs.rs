@@ -213,6 +213,7 @@ pub(crate) fn picker_key(
                         left = true;
                         ui.modal = Some(Modal::ResumeForm {
                             agent: agent.clone(),
+                            agent_id: agent_id.clone(),
                             provider: s.provider.clone(),
                             id: s.id.clone(),
                             title: s.title.clone(),

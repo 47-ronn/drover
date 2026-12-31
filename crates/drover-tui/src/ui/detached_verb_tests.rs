@@ -72,6 +72,7 @@ fn resume_enter_returns_at_once_and_the_answer_speaks_from_the_drain() {
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(Modal::ResumeForm {
         agent: "local".into(),
+        agent_id: "aid".into(),
         provider: "opencode".into(),
         id: "s9".into(),
         title: "fix the build".into(),
@@ -122,6 +123,7 @@ fn resume_submit_on_an_autonomous_off_host_refuses_before_the_wire() {
     let board = ui.board.blocking_read().clone();
     ui.modal = Some(Modal::ResumeForm {
         agent: "local".into(),
+        agent_id: "aid".into(),
         provider: "opencode".into(),
         id: "s9".into(),
         title: "fix the build".into(),
@@ -217,26 +219,35 @@ fn the_dialog_chain_speaks_the_hosts_name_not_its_uuid() {
             cursor,
             win,
             ..
-        } => crate::dialogs::picker_key(
-            &mut ui,
-            agent,
-            agent_id,
-            sessions,
-            active,
-            cursor,
-            crate::text_editor::TextEditor::new("", false),
-            false,
-            win,
-            &press(KeyCode::Enter),
-        )
-        .unwrap(),
-        _ => unreachable!(),
-    }
-    match &ui.modal {
-        Some(Modal::ResumeForm { agent, .. }) => {
-            assert_eq!(agent, "local", "the resume form speaks the name");
+        } => {
+            let host_id = agent_id.clone();
+            crate::dialogs::picker_key(
+                &mut ui,
+                agent,
+                agent_id,
+                sessions,
+                active,
+                cursor,
+                crate::text_editor::TextEditor::new("", false),
+                false,
+                win,
+                &press(KeyCode::Enter),
+            )
+            .unwrap();
+            match &ui.modal {
+                Some(Modal::ResumeForm {
+                    agent, agent_id, ..
+                }) => {
+                    assert_eq!(agent, "local", "the resume form speaks the name");
+                    assert_eq!(
+                        agent_id, &host_id,
+                        "the HOST's id rides the door (the 909 law — the runner word aims by it)"
+                    );
+                }
+                other => panic!("⏎ on a resumable row opens the resume form, got {other:?}"),
+            }
         }
-        other => panic!("⏎ on a resumable row opens the resume form, got {other:?}"),
+        _ => unreachable!(),
     }
 }
 
@@ -1208,6 +1219,7 @@ fn every_form_refuses_an_empty_contract_in_form() {
             "resume (prompt)",
             Modal::ResumeForm {
                 agent: "local".into(),
+                agent_id: "aid".into(),
                 provider: "opencode".into(),
                 id: "s9".into(),
                 title: "fix the build".into(),

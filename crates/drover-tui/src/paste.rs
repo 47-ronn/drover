@@ -234,6 +234,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
         }
         Some(Modal::ResumeForm {
             agent,
+            agent_id,
             provider,
             id,
             title,
@@ -242,6 +243,7 @@ fn paste_modal(ui: &mut Ui, raw: &str) -> Result<()> {
             prompt.insert(&line);
             ui.modal = Some(Modal::ResumeForm {
                 agent,
+                agent_id,
                 provider,
                 id,
                 title,
