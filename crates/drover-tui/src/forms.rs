@@ -326,7 +326,35 @@ pub(crate) fn send_form_key(
                 .queue_envelope(t.trim(), &topic_s, pl.trim(), &from)
             {
                 Ok(env) => {
-                    toast(ui, format!("message → {}", env.to_agent), false);
+                    // The submit already consults the roster (the send-only
+                    // refusal above) — the same snapshot answers the
+                    // UNKNOWN receiver: no agent by this name means the
+                    // letter can only wait for a host that may never join.
+                    // A snapshot warning, not a refusal (the 1041 law: the
+                    // room is live, the host may join; `x` is the deadline)
+                    // — but the words ride the SUBMIT toast, not a later
+                    // retry note the operator must go find (live find,
+                    // wave 1416: a typo'd `to` toasted plain success and
+                    // the only truth sat in the inbox's ◐ row).
+                    let known = ui
+                        .board
+                        .blocking_read()
+                        .agents
+                        .iter()
+                        .any(|a| a.name == env.to_agent || a.id == env.to_agent);
+                    if known {
+                        toast(ui, format!("message → {}", env.to_agent), false);
+                    } else {
+                        toast(
+                            ui,
+                            format!(
+                                "message → {} — no agent named '{}' in the roster; \
+                                 the letter waits for it (x withdraws)",
+                                env.to_agent, env.to_agent
+                            ),
+                            true,
+                        );
+                    }
                     let _ = ui.wake.try_send(());
                 }
                 Err(e) => toast(ui, format!("send: {e:#}"), true),
@@ -2634,6 +2662,77 @@ mod rows_tests {
             .expect("the queued letter");
         assert_eq!(e.topic, "msg", "an empty topic defaults honestly");
         assert_eq!(e.payload, "the letter the form promised");
+    }
+
+    /// Wave 1416 (live find): the submit consults the roster it already
+    /// reads (the send-only refusal) about the UNKNOWN receiver too —
+    /// a typo'd `to` used to toast plain success and the only truth sat
+    /// in the inbox's ◐ row. A snapshot warning, not a refusal (the 1041
+    /// law: the room is live, the host may join; `x` is the deadline).
+    #[test]
+    fn the_submit_names_an_unknown_receiver() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        send_form_key(
+            &mut ui,
+            2,
+            crate::text_editor::TextEditor::from("peach-host"),
+            crate::text_editor::TextEditor::default(),
+            crate::text_editor::TextEditor::from("body"),
+            None,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        assert!(
+            ui.toasts.iter().any(|t| {
+                t.text().contains("message → peach-host")
+                    && t.text()
+                        .contains("no agent named 'peach-host' in the roster")
+                    && t.text().contains("x withdraws")
+            }),
+            "the unknown receiver speaks at the door: {:?}",
+            ui.toasts
+        );
+        // The letter still queues (the room may gain the host later —
+        // the engine knocks every cooldown; `x` is the deadline).
+        let mail = ui.store.envelopes().expect("rows");
+        assert!(
+            mail.iter()
+                .any(|e| e.to_agent == "peach-host" && e.state == "queued"),
+            "the letter waits in the store"
+        );
+    }
+
+    /// A receiver the roster KNOWS keeps the quiet success word — the
+    /// warning is the roster-miss's own, never a constant suspicion.
+    #[test]
+    fn the_submit_stays_quiet_for_a_known_receiver() {
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        {
+            let a = crate::ui::direct_mode_tests::agent("local");
+            ui.board.blocking_write().agents = vec![a];
+        }
+        send_form_key(
+            &mut ui,
+            2,
+            crate::text_editor::TextEditor::from("local"),
+            crate::text_editor::TextEditor::default(),
+            crate::text_editor::TextEditor::from("body"),
+            None,
+            &KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        )
+        .expect("submit");
+        assert!(
+            ui.toasts.iter().any(|t| t.text() == "message → local"),
+            "the quiet verdict: {:?}",
+            ui.toasts
+        );
+        assert!(
+            !ui.toasts
+                .iter()
+                .any(|t| t.text().contains("no agent named")),
+            "a known receiver earns no suspicion: {:?}",
+            ui.toasts
+        );
     }
 
     #[test]
