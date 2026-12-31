@@ -261,6 +261,23 @@ pub(crate) fn log_path_for(db: Option<&std::path::Path>) -> std::path::PathBuf {
         .join("drover.log")
 }
 
+/// The console's log mouth: make the dir, then open append. A missing
+/// parent dir is MADE (the common `--db <fresh-dir>/e2e.db` typo — the
+/// store side would have made it anyway), and a STILL refused file comes
+/// back as `Err` with its own cause — the CALLER decides the drop, this
+/// function never kills the boot (trim_log's law below is the house law:
+/// an unopenable log is better than no console). Pure enough to pin:
+/// both refusal shapes are unit-tested next door.
+pub(crate) fn open_console_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+}
+
 /// Bound the log at boot: past `cap` bytes keep only the newest `keep`
 /// (snapped to a line boundary) under an honest cut marker, and the
 /// WHOLE pre-trim file survives one generation deep as `<log>.1`
@@ -350,20 +367,47 @@ async fn main() -> Result<()> {
     let log_path = log_path_for(Some(&cfg.db_path));
     let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    // The log mouth's fact (waves 1431): what the console branch below
+    // opened for diagnostics — `None` when it refused (named drop) and
+    // for verbs/headless (no console mouth at all).
+    let mut log_mouth: Option<std::path::PathBuf> = None;
     if is_console {
         trim_log(&log_path, LOG_CAP, LOG_KEEP);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)?;
-        // The log names its own silent holes (BACKLOG #55, the wave-1103
-        // find: an 86s subscriber stall looked like "not drawing" in
-        // archaeology). Straight into the stream, not via tracing — the
-        // suspect IS tracing's path.
-        tracing_subscriber::fmt()
-            .with_env_filter(log_filter)
-            .with_writer(std::sync::Mutex::new(log_gap::GapWatch::new(file)))
-            .init();
+        // The log mouth obeys trim_log's own law (above): an unopenable
+        // log is better than no console. The old `?` killed the boot
+        // BEFORE the store's in-memory contract could ever apply — a
+        // refused `--db` dir died at the log, not at the store, and the
+        // README's "runs the session in memory — F4 carries the STORE:
+        // word" was unreachable for exactly the shapes it promises. Now:
+        // a missing dir is made (open_console_log), a still-refused file
+        // is a NAMED drop (stderr, pre-TUI — the word survives in the
+        // pane scrollback), the session boots, and the store's own law
+        // speaks downstream (F4 STORE row, verbs refuse rc 3).
+        log_mouth = match crate::open_console_log(&log_path) {
+            Ok(file) => {
+                // The log names its own silent holes (BACKLOG #55, the
+                // wave-1103 find: an 86s subscriber stall looked like
+                // "not drawing" in archaeology). Straight into the
+                // stream, not via tracing — the suspect IS tracing's
+                // path.
+                tracing_subscriber::fmt()
+                    .with_env_filter(log_filter)
+                    .with_writer(std::sync::Mutex::new(log_gap::GapWatch::new(file)))
+                    .init();
+                Some(log_path.clone())
+            }
+            Err(e) => {
+                eprintln!(
+                    "drover: log file {} refused ({e}) — engine diagnostics are dropped this session",
+                    log_path.display()
+                );
+                tracing_subscriber::fmt()
+                    .with_env_filter(log_filter)
+                    .with_writer(std::sync::Mutex::new(std::io::sink()))
+                    .init();
+                None
+            }
+        };
     } else {
         // The documented route (the comment above): STDERR, not the fmt()
         // default. The default writer is STDOUT — a detached daemon's every
@@ -407,6 +451,7 @@ async fn main() -> Result<()> {
     let ui_overrides = UiO {
         scrollback_lines: cli.scrollback_lines,
         poll_ms: cli.poll_ms,
+        log_mouth,
     };
 
     match &cli.cmd {
@@ -459,12 +504,17 @@ async fn main() -> Result<()> {
     }
 }
 
-/// P3 #11: per-flag overrides for the `[ui]` settings file. Grouped so
-/// `run_console` stays one argument under the clippy too-many-arguments bar;
+/// P3 #11: per-flag overrides for the `[ui]` settings file, plus the
+/// console's log-mouth boot fact (wave 1431) — grouped so `run_console`
+/// stays one argument under the clippy too-many-arguments bar;
 /// each `None` means "let config.toml (or the default) decide".
 struct UiO {
     scrollback_lines: Option<u32>,
     poll_ms: Option<u64>,
+    /// What main() opened for the console's diagnostics — `None` when the
+    /// file refused (a named drop) or when there is no console mouth at
+    /// all (verbs/headless trace stderr).
+    log_mouth: Option<std::path::PathBuf>,
 }
 
 /// Default mode: local agent companion + engine + console (or headless
@@ -500,9 +550,32 @@ async fn run_console(
     // The local agent companion (Herdr's "your machine is a first-class
     // peer"): drover standalone is a complete fleet — panes, autonomous
     // tasks, file ops on THIS machine through the same room.
-    let companion =
-        drover_core::localagent::spawn(cfg, local_runner, no_local_agent, Some(&store))?
-            .map(std::sync::Arc::new);
+    // The companion's world lives under the store's dir (`<db dir>/local-agent/`)
+    // — a refused `--db` parent makes it unmakeable, and the old `?` killed
+    // the boot at THIS wall after the log mouth had already learned to
+    // yield (wave 1431: the store's in-memory contract must stay reachable).
+    // The boot continues WITHOUT the local peer, named twice — stderr now
+    // (pre-TUI, the pane scrollback keeps it) and a boot toast in-session;
+    // the respawn watch's own contract already speaks the same class on
+    // the journal (its Err branch: the line, the warn, the stand-down).
+    let companion = match drover_core::localagent::spawn(
+        cfg,
+        local_runner,
+        no_local_agent,
+        Some(&store),
+    ) {
+        Ok(c) => c.map(std::sync::Arc::new),
+        Err(e) => {
+            let why = format!("{e:#}");
+            eprintln!(
+                "drover: local agent companion refused ({why}) — this session runs without the local peer"
+            );
+            boot_notes.push(format!(
+                "local agent companion refused: {why} — the session runs without the local peer"
+            ));
+            None
+        }
+    };
 
     let shared_board = board::shared();
     // The join-watch says what the spawn line can't: a stale binary can
@@ -596,6 +669,11 @@ async fn run_console(
                 reload,
                 stop: drover_core::signals::install_stop_flag(),
                 liveness: liveness.clone(),
+                // The log mouth's truth: where diagnostics ACTUALLY go,
+                // `None` when the file refused at boot and the session
+                // runs mouthless (F4 must not masquerade a dead path —
+                // the wave-1219 law, carried by the boot fact now).
+                log_mouth: ui_overrides.log_mouth.clone(),
                 // The resume door's truth (wave 1426): the companion's
                 // pinned id + the runner override, when both exist — the
                 // peer's resume leg ignores the override and the door
@@ -623,7 +701,41 @@ async fn run_console(
 
 #[cfg(test)]
 mod log_path_tests {
-    use super::trim_log;
+    use super::{open_console_log, trim_log};
+
+    /// The mouth never kills the boot (wave 1431): a missing parent dir
+    /// is MADE — the common `--db <fresh-dir>/e2e.db` typo used to die at
+    /// the log's open (`Error: No such file or directory`) before the
+    /// store's own create_dir_all could ever run; the reverse — a refused
+    /// file (the parent IS a file) — comes back `Err` with its own cause,
+    /// which the boot turns into a named drop instead of an exit.
+    #[test]
+    fn a_missing_log_dir_is_made_and_a_refused_file_reports() {
+        let base = std::env::temp_dir().join(format!("drover-mouth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // Missing dir: made, file open, appendable.
+        let fresh = base.join("fresh-place").join("drover.log");
+        let f = open_console_log(&fresh).expect("a missing dir is made, not fatal");
+        assert!(fresh.is_file(), "the log file exists at the fresh path");
+        use std::io::Write as _;
+        writeln!(&f, "first diagnostic").unwrap();
+        let f2 = open_console_log(&fresh).expect("re-open appends");
+        writeln!(&f2, "second diagnostic").unwrap();
+        let text = std::fs::read_to_string(&fresh).unwrap();
+        assert_eq!(text, "first diagnostic\nsecond diagnostic\n");
+        // Refused file: Err carries the cause — no panic, no silent Ok.
+        std::fs::create_dir_all(&base).unwrap();
+        let wall = base.join("not-a-dir");
+        std::fs::write(&wall, b"x").unwrap();
+        let refused = open_console_log(&wall.join("drover.log"));
+        let err = refused.expect_err("a file-parent path refuses with its cause");
+        assert!(
+            err.to_string().contains("directory") || err.raw_os_error().is_some(),
+            "the cause is the open's own: {err}"
+        );
+        std::fs::remove_file(&wall).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// The log lives NEXT TO THE STORE — the F4 settings row shows it, so
     /// "where do the engine diagnostics go" is answered in the console

@@ -37,6 +37,7 @@ pub(crate) fn bare() -> Ui {
         send_tx,
         read_tx,
         companion_runner: None,
+        log_mouth: None,
         strip_host: None,
         view: View::Hosts,
         agent_idx: 0,

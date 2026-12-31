@@ -254,6 +254,7 @@ pub(crate) fn ui_on_engine(
         send_tx,
         read_tx,
         companion_runner: None,
+        log_mouth: None,
         strip_host: Some("a1".into()), // silent_host()'s id — the wave-912 keyspace
         view: View::Screen,
         agent_idx: 0,

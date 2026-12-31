@@ -265,6 +265,7 @@ pub(crate) fn bare_ui_at(db: std::path::PathBuf) -> Ui {
         send_tx,
         read_tx,
         companion_runner: None,
+        log_mouth: None,
         strip_host: None,
         view: View::Hosts,
         agent_idx: 0,

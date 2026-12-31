@@ -51,7 +51,7 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
         Modal::Settings => crate::settings::settings_rect(
             area,
             &ui.cfg,
-            &ui.log_path(),
+            ui.log_mouth(),
             ui.store.store_word().as_deref(),
         ),
         // Host diag (wave 1157): fixed-content — the box is what its own
@@ -414,7 +414,7 @@ pub(super) fn render_modal(f: &mut ratatui::Frame, area: Rect, ui: &mut Ui, moda
             f,
             popup,
             &ui.cfg,
-            &ui.log_path(),
+            ui.log_mouth(),
             ui.store.store_word().as_deref(),
         );
         return;

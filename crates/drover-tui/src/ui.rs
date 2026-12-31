@@ -1543,6 +1543,10 @@ pub(crate) struct Ui {
     /// there is no companion or no override (no surprise, no word — the
     /// conditional-word law).
     pub(crate) companion_runner: Option<(String, String)>,
+    /// The log mouth's truth (see [`ConsoleBoot::log_mouth`]): `Some` =
+    /// the file diagnostics go to; `None` = the boot's open refused — the
+    /// mouth is dropped this session and the settings row says so.
+    pub(crate) log_mouth: Option<std::path::PathBuf>,
     /// Envelope ids the operator JUST withdrew (`x` in the inbox): the row's
     /// ✗ is local truth until the engine's next publish confirms it. The
     /// board is a tick-cadence (`BOARD_TICK_SECS`) snapshot and the live refresh used to clobber
@@ -2040,12 +2044,12 @@ impl Ui {
 
     /// Wave 197: apply a freshly loaded `[ui]` config live — notify mode,
     /// scrollback, poll cadence. The file edits apply without a restart.
-    /// The log file THIS console writes: next to the store's own path —
-    /// the same resolution the boot used when it opened the file (the
-    /// wave-1219 root: F4 must answer where the diagnostics ACTUALLY go,
-    /// resolved from the store, not an argv guess that missed `--db=X`).
-    pub(crate) fn log_path(&self) -> std::path::PathBuf {
-        crate::log_path_for(Some(self.store.path()))
+    /// The log mouth THIS console writes (the wave-1431 re-root of the
+    /// wave-1219 law): the boot's fact, not a formula re-derived from the
+    /// store's path — a refused open hands back `None` and the settings
+    /// row must say "dropped" instead of masquerading a dead path.
+    pub(crate) fn log_mouth(&self) -> Option<&std::path::Path> {
+        self.log_mouth.as_deref()
     }
 
     pub(crate) fn apply_ui_config(&mut self, cfg: &drover_core::config::UiConfig) {
@@ -2075,6 +2079,13 @@ pub(crate) struct ConsoleBoot {
     /// [`Ui::companion_runner`]): the pinned id + the `--local-runner`
     /// override, when both exist.
     pub companion_runner: Option<(String, String)>,
+    /// The log mouth's truth (the wave-1431 find): the file THIS console
+    /// opened for diagnostics, `None` when it refused at boot — the
+    /// session runs mouthless (stderr carried the drop word) and F4 must
+    /// say so instead of masquerading the dead path (the wave-1219 law:
+    /// the row answers where diagnostics ACTUALLY go, now a boot fact
+    /// rather than a formula re-derived from the store's path).
+    pub log_mouth: Option<std::path::PathBuf>,
 }
 
 /// Has config.toml changed since the last check? Updates the tracker.
@@ -2143,6 +2154,7 @@ fn app(
         send_tx,
         read_tx,
         companion_runner: boot.companion_runner,
+        log_mouth: boot.log_mouth,
         strip_host: None,
         view: View::Screen,
         agent_idx: 0,
