@@ -69,7 +69,10 @@ import {
   sessionOwnerOf,
   sessionStreamScope,
   sessionStreamSnapshotFrame,
-  sessionTranscriptOf,
+  mapSessionTranscript,
+  readTranscript,
+  transcriptEntriesOf,
+  transcriptPageOf,
 } from "../compozy/web/src/integrations/bridge-sessions.ts";
 
 import {
@@ -2565,16 +2568,70 @@ test("the by-id proof wraps the same detail; the owner projection is three field
   }, "the ownership surface carries no agent/provider/transcript words");
 });
 
-test("the transcript is honestly empty inside their paging frame", () => {
-  const asked = sessionTranscriptOf(new URLSearchParams("limit=50"));
-  assert.deepEqual(asked.entries, [], "no structured conversation lives in the fleet");
+test("the transcript page is their paging frame around the host's messages", () => {
+  // The owner's find (2026-12-31): the transcript used to be honestly
+  // empty, and a dialog with a whole history read "Send … a message to
+  // get started". The page frame is still theirs: epoch/generation zero,
+  // the ask echoed, max_sequence the last entry's number.
+  const asked = transcriptPageOf(new URLSearchParams("limit=50"), transcriptEntriesOf("ses_a", [
+    { role: "user", text: "what blocks the release?" },
+    { role: "assistant", text: "the gate" },
+  ]));
+  assert.deepEqual(asked.entries, [
+    {
+      message: { id: "ses_a-m1", role: "user", parts: [{ type: "text", text: "what blocks the release?", state: "done" }] },
+      sequence: 1,
+      start_sequence: 1,
+    },
+    {
+      message: { id: "ses_a-m2", role: "assistant", parts: [{ type: "text", text: "the gate", state: "done" }] },
+      sequence: 2,
+      start_sequence: 2,
+    },
+  ], "their thread vocabulary: the role and one done text part, sequenced from 1");
   assert.equal(asked.epoch, 0);
   assert.equal(asked.generation, 0);
   assert.equal(asked.has_older, false);
-  assert.equal(asked.max_sequence, 0, "nothing was ever sequenced");
+  assert.equal(asked.max_sequence, 2);
   assert.equal(asked.limit, 50, "the ask echoes back");
-  const unasked = sessionTranscriptOf(SP);
+  const unasked = transcriptPageOf(SP, []);
   assert.equal(unasked.limit, 0);
+  assert.deepEqual(unasked.entries, [], "a host with no history: honestly empty");
+});
+
+test("the transcript door reads the host once, and a silent host is a 503 — never a fake empty page", async () => {
+  // The read is the console's own (SessionGet through `session_transcript`,
+  // the agent / provider / dialog id the bridge resolves from the catalog).
+  const reads = [];
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        if (cmd === "session_transcript") {
+          reads.push(args);
+          if (args.id === "ses_b") return Promise.reject(new Error("peer silent, call abandoned"));
+          return Promise.resolve([{ role: "user", text: "an old question" }]);
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const page = await droverFetch("http://local/api/workspaces/drover/sessions/ses_a/transcript?limit=100").then((r) => r.json());
+  assert.equal(page.entries.length, 1);
+  assert.equal(page.entries[0].message.parts[0].text, "an old question");
+  assert.equal(page.entries[0].message.role, "user");
+  assert.equal(page.max_sequence, 1);
+  assert.deepEqual(reads, [{ agent: "kkk", provider: "opencode", id: "ses_a" }], "one read, to the dialog's own host");
+  const unknown = await droverFetch("http://local/api/sessions/ses_nope/transcript");
+  assert.equal(unknown.status, 404, "no such dialog: their 404 word");
+  const silent = await droverFetch("http://local/api/workspaces/drover/sessions/ses_b/transcript");
+  assert.equal(silent.status, 503, "a host that does not answer is not an empty conversation");
+  assert.match(await silent.text(), /did not answer the transcript read/);
+  assert.ok(readTranscript, "the live-tail's snapshot reads the same door");
+  const read = await readTranscript(STATE, "ses_a");
+  assert.equal(read.entries.length, 1, "one read, one derivation: the stream speaks the same entries");
+  assert.ok(mapSessionTranscript, "the fetch door");
 });
 
 test("the live-tail stream is one honest snapshot at open, then quiet", () => {
@@ -2583,9 +2640,11 @@ test("the live-tail stream is one honest snapshot at open, then quiet", () => {
   assert.equal(scope.sessionId, "ses_a");
   assert.equal(sessionStreamScope("/api/workspaces/drover/sessions/ses_a/prompt"), null,
     "the prompt door is a fetch, not a stream");
-  const frame = sessionStreamSnapshotFrame("ses_a");
+  const frame = sessionStreamSnapshotFrame("ses_a", []);
   assert.equal(frame.event, "transcript_snapshot");
-  assert.equal(frame.data.reset, true, "the snapshot IS the whole truth");
+  // reset: false — an attach re-serves the same ledger; their client reads a
+  // resetting snapshot over loaded history as a stated rewrite.
+  assert.equal(frame.data.reset, false);
   assert.deepEqual(frame.data.entries, []);
   assert.equal(frame.data.max_sequence, 0);
   assert.equal(frame.data.session_id, "ses_a");

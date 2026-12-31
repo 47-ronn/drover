@@ -738,6 +738,34 @@ async fn dialog_steer(
     Ok(())
 }
 
+/// `session_transcript` — the session page's history door (the live find,
+/// 2026-12-31: a dialog with a whole history behind it read "Send … a
+/// message to get started" — the bridge's transcript was honestly empty
+/// because no door ever asked the host). The console's own transcript
+/// read (`SessionGet` over the UiRequest channel): the host flattens the
+/// conversation to messages. The core refuses a send-only host before the
+/// wire. The log carries the host, provider, dialog id and the message
+/// count — never the words (a conversation's privacy is its own).
+#[tauri::command]
+async fn session_transcript(
+    fleet: tauri::State<'_, Fleet>,
+    agent: String,
+    provider: String,
+    id: String,
+) -> Result<Vec<drover_core::remote_agents_shared::SessionMessage>, String> {
+    let messages =
+        drover_core::tasks::session_transcript(&fleet.board, &fleet.req, &agent, &provider, &id)
+            .await?;
+    tracing::info!(
+        agent = %agent,
+        provider = %provider,
+        dialog = %id,
+        messages = messages.len(),
+        "session_transcript — the host's conversation, whole"
+    );
+    Ok(messages)
+}
+
 /// `dialog_task_state` — the queue strip's truth door: the store's own
 /// status word for the tracked resume task (BACKLOG #29), `None` when the
 /// id is untracked. The store IS the poll's truth — the engine keeps the
@@ -1629,6 +1657,7 @@ pub fn run() {
             wf_transcript,
             dialog_resume,
             dialog_cancel,
+            session_transcript,
             dialog_steer,
             dialog_task_state,
             provider_catalog,

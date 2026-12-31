@@ -167,21 +167,102 @@ export function sessionOwnerOf(
   };
 }
 
-// The transcript: the fleet has no structured conversation for a
-// dialog — entries honestly empty. Their schema wants the paging frame
-// around the emptiness (epoch/generation/max_sequence zero — nothing
-// was ever sequenced; limit echoes the ask, 0 when unasked).
-export function sessionTranscriptOf(query: URLSearchParams): Record<string, unknown> {
+// The transcript: the host's OWN conversation, read through the app's
+// `session_transcript` door (remote-agents `SessionGet` — the console's
+// transcript read; the host flattens tool and structured parts to text).
+// Until the live find of 2026-12-31 this was honestly empty — and a
+// dialog with a whole history behind it read "Send … a message to get
+// started" (the owner's find: this IS the history from that computer).
+export interface HostMessage {
+  role: string;
+  text: string;
+  ts?: number;
+  waiting?: string;
+}
+
+/** Their transcript entry: the message in their thread vocabulary (the
+ * role, one done text part), sequenced 1..n in the host's order. */
+export function transcriptEntriesOf(
+  sessionId: string,
+  messages: HostMessage[]
+): Array<Record<string, unknown>> {
+  return messages.map((m, index) => {
+    const sequence = index + 1;
+    return {
+      message: {
+        id: `${sessionId}-m${sequence}`,
+        role: m.role,
+        parts: [{ type: "text", text: m.text, state: "done" }],
+      },
+      sequence,
+      start_sequence: sequence,
+    };
+  });
+}
+
+/** Their paging frame around the entries: epoch/generation zero — the
+ * one ledger since boot, the SAME words the stream's snapshot speaks
+ * (their merge reads a mismatch as a reset between the two doors);
+ * limit echoes the ask, 0 when unasked. */
+export function transcriptPageOf(query: URLSearchParams, entries: unknown[]): Record<string, unknown> {
   const askedLimit = Number(query.get("limit") ?? 0);
-  const frame: Record<string, unknown> = {
-    entries: [],
+  return {
+    entries,
     epoch: 0,
     generation: 0,
     has_older: false,
-    max_sequence: 0,
+    max_sequence: entries.length,
+    limit: Number.isFinite(askedLimit) && askedLimit > 0 ? askedLimit : 0,
   };
-  frame.limit = Number.isFinite(askedLimit) && askedLimit > 0 ? askedLimit : 0;
-  return frame;
+}
+
+type TranscriptRead =
+  | { entries: Array<Record<string, unknown>>; refusal?: undefined }
+  | { refusal: Response; entries?: undefined };
+
+/** One transcript read per page open / stream open — an attach, not a
+ * poll (the 676 rule prices polls). No such dialog → their 404 word. A
+ * send-only host has no transcript truth to ask → the empty page (what
+ * it always was). A command-capable host that does not answer → their
+ * 503 (transient; their query retries) — never a fake "no messages":
+ * silence about a conversation is not an empty conversation. */
+export async function readTranscript(snap: Snapshot, sessionId: string): Promise<TranscriptRead> {
+  const found = findDialog(snap, sessionId);
+  if (!found) {
+    return {
+      refusal: json(404, { error: { code: "session_not_found", message: `drover: no dialog ${sessionId}` } }),
+    };
+  }
+  const host = snap.agents.find((a) => a.name === found.agentName);
+  if (!host || host.send_only) return { entries: [] };
+  const t = tauri();
+  if (!t) return { refusal: errorPayload(503, "drover: no shell") };
+  let answer: unknown;
+  try {
+    answer = await t.core.invoke("session_transcript", {
+      agent: found.agentName,
+      provider: found.dialog.provider,
+      id: sessionId,
+    });
+  } catch (e) {
+    return {
+      refusal: errorPayload(503, `drover: ${found.agentName} did not answer the transcript read — ${String(e)}`),
+    };
+  }
+  const messages = Array.isArray(answer)
+    ? answer.filter((m): m is HostMessage => m !== null && typeof m === "object")
+    : [];
+  return { entries: transcriptEntriesOf(sessionId, messages) };
+}
+
+export function mapSessionTranscript(
+  snap: Snapshot,
+  sessionId: string,
+  query: URLSearchParams
+): Promise<Response> {
+  return readTranscript(snap, sessionId).then((read) =>
+    read.refusal ? read.refusal : json(200, transcriptPageOf(query, read.entries))
+  );
 }
 
 // The live-tail stream lives on the NATIVE EventSource surface (their
@@ -201,17 +282,26 @@ export function paletteStreamScope(pathname: string): boolean {
 }
 
 // The one connect frame: their snapshot vocabulary, the fleet's whole
-// transcript truth (empty, reset — nothing was ever sequenced).
-export function sessionStreamSnapshotFrame(sessionId: string): { event: string; data: unknown } {
+// transcript truth — the host's own conversation, the same entries the
+// transcript door serves (one read, one derivation: agreement by
+// construction). `reset: false` is the honest word: their client reads a
+// resetting snapshot over loaded history as a STATED REWRITE ("The
+// conversation history changed while you were away" — found live the
+// first time this frame carried words), and an attach re-serves the same
+// ledger; entries merge by sequence, so the two doors never double a line.
+export function sessionStreamSnapshotFrame(
+  sessionId: string,
+  entries: Array<Record<string, unknown>>
+): { event: string; data: unknown } {
   return {
     event: "transcript_snapshot",
     data: {
-      entries: [],
+      entries,
       epoch: 0,
       generation: 0,
       has_older: false,
-      max_sequence: 0,
-      reset: true,
+      max_sequence: entries.length,
+      reset: false,
       session_id: sessionId,
       reason: "boot",
     },
@@ -571,8 +661,11 @@ export async function routeSessions(ctx: RouteCtx): Promise<Response | null> {
   const sessionTranscript =
     /^\/api\/(?:workspaces\/[^/]+\/)?sessions\/([^/]+)\/transcript$/.exec(path);
   if (sessionTranscript && method === "GET") {
+    const sid = decodeURIComponent(sessionTranscript[1] ?? "");
     report(key, "mapped");
-    return Promise.resolve(json(200, sessionTranscriptOf(query)));
+    return snapshot().then((s) =>
+      s ? mapSessionTranscript(s, sid, query) : errorPayload(503, "drover: no snapshot"),
+    );
   }
 
   // The session page's second-tier reads (the live find, 2026-12-30: nine

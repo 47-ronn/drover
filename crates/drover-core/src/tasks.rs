@@ -225,6 +225,48 @@ pub async fn dialog_steer(
     }
 }
 
+/// `session_transcript` — the session page's history door (the live find,
+/// 2026-12-31: a dialog with a whole history behind it read "Send … a
+/// message to get started", because no door ever asked the host for it).
+/// The console's own transcript read — `SessionGet` over the UiRequest
+/// channel, the whole transcript (the host flattens tool and structured
+/// parts to text). The guards are the door edition's verbatim: a send-only
+/// host is never asked (roster check, no wire), the reply bound is the
+/// console's user-verb 30 s, and only the transcript answer is accepted.
+pub async fn session_transcript(
+    board: &SharedBoard,
+    req: &tokio::sync::mpsc::Sender<UiRequest>,
+    agent: &str,
+    provider: &str,
+    id: &str,
+) -> Result<Vec<crate::remote_agents_shared::SessionMessage>, String> {
+    {
+        let b = board.read().await;
+        if let Some(words) = send_only_refusal(&b.agents, agent) {
+            return Err(words);
+        }
+    }
+    match crate::models::run_bounded_async(
+        req,
+        agent,
+        crate::remote_agents_shared::Command::SessionGet {
+            provider: provider.to_string(),
+            id: id.to_string(),
+            around_seq: None,
+            window: None,
+        },
+        crate::models::CMD_REPLY_TIMEOUT,
+    )
+    .await
+    {
+        Ok(crate::remote_agents_shared::CommandResult::SessionTranscript { messages }) => {
+            Ok(messages)
+        }
+        Ok(other) => Err(format!("unexpected answer: {other:?}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// The verify journal's pure layer (P1.4 dobór): every recorded verify
 /// pass of the workflow's run journal as rendered lines — the blank
 /// separator, the `── verify journal ──` header, then each pass's
@@ -416,6 +458,84 @@ mod tests {
         let err = wf_transcript(&store, &b, &tx, "w-s").await.unwrap_err();
         assert!(err.contains("send-only"), "{err}");
         assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    /// The session page's history door (the live find, 2026-12-31): a
+    /// send-only host is never asked for a transcript — the roster check
+    /// refuses before the wire, the door edition's rule.
+    #[tokio::test]
+    async fn session_transcript_refuses_a_send_only_host_before_the_wire() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("so-tr", "so-tr", false));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let err = session_transcript(&b, &tx, "so-tr", "opencode", "ses-1")
+            .await
+            .unwrap_err();
+        assert!(err.contains("send-only"), "{err}");
+        assert!(rx.try_recv().is_err(), "send-only is never addressed");
+    }
+
+    /// The read rides to the right host with the provider's own session
+    /// id, and the host's transcript comes back whole — every message,
+    /// its role and text intact, in the host's order.
+    #[tokio::test]
+    async fn session_transcript_carries_the_hosts_whole_transcript() {
+        let b = crate::board::shared();
+        {
+            let mut w = b.write().await;
+            w.agents.push(agent("tr-id", "tr-host", true));
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let reader = tokio::spawn(async move {
+            let req = rx.recv().await.expect("the wire call must arrive");
+            match req {
+                UiRequest::Cmd { agent, cmd, reply } => {
+                    assert_eq!(agent, "tr-host", "the read rides to the DESTINATION");
+                    match cmd {
+                        Command::SessionGet {
+                            provider,
+                            id,
+                            around_seq,
+                            window,
+                        } => {
+                            assert_eq!(provider, "opencode");
+                            assert_eq!(id, "ses-native-7");
+                            assert_eq!(around_seq, None, "the whole transcript, no window");
+                            assert_eq!(window, None);
+                        }
+                        other => panic!("expected SessionGet, got {other:?}"),
+                    }
+                    let messages = vec![
+                        crate::remote_agents_shared::SessionMessage {
+                            role: "user".into(),
+                            text: "what blocks the release?".into(),
+                            ts: Some(1_700_000_000_000),
+                            waiting: None,
+                        },
+                        crate::remote_agents_shared::SessionMessage {
+                            role: "assistant".into(),
+                            text: "two things — the gate and the flake".into(),
+                            ts: Some(1_700_000_001_000),
+                            waiting: None,
+                        },
+                    ];
+                    let _ = reply.send(Ok(CommandResult::SessionTranscript { messages }));
+                }
+                _other => panic!("expected a Cmd request on the wire"),
+            }
+        });
+        let messages = session_transcript(&b, &tx, "tr-host", "opencode", "ses-native-7")
+            .await
+            .expect("the transcript comes back");
+        reader.await.unwrap();
+        assert_eq!(messages.len(), 2, "every message, none dropped");
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].text, "what blocks the release?");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].ts, Some(1_700_000_001_000));
     }
 
     /// The wave-909 rule in the door edition: the twins share one name and

@@ -7,7 +7,13 @@ import type { JournalLine } from "./bridge-observe";
 import { activityRow } from "./bridge-observe";
 import { journalLineForWorkflow, journalTail, taskStreamFrameOf } from "./bridge-tasks";
 import { paletteRevisionOf } from "./bridge-palette";
-import { SESSION_WORKSPACE_ID, paletteStreamScope, sessionStreamScope, sessionStreamSnapshotFrame } from "./bridge-sessions";
+import {
+  SESSION_WORKSPACE_ID,
+  paletteStreamScope,
+  readTranscript,
+  sessionStreamScope,
+  sessionStreamSnapshotFrame,
+} from "./bridge-sessions";
 
 
 // ---- the window-manager stream (0.6 slice 21): the desktop chrome's
@@ -129,16 +135,23 @@ export function eventSourceDoor(
     })();
   }
   // The session live-tail (0.6 slice 17): the stream opens and speaks
-  // the transcript's WHOLE truth once — an honest empty snapshot
-  // (reset: no structured conversation lives in the fleet; the live
-  // screen already speaks through the terminals doors, slice 5) — then
-  // stays quiet: nothing ever sequences under this shell (the 676
-  // rule). Their transport chip comes off "Reconnecting" because the
-  // stream IS live — truthfully carrying no news.
+  // the transcript's WHOLE truth once — the host's own conversation
+  // (readTranscript: the same entries the transcript door serves, the
+  // live find of 2026-12-31 — it used to be an honest empty snapshot,
+  // and the page read "Send … a message to get started" over a full
+  // history) — then stays quiet: nothing sequences under this shell
+  // after the attach (the 676 rule). Their transport chip comes off
+  // "Reconnecting" because the stream IS live — truthfully carrying no
+  // further news.
   const sessionStream = sessionStreamScope(pathname);
   if (sessionStream) {
     return (async () => {
-      const frame = sessionStreamSnapshotFrame(sessionStream.sessionId);
+      const snap = (await t.core.invoke("state").catch(() => null)) as Snapshot | null;
+      const read = snap ? await readTranscript(snap, sessionStream.sessionId) : { entries: [] };
+      const frame = sessionStreamSnapshotFrame(
+        sessionStream.sessionId,
+        read.entries ?? []
+      );
       emit(frame.event, frame.data);
       return () => {};
     })();

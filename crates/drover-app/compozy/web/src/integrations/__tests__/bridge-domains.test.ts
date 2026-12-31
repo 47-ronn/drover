@@ -77,6 +77,10 @@ const tauri = vi.hoisted(() => {
     // refreshCalls counts the scans the verbs actually rode.
     catalogRefreshed: { updated_at: number; providers: unknown[] } | null;
     refreshCalls: number;
+    // The transcript read's truth (`session_transcript`): dialog id →
+    // the host's messages; "throw" = a silent host; missing = no history.
+    transcript: Record<string, Array<Record<string, unknown>> | "throw">;
+    transcriptReads: Array<{ agent: string; provider: string; id: string }>;
   } = {
     snap: null,
     throwOnState: false,
@@ -97,6 +101,8 @@ const tauri = vi.hoisted(() => {
     refreshCalls: 0,
     // The keyboard's way out: every input frame's pane_send.
     sends: [] as Array<{ target: string; text: string }>,
+    transcript: {},
+    transcriptReads: [],
   };
   // The app's own event bus: the streams' source (`t.event.listen`).
   // `push` is the test's hand on the bus; `unlistens` counts the
@@ -135,6 +141,17 @@ const tauri = vi.hoisted(() => {
           const target = String(args?.target ?? "");
           if (target in state.scrollback) return state.scrollback[target];
           throw new Error(`no pane ${target}`);
+        }
+        if (cmd === "session_transcript") {
+          const ask = {
+            agent: String(args?.agent ?? ""),
+            provider: String(args?.provider ?? ""),
+            id: String(args?.id ?? ""),
+          };
+          state.transcriptReads.push(ask);
+          const messages = state.transcript[ask.id];
+          if (messages === "throw") throw new Error("peer silent, call abandoned");
+          return messages ?? [];
         }
         if (cmd === "pane_send") {
           state.sends.push({ target: String(args?.target ?? ""), text: String(args?.text ?? "") });
@@ -3933,6 +3950,118 @@ describe("drover-bridge domain contracts", () => {
     expect(approveAgain?.arguments[0]?.options).toEqual(["gate of the hour · w-gate"]);
   });
 
+  it("the transcript door serves the host's own conversation, in their entry vocabulary", async () => {
+    // The owner's find (2026-12-31): a dialog with a whole history behind
+    // it read "Send … a message to get started" — the door was honestly
+    // empty because nothing asked the host. The read is the console's own
+    // (SessionGet through `session_transcript`), one per page open.
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.transcript["d-live"] = [
+      { role: "user", text: "what blocks the release?", ts: 1_700_000_000_000 },
+      { role: "assistant", text: "two things — the gate and the flake", ts: 1_700_000_001_000 },
+    ];
+    tauri.state.transcriptReads.length = 0;
+    const res = await api("/api/workspaces/drover/sessions/d-live/transcript?limit=200");
+    expect(res.status).toBe(200);
+    const page = (await res.json()) as {
+      entries: Array<Record<string, unknown>>;
+      max_sequence: number;
+      limit: number;
+      has_older: boolean;
+      epoch: number;
+    };
+    expect(page.entries).toEqual([
+      {
+        message: {
+          id: "d-live-m1",
+          role: "user",
+          parts: [{ type: "text", text: "what blocks the release?", state: "done" }],
+        },
+        sequence: 1,
+        start_sequence: 1,
+      },
+      {
+        message: {
+          id: "d-live-m2",
+          role: "assistant",
+          parts: [{ type: "text", text: "two things — the gate and the flake", state: "done" }],
+        },
+        sequence: 2,
+        start_sequence: 2,
+      },
+    ]);
+    expect(page.max_sequence).toBe(2);
+    expect(page.limit).toBe(200);
+    expect(page.has_older).toBe(false);
+    // The read rides to the dialog's OWN host with the provider's word.
+    expect(tauri.state.transcriptReads).toEqual([
+      { agent: "kkk", provider: "opencode", id: "d-live" },
+    ]);
+  });
+
+  it("a transcript that cannot be read says so — never a fake empty conversation", async () => {
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.transcriptReads.length = 0;
+    // No such dialog: their 404 word.
+    const unknown = await api("/api/sessions/d-nope/transcript");
+    expect(unknown.status).toBe(404);
+    // A host with no history answers an empty page — honestly empty.
+    const quiet = await api("/api/sessions/d-old/transcript");
+    expect(quiet.status).toBe(200);
+    expect(((await quiet.json()) as { entries: unknown[] }).entries).toEqual([]);
+    // A command-capable host that does not answer: their 503, retried by
+    // their query — silence is not "no messages".
+    tauri.state.transcript["d-live"] = "throw";
+    const silent = await api("/api/sessions/d-live/transcript");
+    expect(silent.status).toBe(503);
+    expect(await silent.text()).toContain("did not answer the transcript read");
+    // A send-only host is never asked: its dialog's page is the empty
+    // page it always was (no transcript truth lives there to request).
+    tauri.state.snap = {
+      ...fleetSnapshot(),
+      agents: [
+        {
+          ...fleetSnapshot().agents[2]!,
+          dialogs: [{ provider: "opencode", id: "d-mirror", title: "mirror", updated: 1 }],
+        },
+      ],
+    };
+    tauri.state.transcriptReads.length = 0;
+    const mirror = await api("/api/sessions/d-mirror/transcript");
+    expect(mirror.status).toBe(200);
+    expect(((await mirror.json()) as { entries: unknown[] }).entries).toEqual([]);
+    expect(tauri.state.transcriptReads).toEqual([]);
+  });
+
+  it("the live-tail's snapshot frame carries the same entries the transcript door serves", async () => {
+    // One read, one derivation: their merge compares the two doors'
+    // epoch/generation and must never read a reset between them.
+    tauri.state.snap = fleetSnapshot();
+    tauri.state.transcript["d-old"] = [{ role: "user", text: "an old question" }];
+    const es = new DroverEventSource("/api/workspaces/drover/sessions/d-old/stream", tauri.shell);
+    const frames: Array<{ event: string; data: Record<string, unknown> }> = [];
+    es.addEventListener("transcript_snapshot", (e) => {
+      frames.push({ event: (e as MessageEvent).type, data: JSON.parse(String((e as MessageEvent).data)) });
+    });
+    await flush(); await flush();
+    expect(frames).toHaveLength(1);
+    const data = frames[0]!.data;
+    expect(data.entries).toEqual([
+      {
+        message: { id: "d-old-m1", role: "user", parts: [{ type: "text", text: "an old question", state: "done" }] },
+        sequence: 1,
+        start_sequence: 1,
+      },
+    ]);
+    expect(data.max_sequence).toBe(1);
+    expect(data.epoch).toBe(0);
+    expect(data.generation).toBe(0);
+    // Not a stated rewrite: an attach re-serves the same ledger (their
+    // client would otherwise say "history changed while you were away").
+    expect(data.reset).toBe(false);
+    es.close();
+  });
+
   it("speaks the session live-tail's one honest reset frame and then stays quiet", async () => {
     tauri.state.snap = fleetSnapshot();
     const es = new DroverEventSource("/api/workspaces/drover/sessions/d-live/stream", tauri.shell);
@@ -3955,7 +4084,7 @@ describe("drover-bridge domain contracts", () => {
           generation: 0,
           has_older: false,
           max_sequence: 0,
-          reset: true,
+          reset: false,
           session_id: "d-live",
           reason: "boot",
         },
