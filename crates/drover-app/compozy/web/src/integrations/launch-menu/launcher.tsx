@@ -11,6 +11,17 @@ import type { Snapshot } from "../bridge-core";
 import { fleetCounts } from "../bridge-sessions-stream";
 import { createRoot } from "react-dom/client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  dialogsOf,
+  failedHostsOf,
+  highlightParts,
+  mergeHostHits,
+  openDialog,
+  searchFleet,
+  titleMatchesOf,
+  type DialogResult,
+  type HistoryHit,
+} from "./search";
 import "./launch-menu.css";
 
 export type FleetFigures = {
@@ -176,6 +187,18 @@ export function LaunchMenu({ onGone }: { onGone: () => void }) {
   const [focused, setFocused] = useState(0);
   const [shellReady, setShellReady] = useState(false);
   const gone = useRef(false);
+  // The history search (fleet-chat's shape): the dialogs by title answer
+  // from the snapshot at once; the hosts' BM25 answers join after the
+  // debounce, stale ones dropped by the sequence number.
+  const [dialogs, setDialogs] = useState<DialogResult[]>([]);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<HistoryHit[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [failed, setFailed] = useState<string[]>([]);
+  const [hostFilter, setHostFilter] = useState<string | null>(null);
+  const [searchCursor, setSearchCursor] = useState(0);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const searchSeq = useRef(0);
 
   // The fleet's figures: read now, again on every push, and on a slow
   // beat (the menu lives seconds; the beat only covers a missed push).
@@ -185,7 +208,10 @@ export function LaunchMenu({ onGone }: { onGone: () => void }) {
     const read = async () => {
       try {
         const snap = await snapshot();
-        if (live) setFigures(launchFigures(snap));
+        if (live) {
+          setFigures(launchFigures(snap));
+          setDialogs(dialogsOf(snap));
+        }
       } catch {
         /* a dead wire keeps the last figures */
       }
@@ -250,19 +276,95 @@ export function LaunchMenu({ onGone }: { onGone: () => void }) {
     leave(door ? door.title : null);
   };
 
+  // The debounce is fleet-chat's (240 ms); one ask per words+host; an
+  // answer that lands after newer words were typed is dropped, not shown.
+  useEffect(() => {
+    const words = query.trim();
+    setSearchCursor(0);
+    if (words.length < 2) {
+      setHits([]);
+      setFailed([]);
+      setSearching(false);
+      return;
+    }
+    const my = ++searchSeq.current;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void searchFleet(words, hostFilter).then((answer) => {
+        if (my !== searchSeq.current) return;
+        setHits(answer ? mergeHostHits(answer) : []);
+        setFailed(answer ? failedHostsOf(answer) : []);
+        setSearching(false);
+      });
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [query, hostFilter]);
+
+  const titles = useMemo(
+    () => titleMatchesOf(dialogs, query, hostFilter),
+    [dialogs, query, hostFilter],
+  );
+  // Hits first (the words inside the messages), then the title matches a
+  // hit did not already name.
+  const results = useMemo(() => {
+    const hitIds = new Set(hits.map((h) => `${h.host}:${h.session_id}`));
+    return [
+      ...hits.map((hit) => ({ kind: "hit" as const, hit })),
+      ...titles
+        .filter((d) => !hitIds.has(`${d.agent}:${d.id}`))
+        .map((dialog) => ({ kind: "title" as const, dialog })),
+    ];
+  }, [hits, titles]);
+
+  const openResult = (index: number) => {
+    const result = results[index];
+    if (!result) return;
+    const target =
+      result.kind === "hit"
+        ? { agent: result.hit.host, id: result.hit.session_id }
+        : { agent: result.dialog.agent, id: result.dialog.id };
+    tell(
+      result.kind === "hit"
+        ? `search hit opened: ${result.hit.title.toLowerCase().slice(0, 40)}`
+        : `search title opened: ${result.dialog.title.toLowerCase().slice(0, 40)}`,
+    );
+    void openDialog(
+      target.agent,
+      target.id,
+      result.kind === "hit" ? query.trim() : undefined,
+    ).then((word) => tell(`search: ${word}`));
+    leave("search");
+  };
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      const inInput = event.target instanceof HTMLInputElement;
+      const typing = query.trim().length > 0;
       if (event.key === "Escape") {
         event.preventDefault();
+        // The first esc erases the words; the next one leaves the menu.
+        if (query) {
+          setQuery("");
+          return;
+        }
         leave(null);
       } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         const step = event.key === "ArrowDown" ? 1 : -1;
-        setFocused((at) => (at + step + DOORS.length) % DOORS.length);
+        if (typing) {
+          setSearchCursor((at) => (results.length ? (at + step + results.length) % results.length : 0));
+        } else {
+          setFocused((at) => (at + step + DOORS.length) % DOORS.length);
+        }
       } else if (event.key === "Enter") {
         event.preventDefault();
-        openDoor(focused);
-      } else if (/^[1-8]$/.test(event.key) && !(event.target instanceof HTMLInputElement)) {
+        if (typing) openResult(searchCursor);
+        else openDoor(focused);
+      } else if (event.key === "/" && !inInput) {
+        // The search box is one key away; the digits keep their doors.
+        event.preventDefault();
+        searchRef.current?.focus();
+      } else if (/^[1-8]$/.test(event.key) && !inInput && !typing) {
         const at = DOORS.findIndex((d) => d.digit === event.key);
         if (at >= 0) {
           event.preventDefault();
@@ -273,7 +375,7 @@ export function LaunchMenu({ onGone }: { onGone: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focused, figures]);
+  }, [focused, figures, query, results, searchCursor]);
 
   const heroLine = useMemo(() => {
     if (!figures.connected) return "The fleet is not reachable";
@@ -323,6 +425,147 @@ export function LaunchMenu({ onGone }: { onGone: () => void }) {
         </section>
 
         <nav className="dl-doors" aria-label="Where to go">
+          <div className="dl-search-row">
+            <svg
+              className="dl-search-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input
+              ref={searchRef}
+              className="dl-search"
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Поиск по чатам и сообщениям  ·  /"
+              aria-label="Поиск по истории"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            {searching ? (
+              <span className="dl-search-spin" aria-label="ищем" />
+            ) : query ? (
+              <button
+                type="button"
+                className="dl-search-clear"
+                aria-label="Очистить запрос"
+                onClick={() => setQuery("")}
+              >
+                ×
+              </button>
+            ) : null}
+          </div>
+          {query.trim() ? (
+            <div className="dl-results" role="listbox" aria-label="Результаты поиска">
+              <div className="dl-chips" aria-label="Хосты">
+                <button
+                  type="button"
+                  className={hostFilter === null ? "dl-chip is-on" : "dl-chip"}
+                  aria-pressed={hostFilter === null}
+                  onClick={() => setHostFilter(null)}
+                >
+                  Все хосты ({figures.hostNames.length})
+                </button>
+                {figures.hostNames.map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    className={hostFilter === name ? "dl-chip is-on" : "dl-chip"}
+                    aria-pressed={hostFilter === name}
+                    onClick={() => setHostFilter(hostFilter === name ? null : name)}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+              {hits.length > 0 && (
+                <p className="dl-sec-head">
+                  💬 Упоминания в сообщениях · {hits.length}
+                  {searching && <span className="dl-muted"> · обновляется…</span>}
+                </p>
+              )}
+              {titles.length > 0 && hits.length === 0 && (
+                <p className="dl-sec-head">Чаты по названию · {titles.length}</p>
+              )}
+              {results.map((result, index) => {
+                const focusedRow = index === searchCursor;
+                const isHit = result.kind === "hit";
+                const title = isHit ? result.hit.title : result.dialog.title;
+                const host = isHit ? result.hit.host : result.dialog.agent;
+                const provider = isHit ? result.hit.provider : result.dialog.provider;
+                return (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={focusedRow}
+                    key={`${host}:${isHit ? result.hit.session_id : result.dialog.id}:${isHit ? result.hit.seq : "title"}`}
+                    className="dl-hit"
+                    data-focused={focusedRow || undefined}
+                    onMouseEnter={() => setSearchCursor(index)}
+                    onClick={() => openResult(index)}
+                  >
+                    <span className="dl-hit-top">
+                      <span className="dl-hit-title">
+                        {highlightParts(title, query).map((seg, i) =>
+                          seg.mark ? (
+                            <mark className="dl-hl" key={i}>
+                              {seg.text}
+                            </mark>
+                          ) : (
+                            <span key={i}>{seg.text}</span>
+                          ),
+                        )}
+                      </span>
+                      <span className="dl-badges">
+                        {isHit && (
+                          <span className="dl-badge-count">
+                            {result.hit.match_count || 1} упом. · #{result.hit.seq}
+                          </span>
+                        )}
+                        <span className="dl-badge-provider">{provider}</span>
+                        <span className="dl-badge-host">{host}</span>
+                      </span>
+                    </span>
+                    {isHit && (
+                      <span className="dl-snippet">
+                        <span className="dl-role" aria-hidden="true">
+                          {result.hit.role === "user" ? "👤" : "🤖"}
+                        </span>
+                        <span>
+                          {highlightParts(result.hit.snippet, query).map((seg, i) =>
+                            seg.mark ? (
+                              <mark className="dl-hl" key={i}>
+                                {seg.text}
+                              </mark>
+                            ) : (
+                              <span key={i}>{seg.text}</span>
+                            ),
+                          )}
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {!searching && results.length === 0 && (
+                <p className="dl-search-note">
+                  {failed.length > 0
+                    ? `Ничего не найдено — ${failed.join(", ")} не ответил`
+                    : "Точных упоминаний не найдено — попробуй другое слово"}
+                </p>
+              )}
+              {hits.length > 0 && failed.length > 0 && (
+                <p className="dl-search-note">{failed.join(", ")} не ответил</p>
+              )}
+            </div>
+          ) : (
           <ul>
             {DOORS.map((door, index) => (
               <li key={door.digit}>
@@ -345,10 +588,20 @@ export function LaunchMenu({ onGone }: { onGone: () => void }) {
               </li>
             ))}
           </ul>
+          )}
           <p className="dl-hint">
-            <kbd>↑</kbd>
-            <kbd>↓</kbd> choose, <kbd>⏎</kbd> open, <kbd>1</kbd>–<kbd>8</kbd> go straight there,{" "}
-            <kbd>esc</kbd> close
+            {query.trim() ? (
+              <>
+                <kbd>↑</kbd>
+                <kbd>↓</kbd> выбрать, <kbd>⏎</kbd> открыть, <kbd>esc</kbd> стереть
+              </>
+            ) : (
+              <>
+                <kbd>↑</kbd>
+                <kbd>↓</kbd> choose, <kbd>⏎</kbd> open, <kbd>1</kbd>–<kbd>8</kbd> go straight there,{" "}
+                <kbd>/</kbd> search, <kbd>esc</kbd> close
+              </>
+            )}
           </p>
         </nav>
       </div>
