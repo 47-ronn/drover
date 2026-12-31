@@ -1013,6 +1013,24 @@ test("the catalog socket speaks diffs: created, closed, title_changed, deleted",
   sock.close();
 });
 
+test("the terminal catalog stays quiet on a repeat and a stamp-only push", async () => {
+  // The push loop's other listener (the 4в leftover, wave 1387): the
+  // panes' diff answers per push, and a push that moved no pane word —
+  // or moved only the publish stamp — must deliver nothing. Their front
+  // wakes on frames; a per-push wake would cost its door reads every tick.
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const sock = new DroverCatalogSocket(null, t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  frames.length = 0; // the snapshot fence is covered above
+
+  listeners["state"]({ payload: STATE });
+  listeners["state"]({ payload: { ...STATE, updated_at: STATE.updated_at + 500_000 } });
+  assert.equal(frames.length, 0, "identical and stamp-only pushes are silence");
+  sock.close();
+});
+
 test("a workspace-scoped catalog stream carries only that host's truth", async () => {
   const listeners = {};
   const frames = [];
@@ -1391,6 +1409,41 @@ test("a pane flip without dialog news is not the session stream's news", async (
   sock.close();
 });
 
+test("a repeated push speaks nothing: identical and stamp-only snapshots are silence", async () => {
+  const { t, listeners } = busTauri(STATE);
+  const frames = [];
+  const sock = new DroverSessionCatalogSocket(t);
+  sock.onmessage = (e) => frames.push(e.data);
+  await flush(); await flush(); await flush();
+  frames.length = 0;
+
+  // The emitter sends only when the snapshot's JSON moved — but the JSON
+  // may move somewhere the board never reads. A push carrying the SAME
+  // truth rebuilds rows, diffs them, and must stay silent: no row word
+  // moved, no frame (the 676 rule at the socket's own door). This is the
+  // law the push-cost measurement leaned on (wave 1387): per-push frames
+  // would wake their coordinator on every 1 Hz tick.
+  listeners["state"]({ payload: STATE });
+  assert.equal(frames.length, 0, "an identical push is silence");
+
+  // The engine republished (only the snapshot stamp moved): session rows
+  // derive from the dialogs index, the instance signature excludes the
+  // stamps — a stamp is nobody's news.
+  listeners["state"]({ payload: { ...STATE, updated_at: STATE.updated_at + 5_000 } });
+  assert.equal(frames.length, 0, "a stamp-only push is silence");
+
+  // …and the listener still lives: a real word moves it.
+  const renamed = {
+    ...STATE,
+    agents: STATE.agents.map((a) =>
+      a.name === "kkk" ? { ...a, dialogs: a.dialogs.map((d) => (d.id === "ses_a" ? { ...d, title: "renamed" } : d)) } : a
+    ),
+  };
+  listeners["state"]({ payload: renamed });
+  assert.equal(frames.length, 1, "the next real change still speaks");
+  sock.close();
+});
+
 test("agent_instance.updated: the badge lives, the stamps never forge news", async () => {
   const { t, listeners } = busTauri(STATE);
   const frames = [];
@@ -1544,6 +1597,22 @@ test("a host leaving the roster is removed; a rename is news, stamps are not", a
   assert.equal(seen.length, 3, "the quiet push emitted nothing — the loud one is next");
   assert.equal(seen[2].computer.status, "offline"); // was "connected"
   assert.equal(seen[2].computer.enabled, false);
+  src.close();
+});
+
+test("a byte-identical push is silence for the computers stream", async () => {
+  // The roster diff's baseline law (the push loop's third listener, the
+  // 4в leftover wave 1387): the emitter only pushes on JSON moves, but a
+  // move elsewhere in the snapshot arrives here as the same roster —
+  // signatures equal, no event, their hooks stay quiet.
+  const { t, listeners } = busTauri(STATE);
+  const seen = [];
+  const src = new DroverEventSource("/api/computers/stream", t);
+  src.addEventListener("computer.changed", (e) => seen.push(JSON.parse(e.data)));
+  await flush(); await flush(); await flush();
+  listeners["state"]({ payload: STATE });
+  listeners["state"]({ payload: STATE });
+  assert.equal(seen.length, 0, "a repeat push is not roster news");
   src.close();
 });
 
