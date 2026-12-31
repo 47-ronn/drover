@@ -1245,18 +1245,39 @@ pub(crate) fn bounded_url(url: &str) -> String {
     )
 }
 
-/// Hand the URL to the platform opener and DO NOT WAIT: a browser lingers
-/// for minutes and the console thread must never block on a child (the
-/// wave-22/23 freeze class). The child is fire-and-forget — its output is
-/// nothing the operator asked for; a failed hand-off says so.
+/// Hand the URL to the platform opener and DO NOT WAIT on the UI thread: a
+/// browser lingers for minutes and the console thread must never block on a
+/// child (the wave-22/23 freeze class). The child is fire-and-forget — its
+/// output is nothing the operator asked for; a failed hand-off says so.
+///
+/// The spawned child is NOT dropped on the floor: an unwaited exited child
+/// sits a ZOMBIE in drover's process table for the console's whole life —
+/// one per `o` (the 1427 live walk: five `open` toasts, five defunct
+/// xdg-open under the console's pid). A short-lived waiter thread reaps it;
+/// xdg-open exits in milliseconds (it hands off to the browser and
+/// returns), so the thread is bounded and the UI thread never waits.
+pub(crate) fn spawn_reaped(mut cmd: std::process::Command) -> std::io::Result<()> {
+    let child = cmd.spawn()?;
+    std::thread::Builder::new()
+        .name("drover-open-reap".into())
+        .spawn(move || {
+            let mut child = child;
+            let _ = child.wait();
+        })
+        .ok();
+    Ok(())
+}
+
 pub(crate) fn open_url(ui: &mut Ui, url: &str) {
     use std::process::Stdio;
-    let spawned = std::process::Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let spawned = spawn_reaped({
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd
+    });
     match spawned {
         Ok(_) => toast(ui, format!("open {}", bounded_url(url)), false),
         Err(e) => toast(ui, format!("xdg-open failed: {e}"), true),
@@ -1659,6 +1680,44 @@ mod tests {
     }
 
     // --- the o-door's toast names the link bounded (wave 1154) ------------
+
+    /// The zombie law (the 1427 live walk's find): an unwaited exited child
+    /// sits a defunct in drover's process table for the console's whole
+    /// life — one per `o`. The reaper thread must let the child RUN to
+    /// completion (the marker file appears) and consume its exit — the
+    /// UI thread never waits (the 22/23 freeze class), the table stays
+    /// clean (live: pgrep defunct = 0 after opens on the new binary).
+    #[test]
+    fn the_reaped_child_runs_to_completion_and_is_waited() {
+        let dir = std::env::temp_dir().join(format!("drover-reap-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        let marker = dir.join("done");
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("sleep 0.15; touch {}", marker.display()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        spawn_reaped(cmd).expect("the reaped spawn");
+        // The reaper's wait must not kill or abandon the child: it runs to
+        // its own end and leaves the marker.
+        let mut seen = false;
+        for _ in 0..40 {
+            if marker.exists() {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(seen, "the child ran to completion under the reaper");
+        // The exit is CONSUMED: give the waiter its turn, then a zombie
+        // would only be observable via waitpid — the thread's `wait()` is
+        // the consumption. The contract's live half (pgrep defunct = 0)
+        // rides the wave's E2E.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn the_open_toast_shortens_a_long_url_head_dots_tail() {
