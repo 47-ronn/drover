@@ -205,11 +205,13 @@ impl Fleet for CountingSilentFleet {
 /// Two sources on two hosts (the #84 key-independence witness): the
 /// `dead` host answers every probe with the wire's silence and counts;
 /// the `live` host answers its task's true status and counts — until
-/// the test flips it Done.
+/// the test flips it Done. `heal_dead` flips the dead host healthy
+/// (the held-word's own witness: a successful probe must kill the word).
 pub(crate) struct SplitHostFleet {
     dead_probes: std::sync::atomic::AtomicUsize,
     live_probes: std::sync::atomic::AtomicUsize,
     live_done: std::sync::atomic::AtomicBool,
+    dead_ok: std::sync::atomic::AtomicBool,
     pub(crate) dispatched: Mutex<Vec<(String, String)>>,
 }
 impl SplitHostFleet {
@@ -218,6 +220,7 @@ impl SplitHostFleet {
             dead_probes: std::sync::atomic::AtomicUsize::new(0),
             live_probes: std::sync::atomic::AtomicUsize::new(0),
             live_done: std::sync::atomic::AtomicBool::new(false),
+            dead_ok: std::sync::atomic::AtomicBool::new(false),
             dispatched: Mutex::new(Vec::new()),
         }
     }
@@ -231,12 +234,19 @@ impl SplitHostFleet {
         self.live_done
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
+    pub(crate) fn heal_dead(&self) {
+        self.dead_ok
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 impl Fleet for SplitHostFleet {
     async fn task_get(&self, agent: &str, _t: &str) -> Result<Option<AutonomousTask>> {
         if agent == "dead" {
             self.dead_probes
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.dead_ok.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(Some(task("healed output", TaskStatus::Running)));
+            }
             return Err(anyhow::anyhow!(
                 "fake-dead-host: the wire dropped the reply"
             ));
@@ -2953,6 +2963,145 @@ async fn an_approved_sources_window_skip_never_parks_the_gate() {
     .await;
     assert_eq!(fleet.probes(), 2, "past the window the probe rides again");
     assert_eq!(state(&s, "w1").await, WfState::Approved, "still approved");
+}
+
+/// The window's law must not orphan the WHY (the 969 honesty class, the
+/// pacing's own face): in the mixed steady state — a live Running source
+/// probed every pass while the dead neighbor sits in its window — the
+/// armed note keeps a why on EVERY pass. Without the held word the note
+/// flickered: the fresh unreachable spoke on the failing pass, then the
+/// rewrite dropped it to a bare "waiting" for the window's passes — a
+/// bare waiting on a dead source host is a false reassurance.
+#[tokio::test]
+async fn the_held_source_keeps_the_note_why_through_its_window() {
+    let s = tmp_store("held-witness");
+    let mut wf = wf_all(&[
+        ("dead", "11111111111111111111111111111111"),
+        ("live", "22222222222222222222222222222222"),
+    ]);
+    wf.name = "w1403a".into();
+    s.insert(&wf).unwrap();
+    let fleet = SplitHostFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: both probes ride; the dead one fails — the FRESH word.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    let note1 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        note1.contains("src dead unreachable: fake-dead-host"),
+        "the fresh word names the error: {note1}"
+    );
+
+    // Ticks 2-3, inside the dead window: no fresh fact about the dead
+    // host — the HELD word speaks instead of a bare waiting, and the
+    // note is STABLE (no flicker between the why and bare).
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    let note2 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        note2.contains("src dead unreachable — the last probe failed, the pacing window holds"),
+        "the held word says the state: {note2}"
+    );
+    tick_at(&s, &fleet, "drover", now + 2_000, STALL_AFTER_MS, &mut cd).await;
+    let note3 = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert_eq!(note2, note3, "the why never flickers off between knocks");
+    assert!(
+        fleet.live_probes() >= 3,
+        "the live source keeps its full cadence: {}",
+        fleet.live_probes()
+    );
+}
+
+/// A successful probe kills the held word: the stale "unreachable" must
+/// never outlive its own contradicting fact (a healed host is not
+/// reported dead). Until the window expires the held word stays (no
+/// fresh fact — the truth is "we have not asked since the failure");
+/// the first past-window probe answers Running and the word is gone.
+#[tokio::test]
+async fn a_successful_probe_kills_the_held_word() {
+    let s = tmp_store("held-word-heals");
+    let mut wf = wf_all(&[
+        ("dead", "11111111111111111111111111111111"),
+        ("live", "22222222222222222222222222222222"),
+    ]);
+    wf.name = "w1403b".into();
+    s.insert(&wf).unwrap();
+    let fleet = SplitHostFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: the dead probe fails, the window arms.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    // Tick 2, in the window: the held word speaks.
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    let note = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        note.contains("the pacing window holds"),
+        "the held word while held: {note}"
+    );
+
+    // The host heals. Tick 3, STILL in the window: no probe has ridden —
+    // the honest word is the held one (we have not asked since).
+    fleet.heal_dead();
+    tick_at(&s, &fleet, "drover", now + 2_000, STALL_AFTER_MS, &mut cd).await;
+    let note = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        note.contains("the pacing window holds"),
+        "before the first fresh answer the held word stays: {note}"
+    );
+
+    // Tick 4, past the window: the probe rides and SUCCEEDS — the
+    // unreachable word dies with it (no stale lie).
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    let note = s.get("w1").unwrap().unwrap().note.clone().unwrap();
+    assert!(
+        !note.contains("unreachable"),
+        "the successful probe killed the stale word: {note}"
+    );
+}
+
+/// Pacing never delays the wake (the 150 invariant, the window's face):
+/// a row whose every source sits in the window still fires at its
+/// deadline — pending sources ride as explicit timeout rows.
+#[tokio::test]
+async fn the_wake_fires_through_the_window() {
+    let s = tmp_store("wake-through-window");
+    let mut wf = wf_all(&[("silent", "11111111111111111111111111111111")]);
+    wf.name = "w1403c".into();
+    let now = crate::now_ms();
+    wf.wake_at = Some(now + 3_000);
+    s.insert(&wf).unwrap();
+    let fleet = CountingSilentFleet::new();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1 (before the wake): the probe rides, fails, arms the window.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(state(&s, "w1").await, WfState::Armed, "still waiting");
+
+    // Tick 2 (in the window, before the wake): the silent hold.
+    tick_at(&s, &fleet, "drover", now + 2_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the window holds");
+    assert_eq!(state(&s, "w1").await, WfState::Armed, "still waiting");
+
+    // Tick 3 (in the window, PAST the wake): the deadline is the event —
+    // the row fires with its timeout row though no probe rode.
+    tick_at(&s, &fleet, "drover", now + 4_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the window still held");
+    assert_eq!(
+        state(&s, "w1").await,
+        WfState::Fired,
+        "the wake fires through the window"
+    );
+    let row = s.get("w1").unwrap().unwrap();
+    assert!(row.fired_task.is_some(), "the follow-up rode");
 }
 
 #[test]

@@ -898,9 +898,13 @@ async fn step_armed<F: Fleet>(
                                                       // source never was (its executor is the remote host's business).
     let reap = store.last_boot_reap()?;
     let mut corpses: Vec<SourceRef> = Vec::new();
-    // The pacing's own witness: did ANY probe ride this pass? The all-held
-    // pass is the window's silence — the row keeps its note as it stands.
+    // The pacing's own witnesses: did ANY probe ride this pass (the
+    // all-held pass is the window's silence — the row keeps its note as
+    // it stands), and which source was HELD first (its stale fact speaks
+    // when no fresh fact does — the note must not flicker its why off
+    // between knocks, the 969 honesty class).
     let mut probed_any = false;
+    let mut held: Option<String> = None;
     for src in &wf.sources {
         if let Some(why) = fleet.delivery_refusal(&src.agent).await {
             pending.push(src.clone());
@@ -914,12 +918,17 @@ async fn step_armed<F: Fleet>(
         // next knock — each probe stands the serial tick still for its
         // whole bound, so a dead source must not be re-asked every pass
         // (the same law the letters, the fires and the task polls ride).
-        // A held knock is no news: the source rides pending, the
-        // witnesses keep their first-FRESH-fact order — a skip is not an
-        // unreachable and speaks no word.
+        // A held knock produces no FRESH fact: the source rides pending,
+        // the fresh witnesses keep their order — but the pass must not
+        // read as if the host never spoke (the held word below carries
+        // the stale fact; the window only arms on a FAILED probe, so
+        // "held" implies "the last knock failed").
         let key = source_poll_key(&wf.id, &src.agent);
         if !poll_knocks(cooldown, &key, now) {
             pending.push(src.clone());
+            if held.is_none() {
+                held = Some(src.agent.clone());
+            }
             continue;
         }
         probed_any = true;
@@ -1184,6 +1193,22 @@ async fn step_armed<F: Fleet>(
                 .or_else(|| {
                     ambiguous.as_ref().map(|(agent, id8, n)| {
                         format!(" — src {agent}#{id8} names {n} tasks — name the full id")
+                    })
+                })
+                .or_else(|| {
+                    // The held source's stale fact (the window's law must
+                    // not orphan the why): a key sits in the pacing map
+                    // ONLY after its probe FAILED the wire, so "held"
+                    // proves "the last knock failed" — the word says the
+                    // state, the failing pass and the journal keep the
+                    // error's own words. Stalest fact speaks LAST: a
+                    // fresh fact above outranks it, and a successful
+                    // probe kills the word (the key leaves the map).
+                    held.as_ref().map(|agent| {
+                        format!(
+                            " — src {agent} unreachable — the last probe failed, \
+                             the pacing window holds"
+                        )
                     })
                 })
                 .unwrap_or_default();
