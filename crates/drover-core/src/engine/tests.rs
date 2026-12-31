@@ -162,6 +162,46 @@ impl Fleet for DeadProbeFleet {
     }
 }
 
+/// A silent host whose dispatch succeeds but whose task_get ALWAYS
+/// errors with an unreachable word — the poll pacing's own witness:
+/// delivery lands, the host freezes, and every later probe counts.
+pub(crate) struct CountingSilentFleet {
+    pub(crate) probes: std::sync::atomic::AtomicUsize,
+}
+impl CountingSilentFleet {
+    pub(crate) fn new() -> Self {
+        Self {
+            probes: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+    pub(crate) fn probes(&self) -> usize {
+        self.probes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl Fleet for CountingSilentFleet {
+    async fn task_get(&self, _a: &str, _t: &str) -> Result<Option<AutonomousTask>> {
+        self.probes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(anyhow::anyhow!(
+            "fake-silent-host: the wire dropped the reply"
+        ))
+    }
+    async fn task_list(&self, _a: &str) -> Result<Vec<AutonomousTask>> {
+        Err(anyhow::anyhow!(
+            "fake-silent-host: the wire dropped the reply"
+        ))
+    }
+    async fn dispatch(&self, _a: &str, _p: &str, _i: Option<String>) -> Result<String> {
+        Ok(format!("ft-{}", self.probes() + 1000))
+    }
+    async fn exec(&self, _a: &str, _c: &str, _t: u64) -> Result<ExecOut> {
+        Err(anyhow::anyhow!("nothing runs here"))
+    }
+    async fn task_cancel(&self, _a: &str, _t: &str) -> Result<()> {
+        Err(anyhow::anyhow!("nothing cancels here"))
+    }
+}
+
 /// The REAL peer's not-found: an ERROR carrying its session id and the
 /// exact words `no autonomous task '<id>'` (a store-backed peer never
 /// answers Ok(None) — found live, wave 824: the vanished path was
@@ -2552,6 +2592,133 @@ async fn a_failed_letter_waits_the_house_cooldown_before_the_next_knock() {
         2,
         "past the cooldown the letter knocks again"
     );
+}
+
+/// The FIRED poll's half of the pacing law (the #83 family's third
+/// carrier): a follow-up task on a host whose probe fails waits the
+/// house window between probes — the serial tick stands in each frozen
+/// probe, so a re-probe every pass slowed EVERY other row's pass. The
+/// first poll rides at once; the note keeps the real error's words.
+#[tokio::test]
+async fn a_fired_poll_waits_the_house_window_before_the_next_probe() {
+    let s = tmp_store("fired-poll-pacing");
+    let mut wf = wf_all(&[]);
+    wf.state = "approved".into();
+    wf.dst_agent = "silent".into();
+    s.insert(&wf).unwrap();
+    let fleet = CountingSilentFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: the fire rides and succeeds (the poll has nothing yet).
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(state(&s, "w1").await, WfState::Fired);
+    assert_eq!(fleet.probes(), 0, "the fire's success probes nothing");
+
+    // Tick 2: the first poll rides at once and fails — the window arms.
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the first poll rides at once");
+    let note = s.get("w1").unwrap().unwrap().note.unwrap_or_default();
+    assert!(
+        note.contains("unreachable: fake-silent-host"),
+        "the note keeps the real error's words: {note}"
+    );
+
+    // Inside the window: no probe — the frozen host is not re-asked.
+    tick_at(&s, &fleet, "drover", now + 2_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the window holds between the passes");
+
+    // Past the window: the poll knocks again (the host may have healed).
+    // The window armed at now+1000, so the knock waits until now+6001.
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1_000 + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(fleet.probes(), 2, "past the window the poll rides again");
+    assert_eq!(state(&s, "w1").await, WfState::Fired, "the row still waits");
+}
+
+/// The LETTER poll's half of the same law: a delivered letter whose
+/// answer poll fails waits the window between probes — the trail keeps
+/// the one honest word (the 732/967 carrier), the host gets its breath,
+/// and the wait is not a verdict (the letter stays delivered).
+#[tokio::test]
+async fn a_letter_poll_waits_the_house_window_before_the_next_probe() {
+    let s = tmp_store("letter-poll-pacing");
+    s.queue_envelope("silent", "w1401", "the letter's words", "drover")
+        .unwrap();
+    let fleet = CountingSilentFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: the letter delivers AND its first reply poll rides in the
+    // same pass (collect runs after deliver) — the probe fails, the
+    // window arms at this tick's clock.
+    tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "deliver + first poll in one pass");
+    assert_eq!(s.delivered_envelopes().unwrap().len(), 1, "delivered");
+
+    // Inside the window: no probe.
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the window holds between the passes");
+
+    // Past the window: the poll rides again. The window armed at now,
+    // so the knock waits until now+5001.
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(fleet.probes(), 2, "past the window the poll rides again");
+    assert_eq!(
+        s.delivered_envelopes().unwrap().len(),
+        1,
+        "a silent host holds the letter delivered — the wait is not a verdict"
+    );
+}
+
+/// The RESUME poll rides the same window: a host that failed the probe
+/// is not re-asked every pass — silently (the stall ceiling owns the
+/// row's words), and the row stays live for its answer.
+#[tokio::test]
+async fn a_resume_poll_waits_the_house_window_before_the_next_probe() {
+    let s = tmp_store("resume-poll-pacing");
+    s.track_resume_task("silent", "Echo pacing", "task-eeee5555")
+        .unwrap();
+    let fleet = CountingSilentFleet::new();
+    let now = crate::now_ms();
+    let mut cd = DeliveryCooldown::default();
+
+    // Tick 1: the start speaks, the first probe rides at once and fails.
+    let ev = tick_at(&s, &fleet, "drover", now, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(ev.len(), 1, "only the start: {ev:?}");
+    assert_eq!(fleet.probes(), 1, "the first poll rides at once");
+
+    // Inside the window: no probe.
+    tick_at(&s, &fleet, "drover", now + 1_000, STALL_AFTER_MS, &mut cd).await;
+    assert_eq!(fleet.probes(), 1, "the window holds between the passes");
+
+    // Past the window: the poll rides again; the row is still live.
+    tick_at(
+        &s,
+        &fleet,
+        "drover",
+        now + DELIVERY_RETRY_COOLDOWN_MS + 1,
+        STALL_AFTER_MS,
+        &mut cd,
+    )
+    .await;
+    assert_eq!(fleet.probes(), 2, "past the window the poll rides again");
+    assert_eq!(s.live_resume_tasks().unwrap().len(), 1, "still live");
 }
 
 #[test]

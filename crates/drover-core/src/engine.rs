@@ -191,6 +191,25 @@ pub const DELIVERY_RETRY_COOLDOWN_MS: u64 = 5_000;
 /// envelope id -> the earliest next delivery attempt (`now_ms`).
 pub type DeliveryCooldown = std::collections::HashMap<String, u64>;
 
+/// The poll pacing: `true` = this knock may ride now. One law for every
+/// wire poll (the letters' dispatch, the fires, the task-status probes):
+/// a poll that FAILED the wire arms the house window
+/// ([`DELIVERY_RETRY_COOLDOWN_MS`]) — a dead or frozen host is not
+/// re-probed every pass. The retries themselves held the wedged queue
+/// saturated (#83), and each frozen-host probe stands the serial tick
+/// still for the probe's whole bound — pacing is what keeps one sick
+/// host from slowing every other row's pass.
+pub(crate) fn poll_knocks(cooldown: &DeliveryCooldown, key: &str, now: u64) -> bool {
+    now >= cooldown.get(key).copied().unwrap_or(0)
+}
+
+/// Arm the window after a failed poll: the next knock for `key` waits
+/// [`DELIVERY_RETRY_COOLDOWN_MS`]. The tick's own `now` judges (the
+/// clock family's law — injected in tests, real ms in the run loop).
+pub(crate) fn poll_failed(cooldown: &mut DeliveryCooldown, key: &str, now: u64) {
+    cooldown.insert(key.to_string(), now + DELIVERY_RETRY_COOLDOWN_MS);
+}
+
 /// What every step holds beyond its own row — the tick's shared hands:
 /// the journal mouth, the fire pacing (the letters' cooldown map, keyed
 /// by workflow id for fires) and the tick's clock (real ms in the run
@@ -488,11 +507,11 @@ pub(crate) async fn tick_at<F: Fleet>(
     // a message reaches a WORKING agent mid-flight (Herdr's report-in-input),
     // and its answer comes back as the task result.
     deliver_envelopes(store, fleet, initiator, cooldown, now).await;
-    collect_replies(store, fleet).await;
+    collect_replies(store, fleet, cooldown, now).await;
     // Resume-tasks (BACKLOG #29): the same end-to-end honesty a fired task
     // gets — the journal speaks the start (once) and the end (status + tail);
     // the stall ceiling rides the same clock and budget (wave 1022).
-    if let Err(e) = step_resume_tasks(store, fleet, &mut events, now, stall_after).await {
+    if let Err(e) = step_resume_tasks(store, fleet, &mut events, cooldown, now, stall_after).await {
         tracing::warn!("drover: resume tasks: {e:#}");
     }
     events
@@ -657,7 +676,12 @@ async fn deliver_envelopes<F: Fleet>(
 
 /// Collect replies of delivered envelopes: poll their task; terminal → record
 /// the reply (or the failure).
-async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
+async fn collect_replies<F: Fleet>(
+    store: &Store,
+    fleet: &F,
+    cooldown: &mut DeliveryCooldown,
+    now: u64,
+) {
     let delivered = match store.delivered_envelopes() {
         Ok(d) => d,
         Err(e) => {
@@ -673,6 +697,12 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
             let _ = store.set_envelope_failed(&env.id, "delivered without a task id");
             continue;
         };
+        // The poll's pacing (the #83 family): a host that failed the last
+        // probe is not re-probed every pass — the first poll rides at
+        // once (the map is empty for a fresh letter).
+        if !poll_knocks(cooldown, &env.id, now) {
+            continue;
+        }
         match probe(fleet, &env.to_agent, &task_id).await {
             Probe::Task(t) => match t.status {
                 TaskStatus::Done => {
@@ -742,6 +772,10 @@ async fn collect_replies<F: Fleet>(store: &Store, fleet: &F) {
             // the letter meanwhile (the 963 press) — no promise after a
             // verdict (the 898 rule).
             Probe::Unreachable(e) => {
+                // The window arms on ANY unreachable answer — the wire
+                // fact — while the WORD stays gated on a still-delivered
+                // letter (the 898 rule: no promise after a verdict).
+                poll_failed(cooldown, &env.id, now);
                 if store.envelope_is_delivered(&env.id).unwrap_or(false) {
                     let _ = store.record_new_only(
                         "message",
@@ -1482,9 +1516,14 @@ async fn step_fired<F: Fleet>(
     initiator: &str,
     hands: &mut TickHands<'_>,
 ) -> Result<()> {
-    // The tick's hands, borrowed apart: this leg only speaks —
-    // the pacing rides onward with `hands`.
-    let TickHands { events, .. } = &mut *hands;
+    // The tick's hands, borrowed apart: this leg polls and speaks —
+    // the pacing and the clock ride with `hands`.
+    let TickHands {
+        events,
+        cooldown,
+        now,
+    } = &mut *hands;
+    let now = *now;
 
     let Some(task_id) = wf.fired_task.clone() else {
         // Corrupt row (fired without task id): recover by re-dispatching.
@@ -1494,6 +1533,14 @@ async fn step_fired<F: Fleet>(
         );
         return step_redispatch(store, fleet, wf, initiator, None, hands).await;
     };
+    // The poll's pacing (the #83 family): a dst that failed the last
+    // probe is not re-probed every pass — each frozen-host probe stands
+    // the serial tick still for the probe's whole bound. The first poll
+    // rides at once (the map is empty); the note carries the real
+    // error's words while the row waits.
+    if !poll_knocks(cooldown, &wf.id, now) {
+        return Ok(());
+    }
     let task = probe(fleet, &wf.dst_agent, &task_id);
     let task = match task.await {
         Probe::Task(t) => t,
@@ -1514,8 +1561,9 @@ async fn step_fired<F: Fleet>(
             return Ok(());
         }
         Probe::Unreachable(e) => {
+            poll_failed(cooldown, &wf.id, now);
             let _ = store.set_note(&wf.id, &format!("dst {} unreachable: {e}", wf.dst_agent));
-            return Ok(()); // retry next tick
+            return Ok(()); // retry after the pacing
         }
     };
     match task.status {
@@ -2204,6 +2252,7 @@ async fn step_resume_tasks<F: Fleet>(
     store: &Store,
     fleet: &F,
     events: &mut Vec<WfNote>,
+    cooldown: &mut DeliveryCooldown,
     now: u64,
     stall_after: u64,
 ) -> Result<()> {
@@ -2243,6 +2292,13 @@ async fn step_resume_tasks<F: Fleet>(
                 rt.task_id,
                 rt.agent
             );
+            continue;
+        }
+        // The poll's pacing (the #83 family): a host that failed the last
+        // probe is not re-probed every pass — the first poll rides at
+        // once, the silence stays silent (the stall ceiling owns the
+        // row's words).
+        if !poll_knocks(cooldown, &rt.task_id, now) {
             continue;
         }
         match probe(fleet, &rt.agent, &rt.task_id).await {
@@ -2339,7 +2395,9 @@ async fn step_resume_tasks<F: Fleet>(
                     line,
                 });
             }
-            Probe::Unreachable(_) => {} // retry next tick — not news yet
+            Probe::Unreachable(_) => {
+                poll_failed(cooldown, &rt.task_id, now); // retry after the pacing — not news yet
+            }
         }
     }
     Ok(())
