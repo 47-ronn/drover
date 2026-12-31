@@ -30,7 +30,8 @@ import { paletteRevisionOf, routePalette } from "./bridge-palette";
 import { DroverSessionCatalogSocket, SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID, dialogTaskOf, dialogTasks, findDialog, isSessionCatalogStreamUrl, mapAttentionSummary, mapSessionById, mapSessionDetail, mapSessionFacets, mapSessionOwner, mapSessions, paletteStreamScope, promptTextOf, queuedPromptEnvelopeOf, rememberDialogTask, routeSessions, sessionDetailOf, sessionInputRowOf, sessionRows, sessionStreamScope, sessionStreamSnapshotFrame, mapSessionTranscript, readTranscript, transcriptEntriesOf, transcriptPageOf } from "./bridge-sessions";
 import { installTerminalSocket, routeTerminals } from "./bridge-terminals";
 import type { WmNode, WmTab, WmWindow } from "./bridge-window-commands";
-import { DroverWindowManagerSocket, WM_DESKTOP_ID, mapWindowManagerLayoutApply, mapWindowManagerMigration, mapWindowManagerRegister, mapWindowManagerSnapshot, settingsWindowManagerSection, windowManagerSnapshotPayload, wmActiveTabId, wmApplyCommand, wmClientConnectedAt, wmClientId, wmClientKind, wmClientViewPayload, wmClientViewRevision, wmClosedEntries, wmError, wmErrorBody, wmFocusedWindowId, wmLeafIds, wmLiveFocusedId, wmNextId, wmRemoveLeaf, wmRevision, wmRouteOf, wmTabs, wmWindows } from "./bridge-window-commands";
+import { DroverWindowManagerSocket, WM_DESKTOP_ID, mapWindowManagerLayoutApply, mapWindowManagerMigration, mapWindowManagerRegister, mapWindowManagerSnapshot, settingsWindowManagerBody, windowManagerSnapshotPayload, wmActiveTabId, wmApplyCommand, wmClientConnectedAt, wmClientId, wmClientKind, wmClientViewPayload, wmClientViewRevision, wmClosedEntries, wmError, wmErrorBody, wmFocusedWindowId, wmLeafIds, wmLiveFocusedId, wmNextId, wmRemoveLeaf, wmRevision, wmRouteOf, wmTabs, wmWindows } from "./bridge-window-commands";
+import { mergeStored, storedSection, writeRefusal, writeSection } from "./bridge-settings-store";
 import { installEventSourceShim } from "./bridge-ws-seam";
 
 export * from "./bridge-core";
@@ -124,7 +125,29 @@ export async function droverFetch(input: RequestInfo | URL, init?: RequestInit):
   }
   if (method === "GET" && path === "/api/settings/window-manager") {
     report(key, "mapped");
-    return Promise.resolve(settingsWindowManagerSection());
+    const stored = await storedSection("window-manager");
+    // The section body + the app store's saved word (0.18 piece 6).
+    const body = settingsWindowManagerBody();
+    return Promise.resolve(json(200, stored === null ? body : mergeStored(body, stored)));
+  }
+  // The window-manager section's save (0.18 piece 6): the write lands
+  // in the app's store; THEIR 200 for this door is the section echo
+  // (their own types: "they echo the section they just wrote so the
+  // caller sees the daemon's own resolution — conflicts included").
+  if (method === "PATCH" && path === "/api/settings/window-manager") {
+    const body: unknown = parseBody(rawBody);
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      report(key, "mapped");
+      return json(400, { error: "drover: the section's body is missing — nothing to save" });
+    }
+    try {
+      await writeSection("window-manager", body as Record<string, unknown>);
+      report(key, "mapped");
+      return json(200, mergeStored(settingsWindowManagerBody(), body as Record<string, unknown>));
+    } catch {
+      report(key, "mapped");
+      return writeRefusal();
+    }
   }
   const wm = /^\/api\/workspaces\/([^/]+)\/window-manager(\/[a-z-]+)?$/.exec(path);
   if (wm) {

@@ -7,6 +7,7 @@
 import type { Catalog, CatalogRow } from "./bridge-core";
 import { BOOTED_AT, errorPayload, iso, json, snapshot, sseFrame, tauri } from "./bridge-core";
 import { SESSION_PROFILE_ID } from "./bridge-sessions";
+import { mergeStored, storedSection } from "./bridge-settings-store";
 
 // ---- the model catalog's fleet half (0.9) ----
 
@@ -249,10 +250,12 @@ export function providerUsageProfileMissing(name: string): Response {
 // The settings section: their fixture shape, the fleet's truth — the
 // master toggle off, no per-provider config, their daemon's default
 // cadence word (inert while off: nothing collects to space out).
-// keychain_supported false: not macOS. PATCH stays unmapped (slice 15:
-// the fleet's settings live in config.toml).
-export function settingsProviderUsageSection(): Response {
-  return json(200, {
+// keychain_supported false: not macOS. The PATCH lands in the app's
+// store (0.18 piece 6, the owner's design) and this read merges what
+// was saved — the write survives the next read (the PATCH rule,
+// satisfied honestly).
+export function settingsProviderUsageBody(): Record<string, unknown> {
+  return {
     section: "provider-usage",
     scope: "user",
     available_scopes: ["user"],
@@ -262,7 +265,11 @@ export function settingsProviderUsageSection(): Response {
       refresh_interval: "5m0s",
       providers: {},
     },
-  });
+  };
+}
+
+export async function settingsProviderUsageSection(): Promise<Response> {
+  return json(200, mergeStored(settingsProviderUsageBody(), await storedSection("provider-usage")));
 }
 
 // The usage stream rides the WS facade like the catalogs (transport

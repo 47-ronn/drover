@@ -236,6 +236,16 @@ export async function routeFleet(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return snapshot().then((s) => (s ? mapComputers(s) : errorPayload(503, "drover: no snapshot")));
   }
+  if (method === "GET" && path === "/api/migration-notices") {
+    // This computer's upgrade notices (0.18 piece 6): their daemon's
+    // own empty frame — the fleet upgrades through the owner's releases
+    // (the app update door next door speaks "up-to-date"), so no
+    // notice exists to show and their empty frame is the truth. The
+    // dismiss verb behind it stays unmapped: on an empty roster no
+    // notice renders, so nothing can reach it (the pinned precedent).
+    report(key, "mapped");
+    return Promise.resolve(json(200, { notices: [] }));
+  }
   const hostSample = /^(?:\/c\/[^/]+)?\/api\/host\/resources$/.exec(path);
   if (hostSample && method === "GET") {
     report(key, "mapped");

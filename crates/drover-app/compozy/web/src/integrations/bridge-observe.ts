@@ -2,6 +2,7 @@
 // Cut verbatim from drover-bridge.ts (0.11 slice 3). Zero behavior change.
 import type { RouteCtx, Snapshot } from "./bridge-core";
 import { errorPayload, iso, json, nowIso, report, snapshot, tauri } from "./bridge-core";
+import { mergeStored, storedSection } from "./bridge-settings-store";
 import { SESSION_PROFILE_ID, SESSION_PROFILE_NAME, SESSION_WORKSPACE_ID } from "./bridge-sessions";
 import { overviewOf, runPayloadOf, taskPayloadOf } from "./bridge-observe-overview";
 // The overview family lives next door (0.11 re-tightening, 1096); the
@@ -429,13 +430,15 @@ export function loopRequestsOf(
   return { aggregates: { pending: parked.length }, items, next_cursor: "" };
 }
 
-// The settings sections: their shapes, the fleet's defaults. Nothing
-// drover overrides yet (the same word as the mapped settings/shell).
-// PATCH doors stay unmapped on purpose — the fleet's settings live in
-// config.toml; a lying 200 would pretend a save that never happened.
-export function settingsAutomationSection(): Response {
+// The settings sections: their shapes, the fleet's defaults. Their
+// toggles' writes live in the APP's store (0.18 piece 6, the owner's
+// design — `settings_override_set`, JSON in the config dir) and every
+// read here merges what was saved over the fleet's defaults — a write
+// that survives the next read, the PATCH rule satisfied honestly. The
+// fleet's own config (config.toml) is untouched.
+export function settingsAutomationBody(): Record<string, unknown> {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  return json(200, {
+  return {
     section: "automation",
     scope: "user",
     available_scopes: ["user"],
@@ -458,20 +461,31 @@ export function settingsAutomationSection(): Response {
       trigger_total: 0,
     },
     links: [],
-  });
+  };
 }
 
-export function settingsAttentionSection(): Response {
+/** The automation section, the saved word merged over the defaults. */
+export async function settingsAutomationSection(): Promise<Response> {
+  return json(200, mergeStored(settingsAutomationBody(), await storedSection("automation")));
+}
+
+export function settingsAttentionBody(): Record<string, unknown> {
   // The app's own notification truth: it fires SYSTEM notifications at
   // needs-you (slice 0.5, heard live as "drover: w688 needs you"); no
   // sounds, no extra toasts, nothing muted.
-  return json(200, {
+  return {
     section: "attention",
     scope: "user",
     available_scopes: ["user"],
     workspace_id: SESSION_WORKSPACE_ID,
     config: { toasts: false, sound: false, system: true, muted_workspaces: [] },
-  });
+  };
+}
+
+/** The attention section, the saved word merged over the defaults —
+ * the toggle the owner's pass caught snapping back (0.18 piece 6). */
+export async function settingsAttentionSection(): Promise<Response> {
+  return json(200, mergeStored(settingsAttentionBody(), await storedSection("attention")));
 }
 
 // ---- the provider catalog (0.6 slice 20): their providers page speaks
@@ -527,8 +541,8 @@ export function loopRunsEmpty(): Record<string, unknown> {
 /** Their SettingsSkillsResponse: the fleet discovers no skill files —
  * the registry is empty and its runtime is away (their own page renders
  * "runtime unavailable"; their tests derive that variant). */
-export function settingsSkillsSection(): Response {
-  return json(200, {
+export function settingsSkillsBody(): Record<string, unknown> {
+  return {
     section: "skills",
     scope: "user",
     available_scopes: ["user", "profile", "workspace", "agent"],
@@ -543,7 +557,12 @@ export function settingsSkillsSection(): Response {
       sources: [],
       custom_sources: [],
     },
-  });
+  };
+}
+
+/** The skills section, the saved word merged over the defaults. */
+export async function settingsSkillsSection(): Promise<Response> {
+  return json(200, mergeStored(settingsSkillsBody(), await storedSection("skills")));
 }
 
 /** Their SettingsHooksExtensionsResponse: no hooks defined, no
@@ -551,8 +570,8 @@ export function settingsSkillsSection(): Response {
  * limits over an empty kind list (the fleet serves no extension
  * resources). The GitHub base_url is their unsaid word: "" (nothing
  * configured — the 1058 law). */
-export function settingsHooksExtensionsSection(): Response {
-  return json(200, {
+export function settingsHooksExtensionsBody(): Record<string, unknown> {
+  return {
     section: "hooks-extensions",
     scope: "user",
     available_scopes: ["user"],
@@ -568,15 +587,23 @@ export function settingsHooksExtensionsSection(): Response {
     },
     hooks: [],
     installed: [],
-  });
+  };
+}
+
+/** The hooks-extensions section, the saved word merged. */
+export async function settingsHooksExtensionsSection(): Promise<Response> {
+  return json(
+    200,
+    mergeStored(settingsHooksExtensionsBody(), await storedSection("hooks-extensions")),
+  );
 }
 
 /** Their SettingsObservabilityResponse: the fleet keeps no capture
  * database — everything off, every count and byte honestly zero, the
  * tail capability and the runtime away (their optionals omitted: their
  * own payload design makes stream_url/transport available-only). */
-export function settingsObservabilitySection(): Response {
-  return json(200, {
+export function settingsObservabilityBody(): Record<string, unknown> {
+  return {
     section: "observability",
     scope: "user",
     available_scopes: ["user"],
@@ -595,7 +622,12 @@ export function settingsObservabilitySection(): Response {
       session_db_size_bytes: 0,
       uptime_seconds: 0,
     },
-  });
+  };
+}
+
+/** The observability section, the saved word merged. */
+export async function settingsObservabilitySection(): Promise<Response> {
+  return json(200, mergeStored(settingsObservabilityBody(), await storedSection("observability")));
 }
 
 /** The observe domain: journal, attention, the dashboard, overview, gates, loop-requests. */

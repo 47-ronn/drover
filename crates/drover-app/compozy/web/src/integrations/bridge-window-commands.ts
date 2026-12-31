@@ -819,10 +819,10 @@ export function mapWindowManagerMigration(): Response {
 // not a PTY we spawned, so the honest mode is "pipe"; the pane's size is
 // tmux's, so resize is a vote we don't take.
 
-export function settingsWindowManagerSection(): Response {
+export function settingsWindowManagerBody(): Record<string, unknown> {
   // The fleet's window manager is the one empty desk (slice 677): their
   // daemon's own default config, zero commands, zero diagnostics.
-  return json(200, {
+  return {
     section: "window-manager",
     scope: "workspace",
     workspace_id: SESSION_WORKSPACE_ID,
@@ -854,7 +854,11 @@ export function settingsWindowManagerSection(): Response {
       shortcuts: {},
       global_shortcuts: {},
     },
-  });
+  };
+}
+
+export function settingsWindowManagerSection(): Response {
+  return json(200, settingsWindowManagerBody());
 }
 
 // ---- provider usage (0.6 slice 16): the last unmapped door of the real

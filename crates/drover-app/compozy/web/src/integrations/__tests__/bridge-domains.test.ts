@@ -804,7 +804,7 @@ describe("drover-bridge domain contracts", () => {
     }
   });
 
-  it("answers the palette's dispatch telemetry with their 204 and leaves the scorer on the tail", async () => {
+  it("answers the palette's dispatch telemetry with their 204 and feeds the scorer its empty signals", async () => {
     // The 1088 LIVE sweep (the 1074 rule, on the real app): every
     // dispatched command — the Go menu's "Open Marketplace", a palette
     // ⏎ — fires POST /api/cmd-palette/usage fire-and-forget (their
@@ -818,19 +818,28 @@ describe("drover-bridge domain contracts", () => {
     expect(usage.status).toBe(204);
     expect(await usage.text()).toBe("");
     expect(tauri.state.reports).toContain("mapped POST /api/cmd-palette/usage");
-    // The rest of the family stays on the tail CONSCIOUSLY:
-    // rank-signals — their hook collapses ANY failure to `data: null`
-    // (the palette's own absent state; the run goes unranked, no body
-    // word is ever read) and the honest empty would require their
-    // scorer's Weights constants, which are NOT in the vendored tree
-    // (their fixture imports Go-internal testdata that was never
-    // vendored — a mapped empty would invent ~20 tuning numbers, the
-    // 1058 law). personalization has no consumer beyond the type,
-    // clients lives only in their mocks, and the views/view-sessions
-    // family is the program-view machinery the fleet's catalog rows
-    // (no view payloads) never open — zero burns in the live drive.
+    // rank-signals answers the EMPTY signals over their daemon's OWN v1
+    // weights (0.18 piece 6: the fixture the vendored tree's stories
+    // import — the numbers a fresh profile gets; a zeroed object would
+    // collapse every match score and scramble the palette). The rest of
+    // the family stays on the tail CONSCIOUSLY: personalization has no
+    // consumer beyond the type, clients lives only in their mocks, and
+    // the views/view-sessions family is the program-view machinery the
+    // fleet's catalog rows (no view payloads) never open — zero burns
+    // in the live drive.
+    const signals = await api("/api/cmd-palette/rank-signals?workspace=drover&profile=default");
+    expect(signals.status).toBe(200);
+    const body = (await signals.json()) as Record<string, unknown>;
+    expect(body.usage).toEqual([]);
+    expect(body.pins).toEqual([]);
+    expect(body.query_hits).toEqual([]);
+    expect(body.revision).toBe("drover:empty-signals");
+    const weights = body.weights as Record<string, unknown>;
+    expect(weights.match_exact).toBe(1000);
+    expect(weights.ghost_min_score).toBe(900);
+    expect(weights.group_order).toContain("Curated");
+    expect(tauri.state.reports).toContain("mapped GET /api/cmd-palette/rank-signals");
     for (const [method, path] of [
-      ["GET", "/api/cmd-palette/rank-signals"],
       ["GET", "/api/cmd-palette/personalization"],
       ["POST", "/api/cmd-palette/clients"],
       ["GET", "/api/cmd-palette/views/desk"],
@@ -2127,18 +2136,22 @@ describe("drover-bridge domain contracts", () => {
     expect(tauri.state.reports).toContain("mapped GET /api/skills");
   });
 
-  it("refuses the marketplace save and the extension install with their own words", async () => {
-    // The marketplace page's save bar renders the failure's message
-    // verbatim (saveError); a written config would not survive the next
-    // read (the GET next door answers base_url "" — the PATCH rule).
+  it("lands the marketplace save in the app store and refuses the extension install", async () => {
+    // The marketplace page's save bar (0.18 piece 6, the owner's design
+    // that supersedes this door's old refusal): the write lands in the
+    // APP's store and the GET next door merges it — a save that
+    // survives the next read, so the receipt says applied. The shell
+    // seam here is vitest-less (no settings_override_set), so the
+    // honest answer is the refusal: a write that did not land must not
+    // say applied (the full persistence law is pinned with a real
+    // store below).
     const save = await api("/api/settings/marketplace", {
       method: "PATCH",
       body: JSON.stringify({ config: { base_url: "https://example.com", timeout: "5s", ttl: "1h" } }),
     });
     expect(save.status).toBe(503);
     expect(await save.json()).toEqual({
-      error:
-        "drover: the fleet keeps no marketplace catalog to configure — the next read would still say none",
+      error: "drover: the app store is unreachable — the toggle would not survive the next read",
     });
     expect(tauri.state.reports).toContain("mapped PATCH /api/settings/marketplace");
     // The Add ▾ install dialog renders error.message inline (the
@@ -2623,19 +2636,19 @@ describe("drover-bridge domain contracts", () => {
       expect(body.aliases, label).toEqual({});
     }
     expect(tauri.state.reports).toContain("mapped GET /api/settings/cmd-palette");
-    // The toggles save through the PATCH door and the save bar renders
-    // the failure verbatim (saveError → SettingsSaveBar), reading the
-    // `error` word (defaultApiErrorMessage → apiErrorMessage). The GET
-    // next door answers off and the next read would not return the
-    // write (the PATCH rule).
+    // The toggles save through the PATCH door (0.18 piece 6, the
+    // owner's design that supersedes this door's old refusal). The
+    // shell seam here is vitest-less (no settings_override_set), so the
+    // honest answer is the refusal — a write that did not land must not
+    // say applied (the persistence law is pinned with a real store
+    // below).
     const save = await api("/api/settings/cmd-palette", {
       method: "PATCH",
       body: JSON.stringify({ fallback_agent_enabled: true }),
     });
     expect(save.status).toBe(503);
     expect(await save.json()).toEqual({
-      error:
-        "drover: the fleet keeps no palette settings to save — a write would not survive the next read",
+      error: "drover: the app store is unreachable — the toggle would not survive the next read",
     });
     expect(tauri.state.reports).toContain("mapped PATCH /api/settings/cmd-palette");
     // The reset verb's reader (their palette adapter's responseError)
@@ -2650,6 +2663,138 @@ describe("drover-bridge domain contracts", () => {
       message: "drover: the fleet records no palette personalization — nothing learned to reset",
     });
     expect(tauri.state.reports).toContain("mapped DELETE /api/cmd-palette/personalization");
+  });
+
+  it("lands the settings writes in the app store and the reads merge them (0.18 piece 6)", async () => {
+    // The owner's design ("store it in the app — JSON in the config
+    // dir, GET merges"): the toggle the owner's functional pass caught
+    // snapping back (PATCH → 503 → the section's defaults on the next
+    // read) now persists. The store here is the REAL round trip — the
+    // shell seam answers `settings_overrides`/`settings_override_set`
+    // over a live map, exactly the doors the Rust side provides. The
+    // merge law: the saved word wins per key, objects deep-merge, and
+    // the slots the save never named stay the fleet's defaults.
+    const store: Record<string, unknown> = {};
+    const realShell = (globalThis as { __TAURI__?: unknown }).__TAURI__;
+    (globalThis as { __TAURI__?: unknown }).__TAURI__ = {
+      core: {
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          if (cmd === "front_report") {
+            tauri.state.reports.push(String(args?.detail ?? ""));
+            return null;
+          }
+          if (cmd === "settings_overrides") return { ...store };
+          if (cmd === "settings_override_set") {
+            store[String(args?.section)] = args?.body;
+            store["#rev"] = typeof store["#rev"] === "number" ? (store["#rev"] as number) + 1 : 1;
+            return { ...store };
+          }
+          return null;
+        },
+      },
+    };
+    try {
+      // attention: the write persists (their receipt in the app store's
+      // words, the generation moving), the read merges — the toggle
+      // stays put, the unnamed slots stay the defaults (deep merge).
+      const save = await api("/api/settings/attention?scope=user", {
+        method: "PATCH",
+        body: JSON.stringify({ config: { toasts: true } }),
+      });
+      expect(save.status).toBe(200);
+      const receipt = (await save.json()) as Record<string, unknown>;
+      expect(receipt.applied).toBe(true);
+      expect(receipt.section).toBe("attention");
+      expect(receipt.scope).toBe("user");
+      expect(receipt.lifecycle).toBe("live");
+      expect(receipt.next_action).toBe("none");
+      expect(receipt.restart_required).toBe(false);
+      expect(receipt.warnings).toEqual([]);
+      expect(receipt.write_target).toBe("global-config");
+      expect(receipt.active_generation).toBe(1);
+      expect(receipt.apply_record_id).toBe("app-store-attention-1");
+      expect(tauri.state.reports).toContain("mapped PATCH /api/settings/attention");
+      const merged = await api("/api/settings/attention");
+      expect(merged.status).toBe(200);
+      const mergedBody = (await merged.json()) as {
+        section: string;
+        workspace_id: string;
+        config: { toasts: boolean; sound: boolean; system: boolean; muted_workspaces: string[] };
+      };
+      expect(mergedBody.section).toBe("attention");
+      expect(mergedBody.config.toasts).toBe(true, "the saved toggle survives the next read");
+      expect(mergedBody.config.sound).toBe(false, "the unnamed slots stay the defaults");
+      expect(mergedBody.config.system).toBe(true, "the unnamed slots stay the defaults");
+      expect(mergedBody.config.muted_workspaces).toEqual([]);
+      expect(mergedBody.workspace_id).toBe("drover");
+      // The generation moves per write — a standing number would make
+      // their save bar lie about a save that happened.
+      await api("/api/settings/attention", {
+        method: "PATCH",
+        body: JSON.stringify({ config: { toasts: false } }),
+      });
+      const second = await api("/api/settings/attention");
+      expect(((await second.json()) as { config: { toasts: boolean } }).config.toasts).toBe(false);
+      const receipt2 = await api("/api/settings/attention", {
+        method: "PATCH",
+        body: JSON.stringify({ config: { toasts: true } }),
+      });
+      expect(((await receipt2.json()) as Record<string, unknown>).active_generation).toBe(3);
+      // cmd-palette: their types' own rule — this door's 200 echoes the
+      // section it just wrote (the merged body), not the receipt.
+      const echo = await api("/api/settings/cmd-palette", {
+        method: "PATCH",
+        body: JSON.stringify({ fallback_agent_enabled: true }),
+      });
+      expect(echo.status).toBe(200);
+      const echoBody = (await echo.json()) as {
+        section: string;
+        fallback_agent_enabled: boolean;
+        personalization: boolean;
+        aliases: Record<string, string>;
+      };
+      expect(echoBody.section).toBe("cmd-palette");
+      expect(echoBody.fallback_agent_enabled).toBe(true);
+      expect(echoBody.personalization).toBe(false, "the unnamed slots stay the defaults");
+      expect(echoBody.aliases).toEqual({});
+      const echoedRead = await api("/api/settings/cmd-palette");
+      expect(((await echoedRead.json()) as { fallback_agent_enabled: boolean }).fallback_agent_enabled).toBe(true);
+      // window-manager: the other echo door (the entry file's own).
+      const wm = await api("/api/settings/window-manager", {
+        method: "PATCH",
+        body: JSON.stringify({ config: { focus_policy: "click_directional", gaps: { inner: 4 } } }),
+      });
+      expect(wm.status).toBe(200);
+      const wmBody = (await wm.json()) as { section: string; config: { focus_policy: string; gaps: { inner: number; top: number } } };
+      expect(wmBody.section).toBe("window-manager");
+      expect(wmBody.config.gaps.inner).toBe(4, "deep merge into the saved config");
+      expect(wmBody.config.gaps.top).toBe(0, "the unnamed gap words stay");
+      // The dead store refuses: a write that did not land never says
+      // applied (the vitest-less seam's own word, pinned above too).
+      (globalThis as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke: async () => null } };
+      const dead = await api("/api/settings/general", {
+        method: "PATCH",
+        body: JSON.stringify({ config: { permissions: { mode: "approve-reads" } } }),
+      });
+      expect(dead.status).toBe(503);
+      expect(await dead.json()).toEqual({
+        error: "drover: the app store is unreachable — the toggle would not survive the next read",
+      });
+    } finally {
+      (globalThis as { __TAURI__?: unknown }).__TAURI__ = realShell;
+    }
+  });
+
+  it("answers the migration notices with their own empty frame (0.18 piece 6)", async () => {
+    // Their computers page's upgrade frame reads
+    // GET /api/migration-notices; the fleet upgrades through the
+    // owner's releases, so their own empty frame is the word (the
+    // dismiss verb behind it stays unmapped — nothing renders to
+    // dismiss).
+    const notices = await api("/api/migration-notices");
+    expect(notices.status).toBe(200);
+    expect(await notices.json()).toEqual({ notices: [] });
+    expect(tauri.state.reports).toContain("mapped GET /api/migration-notices");
   });
 
   it("answers the mcp-servers and hooks collections with their empty words, and the runtime inventory off the boot stamp", async () => {

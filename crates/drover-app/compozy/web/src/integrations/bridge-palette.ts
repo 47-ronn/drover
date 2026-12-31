@@ -401,6 +401,90 @@ export function paletteError(status: number, code: string, message: string, fiel
   return json(status, { error: code, message, ...(fields ? { fields } : {}) });
 }
 
+/**
+ * Their CmdPaletteRankSignalsResponse — the scorer snapshot for a fleet
+ * that records nothing: empty usage, pins and query hits (nothing was
+ * ever learned), the default profile's lens, and THEIR daemon's own v1
+ * weights (internal/cmdpalette/testdata/ranking_weights_v1.json — the
+ * fixture the vendored tree's stories import; the numbers a fresh
+ * profile gets). Weights are carried verbatim, no key invented: a
+ * zeroed object would collapse every match score and scramble the
+ * palette's order — the defaults ARE the empty store's honest word.
+ * `revision` names the store: one stable word, the envelope never
+ * churns on a poll of an always-empty store (the 678 law).
+ */
+export function paletteRankSignals(): Record<string, unknown> {
+  return {
+    profile_lens: { profile_lens_id: SESSION_PROFILE_ID, profile_name: SESSION_PROFILE_NAME },
+    weights: PALETTE_RANK_WEIGHTS_V1,
+    usage: [],
+    query_hits: [],
+    pins: [],
+    revision: "drover:empty-signals",
+  };
+}
+
+/** Their daemon's ranking_weights_v1, verbatim (version key dropped —
+ * not in their Weights schema; the import the vendored fixtures make). */
+const PALETTE_RANK_WEIGHTS_V1: Record<string, unknown> = {
+  frecency_half_life_days: 30,
+  query_half_life_days: 14,
+  deadband: 12,
+  fallback_weak_match_threshold: 120,
+  match_alias_exact: 1040,
+  match_exact: 1000,
+  match_prefix: 900,
+  match_token_prefix: 780,
+  match_compact_prefix: 740,
+  match_word_boundary_min: 620,
+  match_word_boundary_max: 730,
+  match_contains: 560,
+  match_subsequence_min: 380,
+  match_subsequence_max: 520,
+  secondary_field_multiplier: 0.72,
+  secondary_field_cap: 720,
+  frecency_scale: 70,
+  frecency_cap: 180,
+  query_learning_cap: 260,
+  context_boost: 80,
+  promotion_command_floor: 500,
+  promotion_path_floor: 600,
+  promotion_default_floor: 700,
+  promotion_tab_floor: 820,
+  ghost_min_score: 900,
+  min_entity_query_length: 2,
+  max_query_length: 256,
+  prune_after_days: 120,
+  prune_threshold: 0.05,
+  entity_section_visible_cap: 6,
+  domain_view_mount_cap: 150,
+  group_order: [
+    "Pinned",
+    "Recents",
+    "Curated",
+    "Views",
+    "Shell",
+    "Window",
+    "Tabs",
+    "Tiling",
+    "Layout",
+    "Sessions",
+    "Desktops",
+    "Workspaces",
+    "Agents",
+    "Tasks",
+    "Loops",
+    "Jobs",
+    "Triggers",
+    "Vault",
+    "Marketplace",
+    "Extensions",
+    "Apps",
+    "Settings",
+    "Commands",
+  ],
+};
+
 export function paletteDone(result: unknown): Response {
   return json(200, {
     invocation_id: `drover-${Date.now()}`,
@@ -489,6 +573,21 @@ export async function routePalette(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return snapshot().then((s) => paletteCatalogOf(s));
   }
+  // The scorer's snapshot (0.18 piece 6): their palette polls this door
+  // on every open, and their client has TWO assembly paths — the
+  // weights-based ranking (signals non-null) and the grouped fallback
+  // (null). The fleet records no usage (the door next door drops at
+  // 204), keeps no pins and no query history — so the honest word is
+  // the EMPTY signals over their daemon's own v1 weights (the fixture
+  // the vendored tree references; the same numbers the stories use).
+  // A zeroed weights object would collapse every match score to 0 and
+  // scramble the palette — the borrowed-off defaults are the truthful
+  // "fresh profile" word, and their own fixture carries them for
+  // exactly this state.
+  if (method === "GET" && path === "/api/cmd-palette/rank-signals") {
+    report(key, "mapped");
+    return Promise.resolve(json(200, paletteRankSignals()));
+  }
 
   // The invoke door: their palette's ⏎ on a fleet command — the bridge
   // executes through the app's own guarded tauri doors (never its own
@@ -510,8 +609,8 @@ export async function routePalette(ctx: RouteCtx): Promise<Response | null> {
   // word would be read by nobody (the 1083 law) while the dispatch's
   // own console.warn would nag per click. 204 = received and dropped:
   // the fleet keeps no usage store, and the rank-signals read next
-  // door (also on the tail — their weights fixture is not in the
-  // vendored tree) still says none. Their declared shape speaks.
+  // door says the same nothing over their own weights. Their declared
+  // shape speaks.
   if (method === "POST" && path === "/api/cmd-palette/usage") {
     report(key, "mapped");
     return Promise.resolve(new Response(null, { status: 204 }));

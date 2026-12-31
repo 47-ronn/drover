@@ -14,7 +14,15 @@
 // fleet's settings live in config.toml, and a lying 200 would pretend
 // a save that never happened (the PATCH rule).
 import type { RouteCtx, Snapshot } from "./bridge-core";
-import { BOOTED_AT, json, report, snapshot } from "./bridge-core";
+import { BOOTED_AT, json, parseBody, report, snapshot } from "./bridge-core";
+import {
+  applyReceipt,
+  mergeStored,
+  scopeLabel,
+  storedSection,
+  writeRefusal,
+  writeSection,
+} from "./bridge-settings-store";
 
 /**
  * The scope label echoed back (their normalizeSettingsLayerFilter sends
@@ -42,13 +50,19 @@ function scopeWords(query: URLSearchParams): Record<string, unknown> {
  * (model/provider/reasoning_effort) stay absent — nothing configured is
  * not-said, their own payload design.
  */
-export function personaSection(query: URLSearchParams): Response {
-  return json(200, {
+export function personaBody(query: URLSearchParams): Record<string, unknown> {
+  return {
     section: "persona",
     available_scopes: ["user", "profile", "workspace"],
     config: { agent: "" },
     ...scopeWords(query),
-  });
+  };
+}
+
+/** The persona door, the saved word merged over the defaults (0.18
+ * piece 6: a write that survives the next read). */
+export async function personaSection(query: URLSearchParams): Promise<Response> {
+  return json(200, mergeStored(personaBody(query), await storedSection("persona")));
 }
 
 /**
@@ -61,8 +75,8 @@ export function personaSection(query: URLSearchParams): Response {
  * no coordinator routing — so both speak off (their own fixture
  * vocabulary for a disabled role is coordinator's enabled: false).
  */
-export function rolesSection(): Response {
-  return json(200, {
+export function rolesBody(): Record<string, unknown> {
+  return {
     section: "roles",
     scope: "user",
     available_scopes: ["user", "workspace"],
@@ -89,7 +103,12 @@ export function rolesSection(): Response {
         reasoning_effort: "",
       },
     },
-  });
+  };
+}
+
+/** The roles section, the saved word merged over the defaults. */
+export async function rolesSection(): Promise<Response> {
+  return json(200, mergeStored(rolesBody(), await storedSection("roles")));
 }
 
 /**
@@ -143,13 +162,18 @@ export function rolesStatus(): Response {
  * configured — the 1058 law) and ttl/timeout speak their off word "0s"
  * (their general fixture's own disabled word).
  */
-export function marketplaceSettingsSection(): Response {
-  return json(200, {
+export function marketplaceBody(): Record<string, unknown> {
+  return {
     section: "marketplace",
     scope: "user",
     available_scopes: ["user"],
     config: { base_url: "", timeout: "0s", ttl: "0s" },
-  });
+  };
+}
+
+/** The marketplace section, the saved word merged over the defaults. */
+export async function marketplaceSettingsSection(): Promise<Response> {
+  return json(200, mergeStored(marketplaceBody(), await storedSection("marketplace")));
 }
 
 /**
@@ -165,15 +189,20 @@ export function marketplaceSettingsSection(): Response {
  * their address (the 1062 law), as at the persona and mcp-servers
  * doors.
  */
-export function cmdPaletteSection(query: URLSearchParams): Response {
-  return json(200, {
+export function cmdPaletteBody(query: URLSearchParams): Record<string, unknown> {
+  return {
     section: "cmd-palette",
     available_scopes: ["user", "profile", "workspace"],
     fallback_agent_enabled: false,
     personalization: false,
     aliases: {},
     ...scopeWords(query),
-  });
+  };
+}
+
+/** The cmd-palette section, the saved word merged over the defaults. */
+export async function cmdPaletteSection(query: URLSearchParams): Promise<Response> {
+  return json(200, mergeStored(cmdPaletteBody(query), await storedSection("cmd-palette")));
 }
 
 // ---- the resource rosters (1075, the sweep hunt): the OS chrome's
@@ -301,8 +330,8 @@ export function generalRuntimeOf(snap: Snapshot | null): Record<string, unknown>
  * available false. The WRITE doors (PATCH) stay unmapped: the fleet's
  * settings live in config.toml.
  */
-export function generalSection(snap: Snapshot | null): Response {
-  return json(200, {
+export function generalBody(snap: Snapshot | null): Record<string, unknown> {
+  return {
     section: "general",
     scope: "user",
     available_scopes: ["user"],
@@ -339,7 +368,42 @@ export function generalSection(snap: Snapshot | null): Response {
       log_file: "~/.local/share/drover/drover.log",
     },
     runtime: generalRuntimeOf(snap),
-  });
+  };
+}
+
+/** The general section, the saved word merged over the defaults. */
+export async function generalSection(snap: Snapshot | null): Promise<Response> {
+  return json(200, mergeStored(generalBody(snap), await storedSection("general")));
+}
+
+/** The settings-write family (0.18 piece 6, the owner's design): the
+ * write lands in the app's store (`settings_override_set`) — the next
+ * read merges it, so the PATCH rule holds for real — and the answer is
+ * THEIR receipt (SettingsApplyResponse) in the app store's own words.
+ * The echo sections (their types name cmd-palette and window-manager:
+ * "they echo the section they just wrote so the caller sees the
+ * daemon's own resolution") answer the merged section instead. A write
+ * that did not land refuses — never a lying receipt. */
+async function settingsPatch(section: string, ctx: RouteCtx): Promise<Response> {
+  const { key, rawBody, query } = ctx;
+  const body: unknown = parseBody(rawBody);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) {
+    report(key, "mapped");
+    return json(400, { error: "drover: the section's body is missing — nothing to save" });
+  }
+  try {
+    const generation = await writeSection(section, body as Record<string, unknown>);
+    report(key, "mapped");
+    if (section === "cmd-palette") {
+      return json(200, mergeStored(cmdPaletteBody(query), body as Record<string, unknown>));
+    }
+    return json(200, applyReceipt(section, scopeLabel(query), generation));
+  } catch {
+    // The door is mapped — the fleet's own refusal word is the answer,
+    // not the tail's machine text (the 1082 slot law).
+    report(key, "mapped");
+    return writeRefusal();
+  }
 }
 
 /** The Settings pages' part-2 doors. Exact-path disjoint from the other
@@ -379,20 +443,14 @@ export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(json(200, { entries: [] }));
   }
-  // The marketplace page's save bar: the Save mutation PATCHes the
-  // catalog config and renders the failure's message verbatim
-  // (saveError → SettingsSaveBar). A written config would not survive
-  // the next read — the GET above answers base_url "" with the off
-  // words 0s/0s (the PATCH rule) — so the save refuses with the
-  // section's own word at 503, borrowing none of their keyed statuses.
+  // The marketplace page's save bar (0.18 piece 6): the write lands in
+  // the APP's store (`settings_override_set`) and the GET above merges
+  // it — a toggle that survives the next read, the owner's design that
+  // supersedes this door's old refusal (the store now IS the next
+  // read's source, so the PATCH rule holds honestly). Their receipt
+  // (SettingsApplyResponse) rides the app store's own words.
   if (method === "PATCH" && path === "/api/settings/marketplace") {
-    report(key, "mapped");
-    return Promise.resolve(
-      json(503, {
-        error:
-          "drover: the fleet keeps no marketplace catalog to configure — the next read would still say none",
-      }),
-    );
+    return settingsPatch("marketplace", ctx);
   }
   // Their ⌘K palette's poll and the Settings → Palette page's section
   // read (#26б — the door burned 503 on every open before this).
@@ -400,19 +458,26 @@ export async function routeSettings(ctx: RouteCtx): Promise<Response | null> {
     report(key, "mapped");
     return Promise.resolve(cmdPaletteSection(query));
   }
-  // The palette page's save bar renders the failure's message verbatim
-  // (saveError → SettingsSaveBar) and reads the `error` word
-  // (defaultApiErrorMessage → apiErrorMessage). The GET next door
-  // answers off and the next read would not return the write (the
-  // PATCH rule) — the save refuses with the section's own word.
+  // The palette page's save bar (0.18 piece 6): the write lands in the
+  // app's store like every section's — and THEIR contract for this
+  // door's 200 is the section echo, not the receipt (their own types:
+  // cmd-palette and window-manager "echo the section they just wrote so
+  // the caller sees the daemon's own resolution"). The echo is the GET's
+  // merged body.
   if (method === "PATCH" && path === "/api/settings/cmd-palette") {
-    report(key, "mapped");
-    return Promise.resolve(
-      json(503, {
-        error:
-          "drover: the fleet keeps no palette settings to save — a write would not survive the next read",
-      }),
-    );
+    return settingsPatch("cmd-palette", ctx);
+  }
+  // The rest of the section family (general, persona, roles, skills,
+  // automation, attention, shell, observability, hooks-extensions,
+  // marketplace already above, provider-usage): the same store write,
+  // the same receipt. window-manager falls through — its GET lives in
+  // the entry file and its PATCH echoes the section there (their types'
+  // own rule); the named collection sub-doors (providers/mcp-servers/
+  // hooks by name) keep their honest refusals — an empty collection has
+  // no rows to edit (the pinned precedent).
+  const sectionPatch = method === "PATCH" ? /^\/api\/settings\/([a-z-]+)$/.exec(path) : null;
+  if (sectionPatch !== null && sectionPatch[1] !== "window-manager") {
+    return settingsPatch(sectionPatch[1] ?? "", ctx);
   }
   if (method === "GET" && path === "/api/settings/mcp-servers") {
     report(key, "mapped");

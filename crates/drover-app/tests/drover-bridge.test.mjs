@@ -2366,6 +2366,107 @@ test("the settings ring answers the fleet's defaults through mapped doors", asyn
   delete globalThis.__TAURI__;
 });
 
+test("the settings writes land in the app store and the reads merge them (0.18 piece 6)", async () => {
+  // The owner's design ("store it in the app — JSON in the config dir,
+  // GET merges") over the REAL round trip: the shell seam answers the
+  // Rust side's own doors (`settings_overrides`/`settings_override_set`)
+  // over a live map. The toggle the owner's pass caught snapping back
+  // stays put; the slots the save never named stay the defaults.
+  const store = {};
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd, args) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "settings_overrides") return Promise.resolve({ ...store });
+        if (cmd === "settings_override_set") {
+          store[String(args?.section)] = args?.body;
+          store["#rev"] = (typeof store["#rev"] === "number" ? store["#rev"] : 0) + 1;
+          return Promise.resolve({ ...store });
+        }
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  const save = await droverFetch("http://local/api/settings/attention?scope=user", {
+    method: "PATCH",
+    body: JSON.stringify({ config: { toasts: true } }),
+  });
+  assert.equal(save.status, 200);
+  const receipt = await save.json();
+  assert.equal(receipt.applied, true);
+  assert.equal(receipt.section, "attention");
+  assert.equal(receipt.scope, "user");
+  assert.equal(receipt.lifecycle, "live");
+  assert.equal(receipt.active_generation, 1, "the generation moves per write");
+  assert.equal(receipt.apply_record_id, "app-store-attention-1");
+  assert.equal(receipt.restart_required, false);
+  assert.equal(receipt.write_target, "global-config");
+  assert.deepEqual(receipt.warnings, []);
+  const merged = await (await droverFetch("http://local/api/settings/attention")).json();
+  assert.equal(merged.config.toasts, true, "the saved toggle survives the next read");
+  assert.equal(merged.config.sound, false, "the unnamed slots stay the defaults");
+  assert.equal(merged.config.system, true);
+  assert.deepEqual(merged.config.muted_workspaces, []);
+  assert.equal(merged.workspace_id, "drover", "the merge keeps the section's own words");
+  // the echo door: their types' own rule — cmd-palette's 200 is the
+  // merged section, not the receipt, and the next read agrees.
+  const echo = await droverFetch("http://local/api/settings/cmd-palette", {
+    method: "PATCH",
+    body: JSON.stringify({ fallback_agent_enabled: true }),
+  });
+  assert.equal(echo.status, 200);
+  const echoBody = await echo.json();
+  assert.equal(echoBody.section, "cmd-palette");
+  assert.equal(echoBody.fallback_agent_enabled, true);
+  assert.equal(echoBody.personalization, false, "the unnamed slots stay the defaults");
+  const readBack = await (await droverFetch("http://local/api/settings/cmd-palette")).json();
+  assert.equal(readBack.fallback_agent_enabled, true);
+  // a dead store refuses — a write that did not land never says applied
+  shell();
+  const dead = await droverFetch("http://local/api/settings/general", {
+    method: "PATCH",
+    body: JSON.stringify({ config: { permissions: { mode: "approve-reads" } } }),
+  });
+  assert.equal(dead.status, 503);
+  assert.deepEqual(await dead.json(), {
+    error: "drover: the app store is unreachable — the toggle would not survive the next read",
+  });
+  delete globalThis.__TAURI__;
+});
+
+test("the migration notices and the palette's empty signals speak the fleet's truth (0.18 piece 6)", async () => {
+  globalThis.__TAURI__ = {
+    core: {
+      invoke: (cmd) => {
+        if (cmd === "front_report") return Promise.resolve(null);
+        if (cmd === "state") return Promise.resolve(STATE);
+        return Promise.reject(new Error("no such command"));
+      },
+    },
+  };
+  // their computers page's upgrade frame: the fleet upgrades through
+  // the owner's releases — their own empty frame is the word
+  const notices = await droverFetch("http://local/api/migration-notices");
+  assert.equal(notices.status, 200);
+  assert.deepEqual(await notices.json(), { notices: [] });
+  // the palette's per-computer search rides the OWNER'S door (4а,
+  // f2426f5): the /c/{id} label answers the computer's rows only —
+  // that law is pinned next door in the owner's own tests; this pin
+  // keeps to the piece 6 doors (notices, rank-signals).
+  // the scorer's snapshot: empty usage over their daemon's own v1
+  // weights — nothing was ever learned, the palette ranks with the
+  // numbers a fresh profile gets
+  const signals = await (await droverFetch("http://local/api/cmd-palette/rank-signals?workspace=drover")).json();
+  assert.deepEqual(signals.usage, []);
+  assert.deepEqual(signals.pins, []);
+  assert.deepEqual(signals.query_hits, []);
+  assert.equal(signals.revision, "drover:empty-signals");
+  assert.equal(signals.weights.match_exact, 1000);
+  assert.equal(signals.weights.ghost_min_score, 900);
+  assert.ok(signals.weights.group_order.includes("Curated"));
+  delete globalThis.__TAURI__;
+});
+
 test("the loop-requests route answers mapped; the workspace variant names the one fleet", async () => {
   globalThis.__TAURI__ = {
     core: {
@@ -2461,7 +2562,9 @@ test("an explicit refresh hears their disabled word; a filtered read their not-f
 });
 
 test("the settings section is their fixture shape with the fleet's toggle off", async () => {
-  const res = settingsProviderUsageSection();
+  // no shell here: the merge degrades to the defaults verbatim (0.18
+  // piece 6's own degradation law)
+  const res = await settingsProviderUsageSection();
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.section, "provider-usage");

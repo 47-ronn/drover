@@ -165,7 +165,7 @@ fs.cpSync(DIST, root, { recursive: true });
 // readout a wave quotes.
 const index = path.join(root, "index.html");
 const html = fs.readFileSync(index, "utf8");
-const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI_PINS=[];window.__TAURI_TERMINATED=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");if(cmd==="session_pins")return Promise.resolve([...window.__TAURI_PINS]);if(cmd==="session_pin_set"){const id=String(args&&args.id);const p=(args&&args.pinned)===true;if(p&&!window.__TAURI_PINS.includes(id))window.__TAURI_PINS.push(id);if(!p)window.__TAURI_PINS=window.__TAURI_PINS.filter(x=>x!==id);return Promise.resolve([...window.__TAURI_PINS]);}if(cmd==="session_terminate"){window.__TAURI_TERMINATED.push(String(args&&args.agent)+":"+String(args&&args.id));return Promise.resolve(null);}return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
+const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI_PINS=[];window.__TAURI_TERMINATED=[];window.__TAURI_SETTINGS={};window.__TAURI_REV=0;window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");if(cmd==="session_pins")return Promise.resolve([...window.__TAURI_PINS]);if(cmd==="session_pin_set"){const id=String(args&&args.id);const p=(args&&args.pinned)===true;if(p&&!window.__TAURI_PINS.includes(id))window.__TAURI_PINS.push(id);if(!p)window.__TAURI_PINS=window.__TAURI_PINS.filter(x=>x!==id);return Promise.resolve([...window.__TAURI_PINS]);}if(cmd==="session_terminate"){window.__TAURI_TERMINATED.push(String(args&&args.agent)+":"+String(args&&args.id));return Promise.resolve(null);}if(cmd==="settings_overrides")return Promise.resolve({...window.__TAURI_SETTINGS});if(cmd==="settings_override_set"){window.__TAURI_SETTINGS[String(args&&args.section)]=(args&&args.body)||{};window.__TAURI_REV=(window.__TAURI_REV||0)+1;return Promise.resolve({...window.__TAURI_SETTINGS,"#rev":window.__TAURI_REV});}return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
 const moduleAt = html.indexOf("<script");
 if (moduleAt < 0) throw new Error("no <script> in dist/index.html — is this the built SPA?");
 fs.writeFileSync(index, html.slice(0, moduleAt) + mock + html.slice(moduleAt));
@@ -239,6 +239,7 @@ let dead = { leg: "not-run" };
 let tasks = { leg: "not-run" };
 let taskDetail = { leg: "not-run" };
 let settings = { leg: "not-run" };
+let attention = { leg: "not-run" };
 let actions = { leg: "not-run" };
 try {
   await drive();
@@ -258,6 +259,7 @@ console.log(`HARNESS dead=${JSON.stringify(dead)}`);
 console.log(`HARNESS tasks=${JSON.stringify(tasks)}`);
 console.log(`HARNESS taskDetail=${JSON.stringify(taskDetail)}`);
 console.log(`HARNESS settings=${JSON.stringify(settings)}`);
+console.log(`HARNESS attention=${JSON.stringify(attention)}`);
 console.log(`HARNESS reports: ${(landed.reports ?? []).join(" · ")}`);
 console.log(`HARNESS composer=${landed.composer} artifacts=${work} (session-page.png, landed.txt)`);
 if (!ok && landed.text) console.log(`HARNESS landed text head: ${landed.text.slice(0, 600)}`);
@@ -650,6 +652,7 @@ async function drive() {
       unmapped: fresh.filter((r) => r.startsWith("unmapped")),
       rendered: text.trim().length > 40,
       navWords: ["General", "Providers", "Appearance"].filter((w) => text.includes(w)),
+      reportsAt: reports.length,
       reports: fresh.slice(-10),
     };
   })())`).then((s) => JSON.parse(s));
@@ -659,6 +662,52 @@ async function drive() {
     settings.rendered === true &&
     Array.isArray(settings.notices) && settings.notices.length === 0 &&
     Array.isArray(settings.unmapped) && settings.unmapped.length === 0;
+  // The attention leg (0.18 piece 6, the owner's functional pass found
+  // this toggle snapping back): the real toggle driven in the real
+  // browser — click "Pop-up alerts", the PATCH lands in the app store
+  // seam, and the switch STAYS checked (their page's own state, read
+  // back from the merged GET). The inventory law is re-checked ON this
+  // surface.
+  await cdp("Page.navigate", { url: `${base}/settings/attention` });
+  await sleep(SETTLE_MS);
+  attention = await evaluate(`(async () => {
+    // The reports array is PER-DOCUMENT: the navigation above booted a
+    // fresh one, so this leg's boundary is its own boot count — never
+    // the previous document's index (the 1382 lesson's sibling: read
+    // the boundary INSIDE the document that owns the array).
+    const bootCount = (window.__TAURI_REPORTS || []).length;
+    const text = document.body.innerText;
+    const sw = document.querySelector('[data-testid="settings-attention-toasts"]');
+    const before = sw ? sw.getAttribute("aria-checked") : "NO-SWITCH";
+    let after = "NO-SWITCH";
+    if (sw) {
+      sw.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+      await new Promise((r) => setTimeout(r, 4000));
+      const sw2 = document.querySelector('[data-testid="settings-attention-toasts"]');
+      after = sw2 ? sw2.getAttribute("aria-checked") : "NO-SWITCH";
+    }
+    const reports2 = window.__TAURI_REPORTS || [];
+    return JSON.stringify({
+      url: location.href,
+      notices: ${JSON.stringify(NOTICES)}.filter((n) => text.includes(n)),
+      unmapped: reports2.filter((r) => r.startsWith("unmapped")),
+      rendered: text.trim().length > 40,
+      toastsBefore: before,
+      toastsAfter: after,
+      patchMapped: reports2.slice(bootCount).some((r) => r.includes("mapped PATCH /api/settings/attention")),
+      store: window.__TAURI_SETTINGS || null,
+      reports: reports2.slice(bootCount).slice(-10),
+    });
+  })()`).then((s) => JSON.parse(s));
+
+  const attentionOk =
+    /settings\/attention/.test(String(attention.url)) &&
+    attention.rendered === true &&
+    attention.toastsBefore === "false" &&
+    attention.toastsAfter === "true" &&
+    attention.patchMapped === true &&
+    Array.isArray(attention.notices) && attention.notices.length === 0 &&
+    Array.isArray(attention.unmapped) && attention.unmapped.length === 0;
   const listOk =
     list.rendered === true &&
     list.liveChatRow === true &&
@@ -670,7 +719,7 @@ async function drive() {
     dead.rendered === true &&
     Array.isArray(dead.notices) && dead.notices.length === 0 &&
     Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
-  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk && actionsOk;
+  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk && attentionOk && actionsOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An

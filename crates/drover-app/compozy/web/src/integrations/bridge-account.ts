@@ -1,8 +1,26 @@
 // The account/onboarding domain: its mapper (accountStatus) and route family.
 // Cut verbatim from drover-bridge.ts (0.11 slice 2). Zero behavior change.
 import type { RouteCtx, Snapshot } from "./bridge-core";
-import { BOOTED_AT, errorPayload, instanceRows, json, nowIso, report, snapshot, sse } from "./bridge-core";
+import { BOOTED_AT, errorPayload, instanceRows, json, nowIso, parseBody, report, snapshot, sse } from "./bridge-core";
 import { sessionRows, SESSION_WORKSPACE_ID } from "./bridge-sessions";
+import { applyReceipt, mergeStored, storedSection, writeRefusal, writeSection } from "./bridge-settings-store";
+
+/** Their SettingsShellResponse: compozy's defaults, nothing drover
+ * overrides yet (their appearance/sessions payloads stay unset). */
+function shellBody(): Record<string, unknown> {
+  return {
+    config: { appearance: null, sessions: {} },
+    legacy_scope: { explicit: false, revision: 0, value: "all-workspaces" },
+    scope: "user",
+    available_scopes: ["user"],
+    section: "general",
+  };
+}
+
+/** The shell section, the app store's saved word merged over it. */
+async function shellSection(): Promise<Record<string, unknown>> {
+  return mergeStored(shellBody(), await storedSection("shell"));
+}
 
 
 export function accountStatus(): Response {
@@ -162,7 +180,7 @@ export function statusPayloadOf(snap: Snapshot): Record<string, unknown> {
 
 /** The account/onboarding doors: the app's own truth, no wire involved. */
 export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
-  const { method, path, key } = ctx;
+  const { method, path, key, rawBody } = ctx;
 
   if (method === "GET" && path === "/api/account") {
     report(key, "mapped");
@@ -328,17 +346,38 @@ export async function routeAccount(ctx: RouteCtx): Promise<Response | null> {
   }
   if (method === "GET" && path === "/api/settings/shell") {
     // The shell settings section: compozy's defaults, nothing drover
-    // overrides yet (their appearance/sessions payloads stay unset).
+    // overrides yet (their appearance/sessions payloads stay unset) —
+    // and the app store's saved word merged over it (0.18 piece 6: the
+    // Appearance page's save survives the next read).
     report(key, "mapped");
-    return Promise.resolve(
-      json(200, {
-        config: { appearance: null, sessions: {} },
-        legacy_scope: { explicit: false, revision: 0, value: "all-workspaces" },
-        scope: "user",
-        available_scopes: ["user"],
+    return Promise.resolve(json(200, await shellSection()));
+  }
+  // The shell section's save (0.18 piece 6): the write lands in the
+  // app's store; THEIR 200 for this door is the receipt CARRYING the
+  // section (SettingsShellMutationResponse — receipt slots plus config
+  // and legacy_scope), not the bare receipt their types note for the
+  // echo doors.
+  if (method === "PATCH" && path === "/api/settings/shell") {
+    const body: unknown = parseBody(rawBody);
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      report(key, "mapped");
+      return json(400, { error: "drover: the section's body is missing — nothing to save" });
+    }
+    const saved = body as Record<string, unknown>;
+    try {
+      const generation = await writeSection("shell", saved);
+      report(key, "mapped");
+      const merged = mergeStored(shellBody(), saved) as Record<string, unknown>;
+      return json(200, {
+        ...applyReceipt("shell", "user", generation),
+        config: merged.config,
+        legacy_scope: merged.legacy_scope,
         section: "general",
-      }),
-    );
+      });
+    } catch {
+      report(key, "mapped");
+      return writeRefusal();
+    }
   }
   return null;
 }
