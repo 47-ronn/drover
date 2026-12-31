@@ -79,6 +79,11 @@ pub(crate) struct Gestures {
     /// walks the buffer while it is set. Cleared by the release, any key
     /// press, and every agent/pane switch.
     pub drag_edge: Option<i32>,
+    /// A scrollbar-thumb grab: the pointer's row offset WITHIN the thumb
+    /// (the finger's place, so the scrub doesn't jerk to the pointer). The
+    /// drag scrubs the reading place to the thumb's carried row; the
+    /// release, any key press and every agent/pane switch drop it.
+    pub thumb_grab: Option<usize>,
 }
 
 /// A press on the pane body, for double-click detection.

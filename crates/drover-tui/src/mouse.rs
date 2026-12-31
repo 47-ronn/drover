@@ -308,6 +308,24 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
                 ui.select_pane(idx);
                 return;
             }
+            // The scrollbar track: grab the thumb and scrub (herdr's
+            // scrollbar drag — one verb: press anywhere on the track, drag,
+            // release). The track column is the block's right border —
+            // drover's furniture in every mode (`direct_bytes` hands the
+            // pane INNER cells only), so the grab is safe before the direct
+            // hand-over. Copy mode is excluded: it owns the screen (the
+            // wheel walks its cursor there), and its press is its own.
+            if ui.view == View::Screen
+                && ui.copy.is_none()
+                && ui.pane().is_some()
+                && ui.hit.has(ui.hit.screen, col, row)
+                && col == ui.hit.screen.x + ui.hit.screen.width.saturating_sub(1)
+            {
+                if let Some(grab) = scrollbar_grab(ui, row) {
+                    ui.mouse_gest.thumb_grab = Some(grab);
+                    return;
+                }
+            }
             // The screen body: the button-down plants the selection anchor
             // (mouse_sel). Nothing is visible yet — a selection exists from
             // the first DRAG cell; the release decides (mouse_sel.rs). A
@@ -406,6 +424,16 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
         // gesture extends by WHOLE WORDS; a copy-mode drag extends the copy
         // selection. Holding an edge arms the tick's autoscroll.
         MouseEventKind::Drag(MouseButton::Left) => {
+            // A live thumb grab scrubs: the pointer's row carries the thumb
+            // (minus the finger's offset) and the inverse map parks the
+            // reading place there. Copy mode never holds a grab (its Down
+            // never arms one) — the mode keeps its own drag.
+            if ui.mouse_gest.thumb_grab.is_some() && ui.copy.is_none() {
+                if let Some(scroll) = scrollbar_scrub(ui, row) {
+                    ui.scroll_to(scroll);
+                }
+                return;
+            }
             if ui.view != View::Screen {
                 return;
             }
@@ -455,6 +483,11 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
         // release also drops the edge-hold.
         MouseEventKind::Up(MouseButton::Left) => {
             ui.mouse_gest.drag_edge = None;
+            if ui.mouse_gest.thumb_grab.take().is_some() {
+                // The scrub's release: no selection was planted (the grab
+                // consumed the press), nothing to copy — a quiet end.
+                return;
+            }
             let Some(sel) = ui.mouse_sel.take() else {
                 return;
             };
@@ -506,6 +539,68 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
 /// `None` = not the pane's surface: the borders, the strip, the blank rows
 /// under a short pane, a scrolled snapshot — the caller falls through to
 /// drover's own handlers, exactly like compose mode.
+/// The scrollbar-track press: grab the thumb at `row` and park the reading
+/// place there. Inside the thumb the finger keeps its row offset (no jump
+/// — the press is a grab, not a teleport); off the thumb the pressed row
+/// sits mid-thumb after the jump (the track is a jump too, herdr's law).
+/// `None` = no track here (the pane's world fits the viewport, or the cell
+/// is the block's corner): the click falls through to the old path.
+fn scrollbar_grab(ui: &mut Ui, row: u16) -> Option<usize> {
+    let r = ui.hit.screen;
+    let track_y = r.y + 1;
+    let track_h = ui.screen_h.max(1) as usize;
+    if row < track_y || usize::from(row - track_y) >= track_h {
+        return None;
+    }
+    let total = ui.screen.lines().count();
+    let max_scroll = total.saturating_sub(track_h) as u16;
+    let (thumb_top, thumb_len) = crate::screen::scrollbar_thumb(
+        ui.scroll,
+        max_scroll,
+        ui.screen_h.max(1) as usize,
+        track_h,
+        total,
+    )?;
+    let track_row = usize::from(row - track_y);
+    let grab = if track_row >= thumb_top && track_row < thumb_top + thumb_len {
+        track_row - thumb_top
+    } else {
+        thumb_len / 2
+    };
+    let desired_top = track_row.saturating_sub(grab);
+    ui.scroll_to(crate::screen::scrollbar_scroll_for_thumb_top(
+        desired_top,
+        thumb_len,
+        track_h,
+        max_scroll,
+    ));
+    Some(grab)
+}
+
+/// The drag's scrub: the pointer's row carries the thumb minus the
+/// finger's grab offset — the inverse map reads the place back. Off-track
+/// rows clamp at the ends; a track that vanished (the frame shrank under
+/// the drag) is an honest hold, not a jump.
+fn scrollbar_scrub(ui: &Ui, row: u16) -> Option<u16> {
+    let r = ui.hit.screen;
+    let track_y = r.y + 1;
+    let track_h = ui.screen_h.max(1) as usize;
+    let total = ui.screen.lines().count();
+    let max_scroll = total.saturating_sub(track_h) as u16;
+    let grab = ui.mouse_gest.thumb_grab?;
+    if max_scroll == 0 {
+        return None;
+    }
+    let thumb_len = crate::screen::scrollbar_thumb_len(ui.screen_h.max(1) as usize, track_h, total);
+    let desired_top = usize::from(row.saturating_sub(track_y)).saturating_sub(grab);
+    Some(crate::screen::scrollbar_scroll_for_thumb_top(
+        desired_top,
+        thumb_len,
+        track_h,
+        max_scroll,
+    ))
+}
+
 fn direct_bytes(ui: &Ui, m: &MouseEvent) -> Option<(String, bool)> {
     use crossterm::event::MouseEventKind;
     let r = ui.hit.screen;
@@ -2354,6 +2449,205 @@ mod link_hover_tests {
         assert!(
             ui.link_hover.is_none(),
             "a link belongs to the pane it was read on — never under a foreign header"
+        );
+    }
+}
+
+#[cfg(test)]
+mod scrollbar_drag_tests {
+    //! The scrollbar thumb comes alive (herdr's scrollbar drag): press the
+    //! track, the reading place parks there; drag, it scrubs; release, the
+    //! gesture ends. The track column is the block's right border — drover's
+    //! furniture in every mode — so the grab works in DIRECT too, and copy
+    //! mode (which owns the screen) never arms one.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    fn board_of(ui: &Ui) -> Board {
+        ui.board.blocking_read().clone()
+    }
+
+    fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, mods)
+    }
+
+    /// A 60-line pane in a 34-row viewport: max_scroll 26, thumb_len 19,
+    /// span 15. The track rides the block's right border column (x = 143)
+    /// over rows 2..36.
+    fn thumb_ui() -> Ui {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.view = View::Screen;
+        ui.screen = (0..60)
+            .map(|i| format!("row {i:02} of the long capture"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ui.screen_h = 34;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.hit.screen = Rect::new(26, 1, 118, 36);
+        ui.hit.screen_first_row = 0;
+        ui
+    }
+
+    fn down(col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn drag(col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn up(col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    const TRACK_X: u16 = 143; // hit.screen.x + width - 1
+
+    #[test]
+    fn pressing_the_thumb_where_it_stands_is_a_grab_not_a_teleport() {
+        let mut ui = thumb_ui();
+        let b = board_of(&ui);
+        // The live end parks the thumb at the track's bottom edge; its top
+        // row sits at track row 15 → screen row 17. The press grabs offset 0
+        // and keeps the reading place.
+        handle_mouse(&mut ui, &b, down(TRACK_X, 17));
+        assert_eq!(ui.mouse_gest.thumb_grab, Some(0), "the thumb's own top");
+        assert_eq!(ui.scroll, 0, "a grab is not a jump: live stays live");
+        handle_mouse(&mut ui, &b, up(TRACK_X, 17));
+        assert_eq!(ui.mouse_gest.thumb_grab, None, "the release ends it");
+    }
+
+    #[test]
+    fn pressing_the_track_off_the_thumb_jumps_and_grabs() {
+        let mut ui = thumb_ui();
+        let b = board_of(&ui);
+        // The track's second row, far above the live thumb: the pressed row
+        // recenters (thumb_len/2 = 9 rides mid-thumb) and the place jumps
+        // toward the buffer's top.
+        handle_mouse(&mut ui, &b, down(TRACK_X, 3));
+        assert_eq!(ui.mouse_gest.thumb_grab, Some(9), "the finger's offset");
+        assert_eq!(
+            ui.scroll, 26,
+            "a top-edge press reads the buffer's top (desired top clamps to 0)"
+        );
+        handle_mouse(&mut ui, &b, up(TRACK_X, 3));
+        assert_eq!(ui.mouse_gest.thumb_grab, None);
+    }
+
+    #[test]
+    fn the_drag_scrubs_and_the_release_ends_it() {
+        let mut ui = thumb_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, down(TRACK_X, 3));
+        assert_eq!(ui.scroll, 26);
+        // Drag down the track: the thumb (and the reading place) follows —
+        // a mid-track row reads a mid-buffer place, monotone, never past
+        // the frame's own depth.
+        handle_mouse(&mut ui, &b, drag(TRACK_X, 17));
+        let mid = ui.scroll;
+        assert!(
+            mid > 0 && mid < 26,
+            "a mid-track drag reads a mid-buffer place: {mid}"
+        );
+        let lower = ui.scroll;
+        handle_mouse(&mut ui, &b, drag(TRACK_X, 30));
+        assert!(
+            ui.scroll < lower,
+            "further down the track = closer to live: {lower} → {}",
+            ui.scroll
+        );
+        handle_mouse(&mut ui, &b, drag(TRACK_X, 2));
+        assert_eq!(ui.scroll, 26, "back at the top edge = the buffer's top");
+        handle_mouse(&mut ui, &b, up(TRACK_X, 2));
+        assert_eq!(ui.mouse_gest.thumb_grab, None, "the release ends it");
+        let ended = ui.scroll;
+        handle_mouse(&mut ui, &b, drag(TRACK_X, 30));
+        assert_eq!(
+            ui.scroll, ended,
+            "a drag without a grab is nobody's gesture"
+        );
+    }
+
+    #[test]
+    fn a_grab_survives_no_release_but_dies_on_any_key() {
+        let mut ui = thumb_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, down(TRACK_X, 3));
+        assert!(ui.mouse_gest.thumb_grab.is_some());
+        // The keyboard takes the screen back: the grab rides the same
+        // Default the other gestures die on (a stale grab must not eat
+        // drags after the operator typed).
+        crate::ui::handle_key(&mut ui, &b, key(KeyCode::Char('j'), KeyModifiers::NONE)).unwrap();
+        assert_eq!(
+            ui.mouse_gest.thumb_grab, None,
+            "any key press drops the grab"
+        );
+    }
+
+    #[test]
+    fn copy_mode_never_arms_the_grab() {
+        let mut ui = thumb_ui();
+        ui.copy = Some(crate::copy_mode::CopyState::default());
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, down(TRACK_X, 17));
+        assert_eq!(
+            ui.mouse_gest.thumb_grab, None,
+            "the mode owns the screen — its press is its own"
+        );
+        assert!(ui.copy.is_some(), "copy mode held");
+    }
+
+    #[test]
+    fn direct_mode_still_scrubs_the_furniture_column() {
+        let mut ui = thumb_ui();
+        ui.direct = true;
+        let b = board_of(&ui);
+        // The track column is the block's border — the pane never receives
+        // those bytes (direct_bytes hands inner cells only), so the thumb
+        // keeps its verb in DIRECT too.
+        handle_mouse(&mut ui, &b, down(TRACK_X, 3));
+        assert_eq!(ui.mouse_gest.thumb_grab, Some(9), "the border is drover's");
+        assert_eq!(ui.scroll, 26);
+        handle_mouse(&mut ui, &b, up(TRACK_X, 3));
+    }
+
+    #[test]
+    fn a_fitting_buffer_falls_through_to_the_old_path() {
+        let mut ui = thumb_ui();
+        ui.screen = "short\nscreen".into();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, down(TRACK_X, 3));
+        assert_eq!(
+            ui.mouse_gest.thumb_grab, None,
+            "no track, no grab — the block border stays the old path"
+        );
+        assert!(
+            ui.mouse_sel.is_some(),
+            "the press falls through to the selection anchor"
         );
     }
 }

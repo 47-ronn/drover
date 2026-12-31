@@ -315,6 +315,9 @@ mouse:       click a host / a workflow / needs-you · wheel scrolls,
              (copy mode: the wheel moves the cursor) · drag
              selects + copies · double-click a word (drag from
              it extends by whole words) · hold an edge to scroll ·
+             the scrollbar thumb drags — press the track to park the
+             reading place there, drag to scrub (the border column is
+             drover's in every mode; copy mode keeps its own) ·
              right-click a workflow / tree row aims it + opens the
              view's palette (the tree is not reshaped — no unfold,
              no dive; the agent's screen keeps its keys) · on [1]
@@ -1517,6 +1520,22 @@ mod info_tests {
         assert!(
             help_flat.contains("capture joins the wraps"),
             "F1 names the real mechanism: {help_flat}"
+        );
+    }
+
+    /// The scrollbar thumb drags (herdr's scrollbar): F1 sells the scrub —
+    /// the thumb is an affordance, and an affordance that does nothing is
+    /// a lie.
+    #[test]
+    fn help_sells_the_thumb_drag() {
+        let help_flat = HELP.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            help_flat.contains("the scrollbar thumb drags"),
+            "F1 sells the scrub: {help_flat}"
+        );
+        assert!(
+            help_flat.contains("drag to scrub"),
+            "F1 names the verb: {help_flat}"
         );
     }
 

@@ -523,10 +523,40 @@ pub(crate) fn scrollbar_thumb(
     if max_scroll == 0 || track_h == 0 {
         return None;
     }
-    let thumb_len = ((viewport_h * track_h) / total.max(1)).max(1).min(track_h);
+    let thumb_len = scrollbar_thumb_len(viewport_h, track_h, total);
     let scrolled = (max_scroll - scroll) as usize;
     let thumb_top = (scrolled * (track_h - thumb_len)) / max_scroll as usize;
     Some((thumb_top, thumb_len))
+}
+
+/// The thumb's length on the track: the viewport's share of the whole
+/// buffer, never under one cell and never over the track (the paint's
+/// own arithmetic — the drag reads it back through
+/// [`scrollbar_scroll_for_thumb_top`]).
+pub(crate) fn scrollbar_thumb_len(viewport_h: usize, track_h: usize, total: usize) -> usize {
+    ((viewport_h * track_h) / total.max(1)).max(1).min(track_h)
+}
+
+/// The scrub's inverse map: the scroll distance (from the live bottom)
+/// that parks the thumb's TOP at `thumb_top` on the track — the same
+/// arithmetic [`scrollbar_thumb`] rides, run backwards. A thumb at the
+/// track's top is the buffer's top (`max_scroll`), at its bottom the live
+/// bottom (0); ends and middles clamp to the buffer, so a scrub can never
+/// point past the frame's own depth. Lossy by one viewport-to-track step
+/// when the buffer is short (integer division) — the thumb granularity,
+/// not a lie.
+pub(crate) fn scrollbar_scroll_for_thumb_top(
+    thumb_top: usize,
+    thumb_len: usize,
+    track_h: usize,
+    max_scroll: u16,
+) -> u16 {
+    if max_scroll == 0 || track_h <= thumb_len {
+        return 0;
+    }
+    let top = thumb_top.min(track_h - thumb_len);
+    let scrolled = (top * max_scroll as usize) / (track_h - thumb_len);
+    (max_scroll as usize - scrolled.min(max_scroll as usize)) as u16
 }
 
 /// The scrolled read's place, kept against the fresh frame (herdr's
@@ -1645,6 +1675,64 @@ mod render_tests {
             None,
             "a fitting buffer promises nothing"
         );
+    }
+
+    /// The scrub's inverse map reads the place back through the thumb's own
+    /// arithmetic: the track's top is the buffer's top, its bottom the live
+    /// bottom, and every thumb top between them is monotone (further down
+    /// the track = closer to live). Lossy by at most one viewport-to-track
+    /// step (integer division — the thumb's granularity, not a lie).
+    #[test]
+    fn the_scrub_inverse_reads_the_track_back_into_the_buffer() {
+        // The thumb map's own fixture (60 rows, 20 viewport, 20 track):
+        // max_scroll 40, thumb_len 6, span 14.
+        assert_eq!(
+            scrollbar_scroll_for_thumb_top(0, 6, 20, 40),
+            40,
+            "the track's top is the buffer's top"
+        );
+        assert_eq!(
+            scrollbar_scroll_for_thumb_top(14, 6, 20, 40),
+            0,
+            "the track's bottom edge is the live bottom"
+        );
+        assert_eq!(
+            scrollbar_scroll_for_thumb_top(7, 6, 20, 40),
+            20,
+            "the thumb map's half-scrolled top reads back half-scrolled"
+        );
+        let mut last = u16::MAX;
+        for top in 0..=14usize {
+            let s = scrollbar_scroll_for_thumb_top(top, 6, 20, 40);
+            assert!(
+                s <= last,
+                "monotone: a lower thumb top reads further from live ({top} → {s})"
+            );
+            last = s;
+        }
+        // A thumb top the track has no room for clamps to the buffer's edge
+        // — a scrub can never point past the frame's own depth.
+        assert_eq!(
+            scrollbar_scroll_for_thumb_top(900, 6, 20, 40),
+            0,
+            "past the bottom edge = live"
+        );
+        // The grab-in-place law: pressing the thumb's CURRENT top row (the
+        // grab offset 0 lands the desired top back on the paint's own map)
+        // keeps the reading place — a grab is not a teleport.
+        for scroll in [0u16, 7, 20, 33, 40] {
+            let (top, len) = scrollbar_thumb(scroll, 40, 20, 20, 60).expect("track exists");
+            let back = scrollbar_scroll_for_thumb_top(top, len, 20, 40);
+            assert!(
+                (i32::from(back) - i32::from(scroll)).abs() <= 3,
+                "pressing the thumb where it stands stays within a thumb-step: {scroll} → {back}"
+            );
+        }
+        // The length is the paint's own share (the factor law: the drag
+        // reads the same thumb the render drew).
+        assert_eq!(scrollbar_thumb_len(20, 20, 60), 6, "20*20/60 = 6");
+        assert_eq!(scrollbar_thumb_len(20, 20, 15), 20, "capped by the track");
+        assert_eq!(scrollbar_thumb_len(20, 20, 0), 20, "an empty buffer caps");
     }
 
     // --- the scrolled read's pin (herdr: "stays pinned when you navigate

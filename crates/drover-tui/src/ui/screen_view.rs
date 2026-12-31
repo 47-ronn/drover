@@ -64,9 +64,18 @@ impl Ui {
     /// Scroll by `delta` lines (positive = up, back in time). Leaving the
     /// live bottom re-reads with scrollback; coming back snaps to live.
     pub(crate) fn scroll_by(&mut self, delta: i32) {
-        let was = self.scroll;
         let max = i32::from(self.max_scroll());
-        self.scroll = (i32::from(self.scroll) + delta).clamp(0, max) as u16;
+        let target = (i32::from(self.scroll) + delta).clamp(0, max) as u16;
+        self.scroll_to(target);
+    }
+
+    /// The scrub's absolute twin: park the reading place at `target`
+    /// (distance from the live bottom). The thumb drag lands here — one
+    /// mover for every scroll so the live-boundary ask rides the read
+    /// worker exactly like `scroll_by` (the wave-749 contract).
+    pub(crate) fn scroll_to(&mut self, target: u16) {
+        let was = self.scroll;
+        self.scroll = target;
         if self.scroll != was {
             // Crossing the live boundary changes what we must ask for —
             // and since wave 749 the ask rides the read worker: the frame
