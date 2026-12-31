@@ -262,7 +262,13 @@ pub(crate) fn build_tree(
             } else if kinds.is_empty() {
                 String::new()
             } else {
-                format!("{} cli · {dialogs} dialogs", kinds.len())
+                format!(
+                    "{} {} · {} {}",
+                    kinds.len(),
+                    drover_core::workflow::plural(kinds.len(), "cli", "clis"),
+                    dialogs,
+                    drover_core::workflow::plural(dialogs, "dialog", "dialogs")
+                )
             },
             more_key: None,
         });
@@ -275,11 +281,32 @@ pub(crate) fn build_tree(
             let cli_key = format!("cli:{}:{}", a.id, node.label);
             let cli_open = expanded.contains(&cli_key);
             let (caret, detail) = if node.panes.is_empty() {
-                ("  ", format!("{dialogs} dialogs"))
+                (
+                    "  ",
+                    format!(
+                        "{} {}",
+                        dialogs,
+                        drover_core::workflow::plural(dialogs, "dialog", "dialogs")
+                    ),
+                )
             } else if cli_open {
-                ("▾ ", format!("{} panes", node.panes.len()))
+                (
+                    "▾ ",
+                    format!(
+                        "{} {}",
+                        node.panes.len(),
+                        drover_core::workflow::plural(node.panes.len(), "pane", "panes")
+                    ),
+                )
             } else {
-                ("▸ ", format!("{} panes", node.panes.len()))
+                (
+                    "▸ ",
+                    format!(
+                        "{} {}",
+                        node.panes.len(),
+                        drover_core::workflow::plural(node.panes.len(), "pane", "panes")
+                    ),
+                )
             };
             out.push(TreeRow {
                 kind: TreeKind::Cli,

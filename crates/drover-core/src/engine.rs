@@ -1253,9 +1253,11 @@ async fn join_met<F: Fleet>(
         // lines contradicted each other).
         let reason = if woke {
             let pending = sources.iter().filter(|(_, st, _)| st == "timeout").count();
+            let total = wf.sources.len();
             format!(
-                "wake passed with {pending}/{} source(s) pending — approve to dispatch",
-                wf.sources.len()
+                "wake passed with {pending}/{} {} pending — approve to dispatch",
+                total,
+                crate::workflow::plural(total, "source", "sources")
             )
         } else if sources.is_empty() {
             "no sources — the join is vacuously met: approve to dispatch".to_string()
@@ -1410,7 +1412,10 @@ async fn step_approved<F: Fleet>(
         store.record(
             "wake",
             &wf.id,
-            &format!("deadline passed with {pending_n} source(s) pending at approve — firing"),
+            &format!(
+                "deadline passed with {pending_n} {} pending at approve — firing",
+                crate::workflow::plural(pending_n, "source", "sources")
+            ),
         )?;
     }
     step_dispatch(store, fleet, wf, &sources, initiator, hands).await
@@ -1877,7 +1882,11 @@ async fn step_verify<F: Fleet>(
             .unwrap_or_default(),
     );
     if wf.iterations >= wf.max_iterations {
-        let note = format!("verify failed after {} iteration(s): {tail}", wf.iterations);
+        let note = format!(
+            "verify failed after {} {}: {tail}",
+            wf.iterations,
+            crate::workflow::plural(wf.iterations as usize, "iteration", "iterations")
+        );
         store.set_ended(&wf.id, Ending::Exhausted, Some(&note))?;
         events.push(WfNote {
             agent: Some(wf.dst_agent.clone()),

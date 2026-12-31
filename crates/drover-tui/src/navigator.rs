@@ -77,7 +77,11 @@ impl NavRow {
         } else if self.unseen {
             "no panes seen yet".to_string()
         } else {
-            format!("{} panes", self.pane_count)
+            format!(
+                "{} {}",
+                self.pane_count,
+                drover_core::workflow::plural(self.pane_count, "pane", "panes")
+            )
         }
     }
 

@@ -131,7 +131,7 @@ fn expanding_a_host_drops_its_clis_with_tree_rails() {
     );
     // The relative path counts dialogs — what the CLI row is worth opening for.
     assert!(
-        clis[0].detail.contains("1 dialogs"),
+        clis[0].detail.contains("1 dialog"),
         "got {:?}",
         clis[0].detail
     );
@@ -243,7 +243,7 @@ fn a_pane_running_no_known_cli_lands_in_the_other_bucket() {
         .find(|r| r.kind == TreeKind::Cli && r.label == "shell")
         .expect("the shell bucket renders");
     assert_eq!(
-        shell.detail, "1 panes",
+        shell.detail, "1 pane",
         "the bucket counts its own: {rows:#?}"
     );
     let other = rows

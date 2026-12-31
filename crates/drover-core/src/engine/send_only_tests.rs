@@ -504,7 +504,7 @@ async fn a_woken_gate_parks_saying_the_deadline_not_a_met_join() {
     match state(&s, "w1").await {
         WfState::NeedsHuman { reason } => {
             assert!(
-                reason.contains("wake passed with 1/1 source(s) pending"),
+                reason.contains("wake passed with 1/1 source pending"),
                 "the park reason names the deadline: {reason}"
             );
             assert!(

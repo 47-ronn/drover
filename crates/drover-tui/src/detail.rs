@@ -174,9 +174,10 @@ pub(crate) fn wf_detail(w: &Workflow, board: &Board) -> ratatui::text::Text<'sta
         ]),
         Line::from(format!("state   {}", w.state)),
         Line::from(format!(
-            "join    {} over {} source(s) → dst {}",
+            "join    {} over {} {} → dst {}",
             w.join.as_str(),
             w.sources.len(),
+            drover_core::workflow::plural(w.sources.len(), "source", "sources"),
             crate::workflows::dst_word(&w.dst_agent, &board.agents)
         )),
     ];

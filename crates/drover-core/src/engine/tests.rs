@@ -2035,7 +2035,7 @@ async fn verify_fail_loops_then_exhausts() {
     );
     let note = s.get("w1").unwrap().unwrap().note.unwrap_or_default();
     assert!(
-        note.contains("verify failed after 2 iteration(s)"),
+        note.contains("verify failed after 2 iterations"),
         "exhausted speaks its count: {note}"
     );
 }
@@ -3438,7 +3438,7 @@ async fn the_gated_all_terminal_deadline_parks_for_the_human() {
     assert!(
         wf_row
             .state
-            .contains("wake passed with 0/2 source(s) pending"),
+            .contains("wake passed with 0/2 sources pending"),
         "the park speaks the deadline reason: {}",
         wf_row.state
     );

@@ -543,6 +543,21 @@ pub fn clean_id8(id: &str) -> String {
     clean_line(id).chars().take(8).collect()
 }
 
+/// The count word agrees with its count (wave 1412): `1 source`,
+/// `0/2 sources` — the robotic `(s)`-form and the non-agreeing
+/// `1 panes` leave the product's mouths. Zero takes the plural (the
+/// English law: "0 sources pending"), one takes the singular. ONE
+/// helper for every count word the console, the CLI and the engine
+/// speak — the faces cannot drift apart.
+#[must_use]
+pub fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
 /// The board's word for a workflow's dst host (wave 915, moved to core in
 /// wave 1130 beside the holder): an exact id speaks the host's name —
 /// marked when that name is ambiguous (the [`row_name`] rule); a UNIQUE
@@ -646,6 +661,17 @@ pub fn holder(w: &Workflow, roster: &[crate::AgentInfo]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// The count word agrees with its count (wave 1412): zero takes the
+    /// plural ("0 sources pending"), one the singular, many the plural.
+    #[test]
+    fn the_count_word_agrees_with_its_count() {
+        assert_eq!(plural(0, "source", "sources"), "sources");
+        assert_eq!(plural(1, "source", "sources"), "source");
+        assert_eq!(plural(2, "source", "sources"), "sources");
+        assert_eq!(plural(1, "iteration", "iterations"), "iteration");
+        assert_eq!(plural(41, "iteration", "iterations"), "iterations");
+    }
     use super::*;
 
     /// The generalized cleaner (wave 1291): ANSI sequences go WHOLE (no

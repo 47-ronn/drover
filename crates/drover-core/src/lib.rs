@@ -44,7 +44,7 @@ pub use models::{
 pub use remote_agents_shared;
 pub use remote_agents_shared::AgentInfo;
 pub use store::{Event, Store};
-pub use workflow::{Ending, Join, SourceRef, VerifyStep, WfState, Workflow};
+pub use workflow::{plural, Ending, Join, SourceRef, VerifyStep, WfState, Workflow};
 
 /// Milliseconds since the Unix epoch (matches `remote_agent::autonomous::now_ms`).
 #[must_use]

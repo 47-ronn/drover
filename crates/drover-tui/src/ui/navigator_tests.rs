@@ -62,7 +62,7 @@ fn rows_build_roster_order_skip_dead_and_speak_send_only() {
     // Roster order: kkk's group, then drover's.
     assert_eq!(rows[0].host, "kkk");
     assert_eq!(rows[0].target, None);
-    assert_eq!(rows[0].label(), "kkk · 1 panes");
+    assert_eq!(rows[0].label(), "kkk · 1 pane");
     assert_eq!(rows[1].target.as_deref(), Some("ra:0.0"));
     assert_eq!(rows[1].command, "bash");
     // Unseen state reads idle (the strip's own default).
@@ -116,7 +116,7 @@ fn own_session_panes_are_not_rows() {
     let states = |_: &str, _: &str| None;
     let rows = nav_rows(&agents, 9, &[], &cache, Some("e2e"), &states);
     assert_eq!(rows.len(), 2, "agent row + the hosted pane only: {rows:?}");
-    assert_eq!(rows[0].label(), "kkk · 1 panes");
+    assert_eq!(rows[0].label(), "kkk · 1 pane");
     assert_eq!(rows[1].target.as_deref(), Some("ra:0.0"));
     // No own session known (a bare console): nothing to filter.
     let rows = nav_rows(&agents, 9, &[], &cache, None, &states);
@@ -328,10 +328,7 @@ fn the_frame_paints_rows_counter_and_selection() {
         frame.contains("2 of 2"),
         "the counter (agent + pane): {frame}"
     );
-    assert!(
-        frame.contains("· 1 panes"),
-        "the agent row's count: {frame}"
-    );
+    assert!(frame.contains("· 1 pane"), "the agent row's count: {frame}");
     assert!(frame.contains("◐"), "the waiting pane's icon: {frame}");
     assert!(frame.contains("ra:0.op"), "the pane row: {frame}");
     assert!(frame.contains("type to filter"), "the hint: {frame}");

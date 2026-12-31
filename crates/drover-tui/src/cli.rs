@@ -757,9 +757,10 @@ pub(crate) async fn manage(
             store.insert(&wf).context("arm workflow")?;
             println!("armed workflow {id}");
             println!(
-                "  join {} over {} source(s) → {}",
+                "  join {} over {} {} → {}",
                 wf.join.as_str(),
                 wf.sources.len(),
+                drover_core::workflow::plural(wf.sources.len(), "source", "sources"),
                 wf.dst_agent
             );
             if let Some(t) = wf.wake_at {

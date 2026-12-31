@@ -420,9 +420,10 @@ impl Store {
                     "armed",
                     &wf.id,
                     &format!(
-                        "join {} over {} source(s) → dst {}",
+                        "join {} over {} {} → dst {}",
                         wf.join.as_str(),
                         wf.sources.len(),
+                        crate::workflow::plural(wf.sources.len(), "source", "sources"),
                         wf.dst_agent
                     ),
                 )?;

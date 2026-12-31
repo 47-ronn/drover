@@ -2315,7 +2315,10 @@ fn app(
                     if armed > 0 {
                         toast(
                             &mut ui,
-                            format!("workflows.d: {armed} declared workflow(s) armed"),
+                            format!(
+                                "workflows.d: {armed} declared {} armed",
+                                drover_core::workflow::plural(armed, "workflow", "workflows")
+                            ),
                             false,
                         );
                     }
