@@ -1769,6 +1769,11 @@ pub(crate) struct Ui {
     /// Double-click detection + the edge-hold of a live drag (mouse_sel::
     /// Gestures): one struct, the `Hit::default` precedent.
     pub(crate) mouse_gest: crate::mouse_sel::Gestures,
+    /// The link under the pointer on \[1] (copy_mode::LinkHover): set by a
+    /// ctrl-motion — the mouse twin of copy mode's `o` — cleared by any
+    /// key, an agent/pane switch, or a ctrl-motion off the span. The
+    /// underline must never outlive the pane it was read on.
+    pub(crate) link_hover: Option<crate::copy_mode::LinkHover>,
     pub(crate) modal: Option<Modal>,
     pub(crate) detail: Option<Detail>,
     /// The full-screen contract's reading window (the transcript family):
@@ -2133,6 +2138,7 @@ fn app(
         copy_hit: None,
         mouse_sel: None,
         mouse_gest: Default::default(),
+        link_hover: None,
         modal: None,
         detail: None,
         detail_scroll: 0,
@@ -2489,6 +2495,7 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
     // a deliberate action clears the gesture either way).
     ui.mouse_sel = None;
     ui.mouse_gest = Default::default();
+    ui.link_hover = None;
 
     // Quit is reachable EVERYWHERE — a modal must never swallow the exit
     // (the "dead keyboard" bug: with a form open, ctrl+q did nothing and

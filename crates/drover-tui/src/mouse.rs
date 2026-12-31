@@ -4,7 +4,7 @@
 
 use crate::board::Board;
 use crate::ui::{board_rows, hosts_tree, toast, tree_key, Modal, TreeKind, Ui, View};
-use crossterm::event::MouseEvent;
+use crossterm::event::{KeyModifiers, MouseEvent};
 
 /// Mouse: direct manipulation (herdr-style). Click a host to select it, click
 /// a workflow row to focus it, click "needs you" to jump there, wheel to
@@ -14,6 +14,37 @@ pub(crate) fn handle_mouse(ui: &mut Ui, board: &Board, m: MouseEvent) {
     use crossterm::event::{MouseButton, MouseEventKind};
     if ui.modal.is_some() || ui.detail.is_some() {
         return;
+    }
+    // The link gesture (herdr's link_hover law): ctrl is drover's modifier
+    // on the pane's surface. ctrl-motion hovers the URL under the pointer
+    // (plain motion forwards nothing — translate_mouse — so the pane never
+    // felt motion before; this costs it nothing), and ctrl-click on the
+    // underlined span opens it whole (copy mode's `o`, without the mode).
+    // A ctrl-click OFF a link keeps its old path — the pane's own bytes in
+    // direct mode, the selection anchor otherwise: the carve-out is the
+    // link, exactly.
+    if ui.view == View::Screen
+        && ui.copy.is_none()
+        && ui.pane().is_some()
+        && m.modifiers.contains(KeyModifiers::CONTROL)
+    {
+        match m.kind {
+            MouseEventKind::Moved => {
+                ui.link_hover = crate::copy_mode::hover_from_mouse(ui, m.column, m.row);
+                return;
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                // The click paints what it opens: the hover lands with the
+                // click — the pointer rests on the link, the underline is
+                // the receipt. A miss leaves no hover (and no bark): the
+                // old path resumes below.
+                ui.link_hover = crate::copy_mode::hover_from_mouse(ui, m.column, m.row);
+                if crate::copy_mode::open_link_from_mouse(ui, m.column, m.row) {
+                    return;
+                }
+            }
+            _ => {}
+        }
     }
     // DIRECT hands the pointing device to the pane — the wave-1014/1148
     // keyboard law extended to the mouse (herdr #4685's class: with mouse
@@ -2155,6 +2186,174 @@ mod direct_mouse_forward_tests {
         assert_eq!(
             text, "x\x1b[<0;4;4M\x1b[<0;4;4m",
             "the stream order: typed char first, then the click"
+        );
+    }
+}
+
+#[cfg(test)]
+mod link_hover_tests {
+    //! The link gesture (herdr's link_hover): ctrl-motion hovers the URL
+    //! under the pointer, ctrl-click on the underlined span opens it whole
+    //! — the mouse twin of copy mode's `o`. Off a link the ctrl-click
+    //! keeps the old path (the selection anchor); any key, an agent switch
+    //! or a ctrl-motion off the span clears the hover.
+
+    use super::*;
+    use crate::ui::direct_mode_tests::ui_with_engine;
+    use crate::ui::handle_key;
+    use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
+    use ratatui::layout::Rect;
+
+    fn me(kind: MouseEventKind, col: u16, row: u16, ctrl: bool) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: col,
+            row,
+            modifiers: if ctrl {
+                KeyModifiers::CONTROL
+            } else {
+                KeyModifiers::NONE
+            },
+        }
+    }
+
+    /// The box at (26, 1): inner origin (27, 2) — buffer col = x−27,
+    /// buffer row = y−2 (the mouse_sel fixture's arithmetic). Row 0 reads
+    /// `docs at https://a.b/c here`: the url spans buffer cols 8..21.
+    fn hover_ui() -> Ui {
+        let (mut ui, _cap) = ui_with_engine();
+        ui.view = View::Screen;
+        ui.screen = "docs at https://a.b/c here\nsecond row".into();
+        ui.screen_h = 10;
+        ui.panes = vec![drover_core::remote_agents_shared::PaneInfo {
+            target: "ra:1.0".into(),
+            pane_id: "%1".into(),
+            session: "ra".into(),
+            window: "1".into(),
+            command: "bash".into(),
+            dead: false,
+        }];
+        ui.hit.screen = Rect::new(26, 1, 118, 36);
+        ui.hit.screen_first_row = 0;
+        ui
+    }
+
+    fn board_of(ui: &Ui) -> Board {
+        ui.board.blocking_read().clone()
+    }
+
+    #[test]
+    fn a_ctrl_motion_hovers_the_link_under_the_pointer() {
+        let mut ui = hover_ui();
+        let b = board_of(&ui);
+        // Buffer col 8 = the `h` of the scheme: display (35, 2).
+        handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 35, 2, true));
+        let h = ui.link_hover.expect("the hover landed");
+        assert_eq!(
+            (h.row, h.start, h.end),
+            (0, 8, 21),
+            "the fragment on the pointer's row"
+        );
+        assert_eq!(h.url, "https://a.b/c");
+    }
+
+    #[test]
+    fn a_ctrl_motion_off_the_link_clears_the_hover() {
+        let mut ui = hover_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 35, 2, true));
+        assert!(ui.link_hover.is_some());
+        // Row 1 ("second row") has no link.
+        handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 35, 3, true));
+        assert!(ui.link_hover.is_none(), "the underline follows the pointer");
+    }
+
+    #[test]
+    fn a_plain_motion_leaves_the_hover_alone() {
+        let mut ui = hover_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 35, 2, true));
+        let before = ui.link_hover.clone();
+        // Plain motion forwards nothing and commands nothing: the hover is
+        // ctrl's word only.
+        handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 29, 2, false));
+        assert_eq!(ui.link_hover, before, "plain motion is inert here");
+    }
+
+    #[test]
+    fn a_ctrl_click_on_the_link_opens_whole_and_keeps_the_hover() {
+        let mut ui = hover_ui();
+        let b = board_of(&ui);
+        handle_mouse(
+            &mut ui,
+            &b,
+            me(MouseEventKind::Down(MouseButton::Left), 35, 2, true),
+        );
+        assert!(
+            ui.toasts.iter().any(|t| t.text() == "open https://a.b/c"),
+            "open_url's own word, got: {:?}",
+            ui.toasts.iter().map(|t| t.text()).collect::<Vec<_>>()
+        );
+        assert!(
+            ui.mouse_sel.is_none(),
+            "no selection planted: the click was drover's"
+        );
+        assert!(
+            ui.link_hover.is_some(),
+            "the pointer has not moved — it still hovers"
+        );
+    }
+
+    #[test]
+    fn a_ctrl_click_off_a_link_keeps_the_old_gesture() {
+        let mut ui = hover_ui();
+        let b = board_of(&ui);
+        // Buffer (2, 0) — `c` of "docs", prose: no link, so the click falls
+        // through and plants the selection anchor as any plain click would.
+        handle_mouse(
+            &mut ui,
+            &b,
+            me(MouseEventKind::Down(MouseButton::Left), 29, 2, true),
+        );
+        assert!(ui.link_hover.is_none());
+        assert!(
+            ui.mouse_sel.is_some(),
+            "the carve-out is the link, exactly — prose keeps the anchor"
+        );
+        assert!(
+            ui.toasts.is_empty(),
+            "a miss never barks: the miss toast belongs to the deliberate `o`"
+        );
+    }
+
+    #[test]
+    fn any_key_press_clears_the_hover() {
+        let mut ui = hover_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 35, 2, true));
+        assert!(ui.link_hover.is_some());
+        handle_key(
+            &mut ui,
+            &b,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(
+            ui.link_hover.is_none(),
+            "the keyboard takes the screen back — the underline dies with it"
+        );
+    }
+
+    #[test]
+    fn an_agent_switch_clears_the_hover() {
+        let mut ui = hover_ui();
+        let b = board_of(&ui);
+        handle_mouse(&mut ui, &b, me(MouseEventKind::Moved, 35, 2, true));
+        assert!(ui.link_hover.is_some());
+        ui.select_agent(0);
+        assert!(
+            ui.link_hover.is_none(),
+            "a link belongs to the pane it was read on — never under a foreign header"
         );
     }
 }

@@ -6,7 +6,8 @@
 //! Keys (screen view): ctrl+y / F2 enter · h/j/k/l or arrows move ·
 //! w/b/e/0/$ word & line motions · PgUp/PgDn page · g/G top/bottom ·
 //! v toggle selection · shift+arrows extend · y yank (OSC52) ·
-//! o open the link under the cursor · esc exit.
+//! o open the link under the cursor (its mouse twin: ctrl-motion
+//! underlines the link, ctrl-click opens it) · esc exit.
 //! Selection is character-wise, INCLUSIVE of the cursor cell; `selection_range`
 //! returns `(start, end_inclusive)`, ordered.
 //!
@@ -883,6 +884,21 @@ pub fn text_to_copy(state: &CopyState, lines: &[String]) -> String {
 /// survives only when the URL itself opened a paren (Wikipedia-style
 /// titles). A bare scheme (nothing but `https://`) is not a link.
 pub fn link_at(lines: &[String], row: usize, col: usize, width: usize) -> Option<String> {
+    link_span_at(lines, row, col, width).map(|(_, _, _, url)| url)
+}
+
+/// The URL span under the cursor, in the JOINED seam text's char
+/// coordinates: `(start, end, up_len, url)` — `up_len` counts the chars
+/// the rows above the cursor's row contributed to the join, so the row's
+/// own fragment of the span is `[start − up_len, end − up_len)` clamped
+/// to the row (the hover underline reads exactly that; [`link_at`] keeps
+/// the url-only word with every law of it).
+fn link_span_at(
+    lines: &[String],
+    row: usize,
+    col: usize,
+    width: usize,
+) -> Option<(usize, usize, usize, String)> {
     let line = lines.get(row)?;
     let row_len = line.chars().count();
     if col >= row_len {
@@ -951,7 +967,68 @@ pub fn link_at(lines: &[String], row: usize, col: usize, width: usize) -> Option
     if col >= end {
         return None; // the cursor sat on trimmed prose punctuation
     }
-    Some(chars[start..end].iter().collect())
+    Some((start, end, up_len, chars[start..end].iter().collect()))
+}
+
+/// A link under the pointer (herdr's link_hover, the mouse twin of `o`):
+/// the buffer row, the URL's char span ON that row — a seam-joined URL
+/// underlines the fragment the pointer's row carries, not the whole join —
+/// and the whole url the ctrl-click opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkHover {
+    pub(crate) row: usize,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) url: String,
+}
+
+/// The link under a pointer cell in char coordinates. `Some` only when the
+/// cell sits inside the row's own fragment of the span — hover shows what
+/// it opens, nothing more (a seam row's whitespace past the span is no
+/// hover, and neither is the trimmed prose tail).
+pub(crate) fn link_hover_at(lines: &[String], row: usize, col: usize) -> Option<LinkHover> {
+    let pane_w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let row_len = lines.get(row)?.chars().count();
+    let (start, end, up_len, url) = link_span_at(lines, row, col, pane_w)?;
+    let frag_start = start.saturating_sub(up_len);
+    let frag_end = end.min(up_len + row_len).saturating_sub(up_len);
+    if frag_start >= frag_end {
+        return None;
+    }
+    Some(LinkHover {
+        row,
+        start: frag_start,
+        end: frag_end,
+        url,
+    })
+}
+
+/// The link under a POINTER cell (display columns): the shared
+/// `buffer_pos` map into the buffer — the same currency copy mode's cursor
+/// speaks (the wave-933 machine) — then [`link_hover_at`].
+pub(crate) fn hover_from_mouse(ui: &Ui, col: u16, row: u16) -> Option<LinkHover> {
+    let rect = ui.hit.screen;
+    if rect.width == 0 || !ui.hit.has(rect, col, row) {
+        return None;
+    }
+    let lines: Vec<String> = ui.screen.lines().map(str::to_string).collect();
+    let pos = crate::mouse_sel::buffer_pos(rect, col, row, ui.hit.screen_first_row, &lines);
+    link_hover_at(&lines, pos.row, pos.col)
+}
+
+/// ctrl-click ON a link: open it whole, speak [`open_url`]'s word. `false`
+/// = no link under the pointer: the caller falls through to the old path
+/// (the pane's own ctrl bytes in direct mode, the selection anchor
+/// otherwise) and nothing barks — the miss toast belongs to the deliberate
+/// `o`, not to a click that merely was not on a link.
+pub(crate) fn open_link_from_mouse(ui: &mut Ui, col: u16, row: u16) -> bool {
+    match hover_from_mouse(ui, col, row) {
+        Some(h) => {
+            open_url(ui, &h.url);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Adjust `scroll` (lines up from live bottom; see `ui::scroll`) so that
@@ -1211,7 +1288,7 @@ pub(crate) fn bounded_url(url: &str) -> String {
 /// for minutes and the console thread must never block on a child (the
 /// wave-22/23 freeze class). The child is fire-and-forget — its output is
 /// nothing the operator asked for; a failed hand-off says so.
-fn open_url(ui: &mut Ui, url: &str) {
+pub(crate) fn open_url(ui: &mut Ui, url: &str) {
     use std::process::Stdio;
     let spawned = std::process::Command::new("xdg-open")
         .arg(url)

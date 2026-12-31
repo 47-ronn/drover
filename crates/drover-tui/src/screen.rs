@@ -33,6 +33,24 @@ pub(crate) fn strip_dot(autonomous: bool) -> &'static str {
 /// speaks the same words through this re-export.
 pub(crate) use drover_core::workflow::row_name;
 
+/// The hovered row as spans: the link underlined, the rest raw — one
+/// visual device, one meaning (the underline says "ctrl-click opens this").
+/// Char indices, the span's own currency; the caller crops by display
+/// width (`hslice_line`) like every plain row.
+fn underlined_row(line: &str, start: usize, end: usize) -> Vec<Span<'static>> {
+    let chars: Vec<char> = line.chars().collect();
+    let s = start.min(chars.len());
+    let e = end.min(chars.len()).max(s);
+    vec![
+        Span::raw(chars[..s].iter().collect::<String>()),
+        Span::styled(
+            chars[s..e].iter().collect::<String>(),
+            Style::new().underlined(),
+        ),
+        Span::raw(chars[e..].iter().collect::<String>()),
+    ]
+}
+
 pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rect) {
     let [side, main] = Layout::horizontal([Constraint::Length(26), Constraint::Min(8)]).areas(area);
 
@@ -252,6 +270,10 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         // the drag selected (release copied the right 18 chars) but drew
         // nothing until release.
         let paint_sel = in_copy || ui.mouse_sel.is_some();
+        // The hovered link (copy_mode::LinkHover): the underline paints on
+        // the pointer's row only — a seam-joined URL shows the fragment
+        // this row carries, the whole url still opens on the ctrl-click.
+        let hover = ui.link_hover.as_ref().map(|h| (h.row, h.start, h.end));
         // The paint slices, never re-wraps (the reading family's no-re-wrap
         // rule, applied to the live mirror): a pane row wider than the
         // viewport is CROPPED at the inner width. The old render handed the
@@ -284,6 +306,9 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                         0,
                         inner_w,
                     )
+                } else if let Some((_, hs, he)) = hover.filter(|(hr, _, _)| *hr == start + i) {
+                    let line = Line::from(underlined_row(l, hs, he));
+                    crate::detail::hslice_line(&line, 0, inner_w)
                 } else {
                     Line::from(Span::raw(crate::hscroll::window(l, 0, inner_w)))
                 }
@@ -712,6 +737,37 @@ mod render_tests {
     use super::*;
     use crate::copy_mode::CopyState;
     use crate::ui::direct_mode_tests::{agent, ui_with_engine};
+    use ratatui::style::Modifier;
+
+    /// The hover underline splits the row at the span's char boundaries
+    /// and underlines nothing but the link (one visual device, one
+    /// meaning). Out-of-range ends clamp — the render must never panic on
+    /// a span that outlived its row's text.
+    #[test]
+    fn the_underline_splits_the_row_at_the_span_boundaries() {
+        let spans = underlined_row("see https://a.b/c here", 4, 17);
+        assert_eq!(spans.len(), 3, "before / link / after");
+        assert_eq!(spans[0].content.as_ref(), "see ");
+        assert_eq!(spans[1].content.as_ref(), "https://a.b/c");
+        assert!(
+            spans[1].style.add_modifier.contains(Modifier::UNDERLINED),
+            "the link speaks underline"
+        );
+        assert!(
+            !spans[0].style.add_modifier.contains(Modifier::UNDERLINED)
+                && !spans[2].style.add_modifier.contains(Modifier::UNDERLINED),
+            "the prose stays raw"
+        );
+        assert_eq!(spans[2].content.as_ref(), " here");
+        // Clamps: a stale span against a shorter row stays inside.
+        let clamped = underlined_row("short", 2, 99);
+        assert_eq!(clamped[1].content.as_ref(), "ort");
+        // Wide glyphs: the span counts chars, the paint rides the same
+        // currency (the 933 law) — 2 wide glyphs + " https://a.b" → the
+        // link is chars 3..14.
+        let wide = underlined_row(&format!("{} https://a.b", "日".repeat(2)), 3, 14);
+        assert_eq!(wide[1].content.as_ref(), "https://a.b");
+    }
 
     /// The hint leaves the window its floor (wave 939's live pass): at the
     /// no-pane 60×16 geometry the old avail let the hint paint into the

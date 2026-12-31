@@ -36,6 +36,7 @@ impl Ui {
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.mouse_sel = None; // a drag belongs to the pane it was drawn on
         self.mouse_gest = Default::default();
+        self.link_hover = None; // a link belongs to the pane it was read on
         self.scroll = 0;
         self.history = 0;
         self.pane_idx = 0;
@@ -189,6 +190,7 @@ impl Ui {
     pub(crate) fn point_agent(&mut self, idx: usize) {
         self.agent_idx = idx;
         self.record_sel(idx);
+        self.link_hover = None; // the pointed surface is not the read one
     }
 
     /// Record WHAT the selection points at: the id (the re-aim's address,
@@ -325,6 +327,7 @@ impl Ui {
         self.copy = None; // copy mode pins a snapshot; a new pane isn't it
         self.mouse_sel = None; // a drag belongs to the pane it was drawn on
         self.mouse_gest = Default::default();
+        self.link_hover = None; // a link belongs to the pane it was read on
         self.scroll = 0;
         self.history = 0;
         // Another pane's text must not sit under this pane's header even

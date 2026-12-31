@@ -317,7 +317,10 @@ mouse:       click a host / a workflow / needs-you · wheel scrolls,
              it extends by whole words) · hold an edge to scroll ·
              right-click a workflow / tree row aims it + opens the
              view's palette (the tree is not reshaped — no unfold,
-             no dive; the agent's screen keeps its keys)
+             no dive; the agent's screen keeps its keys) · on [1]
+             ctrl+hover underlines the link under the pointer and
+             ctrl+click opens it whole — copy mode's `o` without
+             the mode (a ctrl-click off a link keeps the old path)
 notify:      NEEDS YOU also emits a terminal notification (OSC 9 + BEL
              fallback, once per transition); so does a mail FAILED —
              the answer you waited for died while you were elsewhere,

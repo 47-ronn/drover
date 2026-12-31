@@ -308,6 +308,7 @@ pub(crate) fn bare_ui() -> Ui {
         copy_hit: None,
         mouse_sel: None,
         mouse_gest: Default::default(),
+        link_hover: None,
         modal: None,
         detail: None,
         detail_scroll: 0,
