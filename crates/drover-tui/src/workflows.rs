@@ -46,6 +46,7 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
         &board.agents,
         &board.foreign_needs,
         &ui.wf_multi,
+        board.updated_at,
     );
     let block = if ui.wf_filter.is_off() {
         // The selection's count rides the title (the filter's `N of M`
@@ -146,10 +147,29 @@ pub(crate) fn render_workflows(f: &mut Frame, board: &Board, ui: &mut Ui, area: 
 pub(crate) use drover_core::workflow::dst_word;
 pub(crate) use drover_core::workflow::holder;
 
+/// The row's time word (compozy row-meta parity): how long this row has
+/// sat in its CURRENT state — the holder's `→ you` answers WHO, this
+/// answers HOW LONG. One derivation, every face speaks it (the 1127 law):
+/// the board row, and the store-only `drover list` quick-scan. The caller
+/// brings the clock — the board reads `board.updated_at` (the publish
+/// cadence, the same clock the detail's `last transition` half reads),
+/// the CLI reads `now_ms()` directly. A row with no timestamp fact
+/// (`state_changed_at == 0`, a store row older than the field) holds NO
+/// age word: honest absence, never a fake number (the 153/154 class).
+#[must_use]
+pub(crate) fn state_age_words(state_changed_at: u64, now: u64) -> Option<String> {
+    if state_changed_at == 0 {
+        return None;
+    }
+    Some(drover_core::engine::fmt_age(
+        now.saturating_sub(state_changed_at),
+    ))
+}
+
 /// The board's list items + a map from workflow index to item index (group
 /// headers are items as well, so the two index spaces differ). `width` is
 /// the list pane's width — the note slice takes what the row has left.
-#[allow(clippy::too_many_arguments)] // the board's full read (rows, cursor, width, truth, roster, foreign words, marks)
+#[allow(clippy::too_many_arguments)] // the board's full read (rows, cursor, width, truth, roster, foreign words, marks, the clock)
 pub(crate) fn wf_items(
     rows: &[(Workflow, &'static str)],
     sel: usize,
@@ -159,6 +179,7 @@ pub(crate) fn wf_items(
     roster: &[drover_core::AgentInfo],
     foreign: &[drover_core::board::ForeignNeeds],
     multi: &[String],
+    now: u64,
 ) -> (Vec<ListItem<'static>>, Vec<usize>) {
     if rows.is_empty() {
         // The empty line says WHICH list is empty (the 153/154 honesty
@@ -245,6 +266,20 @@ pub(crate) fn wf_items(
                 }),
             ),
         ];
+        // The row's time word rides the holder's mouth — WHO holds the step,
+        // HOW LONG it has been held (a NEEDS YOU row that waited an hour and
+        // one that just parked read the same today; compozy's row meta says
+        // the difference, and so do we now). Subtext like the other
+        // metadata — time is a fact, not an alarm (one meaning per colour).
+        // It sits BEFORE the why's budget math: the slice pays for it, and
+        // when a long name drops the why entirely (the 717 law), the short
+        // time word survives on its own.
+        if let Some(age) = state_age_words(w.state_changed_at, now) {
+            spans.push(Span::styled(
+                format!(" · {age}"),
+                Style::new().fg(PAL.subtext),
+            ));
+        }
         // The slice gets what the row has LEFT after its real columns — a
         // long name must not squeeze the why off the row (the 717 live find:
         // `no sour` was all that survived a 52-char name at a fixed slice of
@@ -1025,7 +1060,7 @@ mod tests {
     #[test]
     fn a_quiet_room_paints_no_foreign_section() {
         assert!(foreign_lines(&[], 150).is_empty());
-        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &[], &[]);
+        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &[], &[], 1);
         assert_eq!(item_of.len(), 1, "the local map is untouched");
         assert_eq!(
             items.len(),
@@ -1043,7 +1078,7 @@ mod tests {
     fn the_section_is_display_only_the_map_stays_local() {
         let f = vec![foreign("drover-a", 2, &[("a1b2c3d4", "w9 other")])];
         let local = foreign_lines(&f, 150).len();
-        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &f, &[]);
+        let (items, item_of) = wf_items(&[needs_wf("mine")], 0, 150, true, false, &[], &f, &[], 1);
         assert_eq!(item_of.len(), 1, "foreign rows are not aims: {item_of:?}");
         assert_eq!(
             items.len(),
@@ -1052,9 +1087,92 @@ mod tests {
             items.len()
         );
         // An empty local board: the words + the section, nothing aimable.
-        let (items, item_of) = wf_items(&[], 0, 150, true, true, &[], &f, &[]);
+        let (items, item_of) = wf_items(&[], 0, 150, true, true, &[], &f, &[], 1);
         assert!(item_of.is_empty(), "nothing local is aimable");
         assert_eq!(items.len(), 1 + local, "the words + the section");
+    }
+
+    /// The board painted at 150×20, its MASTER pane only (cols 0..86 —
+    /// the detail pane speaks the same note verbatim and would otherwise
+    /// answer for the row's own words).
+    fn board_left(board: &Board) -> String {
+        let backend = ratatui::backend::TestBackend::new(150, 20);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let mut ui = crate::ui::key_close_tests::bare_ui();
+        term.draw(|f| {
+            render_workflows(f, board, &mut ui, ratatui::layout::Rect::new(0, 0, 150, 20))
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        (0..20)
+            .map(|y| (0..86).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The row's time word (compozy row-meta parity): the age rides the
+    /// holder's mouth — WHO holds the step (`→ you`), HOW LONG it has been
+    /// held (`· 3m`). A NEEDS YOU row parked three minutes ago and one that
+    /// just parked no longer read the same. A row with no timestamp fact
+    /// (`state_changed_at == 0`, older than the field) holds NO age word —
+    /// honest absence, never a fake number (the 153/154 class). The age
+    /// speaks in the ` · word` shape — the meta's glued `1·local` keeps
+    /// its own middot.
+    #[test]
+    fn the_row_says_how_long_the_state_has_held() {
+        let mut parked = test_wf("w-age");
+        parked.state = "needs_human".into();
+        parked.state_changed_at = 60_000; // parked at the minute mark
+        let b = Board {
+            workflows: vec![parked],
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(left.contains("→ you"), "the holder rides: {left}");
+        assert!(left.contains("· 3m"), "the age rides the holder: {left}");
+
+        let mut bare = test_wf("w-bare");
+        bare.state = "needs_human".into();
+        bare.state_changed_at = 0; // a store row older than the field
+        let b = Board {
+            workflows: vec![bare],
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(left.contains("→ you"), "the holder still rides: {left}");
+        assert!(
+            !left.contains(" · "),
+            "no fake age on a factless row: {left}"
+        );
+    }
+
+    /// The 717 law survives the time word: a long name drops the WHY
+    /// entirely (a slice under 24 cannot carry the why — it is a clipped
+    /// half-word pretending to be information), yet the SHORT age rides on
+    /// its own. The time word pays its way in the budget; it never costs
+    /// the row its why, and never loses its own few columns to the name.
+    #[test]
+    fn the_age_never_squeezes_the_why_off_but_survives_its_drop() {
+        let mut w = test_wf("a-very-long-operator-workflow-name-fills-the-row");
+        w.state = "needs_human".into();
+        w.state_changed_at = 60_000;
+        w.note = Some("waiting: the join needs the second source to land first".into());
+        let b = Board {
+            workflows: vec![w],
+            updated_at: 240_000,
+            ..Board::default()
+        };
+        let left = board_left(&b);
+        assert!(
+            left.contains("· 3m"),
+            "the short time word survives: {left}"
+        );
+        assert!(
+            !left.contains("waiting: the join"),
+            "the why dropped per the 717 law: {left}"
+        );
     }
 
     /// The screen door's contract, pinned once for its FIVE callers (the

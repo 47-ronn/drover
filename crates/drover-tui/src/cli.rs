@@ -50,12 +50,21 @@ fn list_row(w: &Workflow) -> String {
     // board paints, with an empty roster (store-only surface: the dst
     // name rides as typed, the relay names the miss live).
     let step = crate::ui::shorten(&crate::workflows::holder(w, &[]), 11);
+    // The time cell (the same derivation the board row paints — the 1127
+    // law, one fn, no drift): how long the CURRENT state has held. The
+    // store-only surface reads the process clock directly (a one-shot
+    // print, the detail's wake countdown reads the same way). A row with
+    // no timestamp fact keeps the fired cell's honest `-` — the grid
+    // holds its columns either way (the 812 lesson).
+    let age = crate::workflows::state_age_words(w.state_changed_at, drover_core::now_ms())
+        .unwrap_or_else(|| "-".into());
     format!(
-        "{:<10} {:<14} {:<24} → {:<12} iters {}/{} dst {} fired {} note {}",
+        "{:<10} {:<14} {:<24} → {:<12} age {:<7} iters {}/{} dst {} fired {} note {}",
         drover_core::engine::short_id(&w.id),
         crate::ui::shorten(&w.name, 14),
         crate::ui::shorten(&w.state, 24),
         step,
+        age,
         w.iterations,
         w.max_iterations,
         w.dst_agent,
@@ -1229,6 +1238,42 @@ mod cli_tests {
             row.contains("note follow-up failed: Error: quota"),
             "collapsed note inline: {row}"
         );
+    }
+
+    /// The time cell (compozy row-meta parity, the 1127 law — the SAME
+    /// derivation the board row paints): `drover list` is the no-UI
+    /// diagnostic surface (the §7 debug protocol), and it answers the
+    /// same question the row does — how long has THIS state held. A
+    /// factless row (state_changed_at == 0) keeps the fired cell's
+    /// honest `-`; the grid holds its columns either way (the 812 lesson).
+    #[test]
+    fn the_list_row_speaks_how_long_the_state_has_held() {
+        let mut w = Workflow {
+            id: "d-age".into(),
+            name: "w-age".into(),
+            sources: vec![],
+            join: drover_core::Join::All,
+            dst_agent: "local".into(),
+            prompt: "reply ok".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "needs_human".into(),
+            iterations: 0,
+            fired_task: None,
+            note: None,
+            created_at: 0,
+            state_changed_at: drover_core::now_ms() - 180_000,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        let row = list_row(&w);
+        assert!(!row.contains('\n'), "one line: {row}");
+        assert!(row.contains("age 3m "), "the age cell rides: {row}");
+
+        w.state_changed_at = 0; // a store row older than the field
+        let row = list_row(&w);
+        assert!(row.contains("age - "), "no fake age, the grid holds: {row}");
     }
 
     #[test]
