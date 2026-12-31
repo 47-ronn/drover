@@ -616,6 +616,25 @@ pub fn holder(w: &Workflow, roster: &[crate::AgentInfo]) -> String {
                 } else {
                     dst_word(&w.dst_agent, roster)
                 }
+            } else if w
+                .note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("tick error: "))
+            {
+                // A tick error on an armed row with sources means the
+                // probes FINISHED — the join is met and the row got all
+                // the way to the fire, whose refusal now wears the note
+                // (every pass rewrites it: `waiting: …` while the join
+                // holds, `tick error: …` from the fire). The sources are
+                // terminal — that is why the fire was attempted; they
+                // hold nothing. The dst holds the retry — the same
+                // phantom the approved lane fixed in 1045 and the
+                // empty-armed lane in 743: an armed row stuck on a
+                // refusing host kept reading `→ sources` (found live,
+                // wave 1413). The prefix stays narrow on purpose, the
+                // 1404 law: the join-unmet word (`waiting: …`) keeps
+                // the sources.
+                dst_word(&w.dst_agent, roster)
             } else {
                 "sources".into()
             }
@@ -780,6 +799,82 @@ mod tests {
             holder(&mk(None), &[]),
             "local",
             "the healthy word keeps dst"
+        );
+    }
+
+    #[test]
+    fn the_fired_and_failed_arm_names_the_dst_not_phantom_sources() {
+        // The 1045 phantom's last lane (found live, wave 1413): an UNGATED
+        // armed row whose join is MET sits at the fire — when the fire
+        // fails (dst dead, autonomous off), the row stays armed wearing
+        // the fire's tick error, and the holder kept saying `→ sources`
+        // about sources that are TERMINAL (that is why the fire was
+        // attempted). The row's own note is the carrier — the same law
+        // the approved lane rides: `tick error: …` names the dst (the
+        // host holds the retry), the join-unmet word (`waiting: …`) and
+        // the silent-before-first-pass row keep the sources.
+        let now = crate::now_ms();
+        let mk = |note: Option<&str>| Workflow {
+            id: "91188b2e-0bdd-4b70-a267-7c0fa676b522".into(),
+            name: "w1413join".into(),
+            sources: vec![SourceRef {
+                agent: "local".into(),
+                task: "6139b546a1b24c7d8e9f001122334455".into(),
+            }],
+            join: Join::All,
+            dst_agent: "ra2".into(),
+            prompt: "p".into(),
+            verify: None,
+            max_iterations: 1,
+            require_gate: false,
+            state: "armed".into(),
+            iterations: 0,
+            fired_task: None,
+            note: note.map(|n| n.to_string()),
+            created_at: now,
+            state_changed_at: now,
+            wake_at: None,
+            fired_task_status: None,
+        };
+        assert_eq!(
+            holder(
+                &mk(Some(
+                    "tick error: 057b6cd4-0ca6-4dd2-81f8-04ad348b64f7: \
+                     autonomous mode is not enabled on this host"
+                )),
+                &[],
+            ),
+            "ra2",
+            "the fire failed — the dst holds the retry, the sources hold nothing"
+        );
+        assert_eq!(
+            holder(
+                &mk(Some("tick error: fire dispatch to ra2 timed out (probe)")),
+                &[]
+            ),
+            "ra2",
+            "the probe-bounded fire timeout is the same dst-held word"
+        );
+        assert_eq!(
+            holder(&mk(Some("waiting: 0/1 sources terminal")), &[]),
+            "sources",
+            "the join still holds — the sources are the honest word"
+        );
+        assert_eq!(
+            holder(
+                &mk(Some(
+                    "waiting: 0/1 sources terminal or wake in 2m \
+                     — src local#6139b546 unreachable: no route"
+                )),
+                &[],
+            ),
+            "sources",
+            "the witness rides the waiting word — the sources still hold"
+        );
+        assert_eq!(
+            holder(&mk(None), &[]),
+            "sources",
+            "before the first pass writes a word the join holds — sources"
         );
     }
 
