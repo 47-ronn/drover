@@ -165,7 +165,7 @@ fs.cpSync(DIST, root, { recursive: true });
 // readout a wave quotes.
 const index = path.join(root, "index.html");
 const html = fs.readFileSync(index, "utf8");
-const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI_PINS=[];window.__TAURI_TERMINATED=[];window.__TAURI_SETTINGS={};window.__TAURI_REV=0;window.__TAURI_CANCELLED=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");if(cmd==="wf_cancel"){window.__TAURI_CANCELLED.push(String(args&&args.id));return Promise.resolve(true);}if(cmd==="session_pins")return Promise.resolve([...window.__TAURI_PINS]);if(cmd==="session_pin_set"){const id=String(args&&args.id);const p=(args&&args.pinned)===true;if(p&&!window.__TAURI_PINS.includes(id))window.__TAURI_PINS.push(id);if(!p)window.__TAURI_PINS=window.__TAURI_PINS.filter(x=>x!==id);return Promise.resolve([...window.__TAURI_PINS]);}if(cmd==="session_terminate"){window.__TAURI_TERMINATED.push(String(args&&args.agent)+":"+String(args&&args.id));return Promise.resolve(null);}if(cmd==="settings_overrides")return Promise.resolve({...window.__TAURI_SETTINGS});if(cmd==="settings_override_set"){window.__TAURI_SETTINGS[String(args&&args.section)]=(args&&args.body)||{};window.__TAURI_REV=(window.__TAURI_REV||0)+1;return Promise.resolve({...window.__TAURI_SETTINGS,"#rev":window.__TAURI_REV});}return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
+const mock = `<script>window.__TAURI_REPORTS=[];window.__TAURI_PINS=[];window.__TAURI_TERMINATED=[];window.__TAURI_SETTINGS={};window.__TAURI_REV=0;window.__TAURI_CANCELLED=[];window.__TAURI_SEARCHES=[];window.__TAURI__={core:{invoke:(cmd,args)=>{if(cmd==="front_report")window.__TAURI_REPORTS.push(String(args&&args.detail));if(cmd==="dialog_resume")return Promise.resolve("w-harness-task");if(cmd==="wf_cancel"){window.__TAURI_CANCELLED.push(String(args&&args.id));return Promise.resolve(true);}if(cmd==="session_search"){const q=String(args&&args.query||"");window.__TAURI_SEARCHES.push(q+"|"+String(args&&args.agent||"any"));if(!q.includes("needle"))return Promise.resolve([]);return Promise.resolve([{agent:"kkk",hits:[{host:"kkk",provider:"opencode",session_id:"d-live",title:"live chat",role:"user",snippet:"the needle sits in the transcript of the live chat",seq:3,score:12.5,match_count:2}]}]);}if(cmd==="session_pins")return Promise.resolve([...window.__TAURI_PINS]);if(cmd==="session_pin_set"){const id=String(args&&args.id);const p=(args&&args.pinned)===true;if(p&&!window.__TAURI_PINS.includes(id))window.__TAURI_PINS.push(id);if(!p)window.__TAURI_PINS=window.__TAURI_PINS.filter(x=>x!==id);return Promise.resolve([...window.__TAURI_PINS]);}if(cmd==="session_terminate"){window.__TAURI_TERMINATED.push(String(args&&args.agent)+":"+String(args&&args.id));return Promise.resolve(null);}if(cmd==="settings_overrides")return Promise.resolve({...window.__TAURI_SETTINGS});if(cmd==="settings_override_set"){window.__TAURI_SETTINGS[String(args&&args.section)]=(args&&args.body)||{};window.__TAURI_REV=(window.__TAURI_REV||0)+1;return Promise.resolve({...window.__TAURI_SETTINGS,"#rev":window.__TAURI_REV});}return cmd==="state"?Promise.resolve(${JSON.stringify(SNAPSHOT)}):Promise.resolve(null)}},event:{listen:()=>Promise.resolve(()=>{})}};</script>`;
 const moduleAt = html.indexOf("<script");
 if (moduleAt < 0) throw new Error("no <script> in dist/index.html — is this the built SPA?");
 fs.writeFileSync(index, html.slice(0, moduleAt) + mock + html.slice(moduleAt));
@@ -242,6 +242,7 @@ let settings = { leg: "not-run" };
 let attention = { leg: "not-run" };
 let actions = { leg: "not-run" };
 let reject = { leg: "not-run" };
+let menuSearch = { leg: "not-run" };
 try {
   await drive();
 } catch (e) {
@@ -645,6 +646,101 @@ async function drive() {
     reject.esc === "closed" &&
     reject.confirmed === "landed";
 
+  // The menu-search leg (the owner's fresh surface, 54276e6): the launch
+  // menu's history search joins the standing acceptance — the first
+  // screen's figures and doors, the "/" focus, the instant title
+  // matches (the engine asked and answered empty — titles survive its
+  // silence), Esc erasing the words before it leaves, and the BM25
+  // round trip: the seam's hit renders with the query marked in title
+  // and snippet and its badge word, Enter rides THEIR catalog (the row
+  // pressed, the box cleared) onto the dialog page with their find bar
+  // on the words. The menu is drover's own surface; the doors it opens
+  // are theirs — every word read from the page.
+  await cdp("Page.navigate", { url: `${base}/` });
+  await sleep(SETTLE_MS);
+  menuSearch = await evaluate(`(async () => {
+    const step = (ms) => new Promise((r) => setTimeout(r, ms));
+    const input = document.querySelector("input.dl-search");
+    const setWords = (value) => {
+      const el = document.querySelector("input.dl-search");
+      if (!el) return false;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      el.focus();
+      if (setter) setter.call(el, value); else el.value = value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    };
+    const out = { booted: "NO-MENU", focus: "NO-GATE", titles: "NO-GATE", escClears: "NO-GATE", hit: "NO-GATE", enter: "NO-GATE" };
+    const text = document.body.innerText;
+    out.booted =
+      input !== null &&
+      text.includes("Sessions") &&
+      text.includes("Command palette")
+        ? "menu"
+        : "menu:" + String(input !== null) + ";words:" + ["Sessions", "Command palette"].filter((w) => text.includes(w)).join(",");
+    // "/" focuses the box (one key away; the digits keep their doors).
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    await step(300);
+    out.focus = document.activeElement === input ? "focused" : "focus:" + String(document.activeElement && document.activeElement.className);
+    // The instant path: titles answer at once; the engine is asked and
+    // its silence (an honest empty) must not empty the titles.
+    setWords("chat");
+    await step(1400);
+    const asks = window.__TAURI_SEARCHES || [];
+    const titleRows = [...document.querySelectorAll(".dl-hit")];
+    const titleHead = [...document.querySelectorAll(".dl-sec-head")].map((h) => h.textContent || "").join(" | ");
+    out.titles =
+      titleRows.length >= 2 && (titleHead || "").includes("по названию") &&
+      asks.length >= 1 && asks.every((a) => a.startsWith("chat|"))
+        ? "titles:" + titleRows.length + ";asks:" + asks.length
+        : "titles:" + titleRows.length + ";head:" + (titleHead || "none") + ";asks:" + asks.join(",");
+    // The first Esc erases the words (the menu stays), "/" focuses again.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await step(400);
+    const cleared = document.querySelector("input.dl-search");
+    out.escClears = cleared && cleared.value === "" && document.querySelector(".dl-results") === null ? "cleared" : "value:" + String(cleared && cleared.value);
+    // The hit path: the fleet's engine answers, the query is marked in
+    // title and snippet, the badge speaks count and message.
+    setWords("needle");
+    await step(1600);
+    const hitRow = document.querySelector(".dl-hit");
+    const marks = hitRow ? hitRow.querySelectorAll("mark.dl-hl") : [];
+    const markedWords = [...marks].map((m) => (m.textContent || "").toLowerCase());
+    const badge = document.querySelector(".dl-badge-count");
+    const searches = (window.__TAURI_SEARCHES || []).filter((a) => a.startsWith("needle"));
+    out.hit =
+      hitRow !== null && markedWords.some((w) => w.includes("needle")) &&
+      (hitRow.textContent || "").includes("the needle sits in the transcript") &&
+      badge !== null && (badge.textContent || "").includes("2 упом.") &&
+      searches.length === 1
+        ? "marked:" + markedWords.length + ";badge:" + (badge.textContent || "")
+        : "row:" + String(hitRow !== null) + ";marks:" + markedWords.join("|") + ";badge:" + String(badge && badge.textContent) + ";asks:" + searches.join(",");
+    // Enter rides THEIR catalog onto the dialog page, find bar on the words.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    for (let round = 0; round < 10; round++) {
+      await step(1000);
+      if (/\\/agents\\/kkk\\/sessions\\/d-live/.test(location.href)) break;
+    }
+    const fresh = (window.__TAURI_REPORTS || []).filter((r) => r.startsWith("search:"));
+    const page = document.body.innerText;
+    out.enter =
+      /\\/agents\\/kkk\\/sessions\\/d-live/.test(location.href) &&
+      fresh.some((r) => r.includes("d-live")) &&
+      (page.includes("1 of 1") || (fresh.join(" ").includes("find")))
+        ? "landed:" + fresh.join("|").slice(0, 90)
+        : "url:" + location.href + ";reports:" + fresh.join("|").slice(0, 120);
+    return JSON.stringify({ ...out, searches: window.__TAURI_SEARCHES || [] });
+  })()`).then((s) => JSON.parse(s));
+  console.log(`HARNESS menuSearchProbe=${JSON.stringify(menuSearch)}`);
+
+  const menuSearchOk =
+    menuSearch.booted === "menu" &&
+    menuSearch.focus === "focused" &&
+    /^titles:[2-9]\d*;/.test(String(menuSearch.titles)) &&
+    menuSearch.escClears === "cleared" &&
+    String(menuSearch.hit).startsWith("marked:") &&
+    String(menuSearch.enter).startsWith("landed:");
+
   // The tasks leg (the 1376 queue's next surface): the board mirrored —
   // their /tasks reading the fleet's workflows through the catalog door.
   // The inventory law is re-checked ON this surface, and the grid's own
@@ -799,7 +895,7 @@ async function drive() {
     dead.rendered === true &&
     Array.isArray(dead.notices) && dead.notices.length === 0 &&
     Array.isArray(dead.unmapped) && dead.unmapped.length === 0;
-  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk && attentionOk && actionsOk && rejectOk;
+  ok = liveOk && deskOk && deadOk && listOk && tasksOk && settingsOk && attentionOk && actionsOk && rejectOk && menuSearchOk;
 }
 
 // SIGTERM, then WAIT for the exit event; SIGKILL if it lingers. An
