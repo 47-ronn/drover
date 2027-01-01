@@ -1026,12 +1026,12 @@ fn view_waits_word(d: char) -> &'static str {
 /// the toast names the surface and the key that leaves it (the 841 grammar
 /// — the words name what acts NOW). ctrl+k joined in 1459 with a classifier
 /// ([`ctrl_k_silent`]) and a view gate: the word fires only where the chord
-/// IS the palette verb (on [1] screen ctrl+k is the pane's kill chord —
+/// IS the palette verb (on \[1\] screen ctrl+k is the pane's kill chord —
 /// naming the palette there would be a lie; the chord world differs). The
 /// view family joined in 1460: Tab (the header's own "tab views" hint,
 /// behind [`tab_silent`] and the direct handover — there the agent owns
 /// every key, Tab included) and the view digits (their word borrows the
-/// global arms' OWN gate: off [1] — there digits type into the compose
+/// global arms' OWN gate: off \[1\] — there digits type into the compose
 /// line — and outside a typing board filter, the 726 find). The last two
 /// joined in 1461: `M` (the gate is the global arm's OWN condition
 /// verbatim — the list views, outside a typing board filter; no modal
