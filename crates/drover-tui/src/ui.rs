@@ -957,6 +957,54 @@ pub(crate) fn ctrl_g_silent(modal: &Modal) -> bool {
     }
 }
 
+/// Does THIS modal silently eat ctrl+o? (the 1462 classifier — the last
+/// "Everywhere" verb: the help promises "ctrl+o jump back" among the keys
+/// that work everywhere, and over a modal it died in silence while the
+/// family around it learned to speak). The bench `o` is modifier-blind
+/// like the vim `g`: the arms match by CODE, so over the envelope detail
+/// and the hits readers ctrl+o JUMPS TO THE SCREEN (an action, never
+/// silence), over an IDLE inbox list it jumps too, over a TYPING one the
+/// editor passes it through and it was eaten. Everywhere else nothing
+/// owns it — eaten. Confirm never counts as silent — its frame ANSWERS
+/// any other key with "no". The match stays total (the modal_name law).
+pub(crate) fn ctrl_o_silent(modal: &Modal) -> bool {
+    match modal {
+        // The inbox list: idle — the `o` bench verb jumps to the mail's
+        // screen (an action); typing — the editor passed the chord
+        // through and nothing took it.
+        Modal::Inbox { typing, .. } => *typing,
+        // The always-on bench readers: the chord is the `o` door.
+        Modal::EnvelopeDetail { .. } | Modal::SearchHits { .. } | Modal::FleetHits { .. } => false,
+        // The question ANSWERS any other key ("any other key no").
+        Modal::Confirm { .. } => false,
+        // Everywhere else no handler owns the chord — the pickers, the
+        // forms' editors, the navigator, the palette, the reading family,
+        // the transcript views: the `_ => {}` ate it while the help
+        // promised the jump back "everywhere".
+        Modal::PaneForm { .. }
+        | Modal::ArmForm(_)
+        | Modal::SendForm { .. }
+        | Modal::ModelForm { .. }
+        | Modal::KeyForm { .. }
+        | Modal::ResumeForm { .. }
+        | Modal::SearchForm { .. }
+        | Modal::FleetSearchForm { .. }
+        | Modal::DialogPicker { .. }
+        | Modal::SrcPicker(_)
+        | Modal::HostPicker(_)
+        | Modal::ModelPicker(_)
+        | Modal::Palette { .. }
+        | Modal::Navigator { .. }
+        | Modal::TaskTranscript { .. }
+        | Modal::TranscriptView { .. }
+        | Modal::FleetTranscript { .. }
+        | Modal::Info { .. }
+        | Modal::Settings
+        | Modal::Journal { .. }
+        | Modal::HostDiag { .. } => true,
+    }
+}
+
 /// The digit's target view in a sentence. The pattern bounds the char to
 /// '1'..='3'; a fourth view names itself here to compile.
 fn view_waits_word(d: char) -> &'static str {
@@ -987,7 +1035,8 @@ fn view_waits_word(d: char) -> &'static str {
 /// verbatim — the list views, outside a typing board filter; no modal
 /// handler owns the letter) and ctrl+g (behind [`ctrl_g_silent`] — the
 /// vim grammar matches the chord by code, so idle lists ACT on it and
-/// must not speak).
+/// must not speak). ctrl+o closed the family in 1462 ([`ctrl_o_silent`] —
+/// the bench `o` is modifier-blind the same way).
 pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
     let list_view_verbs_live = ui.view != View::Screen && !ui.wf_filter.typing;
     let waits = match key.code {
@@ -1011,6 +1060,13 @@ pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
                 && ctrl_g_silent(modal) =>
         {
             "the navigator waits"
+        }
+        KeyCode::Char('o')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && !(ui.direct && ui.view == View::Screen)
+                && ctrl_o_silent(modal) =>
+        {
+            "the jump back waits"
         }
         _ => return,
     };

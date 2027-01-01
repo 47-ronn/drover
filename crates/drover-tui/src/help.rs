@@ -334,10 +334,12 @@ F3 event journal (from any view): what the engine/peer observed — the
               under a surface Tab (where no handler owns it) says
               `the views wait — … first` and a digit says `view 2
               waits — … first`; over the pane/arm/send forms Tab
-              still moves the field. `M` and ctrl+g close the
-              family — `the inbox waits — … first` and `the
-              navigator waits — … first`; an idle list's vim `g`
-              still walks to the top (an action, not silence).
+              still moves the field. `M`, ctrl+g and ctrl+o close
+              the family — `the inbox waits — … first`, `the
+              navigator waits — … first` and `the jump back waits
+              — … first`; an idle list's vim `g` still walks to
+              the top and the hits'/mail's bench `o` still jumps
+              to the screen (actions, not silence).
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a

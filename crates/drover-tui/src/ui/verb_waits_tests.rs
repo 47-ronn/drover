@@ -891,3 +891,187 @@ fn the_ctrl_g_classifier_reads_the_vim_arms_that_own_the_chord() {
         "the read-only view ate the chord"
     );
 }
+
+/// The 1462 chord on the real dispatcher: ctrl+o over the idle dialogs
+/// picker — a surface where nothing owns it — names the jump back and the
+/// way out, and the picker stands (the swallow law).
+#[test]
+fn ctrl_o_over_an_idle_picker_names_the_jump_back_and_the_way_out() {
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('o'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+o over the idle picker speaks");
+
+    assert!(
+        matches!(ui.modal.as_ref(), Some(Modal::DialogPicker { .. })),
+        "the picker stands — the swallow law"
+    );
+    let word = ui.toasts.last().expect("the toast").text.as_str();
+    assert!(
+        word.contains("the jump back waits — esc leaves the dialogs picker first"),
+        "the word names the jump-back verb and the way out: {word}"
+    );
+    assert_eq!(ui.toasts.len(), before + 1, "one word per press");
+}
+
+/// The bench `o` is modifier-blind: over the envelope detail the chord IS
+/// the `o` door — it acts (aims the screen at the mail's host; with an
+/// empty roster it refuses IN WORDS) and never says the waits-word. An
+/// action speaks by acting.
+#[test]
+fn the_jump_back_word_never_fires_where_the_bench_o_owns_the_chord() {
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.modal = Some(Modal::EnvelopeDetail {
+        env: drover_core::envelope::Envelope {
+            id: "e1".into(),
+            to_agent: "local".into(),
+            topic: "t".into(),
+            payload: "p".into(),
+            from: "me".into(),
+            state: "queued".into(),
+            task_id: None,
+            reply: None,
+            created_at: 1,
+            delivered_at: None,
+            delivery_note: None,
+        },
+        scroll: 0,
+        hx: 0,
+        row: 0,
+        query: crate::text_editor::TextEditor::default(),
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('o'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+o rides the detail's bench door");
+
+    let word = ui.toasts.last().map(|t| t.text.as_str());
+    let spoke_waits = word.is_some_and(|w| w.contains("the jump back waits"));
+    let acted = ui.modal.is_none() || ui.view == View::Screen;
+    assert!(
+        !spoke_waits,
+        "the bench door owns the chord — no waits-word: {word:?}"
+    );
+    assert!(
+        acted || word.is_some(),
+        "the door acted (the view moved / the modal closed) or refused in words"
+    );
+    let _ = before;
+}
+
+/// The 1462 classifier: the bench `o`'s owners. The detail and the hits
+/// readers ACT (false), the idle inbox list acts while a typing one eats
+/// (true); Confirm answers; every surface without an `o` arm ate — the
+/// word fires there.
+#[test]
+fn the_ctrl_o_classifier_reads_the_bench_arms_that_own_the_chord() {
+    let mk_inbox = |typing: bool| Modal::Inbox {
+        mail: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::default(),
+        typing,
+    };
+    assert!(
+        !ctrl_o_silent(&mk_inbox(false)),
+        "the idle inbox's `o` jumps to the mail's screen — an action"
+    );
+    assert!(
+        ctrl_o_silent(&mk_inbox(true)),
+        "the typing inbox ate the chord"
+    );
+    assert!(
+        !ctrl_o_silent(&Modal::EnvelopeDetail {
+            env: drover_core::envelope::Envelope {
+                id: "e1".into(),
+                to_agent: "local".into(),
+                topic: "t".into(),
+                payload: "p".into(),
+                from: "me".into(),
+                state: "queued".into(),
+                task_id: None,
+                reply: None,
+                created_at: 1,
+                delivered_at: None,
+                delivery_note: None,
+            },
+            scroll: 0,
+            hx: 0,
+            row: 0,
+            query: crate::text_editor::TextEditor::default(),
+        }),
+        "the detail's bench door owns the chord"
+    );
+    assert!(
+        !ctrl_o_silent(&Modal::SearchHits {
+            agent: "local".into(),
+            hits: vec![],
+            cursor: 0,
+            win: 0,
+        }),
+        "the hits' bench door owns the chord"
+    );
+
+    let confirm = Modal::Confirm {
+        question: "cancel workflow 'w1'?".into(),
+        then_do: Box::new(Action::CancelWorkflow {
+            id: "w1".into(),
+            name: "w1".into(),
+        }),
+        restore: None,
+    };
+    assert!(
+        !ctrl_o_silent(&confirm),
+        "the question ANSWERS any other key — never silent"
+    );
+
+    assert!(
+        ctrl_o_silent(&Modal::DialogPicker {
+            agent: "local".into(),
+            agent_id: "aid".into(),
+            sessions: vec![],
+            active: vec![],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", false),
+            typing: false,
+            win: 0,
+        }),
+        "no dialogs handler owns the chord — the word fires"
+    );
+    assert!(
+        ctrl_o_silent(&Modal::Navigator {
+            query: crate::text_editor::TextEditor::new("", true),
+            cursor: 0,
+        }),
+        "the navigator's filter editor ate the chord"
+    );
+    assert!(
+        ctrl_o_silent(&Modal::Journal {
+            entries: vec![],
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        }),
+        "the journal has no `o` arm — the chord was eaten"
+    );
+}
