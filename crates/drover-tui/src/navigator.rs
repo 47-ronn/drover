@@ -49,12 +49,23 @@ impl NavRow {
     /// filter matches against THIS — nothing else hides from the query.
     pub fn haystack(&self) -> String {
         let state_word = self.state.map(|s| s.label()).unwrap_or_default();
+        // The agent row's own painted phrase rides the haystack (the 884
+        // law — the word you see is the word you search): `send-only` and
+        // `no panes seen yet` must find the rows that say them, and the
+        // count phrase makes `panes` / the digit honest needles too.
+        // (Wave 1445 live walk: the painted `drover · send-only` row
+        // answered `no panes match` to the word it was showing.)
+        let extra = match &self.target {
+            None => self.pane_words(),
+            Some(_) => String::new(),
+        };
         format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             self.host,
             self.target.clone().unwrap_or_default(),
             self.command,
-            state_word
+            state_word,
+            extra
         )
     }
 

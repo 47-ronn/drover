@@ -271,10 +271,14 @@ ctrl+g        fleet navigator (from any view): every agent and pane the
               tokens match independently and order-free (`kkk opencode`
               finds the opencode pane on kkk), a state word is an
               ordinary token (`waiting` narrows the fleet to the panes
-              holding questions) · ↑↓ pick · ⏎ jump: a pane row lands
-              the cursor on it (across hosts the screen moves first,
-              the cursor drops when the pane's strip arrives), an agent
-              row moves the aim · esc (or ctrl+g again) closes.
+              holding questions), and the row's own painted words are
+              needles too — `send-only`, `no panes seen yet` and the
+              pane count find the rows that say them (the word you see
+              is the word you search) ·
+              ↑↓ pick · ⏎ jump: a pane row lands the cursor on it
+              (across hosts the screen moves first, the cursor drops
+              when the pane's strip arrives), an agent row moves the
+              aim · esc (or ctrl+g again) closes.
 
 ctrl+o        jump back — the previous place (agent + pane) you came
               from, from any view: every move records where the console

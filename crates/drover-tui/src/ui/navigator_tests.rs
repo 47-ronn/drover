@@ -163,6 +163,52 @@ fn filter_matches_tokens_independently_and_state_words() {
     assert!(q("zzzqqq").is_empty());
 }
 
+/// The painted agent words are findable (the 884 law on the navigator):
+/// the popup paints `host · send-only`, `host · no panes seen yet` and
+/// `host · 2 panes` — and the wave-1445 live walk caught the filter
+/// refusing the very words it was showing (`send-only` typed against the
+/// painted `drover · send-only` row → `no panes match`). The haystack
+/// carries the agent row's own phrase now: the word you see is the word
+/// you search. Red by construction on the old haystack.
+#[test]
+fn the_painted_agent_words_are_findable() {
+    let agents = vec![
+        agent("id-k", "kkk", true),
+        agent("id-g", "ghost", true),
+        agent("id-d", "drover", false),
+    ];
+    let mut cache = std::collections::HashMap::new();
+    cache.insert(
+        "id-k".to_string(),
+        vec![
+            pane("ra:0.op", "opencode", false),
+            pane("ra:0.sh", "bash", false),
+        ],
+    );
+    // ghost has no cache entry (the list never arrived) — unseen.
+    let rows = nav_rows(&agents, 9, &[], &cache, None, &|_, _| None);
+    let q = |s: &str| nav_filter(&rows, s);
+    // 0 kkk agent · 1 op pane · 2 bash pane · 3 ghost agent · 4 drover agent
+    // The capability word finds the capability row.
+    assert_eq!(
+        q("send-only"),
+        vec![4],
+        "the send-only row answers its own word"
+    );
+    // The cold-cache phrase finds the unseen row — whole or in tokens.
+    assert_eq!(q("no panes seen yet"), vec![3]);
+    assert_eq!(
+        q("no panes"),
+        vec![3],
+        "a prefix token narrows to the unseen row"
+    );
+    // The count phrase: the word and the digit are honest needles; the
+    // unseen row shares the word `panes` but not the digit.
+    assert!(q("panes").contains(&0) && q("panes").contains(&3));
+    assert_eq!(q("2 panes"), vec![0], "both tokens must hit ONE row");
+    assert_eq!(q("2"), vec![0], "the painted count is searchable");
+}
+
 /// The real router: ctrl+g opens the navigator from a list view; typing
 /// narrows (the query rides the MODAL state); ⏎ lands the cursor on the
 /// pane of another host (pending jump after the switch — a manual move
@@ -190,17 +236,29 @@ fn the_router_opens_filters_lands_and_closes_for_real() {
 
     // A pane of the OTHER host is a row; typing narrows; ⏎ lands with the
     // pending jump (the stale one died with select_agent — the jump set
-    // AFTER the move, the ctrl+n order).
+    // AFTER the move, the ctrl+n order). The needle names the command
+    // whole: a bare letter rides the agent rows too now that the painted
+    // count phrase is searchable (the 1445 law).
     ui.panes.clear();
     let mut cache = std::collections::HashMap::new();
     cache.insert("id-k".to_string(), vec![pane("ra:7.0", "opencode", false)]);
     ui.fleet.panes = cache;
-    let type_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE);
-    handle_key(&mut ui, &board, type_e).unwrap();
+    for ch in "opencode".chars() {
+        handle_key(
+            &mut ui,
+            &board,
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+        )
+        .unwrap();
+    }
     let Modal::Navigator { query, cursor } = ui.modal.clone().unwrap() else {
         panic!("navigator still open");
     };
-    assert_eq!(query.as_str(), "e", "typing rides the modal's editor");
+    assert_eq!(
+        query.as_str(),
+        "opencode",
+        "typing rides the modal's editor"
+    );
     assert_eq!(cursor, 0, "a filter change parks the cursor at the head");
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     handle_key(&mut ui, &board, enter).unwrap();
