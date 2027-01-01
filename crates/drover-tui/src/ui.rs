@@ -816,6 +816,50 @@ pub(crate) fn authored_surface_word(modal: &Modal) -> &'static str {
     }
 }
 
+/// Does THIS modal silently eat ctrl+k? (the 1459 classifier — the
+/// 1458 leftover). The chord has two lives in the authored family: over
+/// a TextEditor it is the kill-to-end chord (the README's form contract —
+/// handled, never silent), over an editor-less reader or an idle `/`
+/// filter list it fell into `_ => {}` and vanished. The fields OWN the
+/// answer: a typing filter edits, an idle one ate. Confirm never counts
+/// as silent — its frame ANSWERS any other key with "no". The reading
+/// family never reaches the swallow (the 1311 pass-through); the arms
+/// keep the match total (the modal_name compile law).
+pub(crate) fn ctrl_k_silent(modal: &Modal) -> bool {
+    match modal {
+        // Editors: the chord is kill-to-end — handled, never silent.
+        Modal::PaneForm { .. }
+        | Modal::ArmForm(_)
+        | Modal::SendForm { .. }
+        | Modal::KeyForm { .. }
+        | Modal::ModelForm { .. }
+        | Modal::ResumeForm { .. }
+        | Modal::SearchForm { .. }
+        | Modal::FleetSearchForm { .. }
+        | Modal::Palette { .. }
+        | Modal::Navigator { .. } => false,
+        // The / filter family: typing feeds the editor; the idle list ate.
+        Modal::DialogPicker { typing, .. } | Modal::Inbox { typing, .. } => !*typing,
+        Modal::SrcPicker(p) => !p.typing,
+        Modal::HostPicker(p) => !p.typing,
+        Modal::ModelPicker(p) => !p.typing,
+        // The transcript's line: an open line edits, a closed line ate.
+        Modal::TaskTranscript { filter, .. } => filter.is_none(),
+        // Editor-less readers: the chord was silent meat.
+        Modal::SearchHits { .. }
+        | Modal::FleetHits { .. }
+        | Modal::TranscriptView { .. }
+        | Modal::FleetTranscript { .. }
+        | Modal::EnvelopeDetail { .. } => true,
+        // The question ANSWERS any other key ("any other key no").
+        Modal::Confirm { .. } => false,
+        // Reading family — passes through at surface_verb_over_reading.
+        Modal::Info { .. } | Modal::Settings | Modal::Journal { .. } | Modal::HostDiag { .. } => {
+            false
+        }
+    }
+}
+
 /// The F-family's word at the swallow (the live find, wave 1458): over an
 /// AUTHORED modal F1/F3/F4 died in TOTAL silence — the operator pressed a
 /// header-hinted verb ("F1 help · F3 journal" rides every view) and the
@@ -823,15 +867,23 @@ pub(crate) fn authored_surface_word(modal: &Modal) -> &'static str {
 /// picker held the keys. The swallow law STANDS (a verb never destroys
 /// authored input — esc is the way out, key_close_tests); the SILENCE goes:
 /// the toast names the surface and the key that leaves it (the 841 grammar
-/// — the words name what acts NOW). ctrl+k stays out of this family on
-/// purpose: half the authored surfaces hold a TextEditor where ctrl+k is
-/// the kill-to-end chord (README's form contract) — it is not a dead key
-/// there, and the dispatcher cannot know which surface edits.
+/// — the words name what acts NOW). ctrl+k joined in 1459 with a classifier
+/// ([`ctrl_k_silent`]) and a view gate: the word fires only where the chord
+/// IS the palette verb (on [1] screen ctrl+k is the pane's kill chord —
+/// naming the palette there would be a lie; the chord world differs).
 pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
     let waits = match key.code {
         KeyCode::F(1) => "help waits",
         KeyCode::F(3) => "the journal waits",
         KeyCode::F(4) => "settings wait",
+        KeyCode::Char('k')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && ui.view != View::Screen
+                && !ui.direct
+                && ctrl_k_silent(modal) =>
+        {
+            "the palette waits"
+        }
         _ => return,
     };
     toast(

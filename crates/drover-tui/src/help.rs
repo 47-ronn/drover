@@ -326,8 +326,11 @@ F3 event journal (from any view): what the engine/peer observed — the
               the contract) open their own surface; over an authored
               surface (forms, pickers, the inbox, the transcript) the
               verb waits and says so — `help waits — esc leaves the
-              dialogs picker first` — a form keeps its typed text,
-              esc is the way out of those.
+              dialogs picker first` — and ctrl+k over the editor-less
+              ones (idle filters, hits, the inbox list) says `the
+              palette waits — … first`, while a form's ctrl+k still
+              kills to its end; a form keeps its typed text, esc is
+              the way out of those.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a
