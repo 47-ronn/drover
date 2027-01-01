@@ -37,6 +37,14 @@ const CMD_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Keepalive.
 const PING_INTERVAL: Duration = Duration::from_secs(30);
+/// The silence watch (wave 1436, BACKLOG #57's offline half): a link
+/// that answers NO frame for this long — not even a pong to three
+/// keepalive pings — is dead for orchestration, however ESTAB the TCP
+/// looks. The 1435 wedge rode exactly that shape: pings flowed, bytes
+/// acked, and the room stayed silent for hours while the law
+/// («обрыв линка = мгновенный fail-offline») had no wire fact to speak
+/// from. Pong-silence is the fact; three unanswered pings is the line.
+const FRAME_SILENCE: Duration = Duration::from_secs(90);
 
 type Reply = std::result::Result<CommandResult, String>;
 type Pending = Arc<RwLock<HashMap<String, oneshot::Sender<Reply>>>>;
@@ -111,6 +119,11 @@ impl Peer {
         let roster = Arc::new(RwLock::new(Vec::new()));
         let events = Arc::new(RwLock::new(VecDeque::new()));
         let alive = Arc::new(AtomicBool::new(true));
+        // The silence watch's clock: the reader bumps it on EVERY frame,
+        // the pinger judges it after every keepalive (the pong IS the
+        // wire's honest liveness — a peer that answers nothing is a
+        // blackhole however healthy the TCP looks).
+        let last_frame = Arc::new(std::sync::atomic::AtomicU64::new(crate::now_ms()));
         let cipher = cfg.cipher();
         push_event(
             &events,
@@ -145,11 +158,16 @@ impl Peer {
             let roster = roster.clone();
             let events = events.clone();
             let cipher = cipher.clone();
+            let last_frame = last_frame.clone();
             tokio::spawn(async move {
                 while let Some(frame) = reader.next().await {
                     let Ok(Message::Binary(bytes)) = frame else {
                         continue;
                     };
+                    // Any answering frame is a heartbeat: pongs, roster
+                    // broadcasts, results — the silence watch only
+                    // judges TOTAL silence (the 1435 blackhole).
+                    last_frame.store(crate::now_ms(), Ordering::Relaxed);
                     let Ok(msg) = ServerMessage::from_proto_bytes(&bytes) else {
                         tracing::debug!("drover: undecodable frame ({} bytes)", bytes.len());
                         continue;
@@ -165,6 +183,7 @@ impl Peer {
         {
             let tx = tx.clone();
             let alive = alive.clone();
+            let last_frame = last_frame.clone();
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(PING_INTERVAL);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -177,6 +196,20 @@ impl Peer {
                         return;
                     };
                     if tx.send(bytes).await.is_err() {
+                        alive.store(false, Ordering::Relaxed);
+                        return;
+                    }
+                    // The silence watch: the pinger judges after every
+                    // keepalive. A link that answered NO frame for three
+                    // pings is a blackhole — declare it dead so the
+                    // engine's own `alive` check breaks the loop and the
+                    // honest offline word speaks (the 1435 law: a silent
+                    // link must never masquerade as a connected room).
+                    if frame_silence_dead(crate::now_ms(), last_frame.load(Ordering::Relaxed)) {
+                        tracing::warn!(
+                            "drover: relay answered no frame for {}s — declaring the link lost",
+                            FRAME_SILENCE.as_secs()
+                        );
                         alive.store(false, Ordering::Relaxed);
                         return;
                     }
@@ -199,7 +232,10 @@ impl Peer {
         Ok(p)
     }
 
-    /// Still connected?
+    /// Still connected? The socket tasks ending, a failed writer send,
+    /// or the silence watch's verdict (three unanswered pings) all flip
+    /// this — an honest `false` is what lets the engine break its loop
+    /// and speak the offline word instead of masquerading forever.
     #[must_use]
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::Relaxed)
@@ -305,6 +341,14 @@ impl Peer {
             Ok(Ok(Ok(result))) => Ok(result),
         }
     }
+}
+
+/// The silence watch's verdict (the pure half): did the link go quiet
+/// past the line? `now_ms - last_frame_ms >= FRAME_SILENCE` — three
+/// keepalive pings went out and not one answering frame came back.
+#[must_use]
+fn frame_silence_dead(now_ms: u64, last_frame_ms: u64) -> bool {
+    now_ms.saturating_sub(last_frame_ms) >= FRAME_SILENCE.as_millis() as u64
 }
 
 /// One name→address answer from the roster. Humans type names; the wire
@@ -578,7 +622,7 @@ enum DialErr {
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_frame, push_event, JOURNAL_WINDOW};
+    use super::{handle_frame, push_event};
     use crate::board::JournalLine;
     use remote_agents_shared::{AgentEvent, TaskStatus};
     use std::collections::{HashMap, VecDeque};
@@ -1033,10 +1077,38 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        assert_eq!(peer_events.len(), JOURNAL_WINDOW);
+        assert_eq!(peer_events.len(), super::JOURNAL_WINDOW);
         // Newest first: event 209 (the last pushed) leads; event 9 (the
         // 200th from the top) is the oldest kept — 0..9 dropped.
         assert_eq!(peer_events[0].line, "event 209");
         assert_eq!(peer_events[199].line, "event 10");
+    }
+
+    // === the silence watch (1436, #57): pong-silence is the dead-link fact
+
+    /// The line rides the keepalive arithmetic, not a wish: three pings
+    /// at the keepalive interval with not one answering frame = the
+    /// honest dead-link verdict. Change one constant, this pin breaks.
+    #[test]
+    fn three_unanswered_pings_are_the_silence_line() {
+        assert_eq!(
+            super::FRAME_SILENCE.as_secs(),
+            3 * super::PING_INTERVAL.as_secs()
+        );
+    }
+
+    /// A fresh link never words; just-under stays inside (two pings may
+    /// still be in flight); at the line it is dead; one answering frame
+    /// resets the clock. The 1435 blackhole lived exactly at and past
+    /// the line — hours of ESTAB silence.
+    #[test]
+    fn silence_fires_only_past_the_line_and_a_frame_re_arms() {
+        let connected_at = 1_000;
+        assert!(!super::frame_silence_dead(1_000, connected_at));
+        assert!(!super::frame_silence_dead(1_000 + 89_999, connected_at));
+        assert!(super::frame_silence_dead(1_000 + 90_000, connected_at));
+        assert!(super::frame_silence_dead(1_000 + 5_400_000, connected_at));
+        // A frame landed: the clock resets, the watch stays silent.
+        assert!(!super::frame_silence_dead(1_000 + 90_000, 1_000 + 90_000));
     }
 }

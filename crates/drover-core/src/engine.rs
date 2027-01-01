@@ -2844,6 +2844,131 @@ impl UiRequest {
 /// [`crate::board::Board`] snapshot is published after every pass, so a
 /// row written by an OUTSIDE hand (a script's `drover arm`/`cancel` into
 /// the same store) becomes visible on the console board within one tick.
+/// The tick's two pulses (wave 1436, BACKLOG #57): wall-clock stamps of
+/// the last moment the engine loop was verifiably ALIVE, kept as atomics
+/// — the stamped path must never queue on a lock the wedge may hold.
+/// Two, because two stalls look different from outside:
+/// - **breath** — the loop is scheduled and spinning: stamped at every
+///   pass start, every paint (the select loop breathes every TICK even
+///   while a pass holds a 10-minute verify), and every offline-branch
+///   lap. A gap here is a wedged TASK, the whole 1435 shape.
+/// - **pass** — the tick actually completed and stepped workflows:
+///   stamped when `tick_published` returns and in the offline lap (an
+///   offline stretch is duty, not a stall). A gap here is a tick that
+///   never comes back — possibly standing forever on one wire call.
+pub(crate) struct TickPulse {
+    breath: std::sync::atomic::AtomicU64,
+    pass: std::sync::atomic::AtomicU64,
+}
+
+impl TickPulse {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            breath: std::sync::atomic::AtomicU64::new(crate::now_ms()),
+            pass: std::sync::atomic::AtomicU64::new(crate::now_ms()),
+        }
+    }
+    /// The loop breathed.
+    pub fn stamp_breath(&self) {
+        self.breath
+            .store(crate::now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+    /// A pass completed (or the offline lap did its duty).
+    pub fn stamp_pass(&self) {
+        self.pass
+            .store(crate::now_ms(), std::sync::atomic::Ordering::Relaxed);
+    }
+    /// How long since the last breath, ms.
+    pub fn gap_breath_ms(&self) -> u64 {
+        crate::now_ms().saturating_sub(self.breath.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    /// How long since the last completed pass, ms.
+    pub fn gap_pass_ms(&self) -> u64 {
+        crate::now_ms().saturating_sub(self.pass.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl Default for TickPulse {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The watch's edge, one poll (the pure half): does this gap speak, and
+/// what does the watch remember after. ONE word per stall — the wedge
+/// needs a sentence, not a flood; breathing back under the threshold
+/// re-arms silently, so the NEXT stall speaks again.
+fn watch_step(gap_ms: u64, threshold_ms: u64, spoken: bool) -> (bool, bool) {
+    if gap_ms < threshold_ms {
+        (false, false)
+    } else if spoken {
+        (false, true)
+    } else {
+        (true, true)
+    }
+}
+
+/// The engine's watch (the GapWatch family's tick sibling — 1104 watched
+/// the trace stream, this watches the loop's breath): a SEPARATE task
+/// that speaks when the tick stops breathing or stops completing passes.
+/// Wave 1435's wedge froze passes for hours while the UI and the TCP
+/// both looked alive, and nothing in the product named the gap — the
+/// operator stared at a console that lied by looking normal. The watch
+/// never stands in the loop's way: atomic stamps, its own timer, and a
+/// `try_write` journal mouth (a word that queued behind the wedged
+/// board lock would never land — the very thing it reports would hold
+/// it; tracing carries the word regardless).
+async fn tick_watch(board: crate::board::SharedBoard, pulse: std::sync::Arc<TickPulse>) {
+    let mut breath_spoken = false;
+    let mut pass_spoken = false;
+    loop {
+        tokio::time::sleep(TICK_WATCH_POLL).await;
+        let (speak, after) = watch_step(pulse.gap_breath_ms(), TICK_STALL_AFTER_MS, breath_spoken);
+        breath_spoken = after;
+        if speak {
+            let line = format!(
+                "engine tick stalled: no breath for {}s — the loop wedged; the UI and the wire may still look alive",
+                pulse.gap_breath_ms() / 1000
+            );
+            tracing::error!("drover: {line}");
+            speak_watch_word(&board, &line).await;
+        }
+        let (speak, after) = watch_step(pulse.gap_pass_ms(), PASS_STALL_AFTER_MS, pass_spoken);
+        pass_spoken = after;
+        if speak {
+            let line = format!(
+                "engine tick stalled: no completed pass for {}m — the tick stopped stepping (a long wire call or a wedge)",
+                pulse.gap_pass_ms() / 60_000
+            );
+            tracing::error!("drover: {line}");
+            speak_watch_word(&board, &line).await;
+        }
+    }
+}
+
+/// The watch's F3 mouth: merge the word into the board journal with
+/// `try_write` and short retries — never an `.await` on the write lock
+/// the wedged pass may hold. If the lock never frees, the word lives on
+/// in the log alone (the second mouth), never behind the wedge.
+async fn speak_watch_word(board: &crate::board::SharedBoard, line: &str) {
+    for _ in 0..10 {
+        if let Ok(mut b) = board.try_write() {
+            b.journal = crate::board::merge_journal(
+                &b.journal,
+                &[crate::board::JournalLine {
+                    t: crate::now_ms(),
+                    agent: None,
+                    line: line.to_string(),
+                }],
+                crate::board::JOURNAL_BOARD_CAP,
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Console-side actions wake the loop instantly (`ui.wake`), and the `r`
 /// key forces a tick now. ONE source of truth: the loop's `TICK` and the
 /// F4 settings row (BACKLOG #58's honest word) both read this.
@@ -2855,6 +2980,26 @@ pub const BOARD_TICK_SECS: u64 = 2;
 /// one, the other retells itself (the pinned arithmetic in
 /// `engine/tests.rs` holds the product at the promise).
 pub const DECLARED_RESCAN_TICKS: u64 = 5;
+
+/// The breath threshold (wave 1436, BACKLOG #57): how long the engine
+/// loop may skip its breath before the watch speaks. A healthy loop
+/// stamps every pass AND every paint (the select loop breathes every
+/// TICK even under a long verify), so a gap this size is a wedged loop —
+/// the 1435 shape: the console froze silently for hours while the UI
+/// and the TCP both looked alive.
+pub const TICK_STALL_AFTER_MS: u64 = 60_000;
+
+/// The progress threshold: how long a pass may fail to COMPLETE before
+/// the watch speaks its second word. The arithmetic is the engine's own
+/// budget, not a wish — one full verify wire budget (the longest legal
+/// single wire call a pass stands on) plus one breath window. A fleet
+/// holding SEVERAL verifies in one pass can outgrow it; the word is
+/// hedged for exactly that ("a long wire call or a wedge").
+pub const PASS_STALL_AFTER_MS: u64 = VERIFY_WIRE_TIMEOUT_MS + TICK_STALL_AFTER_MS;
+
+/// How often the watch looks. The word lands within
+/// `threshold + this` of the stall it reports.
+const TICK_WATCH_POLL: Duration = Duration::from_secs(5);
 
 /// The long-running engine: connect → tick loop → reconnect, forever.
 /// Publishes a [`crate::board::Board`] snapshot after every tick; console
@@ -2912,6 +3057,12 @@ pub async fn run(
     // retry must not flood F3 (one word per cause, not one per attempt),
     // and the online leg says when the arc closed.
     let mut last_offline_word: Option<String> = None;
+    // The breath + its watch (wave 1436, BACKLOG #57): the loops below
+    // stamp every pass, every paint and every offline lap; the watch
+    // speaks when the stamping stops. Spawned once for the process — it
+    // survives reconnects, the wedge it hunts sits in the loops.
+    let pulse = std::sync::Arc::new(TickPulse::new());
+    tokio::spawn(tick_watch(board.clone(), pulse.clone()));
     loop {
         let peer = match crate::peer::Peer::connect(&cfg).await {
             Ok(p) => p,
@@ -2941,6 +3092,11 @@ pub async fn run(
                 // store view keeps the tick pace.
                 let dial_at = tokio::time::Instant::now() + backoff;
                 loop {
+                    // The offline lap breathes too (its duty is the
+                    // store's): both stamps ride, or hours offline
+                    // would word the progress watch.
+                    pulse.stamp_breath();
+                    pulse.stamp_pass();
                     let now = tokio::time::Instant::now();
                     if now >= dial_at {
                         break;
@@ -3058,6 +3214,11 @@ pub async fn run(
                 else => break,
             }
             pass += 1;
+            // The breath: the loop got to run. The debug line is the
+            // 1435 instrument — with drover_core=debug the log shows
+            // exactly when passes stopped, the word names the gap.
+            pulse.stamp_breath();
+            tracing::debug!(pass, "tick pass");
             // The headless live re-scan (wave 1115): a dropped declared file
             // arms without a restart on the always-on daemon too, not just
             // under the console's tick. Runs BEFORE the liveness check — the
@@ -3085,9 +3246,19 @@ pub async fn run(
                 STALL_AFTER_MS,
                 &mut cooldown,
                 TICK,
-                || publish(&board, &peer, &store),
+                // The paint breathes: the select loop inside stamps
+                // every cadence even while the pass holds a long
+                // verify — the breath is the select's, not the pass's.
+                || {
+                    pulse.stamp_breath();
+                    publish(&board, &peer, &store)
+                },
             )
             .await;
+            // A pass COMPLETED: the tick stepped (progress stamp — the
+            // second watch's line is for a tick that never comes back).
+            pulse.stamp_breath();
+            pulse.stamp_pass();
             // Ends this console did not cause (the CLI's cancel, another
             // console's x→y) speak once here — the press's own console
             // already spoke at the press (1015), so `spoken` carries both

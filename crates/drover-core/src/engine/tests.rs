@@ -4417,3 +4417,69 @@ async fn a_wake_deadline_keeps_its_contract_over_a_corpse_source() {
         "the corpse is named as words while the deadline waits: {note}"
     );
 }
+
+// === the tick's watch (1436, #57): the loop's breath must never be =======
+
+/// The watch's whole grammar, pinned at the threshold's edges: silence
+/// under the line, the ONE word at the line, no repeat while wedged,
+/// re-arm on resume, and the next stall speaks again. This is the 1435
+/// guard — a loop that wedges silently must always produce exactly one
+/// honest sentence, never a flood and never nothing.
+#[test]
+fn the_watch_speaks_once_per_stall_and_re_arms_when_the_loop_breathes() {
+    assert_eq!(
+        super::watch_step(0, super::TICK_STALL_AFTER_MS, false),
+        (false, false),
+        "a breathing loop is silence"
+    );
+    assert_eq!(
+        super::watch_step(59_999, super::TICK_STALL_AFTER_MS, false),
+        (false, false),
+        "just under the line is still inside"
+    );
+    assert_eq!(
+        super::watch_step(60_000, super::TICK_STALL_AFTER_MS, false),
+        (true, true),
+        "at the line the edge speaks once"
+    );
+    assert_eq!(
+        super::watch_step(90_000, super::TICK_STALL_AFTER_MS, true),
+        (false, true),
+        "already spoken: no repeat while the wedge stands"
+    );
+    assert_eq!(
+        super::watch_step(2_000, super::TICK_STALL_AFTER_MS, true),
+        (false, false),
+        "breathing again re-arms silently"
+    );
+    assert_eq!(
+        super::watch_step(60_000, super::TICK_STALL_AFTER_MS, false),
+        (true, true),
+        "the next stall speaks again"
+    );
+}
+
+/// The progress threshold is the engine's OWN arithmetic, not a wish: one
+/// full verify wire budget (the longest legal call a pass stands on) plus
+/// one breath window. A healthy pass holding a verify to its full budget
+/// never false-words — that honesty is the pin.
+#[test]
+fn the_progress_line_rides_the_verify_budget_not_a_wish() {
+    assert_eq!(
+        super::PASS_STALL_AFTER_MS,
+        super::VERIFY_WIRE_TIMEOUT_MS + super::TICK_STALL_AFTER_MS
+    );
+}
+
+/// The pulse measures what it stamps: a fresh pulse is breathing, a stamp
+/// resets the gap, both clocks move independently.
+#[test]
+fn the_pulse_measures_what_it_stamps() {
+    let pulse = super::TickPulse::new();
+    assert!(pulse.gap_breath_ms() < 1_000, "fresh: breathing");
+    assert!(pulse.gap_pass_ms() < 1_000, "fresh: a pass just was");
+    pulse.stamp_breath();
+    pulse.stamp_pass();
+    assert!(pulse.gap_breath_ms() < 1_000);
+    assert!(pulse.gap_pass_ms() < 1_000);
+}
