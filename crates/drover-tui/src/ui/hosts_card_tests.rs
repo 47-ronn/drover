@@ -50,6 +50,32 @@ fn send_only_host_says_so_instead_of_scanning_forever() {
     );
 }
 
+/// The card names the console's own row (wave 1457 — `Board.me`'s first
+/// reader on the card): "this row is this console" sits above the
+/// capability words, and a foreign record never claims it.
+#[test]
+fn the_self_card_says_this_row_is_this_console_and_a_foreign_card_does_not() {
+    let a = agent("d1", "drover", false);
+    let b = Board {
+        me: "d1".into(),
+        ..Default::default()
+    };
+    let t = text(&crate::detail::agent_detail_lines(&a, &b));
+    assert!(
+        t.contains("this row is this console"),
+        "the self card says so: {t}"
+    );
+    let b = Board {
+        me: "someone-else".into(),
+        ..Default::default()
+    };
+    let t = text(&crate::detail::agent_detail_lines(&a, &b));
+    assert!(
+        !t.contains("this row is this console"),
+        "a foreign card must not claim the console: {t}"
+    );
+}
+
 #[test]
 fn an_unscanned_host_still_says_scanning() {
     let b = Board::default();

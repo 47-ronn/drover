@@ -263,9 +263,15 @@ pub(crate) fn build_tree(
                 // consoles on one default id blind each other). A foreign
                 // record carrying the count says so on its own row — the
                 // room's wiring fault is readable from any healthy console.
+                // The console's OWN record is one of the rows too (the
+                // relay delivers it; wave 1294's "send-only = me"): it
+                // says so — `self` answers "which row is me" without a
+                // card visit, and it must ride FIRST words so the 1455
+                // marker stays the loudest tail.
+                let self_word = if board.me == a.id { " · self" } else { "" };
                 match a.connections {
-                    Some(n) if n > 1 => format!("send-only · identity ×{n}"),
-                    _ => "send-only".to_string(),
+                    Some(n) if n > 1 => format!("send-only{self_word} · identity ×{n}"),
+                    _ => format!("send-only{self_word}"),
                 }
             } else if kinds.is_empty() {
                 String::new()

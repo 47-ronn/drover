@@ -212,6 +212,7 @@ drover — the console
               ▸ host → its CLIs → the panes running each CLI
               a pane running no known CLI lands in its own `other`
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
+              your own console is one of the rows — it says `self`
               a send-only row saying `identity ×N` marks a shared
                 agent-id — N connections answer to it; twin consoles
                 blind each other, each needs its own --id/--name

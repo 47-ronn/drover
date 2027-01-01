@@ -402,6 +402,16 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
     // made the hosts view look broken when the cursor sat on drover itself.
     if !a.accepts_commands {
         lines.push(Line::from(""));
+        // The self-row's identity word (wave 1457; the tree row says the
+        // same `· self`): the console's own record is one of the fleet's
+        // rows — the card names it, so "which row is me" never needs the
+        // id8 arithmetic.
+        if board.me == a.id {
+            lines.push(Line::from(Span::styled(
+                "this row is this console — the one you drive",
+                Style::new().fg(PAL.accent),
+            )));
+        }
         lines.push(Line::from(Span::styled(
             "send-only peer — it dispatches work but runs nothing,",
             Style::new().fg(PAL.peach),

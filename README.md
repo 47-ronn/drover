@@ -230,7 +230,9 @@ drover --relay wss://relay.example:8080 --room dev --token <secret>
 # the survivor reclaims the slot on its own. The [3] tree says when it
 # happened anyway: a send-only row carrying `identity ×N` means the room
 # answers that id with N connections (twin consoles blind each other) —
-# the host card carries the same fact and the fix.
+# the host card carries the same fact and the fix. Your own console is
+# one of those rows too — it says `self` (the card: "this row is this
+# console").
 #
 # Two consoles that really coexist need their own identities AND their own
 # database DIRECTORIES: `--id <unique> --name <unique> --db ~/drover-b/workflows.db`.

@@ -522,6 +522,61 @@ fn the_host_row_carries_its_panes_aggregate_word() {
     );
 }
 
+/// The console's OWN record is one of the roster's rows (the relay
+/// delivers it — wave 1294's "send-only = me", 1456's live re-hearing
+/// keeps it fresh): the row says so. `Board.me` was filled by the engine
+/// since forever and read by nobody — this word is its first reader.
+#[test]
+fn the_consoles_own_row_says_self_and_foreign_rows_stay_clean() {
+    let mut b = board_fixture();
+    b.me = "s1".into();
+    let mut self_console = agent("s1", "lonely");
+    self_console.accepts_commands = false;
+    b.agents.push(self_console);
+    let rows = build_tree(&b, 0, &[], &empty_agg(), &HashSet::new());
+    let mine = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "lonely")
+        .expect("the self row exists");
+    assert_eq!(
+        mine.detail, "send-only · self",
+        "the console's own row names itself: {:?}",
+        mine.detail
+    );
+    let foreign = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "kkk")
+        .expect("a foreign row exists");
+    assert!(
+        !foreign.detail.contains("self"),
+        "a foreign row carries no self word: {:?}",
+        foreign.detail
+    );
+}
+
+/// The self word rides BEFORE the identity marker: `send-only · self ·
+/// identity ×2` — a victim console reading its own row gets both words,
+/// the marker still the loudest tail, `self` never crowding it out.
+#[test]
+fn the_self_word_and_the_marker_share_the_victims_row() {
+    let mut b = board_fixture();
+    b.me = "t1".into();
+    let mut twin = agent("t1", "drover");
+    twin.accepts_commands = false;
+    twin.connections = Some(2);
+    b.agents.push(twin);
+    let rows = build_tree(&b, 0, &[], &empty_agg(), &HashSet::new());
+    let row = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "drover")
+        .expect("the self twin's row exists");
+    assert_eq!(
+        row.detail, "send-only · self · identity ×2",
+        "both words on the victim's own row: {:?}",
+        row.detail
+    );
+}
+
 /// One slot per kind: pane rows speak their own state (read off the
 /// aimed strip), cli/more rows are furniture — the aggregate is the
 /// HOST row's word alone.
