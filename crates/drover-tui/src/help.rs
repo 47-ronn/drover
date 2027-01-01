@@ -222,7 +222,9 @@ drover — the console
               step across hosts lands on the neighbor's host row
               the row the cursor holds glows its caret — a dim ▸/▾ is
               only the fold (a glowing caret is the cursor, everywhere)
-              ←/→ or h/l (or space) fold/unfold · click opens a branch ·
+              ←/h folds (on a child row they climb to the parent) ·
+              →/l/space unfold — on an already-open row they step
+              into the first child · click opens a branch ·
               right-click aims a row + its palette (no unfold)
               g/G scroll the host card to its top/end (a tall card on a
               short frame) — the ROWS' ends are Home/End; g/G is the
@@ -1190,8 +1192,16 @@ mod info_tests {
             "the [3] card scroll (g top / G end) is in HELP"
         );
         assert!(
-            HELP.contains("h/l (or space) fold/unfold"),
+            HELP.contains("←/h folds"),
             "the fold aliases h/l are in HELP (←/→ said alone before)"
+        );
+        assert!(
+            HELP.contains("→/l/space unfold"),
+            "the fold family's honest split: space never folds — it rides →/l (wave 1444 live walk: space on an open host stepped into the child while the old words promised a fold)"
+        );
+        assert!(
+            HELP.contains("step\n              into the first child"),
+            "the →/l/space step-into is spoken (the other half the old compression lost)"
         );
         assert!(
             HELP.contains("`?` opens it from the\n             list views"),

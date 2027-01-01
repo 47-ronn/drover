@@ -29,3 +29,5 @@ crates/drover-app/front/web/.vite/
 # not source: committing it would break pushes (GitHub's 100 MB file cap)
 # and the tree-clean gate. The indexer rebuilds it from the worktree.
 /.codegraph/
+# CocoIndex Code (ccc)
+/.cocoindex_code/
