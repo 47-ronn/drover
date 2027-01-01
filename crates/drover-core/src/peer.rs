@@ -37,6 +37,23 @@ const CMD_TIMEOUT: Duration = Duration::from_secs(60);
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Keepalive.
 const PING_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The roster re-hears the room on the ping's cadence (wave 1456): boot's
+/// single ListAgents is ONE hearing. A twin that joins later never reaches
+/// this console (#85: same-id siblings are excluded from each other's
+/// broadcasts — the victim's join is invisible), and a peer that dies
+/// silently never announces its exit (the relay broadcasts no connections
+/// decrement — 1455's hearing economics): both stayed invisible FOREVER on
+/// boot-only hearing. A fresh AgentList carries the relay's live dedup
+/// count — the victim's own row learns `identity ×N`, a stale marker
+/// clears, ghost peers leave the roster.
+const ROSTER_REHEAR_MS: u64 = PING_INTERVAL.as_millis() as u64;
+
+fn roster_rehear_due(last_rehear_ms: u64, now_ms: u64) -> bool {
+    // A stamp from the future (clock skew between ticks) is overdue RIGHT
+    // NOW — skew must never silence the roster, only delay it to the beat.
+    last_rehear_ms > now_ms || now_ms.saturating_sub(last_rehear_ms) >= ROSTER_REHEAR_MS
+}
 /// The silence watch (wave 1436, BACKLOG #57's offline half): a link
 /// that answers NO frame for this long — not even a pong to three
 /// keepalive pings — is dead for orchestration, however ESTAB the TCP
@@ -241,6 +258,7 @@ impl Peer {
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(PING_INTERVAL);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let mut last_rehear = crate::now_ms();
                 loop {
                     tick.tick().await;
                     if !alive.load(Ordering::Relaxed) {
@@ -252,6 +270,20 @@ impl Peer {
                     if tx.send(bytes).await.is_err() {
                         alive.store(false, Ordering::Relaxed);
                         return;
+                    }
+                    // The roster's re-hearing (wave 1456): every ping, the
+                    // console asks the room who is here — a twin that joined
+                    // after boot (#85) and a peer that died silently (1455)
+                    // both arrive with the next honest list.
+                    if roster_rehear_due(last_rehear, crate::now_ms()) {
+                        let Ok(list) = ClientMessage::ListAgents.to_proto_bytes() else {
+                            return;
+                        };
+                        if tx.send(list).await.is_err() {
+                            alive.store(false, Ordering::Relaxed);
+                            return;
+                        }
+                        last_rehear = crate::now_ms();
                     }
                     // The silence watch: the pinger judges after every
                     // keepalive. A link that answered NO frame for three
@@ -1137,6 +1169,34 @@ mod tests {
         assert_eq!(r[1].name, "evil peer", "the bootstrap name is clean");
         // Bootstrap is silent: no join rows rode either.
         assert!(rows(&events).await.is_empty());
+    }
+
+    /// The re-hearing cadence (wave 1456): the roster refreshes on the
+    /// ping's beat, never sooner — and a broken stamp (zero from boot,
+    /// skewed clock) can never silence it.
+    #[test]
+    fn the_roster_rehears_on_every_ping_not_sooner() {
+        let now = 1_000_000;
+        assert!(
+            !super::roster_rehear_due(now, now + super::ROSTER_REHEAR_MS - 1),
+            "a heartbeat before the cadence is not a hearing"
+        );
+        assert!(
+            super::roster_rehear_due(now, now + super::ROSTER_REHEAR_MS),
+            "the ping's beat is the hearing"
+        );
+    }
+
+    #[test]
+    fn a_broken_stamp_never_blocks_a_hearing() {
+        assert!(
+            super::roster_rehear_due(0, super::ROSTER_REHEAR_MS),
+            "a fresh peer's zero stamp is due on the first beat"
+        );
+        assert!(
+            super::roster_rehear_due(u64::MAX, 5_000),
+            "clock skew cannot silence the roster forever (saturating)"
+        );
     }
 
     /// The task-event row's unknown-agent fallback rides the SHORT handle
