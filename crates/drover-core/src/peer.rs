@@ -45,6 +45,16 @@ const PING_INTERVAL: Duration = Duration::from_secs(30);
 /// («обрыв линка = мгновенный fail-offline») had no wire fact to speak
 /// from. Pong-silence is the fact; three unanswered pings is the line.
 const FRAME_SILENCE: Duration = Duration::from_secs(90);
+/// The dial bound (wave 1437, the 104/105 family — the last unbounded
+/// wire call): `connect_async` has no timeout of its own, and the 1436
+/// blackhole hunt measured the fail word riding an IMPLICIT cap (the
+/// remote's own RST, "Handshake not finished" at ~10 s) — a quieter
+/// remote (accept, then never answer) would hang the dial forever, and
+/// a hanging dial is a boot that never breathes. 25 s: a healthy relay
+/// answers the handshake in milliseconds, and the worst legal arc (one
+/// dial per attempt) sits well under the tick watch's breath line — the
+/// OFFLINE word speaks first, the watch never words mid-dial.
+const DIAL_TIMEOUT: Duration = Duration::from_secs(25);
 
 type Reply = std::result::Result<CommandResult, String>;
 type Pending = Arc<RwLock<HashMap<String, oneshot::Sender<Reply>>>>;
@@ -532,15 +542,23 @@ pub(crate) async fn push_event(
     ev.truncate(JOURNAL_WINDOW);
 }
 
-/// Dial and authenticate; returns the stream + session id.
+/// Dial and authenticate; returns the stream + session id. The
+/// handshake leg is bounded by [`DIAL_TIMEOUT`] — the auth await below
+/// keeps its own shorter deadline.
 async fn dial_auth(
     url: &str,
     auth_bytes: Vec<u8>,
     token: &str,
 ) -> std::result::Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, String), DialErr> {
     let request = ws_request(url, token).map_err(DialErr::Other)?;
-    let (ws, _) = tokio_tungstenite::connect_async(request)
+    let handshake = tokio_tungstenite::connect_async(request);
+    let (ws, _) = timeout(DIAL_TIMEOUT, handshake)
         .await
+        .map_err(|_| {
+            DialErr::Other(anyhow::anyhow!(
+                "relay dial timed out after {DIAL_TIMEOUT:?}"
+            ))
+        })?
         .map_err(|e| DialErr::Other(anyhow::anyhow!("{e}")))?;
     let (mut write, mut read) = ws.split();
     write
@@ -1110,5 +1128,19 @@ mod tests {
         assert!(super::frame_silence_dead(1_000 + 5_400_000, connected_at));
         // A frame landed: the clock resets, the watch stays silent.
         assert!(!super::frame_silence_dead(1_000 + 90_000, 1_000 + 90_000));
+    }
+
+    /// The dial bound rides the watch's arithmetic, not a wish: a hanging
+    /// handshake must fail into the OFFLINE word (the dial returns before
+    /// the breath line), never word the breath watch mid-dial. This is
+    /// the 104/105 family's last unbounded wire call, closed.
+    #[test]
+    fn the_dial_bound_sits_under_the_breath_line() {
+        assert!(
+            (super::DIAL_TIMEOUT.as_millis() as u64) < crate::engine::TICK_STALL_AFTER_MS,
+            "the offline word speaks first: {:?} vs breath {}",
+            super::DIAL_TIMEOUT,
+            crate::engine::TICK_STALL_AFTER_MS
+        );
     }
 }
