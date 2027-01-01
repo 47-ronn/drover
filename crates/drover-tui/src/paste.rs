@@ -72,6 +72,12 @@ pub(crate) fn paste_text(ui: &mut Ui, raw: &str) -> Result<()> {
     }
     match ui.view {
         // The compose line: fold to ONE line, land whole, no early Enter.
+        // While the history search owns the row the NEEDLE takes the
+        // chunk — a paste is typing (the same one-line fold, the search
+        // re-runs live); the line underneath stands untouched.
+        View::Screen if ui.hist.searching() => {
+            ui.hist.search_insert(&normalize_inline(raw));
+        }
         View::Screen => ui.paste_compose(raw),
         // The board filter is a typing context (wave 726): pasted digits
         // must never jump views mid-filter. The paste lands AT the caret,

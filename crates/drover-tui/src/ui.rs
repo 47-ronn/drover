@@ -2965,9 +2965,59 @@ pub(crate) fn emit_title(bytes: &[u8]) {
 
 // === screen view (the agent wrapper) =====================================
 
+/// One key against the OPEN history search. `true` = the search ate the
+/// press (the needle, the older-match walk, the accept, the abort);
+/// `false` = the chord LEAVES the search — it was aborted here, and the
+/// key falls through to its normal compose arm (readline's own rule: a
+/// key the search does not own aborts the search and is then executed).
+fn screen_search_key(ui: &mut Ui, key: KeyEvent) -> bool {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Char(c) if !ctrl => {
+            ui.hist.search_type(c);
+            true
+        }
+        KeyCode::Backspace => {
+            ui.hist.search_backspace();
+            true
+        }
+        KeyCode::Enter => match ui.hist.search_take() {
+            Some(line) => {
+                ui.input = crate::text_editor::TextEditor::from(line.as_str());
+                true
+            }
+            None => {
+                let needle = ui.hist.search_state().map(|s| s.needle).unwrap_or_default();
+                toast(ui, format!("no sent line matches '{needle}'"), true);
+                true
+            }
+        },
+        KeyCode::Esc => {
+            ui.hist.search_abort();
+            true
+        }
+        KeyCode::Char('r') if ctrl => {
+            ui.hist.search_older();
+            true
+        }
+        _ => {
+            ui.hist.search_abort();
+            false
+        }
+    }
+}
+
 fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
     let code = key.code;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    // The open history search owns the row first (readline's contract):
+    // letters/BSpace edit the needle, ctrl+r walks older matches, ⏎
+    // accepts, esc aborts with the draft intact. A chord that leaves the
+    // search aborts it and falls through to its normal arm — one dispatch,
+    // never a double handling (the arm lives in `screen_search_key`).
+    if ui.hist.searching() && screen_search_key(ui, key) {
+        return Ok(());
+    }
     match code {
         // Agent / pane selection — the ←/→ twin's vertical half: the verbs
         // belong to the EMPTY line. With text IN the line it is being
@@ -3105,6 +3155,20 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 ui.scroll_by(-i32::from(ui.max_scroll()));
             }
             ui.input.insert(&c.to_string());
+        }
+        // readline's reverse search (ctrl+r): the sent history answers
+        // with its newest match and the needle narrows live — the verb the
+        // compose hint advertises next to `↑↓ history`. An empty ring
+        // refuses in words (the 841 law: the verb acts nowhere, the press
+        // still speaks).
+        KeyCode::Char('r') if ctrl => {
+            if !ui.hist.search_open() {
+                toast(
+                    ui,
+                    "nothing sent yet — the history search reads what you sent".into(),
+                    true,
+                );
+            }
         }
         // Copy mode (P1.1): pin the screen, move a cursor, select, yank
         // via OSC52. ctrl+y / F2 (plain `y` still types into the pane).

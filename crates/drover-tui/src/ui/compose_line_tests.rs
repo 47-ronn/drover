@@ -524,3 +524,253 @@ fn a_long_cyrillic_line_holds_the_budget_in_columns() {
         "the visible tail ends on the true text (char-boundary cut): …{tail}"
     );
 }
+
+// --- ctrl+r: the sent history's reverse search (readline's other verb) ----
+
+/// An empty ring refuses in words (the 841 law: the verb acts nowhere, the
+/// press still speaks) and arms nothing — the next ctrl+r, after a real
+/// send, arms the search.
+#[test]
+fn ctrl_r_on_an_empty_ring_says_words_and_arms_nothing() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    assert!(!ui.hist.searching(), "nothing to read — no search");
+    let toast = ui.toasts.last().expect("the refusal spoke").clone();
+    assert!(
+        toast.text.contains("nothing sent yet"),
+        "the refusal says why: {}",
+        toast.text
+    );
+}
+
+/// The armed search takes the letters — the LINE stands byte-for-byte (the
+/// 852 draft law: the search never edits what is being written).
+#[test]
+fn ctrl_r_arms_the_search_and_the_needle_takes_the_letters() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    ui.hist.extend([
+        "echo HISTORY-ALPHA".to_string(),
+        "echo HISTORY-BETA".to_string(),
+    ]);
+    for ch in "echo dr".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    assert!(ui.hist.searching(), "the search armed");
+    for ch in "alpha".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    let view = ui.hist.search_state().expect("the search is open");
+    assert_eq!(view.needle, "alpha", "the letters went to the needle");
+    assert_eq!(
+        view.candidate.as_deref(),
+        Some("echo HISTORY-ALPHA"),
+        "the needle narrowed live"
+    );
+    assert_eq!(view.counter, Some((1, 1)));
+    assert_eq!(
+        ui.input.as_str(),
+        "echo dr",
+        "the draft stands untouched under the search"
+    );
+    // Backspace lives on the needle too.
+    handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+    let view = ui.hist.search_state().expect("the search is open");
+    assert_eq!(view.needle, "alph", "the needle lost its last letter");
+    assert_eq!(
+        view.candidate.as_deref(),
+        Some("echo HISTORY-ALPHA"),
+        "the match still holds"
+    );
+}
+
+/// ⏎ over the search recalls the shown match INTO the line (the accept)
+/// and the SECOND ⏎ sends it — the same key, two lives, in readline's
+/// order. The walk re-anchors on the accepted line: ↑ continues older.
+#[test]
+fn enter_accepts_the_match_and_the_second_enter_sends_it() {
+    let (mut ui, cap) = ui_with_engine();
+    let board = board_of(&ui);
+    {
+        let mut b = ui.board.blocking_write();
+        b.agents = vec![direct_mode_tests::agent("local")];
+    }
+    ui.panes = vec![pane("ra:one.0", "0")];
+    ui.select_pane(0);
+    ui.hist
+        .extend(["echo OLD-ONE".to_string(), "echo NEW-TWO".to_string()]);
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    for ch in "old".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        ui.input.as_str(),
+        "echo OLD-ONE",
+        "the accept landed the match in the line"
+    );
+    assert!(!ui.hist.searching(), "the accept closed the search");
+    // The walk re-anchored: ↑ continues older from the accepted line.
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert_eq!(ui.input.as_str(), "echo OLD-ONE", "nothing older exists");
+    // The second ⏎ SENDS (the search is closed — the key is the send's).
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        cap.recv_timeout(PATIENCE).unwrap(),
+        ("echo OLD-ONE".to_string(), true, None),
+        "the recalled line went to the pane"
+    );
+    assert!(
+        ui.input.as_str().is_empty(),
+        "the line emptied for the next one"
+    );
+}
+
+/// A failed accept (no match under the needle) says words and KEEPS the
+/// search open — readline keeps searching; the line stands untouched.
+#[test]
+fn an_accept_over_no_match_says_words_and_keeps_the_search() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    ui.hist.extend(["echo ONE".to_string()]);
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    for ch in "zz".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Enter)).unwrap();
+    let toast = ui.toasts.last().expect("the refusal spoke").clone();
+    assert!(
+        toast.text.contains("no sent line matches 'zz'"),
+        "the refusal names the needle: {}",
+        toast.text
+    );
+    assert!(ui.hist.searching(), "the search stays open (readline)");
+}
+
+/// esc aborts with the draft byte-for-byte (readline restores the
+/// original line) — and the normal esc arm (clear the line) did NOT run.
+#[test]
+fn esc_leaves_the_search_and_the_draft_byte_for_byte() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    ui.hist.extend(["echo ONE".to_string()]);
+    for ch in "echo draft".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    for ch in "on".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    assert!(!ui.hist.searching(), "the search is closed");
+    assert_eq!(
+        ui.input.as_str(),
+        "echo draft",
+        "the draft survived the search whole"
+    );
+}
+
+/// A chord the search does not own ABORTS it and takes its normal arm in
+/// the same press (readline re-executes the key): ↑ with a draft walks
+/// the sent history — the search dies, the walk acts.
+#[test]
+fn an_up_arrow_leaves_the_search_and_walks_the_history() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    ui.hist.extend(["echo SENT-ONE".to_string()]);
+    for ch in "echo draft".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    handle_key(&mut ui, &board, press(KeyCode::Up)).unwrap();
+    assert!(!ui.hist.searching(), "the arrow left the search");
+    assert_eq!(
+        ui.input.as_str(),
+        "echo SENT-ONE",
+        "the walk recalled the newest sent line (the normal arm ran)"
+    );
+}
+
+/// A paste while the search is open lands in the NEEDLE (a paste is
+/// typing) — the same one-line fold, the search re-runs, the line under
+/// the search stands untouched.
+#[test]
+fn a_paste_while_the_search_is_open_lands_in_the_needle() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    ui.hist.extend(["echo alpha beta line".to_string()]);
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    crate::paste::paste_text(&mut ui, "alpha\nbeta").unwrap();
+    let view = ui.hist.search_state().expect("the search is open");
+    assert_eq!(
+        view.needle, "alpha beta",
+        "the chunk folded to one line and joined the needle"
+    );
+    assert_eq!(
+        view.candidate.as_deref(),
+        Some("echo alpha beta line"),
+        "the search re-ran over the pasted needle"
+    );
+    assert!(ui.input.as_str().is_empty(), "the line stands untouched");
+}
+
+/// The search row paints its three words: the candidate in the editor
+/// window (what ⏎ recalls), the `(reverse-i-search)` tag, the needle and
+/// the counter (` · 1 of 2`); no match speaks its own word. The send-hint
+/// yields while the search is open (`⏎ send` there would lie — the 773
+/// rule).
+#[test]
+fn the_search_row_paints_the_candidate_the_tag_and_the_counter() {
+    let (mut ui, _cap) = ui_with_engine();
+    ui.hist.extend([
+        "echo OLD-ALPHA".to_string(),
+        "echo NEW-ALPHA".to_string(),
+        "echo UNRELATED".to_string(),
+    ]);
+    let board = board_of(&ui);
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    for ch in "alpha".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    let s = screen_frame(&mut ui);
+    let row = s
+        .lines()
+        .find(|l| l.contains("reverse-i-search"))
+        .expect("the search row is painted");
+    assert!(
+        row.contains("echo NEW-ALPHA"),
+        "the candidate rides the window: {row}"
+    );
+    assert!(row.contains("alpha"), "the needle rides the tail: {row}");
+    assert!(row.contains("1 of 2"), "the counter names the place: {row}");
+    assert!(
+        !row.contains("⏎ send"),
+        "the send verb yields to the search: {row}"
+    );
+    // A second ctrl+r walks the older match; the counter follows.
+    handle_key(&mut ui, &board, ctrl('r')).unwrap();
+    let s = screen_frame(&mut ui);
+    assert!(
+        s.lines()
+            .find(|l| l.contains("reverse-i-search"))
+            .expect("the search row")
+            .contains("2 of 2"),
+        "the walked match names its place"
+    );
+    // A needle with no match says so — and the candidate window empties.
+    for _ in 0..5 {
+        handle_key(&mut ui, &board, press(KeyCode::Backspace)).unwrap();
+    }
+    for ch in "zzz".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    let s = screen_frame(&mut ui);
+    let row = s
+        .lines()
+        .find(|l| l.contains("reverse-i-search"))
+        .expect("the search row");
+    assert!(row.contains("no match"), "the honest word: {row}");
+    assert!(!row.contains("echo OLD-ALPHA"), "no stale candidate: {row}");
+}

@@ -442,6 +442,7 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
         let hint = compose_hint(
             ui.scroll,
             !ui.hist.is_empty() && !ui.input.as_str().is_empty(),
+            !ui.hist.is_empty(),
             compose_avail(input_area.width, &to),
         );
         if ui.direct {
@@ -542,6 +543,26 @@ pub(crate) fn render_screen(f: &mut Frame, board: &Board, ui: &mut Ui, area: Rec
                     input_area,
                 );
             }
+        } else if let Some(view) = ui.hist.search_state() {
+            // The reverse search owns the row (readline's `reverse-i-search`):
+            // the candidate rides the editor window — what ⏎ recalls — and
+            // the needle and its counter ride the tail. The target and the
+            // send-hint yield while it is open: `⏎ send` / `esc clear` would
+            // lie about what the keys do here (the 773 rule).
+            let counter = if view.candidate.is_some() {
+                view.counter
+                    .map(|(i, n)| format!(" · {i} of {n}"))
+                    .unwrap_or_default()
+            } else {
+                " · no match".to_string()
+            };
+            let spans = compose_search_spans(
+                view.candidate.as_deref(),
+                &view.needle,
+                &counter,
+                input_area.width,
+            );
+            f.render_widget(Line::from(spans), input_area);
         } else {
             let spans = compose_input_spans(&ui.input, &to, &hint, input_area.width);
             f.render_widget(Line::from(spans), input_area);
@@ -697,6 +718,55 @@ pub(crate) fn compose_input_spans(
     spans
 }
 
+/// The compose row while the history search owns it (readline's
+/// `reverse-i-search`): the candidate line rides the editor window (the
+/// caret at its end, exactly where ⏎ lands it), then the tag, the needle
+/// (a TAIL window — the caret is always at the needle's end, the newest
+/// letters must stay visible) and the counter (` · 1 of 3`, or the honest
+/// ` · no match`). Pure — pinned. The candidate's floor is the 939 rule:
+/// the window never vanishes, and at degenerate widths the needle window
+/// yields first (the candidate is what ⏎ recalls — it is the essential).
+pub(crate) fn compose_search_spans(
+    candidate: Option<&str>,
+    needle: &str,
+    counter: &str,
+    width: u16,
+) -> Vec<Span<'static>> {
+    let prefix = "input ▏ ";
+    let tag = " (reverse-i-search) ";
+    let fixed = prefix.chars().count() + tag.chars().count();
+    let counter_w = unicode_width::UnicodeWidthStr::width(counter);
+    // The needle window: whole needle when it fits, else its tail (24
+    // columns is a generous needle; longer ones drop their head — the
+    // tail is what the caret touches).
+    let needle_w = unicode_width::UnicodeWidthStr::width(needle).min(24);
+    let cand_w = (width as usize)
+        .saturating_sub(fixed + counter_w + needle_w + 1)
+        .max(3);
+    let (vis, off) = match candidate {
+        Some(line) => crate::text_editor::TextEditor::from(line).viewport(cand_w as u16),
+        None => (String::new(), 0),
+    };
+    let off = usize::from(off).min(vis.len());
+    // The needle's tail: drop whole chars from the head while it overruns
+    // its window (a byte-slice would cut a Cyrillic needle into garbage).
+    let mut needle_vis = needle.to_string();
+    while unicode_width::UnicodeWidthStr::width(needle_vis.as_str()) > needle_w {
+        needle_vis.remove(0);
+    }
+    let mut spans = vec![
+        Span::styled(prefix, Style::new().fg(PAL.accent)),
+        Span::raw(vis[..off].to_string()),
+        Span::styled("▍", Style::new().fg(PAL.accent)),
+        Span::raw(vis[off..].to_string()),
+        Span::styled(tag, Style::new().fg(PAL.accent)),
+        Span::raw(needle_vis),
+        Span::styled(counter.to_string(), Style::new().fg(PAL.subtext)),
+    ];
+    spans.retain(|s| !s.content.is_empty());
+    spans
+}
+
 /// The columns the compose hint's WORDS may paint (its 3-column gap rides
 /// outside): the row minus the prefix, the target, the caret's column, the
 /// editor window's floor (3) and the gap — without the floor+gap reserve
@@ -726,30 +796,44 @@ pub(crate) fn compose_avail(area_w: u16, to: &str) -> usize {
 /// the shown line — the ring holds lines AND the line carries text: on an
 /// empty line the arrows are the fleet's (the 852 regime), so a history
 /// word there lies against the view footer's own `↑↓ agent` (the 773
-/// rule; found live in the 1174 strip pass).
-pub(crate) fn compose_hint(scroll: u16, has_hist: bool, avail: usize) -> String {
+/// rule; found live in the 1174 strip pass). `has_ring` is the reverse
+/// search existing at all — ctrl+r reads the ring on an EMPTY line too,
+/// so its word rides wherever the ring holds lines and never where the
+/// ring is empty (the 838 rule: a verb that swallows is not advertised).
+pub(crate) fn compose_hint(scroll: u16, has_hist: bool, has_ring: bool, avail: usize) -> String {
     let segments: Vec<String> = if scroll > 0 {
-        vec![
+        let mut v = vec![
             format!("scrolled -{scroll}"),
             "end/ctrl+e live".to_string(),
             "type to send".to_string(),
-        ]
+        ];
+        if has_ring {
+            v.push("ctrl+r search".to_string());
+        }
+        v
     } else if has_hist {
-        vec![
+        let v = vec![
             "⏎ send".to_string(),
             "esc clear".to_string(),
             "↑↓ history".to_string(),
+            // has_hist implies the ring holds lines — the search word
+            // always rides next to the walk's own.
+            "ctrl+r search".to_string(),
             "ctrl+t direct".to_string(),
             "ctrl+v paste".to_string(),
-        ]
+        ];
+        v
     } else {
-        vec![
-            "⏎ send".to_string(),
-            "esc clear".to_string(),
+        let mut v = vec!["⏎ send".to_string(), "esc clear".to_string()];
+        if has_ring {
+            v.push("ctrl+r search".to_string());
+        }
+        v.extend([
             "ctrl+t direct".to_string(),
             "PgUp scroll".to_string(),
             "ctrl+v paste".to_string(),
-        ]
+        ]);
+        v
     };
     format!("   {}", crate::ui::verbs_line(avail, &segments, 0))
 }
@@ -854,13 +938,13 @@ mod render_tests {
         // 3 word-columns remain, `⏎ send` (6) yields to nothing.
         assert_eq!(compose_avail(35, "no pane — ctrl+p"), 3);
         assert_eq!(
-            compose_hint(0, false, 3),
+            compose_hint(0, false, false, 3),
             "   ",
             "the verb does not fit — nothing paints, no half"
         );
         // 60×16 with a pane target: the verb fits whole, gap and all.
         assert_eq!(compose_avail(35, "→ ra:bash.0"), 8);
-        assert_eq!(compose_hint(0, false, 8), "   ⏎ send");
+        assert_eq!(compose_hint(0, false, false, 8), "   ⏎ send");
         // The standard 150×44 frame: the full list (unchanged display).
         assert_eq!(
             compose_avail(125, "→ ra:bash.0"),
@@ -874,12 +958,36 @@ mod render_tests {
     #[test]
     fn the_compose_hint_rides_whole_at_the_standard_frame() {
         assert_eq!(
-            compose_hint(0, false, 200),
+            compose_hint(0, false, false, 200),
             "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll · ctrl+v paste"
         );
         assert_eq!(
-            compose_hint(0, true, 200),
-            "   ⏎ send · esc clear · ↑↓ history · ctrl+t direct · ctrl+v paste"
+            compose_hint(0, true, true, 200),
+            "   ⏎ send · esc clear · ↑↓ history · ctrl+r search · ctrl+t direct · ctrl+v paste"
+        );
+    }
+
+    /// The reverse-search word speaks WHERE THE RING EXISTS — ctrl+r reads
+    /// the sent ring on an EMPTY line too (the 852 regime gates the walk's
+    /// `↑↓ history`, not the search), and an empty ring never advertises a
+    /// verb that swallows (the 838 rule).
+    #[test]
+    fn the_search_word_speaks_where_the_ring_exists() {
+        // Ring empty: no word on either line state.
+        assert_eq!(
+            compose_hint(0, false, false, 200),
+            "   ⏎ send · esc clear · ctrl+t direct · PgUp scroll · ctrl+v paste"
+        );
+        // Ring holds lines, line empty: the search word rides (the walk's
+        // does not — the arrows are the fleet's).
+        assert_eq!(
+            compose_hint(0, false, true, 200),
+            "   ⏎ send · esc clear · ctrl+r search · ctrl+t direct · PgUp scroll · ctrl+v paste"
+        );
+        // Ring holds lines, text in the line: both words ride.
+        assert_eq!(
+            compose_hint(0, true, true, 200),
+            "   ⏎ send · esc clear · ↑↓ history · ctrl+r search · ctrl+t direct · ctrl+v paste"
         );
     }
 
@@ -891,7 +999,7 @@ mod render_tests {
     #[test]
     fn the_compose_hint_yields_whole_segments_when_narrow() {
         let full = ["⏎ send", "esc clear", "ctrl+t direct", "PgUp scroll"];
-        let mid = compose_hint(0, false, 20);
+        let mid = compose_hint(0, false, false, 20);
         assert_eq!(mid, "   ⏎ send · esc clear", "the tail yields first: {mid}");
         for piece in mid.trim().split(" · ") {
             assert!(
@@ -900,12 +1008,12 @@ mod render_tests {
             );
         }
         assert_eq!(
-            compose_hint(0, false, 8),
+            compose_hint(0, false, false, 8),
             "   ⏎ send",
             "the floor: the verb"
         );
         assert_eq!(
-            compose_hint(0, false, 2),
+            compose_hint(0, false, false, 2),
             "   ",
             "nothing fits — nothing paints (honest empty)"
         );
@@ -915,8 +1023,13 @@ mod render_tests {
     /// rides whole with the live verb, the least important words yield.
     #[test]
     fn the_scrolled_hint_carries_its_number_whole() {
-        let hint = compose_hint(40, false, 30);
+        let hint = compose_hint(40, false, false, 30);
         assert_eq!(hint, "   scrolled -40 · end/ctrl+e live", "{hint}");
+        // The search word rides the scrolled row too when the ring exists.
+        assert_eq!(
+            compose_hint(40, false, true, 200),
+            "   scrolled -40 · end/ctrl+e live · type to send · ctrl+r search"
+        );
     }
 
     /// The direct-mode hint yields by the same rule (wave 939): the full

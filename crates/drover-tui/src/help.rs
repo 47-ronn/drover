@@ -64,7 +64,11 @@ drover — the console
                 it; ↑/↓ walk the sent-line history (readline: ↑ the
                 older
                 sent line, ↓ back, ↓ past the newest hands the draft
-                back); an EMPTY line has nothing to edit: ↑/↓ pick the
+                back); ctrl+r reverse-searches that history (readline's
+                other verb): the needle types into the row and narrows
+                live, another ctrl+r walks older matches, ⏎ recalls
+                the match into the line, esc aborts with the draft
+                intact; an EMPTY line has nothing to edit: ↑/↓ pick the
                 agent, ←/→ browse panes, ctrl+u/d/e/End scroll/snap as
                 before; esc clears (browse
                 again); a long line windows and keeps the cursor

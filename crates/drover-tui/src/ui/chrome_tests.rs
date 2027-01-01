@@ -279,6 +279,10 @@ const ROUTED_CHORDS: &[(&str, &[&str])] = &[
     ("ctrl+v", &["KeyCode::Char('v') if ctrl"]), // paste the held yank
     ("ctrl+y", &["KeyCode::Char('y') if ctrl"]), // copy mode (the F2 twin)
     ("ctrl+j", &["KeyCode::Char('j') if ctrl"]), // forms: the multi-line prompt
+    // The sent history's reverse search (the compose line, [1] screen):
+    // the arm opens the search; the open search's older-match walk is the
+    // same chord (screen_search_key).
+    ("ctrl+r", &["KeyCode::Char('r') if ctrl"]),
     // The compose editor's grouped arm holds a/e/u/w/d (ui.rs): with text
     // in the line they edit; on the empty line u/d/e scroll and snap.
     ("ctrl+a", &["matches!(c, 'a' | 'e' | 'u' | 'w' | 'd')"]),
@@ -516,9 +520,9 @@ fn chord_surface_texts() -> Vec<String> {
     for view in [View::Screen, View::Workflows, View::Hosts] {
         out.push(header_hints(view, 0, 150).to_string());
     }
-    out.push(crate::screen::compose_hint(0, false, 200));
-    out.push(crate::screen::compose_hint(0, true, 200));
-    out.push(crate::screen::compose_hint(40, false, 200));
+    out.push(crate::screen::compose_hint(0, false, false, 200));
+    out.push(crate::screen::compose_hint(0, true, true, 200));
+    out.push(crate::screen::compose_hint(40, false, false, 200));
     out.push(crate::screen::direct_hint(200));
     // The palette's hints render on every row (1186) — they are mouths too.
     for cmds in [crate::palette::workflow_cmds(), crate::palette::host_cmds()] {
