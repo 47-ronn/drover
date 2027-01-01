@@ -32,7 +32,10 @@ pub enum Send {
 /// select, alt+arrows are their own binds; a pane behind a wrapper must
 /// receive what a local keyboard would have produced). A modifier that
 /// FOLDS into the same byte (ctrl+Enter == Enter's 0x0d, ctrl+shift+letter
-/// == the letter's control byte) stays folded. A chord with NO legacy byte
+/// == the letter's control byte) stays folded — the fold speaks when the
+/// chord arrives as an event: through tmux's legacy encoding a modified
+/// Enter never arrives (tmux sends the bare newline, the raw reader drops
+/// it), and that press honestly sends nothing. A chord with NO legacy byte
 /// at all (super/meta/hyper + letter) sends NOTHING — typing the bare
 /// letter would be a lie, and escape-code junk is worse.
 pub fn translate(key: &KeyEvent) -> Send {

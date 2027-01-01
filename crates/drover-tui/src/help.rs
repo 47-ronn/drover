@@ -93,8 +93,11 @@ drover — the console
                 C-Home/S-End, C-PPage, S-IC/C-DC, C-F5 forward as the
                 real chords (C-Left = word-jump); keys whose modifiers
                 fold
-                into the same byte stay folded (ctrl+Enter = Enter);
-                super/meta/hyper chords send nothing (no junk, no
+                into the same byte stay folded when the chord arrives
+                (ctrl+Enter = Enter — through tmux a modified Enter
+                never arrives: the bare newline is dropped, the press
+                sends nothing); chords that never arrive as an event
+                (super/meta/hyper) send nothing (no junk, no
                 lying letter); a Russian layout's ctrl+letter arrives
                 as the physical Latin key (с is ctrl+c). The mouse
                 hands over too: over the pane's surface a click is the
