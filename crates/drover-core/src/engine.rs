@@ -285,7 +285,7 @@ pub(crate) fn sweep_stalled(store: &Store, now: u64, stall_after: u64) -> Vec<Wf
             let _ = store.set_ended(&wf.id, Ending::Stalled, Some(&note));
             events.push(WfNote {
                 agent: None,
-                line: stall_line(&wf.name),
+                line: stall_line_why(&wf.name, &note),
             });
             tracing::warn!("drover: workflow {} stalled: {}", wf.id, note);
         }
@@ -1032,7 +1032,7 @@ async fn step_armed<F: Fleet>(
             // the blocked barrier's rule (wave 884).
             events.push(WfNote {
                 agent: None,
-                line: end_line(&wf.name, Ending::Failed.as_str()),
+                line: end_line_why(&wf.name, Ending::Failed.as_str(), &note),
             });
             tracing::info!("drover: workflow {} ended failed: {note}", wf.id);
         }
@@ -1070,7 +1070,7 @@ async fn step_armed<F: Fleet>(
                     // stall line.
                     events.push(WfNote {
                         agent: None,
-                        line: end_line(&wf.name, Ending::Blocked.as_str()),
+                        line: end_line_why(&wf.name, Ending::Blocked.as_str(), &note),
                     });
                     tracing::info!("drover: workflow {} blocked: {note}", wf.id);
                     return Ok(());
@@ -1657,7 +1657,7 @@ async fn step_fired<F: Fleet>(
             store.set_ended(&wf.id, Ending::Failed, Some(&note))?;
             events.push(WfNote {
                 agent: Some(wf.dst_agent.clone()),
-                line: end_line(&wf.name, Ending::Failed.as_str()),
+                line: end_line_why(&wf.name, Ending::Failed.as_str(), &note),
             });
             return Ok(());
         }
@@ -1694,7 +1694,7 @@ async fn step_fired<F: Fleet>(
                 store.set_ended(&wf.id, ending, Some(&note))?;
                 events.push(WfNote {
                     agent: Some(wf.dst_agent.clone()),
-                    line: end_line(&wf.name, ending.as_str()),
+                    line: end_line_why(&wf.name, ending.as_str(), &note),
                 });
                 tracing::info!("drover: workflow {} ended {ending:?}: {note}", wf.id);
                 return Ok(());
@@ -1740,7 +1740,7 @@ async fn step_fired<F: Fleet>(
                         if store.set_ended(&wf.id, Ending::Failed, Some(&note))? {
                             events.push(WfNote {
                                 agent: Some(wf.dst_agent.clone()),
-                                line: end_line(&wf.name, Ending::Failed.as_str()),
+                                line: end_line_why(&wf.name, Ending::Failed.as_str(), &note),
                             });
                             tracing::info!("drover: workflow {} ended failed: {note}", wf.id);
                         }
@@ -1792,7 +1792,7 @@ async fn step_verify<F: Fleet>(
         store.set_ended(&wf.id, Ending::Done, Some("verified (no verify step)"))?;
         events.push(WfNote {
             agent: Some(wf.dst_agent.clone()),
-            line: end_line(&wf.name, Ending::Done.as_str()),
+            line: end_line_why(&wf.name, Ending::Done.as_str(), "verified (no verify step)"),
         });
         return Ok(());
     };
@@ -1858,7 +1858,7 @@ async fn step_verify<F: Fleet>(
         store.set_ended(&wf.id, Ending::Done, Some(&note))?;
         events.push(WfNote {
             agent: Some(wf.dst_agent.clone()),
-            line: end_line(&wf.name, Ending::Done.as_str()),
+            line: end_line_why(&wf.name, Ending::Done.as_str(), &note),
         });
         tracing::info!("drover: workflow {} verified — done", wf.id);
         return Ok(());
@@ -1890,7 +1890,7 @@ async fn step_verify<F: Fleet>(
         store.set_ended(&wf.id, Ending::Exhausted, Some(&note))?;
         events.push(WfNote {
             agent: Some(wf.dst_agent.clone()),
-            line: end_line(&wf.name, Ending::Exhausted.as_str()),
+            line: end_line_why(&wf.name, Ending::Exhausted.as_str(), &note),
         });
         tracing::warn!("drover: workflow {} exhausted: {tail}", wf.id);
         return Ok(());
@@ -2177,6 +2177,38 @@ pub fn end_line(name: &str, ending: &str) -> String {
     format!("workflow {name} ended {ending}")
 }
 
+/// The WHY tail of an end row: the note the store keeps, flattened the
+/// resume family's way (`strip_ansi`, whitespace-flat, 200-char head —
+/// wave 19 made the journal long-line-friendly, hscroll carries the
+/// rest). Pure (unit-tested).
+fn end_tail(note: &str) -> String {
+    let flat = crate::workflow::strip_ansi(note.trim())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    flat.chars().take(200).collect()
+}
+
+/// Journal row for a terminal ending WITH its why (the 1434 find: every
+/// end site computed a note, fed it to `set_ended` — the board's row —
+/// and dropped it at the journal mouth; `ended done` alone says WHAT and
+/// the operator made a second trip to the board to learn WHY, while the
+/// resume family spoke `task … ended <status> — <tail>` all along). The
+/// tail rides the row it belongs to; an empty note keeps the bare row.
+/// BOTH mouths of a verdict — the engine's own end, the foreign diff
+/// (`foreign_end_notes`), the operator's press (`confirm.rs`) — build
+/// THE SAME WORDS from the same (name, ending, note): the journal's
+/// dedupe catches twins by words, not ids. Pure (unit-tested).
+#[must_use]
+pub fn end_line_why(name: &str, ending: &str, note: &str) -> String {
+    let tail = end_tail(note);
+    if tail.is_empty() {
+        end_line(name, ending)
+    } else {
+        format!("workflow {name} ended {ending} — {tail}")
+    }
+}
+
 /// The engine's memory of ends across passes: workflow id → the ending
 /// word it carried at the last sighting (`foreign_end_notes`).
 pub(crate) type EndsSeen = std::collections::HashMap<String, String>;
@@ -2237,7 +2269,7 @@ pub(crate) fn foreign_end_notes(
             None => true,
         };
         ends_seen.insert(wf.id.clone(), word.clone());
-        let line = end_line(&wf.name, &word);
+        let line = end_line_why(&wf.name, &word, wf.note.as_deref().unwrap_or(""));
         if fresh && !spoken.iter().any(|s| s == &line) {
             // agent None — the operator's word, like the stall line: no
             // host holds a verdict that already landed.
@@ -2351,6 +2383,19 @@ pub(crate) fn remember_own_stalls(store: &Store, ends_seen: &mut EndsSeen) {
 #[must_use]
 pub fn stall_line(name: &str) -> String {
     format!("workflow {name} stalled")
+}
+
+/// The stall row WITH its why — the same mouth law as
+/// [`end_line_why`]: the sweep computes the note for the store and
+/// tracing; the journal row carries it too. Pure (unit-tested).
+#[must_use]
+pub fn stall_line_why(name: &str, note: &str) -> String {
+    let tail = end_tail(note);
+    if tail.is_empty() {
+        stall_line(name)
+    } else {
+        format!("workflow {name} stalled — {tail}")
+    }
 }
 
 /// Journal row for a gate park and for the changed-world re-park (wave

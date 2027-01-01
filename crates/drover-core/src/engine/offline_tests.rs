@@ -115,8 +115,13 @@ async fn the_offline_sweep_ends_a_stale_row_with_the_ticks_own_words() {
     let notes = sweep_stalled(&s, now + 7 * hour, 6 * hour);
     assert_eq!(notes.len(), 1, "one stale row = one note: {notes:?}");
     assert_eq!(notes[0].agent, None, "the store's verdict, not a host's");
-    assert_eq!(notes[0].line, stall_line("swept"));
     let row = s.get("w1").unwrap().unwrap();
+    // The tick's own words carry the WHY now (wave 1434): the journal row
+    // and the row's note speak together.
+    assert_eq!(
+        notes[0].line,
+        stall_line_why("swept", row.note.as_deref().unwrap_or(""))
+    );
     assert_eq!(
         row.state_of(),
         Some(WfState::Ended {
@@ -188,6 +193,7 @@ async fn the_offline_sweep_speaks_in_the_journal_of_the_board() {
 
     let stalls = sweep_stalled(&s, crate::now_ms() + hour, 6 * hour);
     assert_eq!(stalls.len(), 1);
+    let why = stalls[0].line.clone();
     let t = crate::now_ms();
     let lines: Vec<crate::board::JournalLine> = stalls
         .into_iter()
@@ -204,8 +210,8 @@ async fn the_offline_sweep_speaks_in_the_journal_of_the_board() {
     }
     let b = shared.read().await;
     assert!(
-        b.journal.iter().any(|l| l.line == stall_line("w1228")),
-        "the stall speaks in F3: {:?}",
+        b.journal.iter().any(|l| l.line == why),
+        "the stall speaks in F3 (why included): {:?}",
         b.journal
     );
 }
@@ -235,11 +241,13 @@ async fn the_offline_stall_is_not_re_announced_when_the_link_returns() {
     // branch remembers its own verdict.
     let stalls = sweep_stalled(&s, crate::now_ms() + hour, 6 * hour);
     assert_eq!(stalls.len(), 1, "the sweep speaks the stall: {stalls:?}");
+    let once_line = stalls[0].line.clone();
     remember_own_stalls(&s, &mut ends_seen);
 
     // Rejoin leg: the edge detector's pass over the same store — the
-    // verdict is history now, not news.
-    let spoken = vec![stall_line("once")];
+    // verdict is history now, not news. The spoken list carries the
+    // sweep's ACTUAL words (the twin law compares words).
+    let spoken = vec![once_line.clone()];
     let rejoin = foreign_end_notes(&s, &mut ends_seen, &spoken);
     assert!(
         rejoin.is_empty(),
@@ -256,7 +264,7 @@ async fn the_offline_stall_is_not_re_announced_when_the_link_returns() {
     let events = sweep_stalled(&s, crate::now_ms() + 2 * hour, 6 * hour);
     assert_eq!(events.len(), 1, "the online sweep speaks too: {events:?}");
     let mut spoken: Vec<String> = events.iter().map(|e| e.line.clone()).collect();
-    spoken.extend(std::iter::once(stall_line("once")));
+    spoken.extend(std::iter::once(once_line));
     remember_own_stalls(&s, &mut ends_seen);
     let notes = foreign_end_notes(&s, &mut ends_seen, &spoken);
     assert!(

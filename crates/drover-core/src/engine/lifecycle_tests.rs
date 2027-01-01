@@ -21,6 +21,39 @@ fn lifecycle_line_formatters_are_human_readable() {
     );
     assert_eq!(end_line("ship", "done"), "workflow ship ended done");
     assert_eq!(stall_line("ship"), "workflow ship stalled");
+    // The WHY rides the row it belongs to (wave 1434): every end mouth —
+    // the engine's own ending, the foreign diff, the operator's press —
+    // builds THE SAME WORDS from (name, ending, note); the journal's
+    // dedupe catches twins by words, so a mouth that drops the tail
+    // would let the same verdict land twice. The tail is flat, ANSI-free
+    // and capped; an empty note keeps the bare row.
+    assert_eq!(
+        end_line_why("ship", "done", "follow-up done: it worked"),
+        "workflow ship ended done — follow-up done: it worked"
+    );
+    assert_eq!(
+        end_line_why(
+            "ship",
+            "failed",
+            "  follow-up \n failed: \u{1b}[2mERR\u{1b}[0m  boom "
+        ),
+        "workflow ship ended failed — follow-up failed: ERR boom",
+        "ANSI stripped, whitespace flat"
+    );
+    assert_eq!(
+        end_line_why("ship", "done", &"word ".repeat(80)),
+        format!("workflow ship ended done — {}", "word ".repeat(40)),
+        "200 chars, not 400 (the trailing space rides, the resume family's shape)"
+    );
+    assert_eq!(
+        end_line_why("ship", "done", "   \n  "),
+        "workflow ship ended done",
+        "an empty note keeps the bare row"
+    );
+    assert_eq!(
+        stall_line_why("ship", "no progress in 'armed' for 7h 0m — stalled"),
+        "workflow ship stalled — no progress in 'armed' for 7h 0m — stalled"
+    );
     // The park is the NEEDS YOU row (wave 879): the reason RIDES —
     // the honesty invariant ("no sources — vacuously met" is a park
     // reason an operator must be able to read).
@@ -87,7 +120,7 @@ async fn tick_reports_fire_and_end_for_a_gated_workflow() {
         ev,
         vec![WfNote {
             agent: Some("dst".into()),
-            line: "workflow jr-test ended done".into(),
+            line: "workflow jr-test ended done — follow-up done: done work".into(),
         }]
     );
     assert_eq!(
@@ -575,7 +608,20 @@ async fn tick_reports_a_stalled_workflow_without_a_host() {
         &mut DeliveryCooldown::default(),
     )
     .await;
-    assert!(ev.iter().any(|n| n.line == "workflow staller stalled"));
+    // The stall's words carry the WHY (wave 1434): the same note the
+    // store keeps rides the row.
+    let note = s
+        .get("w1")
+        .unwrap()
+        .unwrap()
+        .note
+        .clone()
+        .unwrap_or_default();
+    assert!(
+        ev.iter()
+            .any(|n| n.line == crate::engine::stall_line_why("staller", &note)),
+        "the stall speaks its why: {ev:?} vs {note:?}"
+    );
     assert_eq!(
         state(&s, "w1").await,
         WfState::Ended {

@@ -1586,7 +1586,10 @@ fn a_foreign_end_speaks_once_and_only_once() {
     let mut seen: EndsSeen = std::collections::HashMap::new();
     let notes = foreign_end_notes(&s, &mut seen, &[]);
     assert_eq!(notes.len(), 1, "the verdict speaks once: {notes:?}");
-    assert_eq!(notes[0].line, "workflow w1016 ended cancelled");
+    assert_eq!(
+        notes[0].line,
+        "workflow w1016 ended cancelled — cancelled by operator"
+    );
     assert!(notes[0].agent.is_none(), "the operator's own column");
     // The next pass has the memory: the same verdict is not re-announced.
     assert!(foreign_end_notes(&s, &mut seen, &[]).is_empty());
@@ -1635,7 +1638,11 @@ fn the_already_spoken_verdict_is_not_re_announced() {
     s.insert(&wf).unwrap();
     s.cancel(&wf.id).unwrap();
     let mut seen: EndsSeen = std::collections::HashMap::new();
-    let spoken = vec![super::end_line("w1016c", "cancelled")];
+    let spoken = vec![super::end_line_why(
+        "w1016c",
+        "cancelled",
+        "cancelled by operator",
+    )];
     assert!(
         foreign_end_notes(&s, &mut seen, &spoken).is_empty(),
         "the twin words stand: no second row"
@@ -1672,7 +1679,10 @@ fn a_life_born_and_ended_between_passes_speaks_its_end() {
         1,
         "the verdict is the row's only voice: {notes:?}"
     );
-    assert_eq!(notes[0].line, "workflow w1016d ended cancelled");
+    assert_eq!(
+        notes[0].line,
+        "workflow w1016d ended cancelled — cancelled by operator"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1745,7 +1755,10 @@ fn a_life_born_and_ended_between_passes_keeps_its_birth_silent() {
         1,
         "the verdict is the row's only voice: {ends_notes:?}"
     );
-    assert_eq!(ends_notes[0].line, "workflow w1422c ended cancelled");
+    assert_eq!(
+        ends_notes[0].line,
+        "workflow w1422c ended cancelled — cancelled by operator"
+    );
 }
 
 /// The prune's mercy, the births' half: a row gone from the store leaves
@@ -1836,7 +1849,10 @@ async fn all_join_blocks_when_a_source_fails() {
     // stall line).
     assert_eq!(events.len(), 1, "the ending speaks exactly once");
     assert_eq!(events[0].agent, None);
-    assert_eq!(events[0].line, "workflow test ended blocked");
+    assert_eq!(
+        events[0].line,
+        "workflow test ended blocked — source b#t2 failed: done work"
+    );
 }
 
 /// §5: the join's barrier-break note rides the fired path's law — the

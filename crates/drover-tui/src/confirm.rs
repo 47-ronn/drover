@@ -97,7 +97,16 @@ fn push_journal_line(ui: &mut Ui, line_text: String) {
 fn cancel_note_in_journal(ui: &mut Ui, name: &str) {
     push_journal_line(
         ui,
-        drover_core::engine::end_line(name, drover_core::workflow::Ending::Cancelled.as_str()),
+        // The WHY rides: the store's note for a cancel is this literal
+        // (`Store::cancel`), and the foreign diff reconstructs the SAME
+        // words from the row's note (`end_line_why`, wave 1434) — the
+        // dedupe catches twins by words, so the press row must speak the
+        // same shape or the verdict would land twice in F3.
+        drover_core::engine::end_line_why(
+            name,
+            drover_core::workflow::Ending::Cancelled.as_str(),
+            "cancelled by operator",
+        ),
     );
 }
 
@@ -491,8 +500,8 @@ mod behavior_tests {
             .collect();
         assert_eq!(rows.len(), 1, "exactly one row: {:?}", journal);
         assert_eq!(
-            rows[0].line, "workflow confirm proof ended cancelled",
-            "the engine's own ending words: {}",
+            rows[0].line, "workflow confirm proof ended cancelled — cancelled by operator",
+            "the engine's own ending words, why included (wave 1434): {}",
             rows[0].line
         );
         assert!(
