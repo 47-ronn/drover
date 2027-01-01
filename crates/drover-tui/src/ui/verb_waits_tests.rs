@@ -10,6 +10,13 @@
 
 use super::*;
 use crate::ui::key_close_tests::{bare_ui, key};
+// The family moved to ui/verb_waits.rs (the 1467 file rule): the
+// classifiers are its direct guests now — ui's re-export carries only
+// the two names with non-test callers (modal_name, verb_waits_word).
+use crate::ui::verb_waits::{
+    authored_surface_word, ctrl_g_silent, ctrl_k_silent, ctrl_o_silent, qmark_silent, tab_silent,
+    view_waits_word,
+};
 
 /// The words fn is total and names the surface an operator reads (the
 /// 914 dictionary — "the dialogs picker", not the trace's "dialogs").
@@ -431,8 +438,8 @@ fn a_view_digit_over_an_idle_picker_names_its_view_and_the_way_out() {
     assert_eq!(ui.toasts.len(), before + 1, "one word per press");
 
     // The family's total names: 1 and 3 speak their own views.
-    assert_eq!(super::view_waits_word('1'), "view 1 waits");
-    assert_eq!(super::view_waits_word('3'), "view 3 waits");
+    assert_eq!(view_waits_word('1'), "view 1 waits");
+    assert_eq!(view_waits_word('3'), "view 3 waits");
 }
 
 /// Two negatives guard the digit's word from lying — the word borrows the
