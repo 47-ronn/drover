@@ -3076,7 +3076,10 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
         // word motion, ctrl+d delete forward, Delete forward. An EMPTY
         // line has nothing to edit — ←/→ browse panes and ctrl+u/d/e/End
         // scroll/snap as documented. esc clears (browse again); ctrl+y/F2
-        // copy mode and ctrl+t/p/k verbs stay theirs in BOTH regimes.
+        // copy mode and ctrl+t/p verbs stay theirs in BOTH regimes;
+        // ctrl+k is the pane verb only while the line is EMPTY — with
+        // text it is the editor's kill-to-end (the same herdr rule as
+        // ctrl+u/w above, and the words README/F1/help speak).
         KeyCode::Enter => ui.send_input(),
         KeyCode::Backspace | KeyCode::Delete | KeyCode::Home => {
             ui.input.handle_key(&key);
@@ -3202,6 +3205,15 @@ fn screen_keys(ui: &mut Ui, _board: &Board, key: KeyEvent) -> Result<()> {
                 clis: vec![0],
                 job: Some(job),
             });
+        }
+        // With TEXT in the line ctrl+k belongs to the editor (kill to
+        // end — the herdr rule, and the words README/F1/help speak: "with
+        // text in the line these edit it"). A readline ctrl+k mid-edit
+        // must never land one `y` away from killing the pane (live find,
+        // wave 1442: the confirm opened over a half-typed line and ate
+        // the next key as its "no").
+        KeyCode::Char('k') if ctrl && !ui.input.as_str().is_empty() => {
+            ui.input.handle_key(&key);
         }
         KeyCode::Char('k') if ctrl => {
             if let Some(p) = ui.pane() {

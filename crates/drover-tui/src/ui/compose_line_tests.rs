@@ -106,6 +106,46 @@ fn pane(target: &str, window: &str) -> drover_core::remote_agents_shared::PaneIn
     }
 }
 
+/// ctrl+k with TEXT in the line belongs to the editor (kill to end — the
+/// words README/F1/help speak) and NEVER asks for the pane: the live find
+/// (wave 1442) had the kill confirm open over a half-typed line, where the
+/// next keypress answered "no" and one `y` would have killed the pane.
+#[test]
+fn ctrl_k_with_text_kills_to_the_end_and_never_asks_for_the_pane() {
+    let (mut ui, _cap) = ui_with_engine();
+    let board = board_of(&ui);
+    for ch in "echo alpha beta delta epsilon".chars() {
+        handle_key(&mut ui, &board, press(KeyCode::Char(ch))).unwrap();
+    }
+    // Mid-line caret (the readline ctrl+k moment): step 2 words left —
+    // the caret lands before "delta".
+    for _ in 0..2 {
+        handle_key(&mut ui, &board, ctrl('b')).unwrap();
+    }
+    handle_key(&mut ui, &board, ctrl('k')).unwrap();
+    assert_eq!(
+        ui.input.as_str(),
+        "echo alpha beta ",
+        "the tail died, the head stands"
+    );
+    assert!(
+        ui.modal.is_none(),
+        "an editing ctrl+k never opens the kill-pane question"
+    );
+    // The EMPTY line keeps the pane verb: the advertised `ctrl+k kill`.
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    handle_key(&mut ui, &board, ctrl('k')).unwrap();
+    let Some(Modal::Confirm { question, .. }) = &ui.modal else {
+        panic!("empty line: ctrl+k is the pane verb, the question opens");
+    };
+    assert!(
+        question.contains("kill pane"),
+        "the pane verb speaks its own words: {question}"
+    );
+    handle_key(&mut ui, &board, press(KeyCode::Esc)).unwrap();
+    assert!(ui.modal.is_none(), "esc closes the question, nothing died");
+}
+
 #[test]
 fn the_line_edits_midline_and_sends_the_edited_text() {
     let (mut ui, cap) = ui_with_engine();
