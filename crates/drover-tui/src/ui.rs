@@ -1017,7 +1017,7 @@ pub(crate) fn ctrl_o_silent(modal: &Modal) -> bool {
 /// popup, the settings and the diag close on any key, the confirm says
 /// "any other key no"). The word fires only where the press fell into
 /// `_ => {}` meat. The gate lives in [`verb_waits_word`]: the verb's own
-/// home is the list views — on [1] `?` types into the pane (the help's
+/// home is the list views — on \[1\] `?` types into the pane (the help's
 /// own words), a word there would lie. The match stays total (the
 /// modal_name compile law).
 pub(crate) fn qmark_silent(modal: &Modal) -> bool {
@@ -1094,7 +1094,7 @@ fn view_waits_word(d: char) -> &'static str {
 /// must not speak). ctrl+o closed the family in 1462 ([`ctrl_o_silent`] —
 /// the bench `o` is modifier-blind the same way). `?` joined in 1464
 /// ([`qmark_silent`], F1's word — the same verb): behind the verb's own
-/// home gate (the list views; on [1] the letter types into the pane) and
+/// home gate (the list views; on \[1\] the letter types into the pane) and
 /// only over eaten meat — every open line types the letter, the info's
 /// idle tail answers by closing, the confirm answers "no", the settings
 /// and the diag answer by closing.
