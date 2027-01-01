@@ -260,7 +260,7 @@ impl Ui {
                     agent,
                     outcome,
                 } => self.drain_read(kind, agent, outcome),
-                JobDone::Scanned { words, err } => toast(self, words, err),
+                JobDone::Scanned { host, words, err } => self.drain_scanned(host, words, err),
                 JobDone::Diag { job, res } => {
                     // Fill the OPEN modal whose job matches — a closed or
                     // re-aimed one is never resurrected (the 822 contract).
@@ -275,6 +275,18 @@ impl Ui {
                 }
             }
         }
+    }
+
+    /// The `d` re-scan's outcome (wave 1440): the host's "scan of X
+    /// started" toast is RETIRED before the outcome speaks — success,
+    /// verbatim error or the still-running note all END the started
+    /// promise. The old append-only drain stacked the verdict next to the
+    /// stale start-fact, and the frame claimed a scan was on its way that
+    /// had already landed.
+    pub(super) fn drain_scanned(&mut self, host: String, words: String, err: bool) {
+        let started = format!("scan of {host} started");
+        self.toasts.retain(|t| t.text != started);
+        toast(self, words, err);
     }
 
     /// The detached send speaks (wave 745): the verb's own words and side

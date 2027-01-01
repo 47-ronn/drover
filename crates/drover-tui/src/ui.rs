@@ -966,7 +966,14 @@ pub(crate) enum JobDone {
     },
     /// The `d` re-scan: the outcome speaks from the drain, words pre-computed
     /// by the worker (success / verbatim error / the still-running note).
-    Scanned { words: String, err: bool },
+    /// The drain retires the host's "scan of X started" toast FIRST (wave
+    /// 1440): the outcome ends the started promise — a stale started-fact
+    /// stacked next to the verdict lies about a scan that already ended.
+    Scanned {
+        host: String,
+        words: String,
+        err: bool,
+    },
     /// The `D` diagnostics probe (wave 1157): fills the OPEN HostDiag modal
     /// whose job matches; a closed modal drops the answer (never resurrects).
     Diag {
@@ -3673,7 +3680,11 @@ pub(crate) fn rescan(ui: &mut Ui, a: &drover_core::AgentInfo) {
                             false,
                         ),
                     };
-                    let _ = job_tx.send(JobDone::Scanned { words, err });
+                    let _ = job_tx.send(JobDone::Scanned {
+                        host: name,
+                        words,
+                        err,
+                    });
                 });
         }
         Err(e) => toast(ui, e.to_string(), true),

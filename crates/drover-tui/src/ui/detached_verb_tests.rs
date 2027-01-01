@@ -347,9 +347,19 @@ fn rescan_press_returns_at_once_and_speaks_from_the_drain() {
         "the toast speaks the journal's verdict verbatim: {:?}",
         ui.toasts
     );
+    // The outcome ends the started promise (wave 1440): the stale
+    // started-fact is retired, never stacked next to the verdict.
+    assert!(
+        !ui.toasts
+            .iter()
+            .any(|t| t.text.contains("scan of local started")),
+        "the verdict retires the start toast: {:?}",
+        ui.toasts
+    );
     // The still-running note is the worker's honest timeout word.
     ui.job_tx
         .send(JobDone::Scanned {
+            host: "local".into(),
             words: "scan of local still running — board updates when it lands".into(),
             err: false,
         })
@@ -360,6 +370,73 @@ fn rescan_press_returns_at_once_and_speaks_from_the_drain() {
             .text
             .contains("still running — board updates when it lands")),
         "the timeout keeps its words"
+    );
+}
+
+/// A landed outcome always retires the start toast — even the honest
+/// timeout word and a verbatim error end the started promise (wave 1440).
+#[test]
+fn every_scanned_outcome_retires_the_started_toast() {
+    // The error branch: the wire refused → the started toast must go.
+    let (mut ui, _cap) = ui_with_engine();
+    ui.record_sel(0);
+    ui.view = View::Hosts;
+    let host = ui.agent().expect("focused host");
+    rescan(&mut ui, &host);
+    assert!(
+        ui.toasts
+            .iter()
+            .any(|t| t.text.contains("scan of local started")),
+        "the press promises the scan: {:?}",
+        ui.toasts
+    );
+    ui.job_tx
+        .send(JobDone::Scanned {
+            host: "local".into(),
+            words: "the host refused the scan".into(),
+            err: true,
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(
+        ui.toasts
+            .iter()
+            .any(|t| t.text.contains("the host refused")),
+        "the error speaks: {:?}",
+        ui.toasts
+    );
+    assert!(
+        !ui.toasts
+            .iter()
+            .any(|t| t.text.contains("scan of local started")),
+        "an error is also an ending — the start toast goes: {:?}",
+        ui.toasts
+    );
+
+    // Twin presses stack identical start toasts; ONE verdict retires both
+    // (a second press of the same scan has no separate promise to keep).
+    rescan(&mut ui, &host);
+    rescan(&mut ui, &host);
+    let starts = ui
+        .toasts
+        .iter()
+        .filter(|t| t.text.contains("scan of local started"))
+        .count();
+    assert_eq!(starts, 2, "twin presses promise twice");
+    ui.job_tx
+        .send(JobDone::Scanned {
+            host: "local".into(),
+            words: "local scanned · 1 clis · 2 dialogs · 2 live".into(),
+            err: false,
+        })
+        .unwrap();
+    ui.drain_jobs();
+    assert!(
+        !ui.toasts
+            .iter()
+            .any(|t| t.text.contains("scan of local started")),
+        "one verdict ends both promises: {:?}",
+        ui.toasts
     );
 }
 
