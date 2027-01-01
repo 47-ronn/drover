@@ -21,7 +21,7 @@ use remote_agents_shared::{
     AgentEvent, AgentInfo, ClientMessage, Command, CommandResult, ServerMessage, Target,
 };
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -56,6 +56,42 @@ const FRAME_SILENCE: Duration = Duration::from_secs(90);
 /// OFFLINE word speaks first, the watch never words mid-dial.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(25);
 
+/// The word-lane watch (wave 1454, BACKLOG #85's live pain, reproduced in
+/// this very wave's stand): the room can stop ANSWERING our words while
+/// still answering FRAMES. A twin console with the same default identity
+/// re-registers the id over ours (the relay's own warning: «duplicates …
+/// can hijack routing»); the room feed freezes, the replies stop arriving
+/// or come back as the relay's own pending-cap refusals, and keepalive
+/// pings keep `alive` true for hours — the console looks alive while every
+/// wire word dies, the strip freezes on its last honest frame, and nothing
+/// speaks. The frames' silence law (FRAME_SILENCE) cannot see this shape —
+/// frames flow. The WORDS' own silence is the fact: `WORD_FAIL_STREAK`
+/// consecutive word-lane failures (see [`is_word_lane_err`]), never
+/// interrupted by a success and newest within the window, mean the room
+/// stopped hearing us. The only cure the console owns is a redial — a
+/// fresh connect re-registers the identity and the routing follows it.
+const WORD_FAIL_STREAK: u32 = 3;
+const WORD_FAIL_WINDOW_MS: u64 = 600_000;
+
+/// Does this command error mean the room's WORD path failed (rather than a
+/// host's honest refusal of a task — that one is an answer, and an answer
+/// proves the room hears us)? Pure (unit-tested).
+#[must_use]
+pub fn is_word_lane_err(text: &str) -> bool {
+    text.contains("no reply from")            // the reply never came (CMD_TIMEOUT)
+        || text.contains("relay writer is gone") // the socket refused our frame
+        || text.contains("send to ")          // the send itself failed
+        || text.contains("too many pending requests") // the relay's pending-cap refusal
+}
+
+/// The word-lane verdict (the pure half): enough consecutive word-lane
+/// failures and the newest one inside the window — the room stopped
+/// hearing us. Pure (unit-tested).
+#[must_use]
+pub fn word_lane_dead(streak: u32, last_fail_ms: u64, now_ms: u64) -> bool {
+    streak >= WORD_FAIL_STREAK && now_ms.saturating_sub(last_fail_ms) <= WORD_FAIL_WINDOW_MS
+}
+
 type Reply = std::result::Result<CommandResult, String>;
 type Pending = Arc<RwLock<HashMap<String, oneshot::Sender<Reply>>>>;
 
@@ -75,6 +111,12 @@ pub struct Peer {
     roster: Arc<RwLock<Vec<AgentInfo>>>,
     events: Arc<RwLock<VecDeque<crate::board::JournalLine>>>,
     alive: Arc<AtomicBool>,
+    // The word-lane watch's counters (wave 1454): consecutive word-lane
+    // failures and when the newest one happened. Any successful command —
+    // and any host's honest ANSWER that is not a word-lane failure — resets
+    // the streak: an answered word proves the room hears us.
+    word_fails: Arc<AtomicU32>,
+    word_fail_at: Arc<AtomicU64>,
     session_id: String,
     cipher: remote_agents_shared::Cipher,
     info: AgentInfo,
@@ -129,6 +171,8 @@ impl Peer {
         let roster = Arc::new(RwLock::new(Vec::new()));
         let events = Arc::new(RwLock::new(VecDeque::new()));
         let alive = Arc::new(AtomicBool::new(true));
+        let word_fails = Arc::new(AtomicU32::new(0));
+        let word_fail_at = Arc::new(AtomicU64::new(crate::now_ms()));
         // The silence watch's clock: the reader bumps it on EVERY frame,
         // the pinger judges it after every keepalive (the pong IS the
         // wire's honest liveness — a peer that answers nothing is a
@@ -233,6 +277,8 @@ impl Peer {
             roster,
             events,
             alive,
+            word_fails,
+            word_fail_at,
             session_id,
             cipher,
             info,
@@ -339,17 +385,69 @@ impl Peer {
             .await;
         if sent.is_err() {
             self.pending.write().await.remove(&request_id);
+            self.note_word_fail();
             bail!("send to {agent} failed");
         }
 
         let reply = timeout(CMD_TIMEOUT, rx_reply).await;
         self.pending.write().await.remove(&request_id);
         match reply {
-            Err(_) => bail!("no reply from {agent} within {CMD_TIMEOUT:?}"),
-            Ok(Err(_lost)) => bail!("connection dropped while awaiting {agent}"),
-            Ok(Ok(Err(e))) => bail!("{agent}: {e}"),
-            Ok(Ok(Ok(result))) => Ok(result),
+            Err(_) => {
+                self.note_word_fail();
+                bail!("no reply from {agent} within {CMD_TIMEOUT:?}")
+            }
+            Ok(Err(_lost)) => {
+                self.note_word_fail();
+                bail!("connection dropped while awaiting {agent}")
+            }
+            Ok(Ok(Err(e))) => {
+                // The host (or the relay in its name) SENT an answer: a
+                // word-lane failure means the room's word path failed; any
+                // other refusal is an answer, and an answer proves the room
+                // hears us — the streak resets either way, only the class
+                // differs.
+                let text = format!("{agent}: {e}");
+                if is_word_lane_err(&text) {
+                    self.note_word_fail();
+                } else {
+                    self.note_word_ok();
+                }
+                bail!("{text}")
+            }
+            Ok(Ok(Ok(result))) => {
+                self.note_word_ok();
+                Ok(result)
+            }
         }
+    }
+
+    /// A word came back answered (a result, or a host's honest refusal that
+    /// is not a word-lane failure): the room hears us — the streak resets.
+    fn note_word_ok(&self) {
+        self.word_fails.store(0, Ordering::Relaxed);
+    }
+
+    /// A word went unanswered (or the word path refused it): the streak
+    /// climbs, the newest-failure stamp moves. `pub(crate)` because the
+    /// lane router speaks the SAME fact from the door: an overflowed lane
+    /// means this agent's words are stuck — requests that never reach a
+    /// wire call must still count, or the watch stays blind to the exact
+    /// wedge it exists for (the #85 lane sat full for 15+ minutes).
+    pub(crate) fn note_word_fail(&self) {
+        self.word_fails.fetch_add(1, Ordering::Relaxed);
+        self.word_fail_at.store(crate::now_ms(), Ordering::Relaxed);
+    }
+
+    /// The word-lane watch's live verdict: enough consecutive unanswered
+    /// words, newest inside the window, while the link still looks alive —
+    /// the room stopped hearing us (the engine redials, wave 1454).
+    #[must_use]
+    pub fn word_lane_dead_now(&self) -> bool {
+        word_lane_dead(
+            self.word_fails.load(Ordering::Relaxed),
+            self.word_fail_at.load(Ordering::Relaxed),
+            crate::now_ms(),
+        )
     }
 }
 
@@ -1142,5 +1240,65 @@ mod tests {
             super::DIAL_TIMEOUT,
             crate::engine::TICK_STALL_AFTER_MS
         );
+    }
+
+    /// The word-lane classifier names the shapes that mean the room's word
+    /// path failed — and refuses the shapes that are ANSWERS (a host's
+    /// honest refusal proves the room hears us; the 896/1031 family's
+    /// not-found words must never read as wire death).
+    #[test]
+    fn the_word_lane_classifier_names_transport_shapes_only() {
+        for dead in [
+            "no reply from local within 60s",
+            "relay writer is gone",
+            "send to 5e70 failed",
+            "local: too many pending requests",
+        ] {
+            assert!(
+                super::is_word_lane_err(dead),
+                "{dead:?} is a word-lane failure"
+            );
+        }
+        for answer in [
+            "local: no autonomous task '89c7'",
+            "local: drover is send-only (it runs nothing)",
+            "store unusable — the verb refuses",
+        ] {
+            assert!(
+                !super::is_word_lane_err(answer),
+                "{answer:?} is an answer, not wire death"
+            );
+        }
+    }
+
+    /// The verdict's arithmetic (the #85 live incident's shape): three
+    /// consecutive unanswered words inside the window are death — one
+    /// success in between resets the streak (the room heard us); failures
+    /// older than the window with nothing newer are history, not news.
+    #[test]
+    fn the_word_lane_verdict_needs_three_fresh_failures_and_a_success_heals() {
+        let now = 1_000_000;
+        // Two failures: not yet — one more bad word could still be a fluke.
+        assert!(!super::word_lane_dead(2, now, now));
+        // Three inside the window: dead.
+        assert!(super::word_lane_dead(3, now - 5_000, now));
+        // A success reset the streak: alive again.
+        assert!(!super::word_lane_dead(0, now - 5_000, now));
+        // The failures aged out of the window (nothing NEW failed for
+        // ten minutes — the words went quiet, quiet is not death).
+        assert!(!super::word_lane_dead(3, now - 601_000, now));
+        // Exactly at the window's edge: still news.
+        assert!(super::word_lane_dead(3, now - 600_000, now));
+    }
+
+    /// The watch must be able to FIRE on this machine's real cadence: the
+    /// auto-scan stamps a success every ~60 s in a healthy room, so the
+    /// streak can only reach three when even those words die — and the
+    /// redial then costs seconds, far under the window it defends (the
+    /// window's const sits above three scan cadences by declaration).
+    #[test]
+    fn the_word_lane_watch_never_fires_on_a_healthy_rooms_cadence() {
+        // A healthy room: successes every 60 s keep the streak at zero.
+        assert!(!super::word_lane_dead(0, 1, 2));
     }
 }

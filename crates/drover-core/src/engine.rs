@@ -3238,6 +3238,20 @@ pub async fn run(
                     .await;
                 break;
             }
+            // The words' silence (wave 1454, the #85 live pain): the frames
+            // flow (keepalives keep `alive` true) but the room stopped
+            // answering our words — a twin identity's routing hijack, or a
+            // relay holding a pending-cap against us. The console looks
+            // alive while every wire word dies and the strip freezes on its
+            // last honest frame. A redial is the only cure the console
+            // owns: a fresh connect re-registers the identity and the
+            // routing follows it.
+            if peer.word_lane_dead_now() {
+                tracing::warn!("drover: wire words go unanswered — redialing");
+                peer.note(None, "wire words go unanswered — redialing".into())
+                    .await;
+                break;
+            }
             // Wave 1040: the board paints what the store knows WHEN the
             // store knows it — the verify exec rides inside the tick, and
             // the `verifying` state reaches the board while it runs (the
@@ -3329,6 +3343,12 @@ async fn serve_forever(
     mut peer_rx: tokio::sync::watch::Receiver<Option<crate::peer::Peer>>,
 ) {
     let mut router = LaneRouter::new();
+    // The overflow bumps' per-lane cooldown (wave 1454): a lane whose head
+    // is stuck sheds EVERY new request at the door — the door must not feed
+    // the watch per request, only per sustained overflow (one bump per lane
+    // per 30 s reaches the redial in ~90 s and cannot flap on a single slow
+    // call).
+    let mut overflow_at: std::collections::HashMap<String, std::time::Instant> = Default::default();
     while let Some(req) = req_rx.recv().await {
         // Link down (or not up yet): fail offline here, no lane is spawned
         // — the fast-fail contract is unchanged from the single-lane days.
@@ -3340,6 +3360,7 @@ async fn serve_forever(
             req.fail_offline();
             continue;
         }
+        let agent_key = req.agent().to_string();
         let peer_for_lanes = peer_rx.clone();
         let spawn_lane = {
             let board = board.clone();
@@ -3361,7 +3382,23 @@ async fn serve_forever(
                 tx
             }
         };
-        router.route(req, spawn_lane);
+        if !router.route(req, spawn_lane) {
+            // The lane overflowed at the door (wave 1454): the SAME
+            // word-lane silence the peer's own timeouts speak, only
+            // faster — requests that never reach a wire call must still
+            // count, or the watch stays blind to the exact wedge it
+            // exists for.
+            let now = std::time::Instant::now();
+            let due = overflow_at.get(&agent_key).map_or(true, |t| {
+                now.duration_since(*t) >= std::time::Duration::from_secs(30)
+            });
+            if due {
+                overflow_at.insert(agent_key, now);
+                if let Some(peer) = peer_rx.borrow().as_ref() {
+                    peer.note_word_fail();
+                }
+            }
+        }
     }
 }
 
