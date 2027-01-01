@@ -877,11 +877,12 @@ pub(crate) fn tab_silent(modal: &Modal) -> bool {
         // The src picker: idle Tab cycles the host (handled); a typing
         // picker passes the editor's "no" and eats it.
         Modal::SrcPicker(p) => p.typing,
-        // The question ANSWERS any other key ("any other key no").
-        Modal::Confirm { .. } => false,
-        // Everywhere else no handler owns Tab — the single-field forms
-        // included (their editors pass the key through, nothing takes it):
-        // the swallow is real.
+        // The question ANSWERS any other key ("any other key no"); the
+        // settings and the diag ANSWER by closing ("any key (including
+        // esc) closes" — the surface's own contract). An answered press
+        // is never silence: a waits-word there would lie twice.
+        Modal::Confirm { .. } | Modal::Settings | Modal::HostDiag { .. } => false,
+        // Everywhere else no handler owns Tab: the swallow is real.
         Modal::DialogPicker { .. }
         | Modal::Inbox { .. }
         | Modal::HostPicker(_)
@@ -900,9 +901,7 @@ pub(crate) fn tab_silent(modal: &Modal) -> bool {
         | Modal::FleetTranscript { .. }
         | Modal::EnvelopeDetail { .. }
         | Modal::Info { .. }
-        | Modal::Settings
-        | Modal::Journal { .. }
-        | Modal::HostDiag { .. } => true,
+        | Modal::Journal { .. } => true,
     }
 }
 
@@ -928,13 +927,16 @@ pub(crate) fn ctrl_g_silent(modal: &Modal) -> bool {
         Modal::TaskTranscript { filter, .. } => filter.is_some(),
         // The navigator toggles ITSELF closed on the chord.
         Modal::Navigator { .. } => false,
-        // Always-on readers: the chord is vim-top.
-        Modal::EnvelopeDetail { .. }
-        | Modal::SearchHits { .. }
-        | Modal::FleetHits { .. }
-        | Modal::Info { .. } => false,
-        // The question ANSWERS any other key ("any other key no").
-        Modal::Confirm { .. } => false,
+        // Always-on readers: the chord is vim-top. The info popup is
+        // field-owned: a CLOSED line's vim-`g` walks to the top, an OPEN
+        // line's editor passes the chord through and it is eaten.
+        Modal::EnvelopeDetail { .. } | Modal::SearchHits { .. } | Modal::FleetHits { .. } => false,
+        Modal::Info { filter, .. } => filter.is_some(),
+        // The question ANSWERS any other key ("any other key no"); the
+        // settings and the diag ANSWER by closing ("any key (including
+        // esc) closes" — the surface's own contract). An answered press
+        // is never silence: a waits-word there would lie twice.
+        Modal::Confirm { .. } | Modal::Settings | Modal::HostDiag { .. } => false,
         // Everywhere else nothing owns the chord: the forms' editors pass
         // it through, the palette/navigator filter editors likewise, the
         // reading family has no `g` arm — the `_ => {}` eats it while the
@@ -951,9 +953,7 @@ pub(crate) fn ctrl_g_silent(modal: &Modal) -> bool {
         | Modal::Palette { .. }
         | Modal::TranscriptView { .. }
         | Modal::FleetTranscript { .. }
-        | Modal::Settings
-        | Modal::Journal { .. }
-        | Modal::HostDiag { .. } => true,
+        | Modal::Journal { .. } => true,
     }
 }
 
@@ -977,6 +977,10 @@ pub(crate) fn ctrl_o_silent(modal: &Modal) -> bool {
         Modal::EnvelopeDetail { .. } | Modal::SearchHits { .. } | Modal::FleetHits { .. } => false,
         // The question ANSWERS any other key ("any other key no").
         Modal::Confirm { .. } => false,
+        // The settings and the diag ANSWER by closing ("any key
+        // (including esc) closes" — the surface's own contract): the
+        // press is answered, a waits-word there would lie twice.
+        Modal::Settings | Modal::HostDiag { .. } => false,
         // Everywhere else no handler owns the chord — the pickers, the
         // forms' editors, the navigator, the palette, the reading family,
         // the transcript views: the `_ => {}` ate it while the help
@@ -999,9 +1003,7 @@ pub(crate) fn ctrl_o_silent(modal: &Modal) -> bool {
         | Modal::TranscriptView { .. }
         | Modal::FleetTranscript { .. }
         | Modal::Info { .. }
-        | Modal::Settings
-        | Modal::Journal { .. }
-        | Modal::HostDiag { .. } => true,
+        | Modal::Journal { .. } => true,
     }
 }
 

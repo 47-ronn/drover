@@ -339,7 +339,8 @@ F3 event journal (from any view): what the engine/peer observed — the
               navigator waits — … first` and `the jump back waits
               — … first`; an idle list's vim `g` still walks to
               the top and the hits'/mail's bench `o` still jumps
-              to the screen (actions, not silence).
+              to the screen (actions, not silence); the settings
+              and the diag answer every key by closing.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a

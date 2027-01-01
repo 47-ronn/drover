@@ -1075,3 +1075,117 @@ fn the_ctrl_o_classifier_reads_the_bench_arms_that_own_the_chord() {
         "the journal has no `o` arm — the chord was eaten"
     );
 }
+
+/// The answering surfaces (the 1463 debt fix): the settings and the diag
+/// close on ANY key — their own contract — so the press is ANSWERED, and
+/// a waits-word there lied twice (the surface closed on that very key and
+/// the verb never acted). Tab/ctrl+g/ctrl+o over them: silence, and the
+/// surface is gone.
+#[test]
+fn the_answering_surfaces_close_instead_of_waiting_and_never_speak() {
+    // Tab over the settings: the surface closes, no word.
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::Settings);
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Tab, KeyModifiers::NONE),
+    )
+    .expect("Tab over the settings is answered by the close");
+    assert!(
+        ui.modal.is_none(),
+        "the settings' own contract: any key closes"
+    );
+    assert_eq!(
+        ui.toasts.len(),
+        before,
+        "an answered press needs no waits-word"
+    );
+
+    // ctrl+g over the settings: same answer.
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.modal = Some(Modal::Settings);
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('g'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+g over the settings is answered by the close");
+    assert!(ui.modal.is_none(), "the close answered the chord");
+    assert_eq!(ui.toasts.len(), before, "no navigator word over an answer");
+
+    // ctrl+o over the diag: same answer.
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::HostDiag {
+        name: "local".into(),
+        job: 0,
+        res: None,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('o'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+o over the diag is answered by the close");
+    assert!(ui.modal.is_none(), "the close answered the chord");
+    assert_eq!(ui.toasts.len(), before, "no jump-back word over an answer");
+}
+
+/// The info popup is field-owned for ctrl+g: a CLOSED line's vim-`g`
+/// walks to the top (no word), an OPEN line's editor passes the chord
+/// through and it is eaten (the word fires).
+#[test]
+fn the_info_popup_owns_ctrl_g_by_its_filter_line() {
+    let mk = |filter: Option<crate::text_editor::TextEditor>| Modal::Info {
+        title: " help ".into(),
+        body: crate::help::HELP.into(),
+        scroll: 0,
+        filter,
+        applied: String::new(),
+    };
+
+    // Closed line: the vim walk acts — no word.
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.modal = Some(mk(None));
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('g'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+g rides the closed line's vim walk");
+    assert!(
+        matches!(ui.modal.as_ref(), Some(Modal::Info { .. })),
+        "the help stays open"
+    );
+    assert_eq!(
+        ui.toasts.len(),
+        before,
+        "the vim walk acted — no waits-word"
+    );
+
+    // Open line: the editor passed the chord through — eaten → the word.
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.modal = Some(mk(Some(crate::text_editor::TextEditor::new("", false))));
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('g'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+g over the open line speaks");
+    let word = ui.toasts.last().expect("the toast").text.as_str();
+    assert!(
+        word.contains("the navigator waits — esc leaves the reading surface first"),
+        "the open line ate the chord — the word fires: {word}"
+    );
+    assert_eq!(ui.toasts.len(), before + 1, "one word per press");
+}
