@@ -410,6 +410,21 @@ pub(crate) fn agent_detail_lines(a: &drover_core::AgentInfo, board: &Board) -> V
             "so there are no CLIs or dialogs to show. Pick another host ↑↓.",
             Style::new().fg(PAL.subtext),
         )));
+        // The relay's duplicate count (the twin-identity class, #85): the
+        // room answers one id with N connections — twin consoles blind
+        // each other, and only a healthy console can see it. The card
+        // says the fact and the fix; the row's `identity ×N` is the word.
+        if let Some(n) = a.connections.filter(|c| *c > 1) {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                format!("identity shared by {n} — {n} connections answer to this id;"),
+                Style::new().fg(PAL.red),
+            )));
+            lines.push(Line::from(Span::styled(
+                "twins blind each other — give each console its own --id/--name.",
+                Style::new().fg(PAL.subtext),
+            )));
+        }
         return lines;
     }
     // CLIs — auto-detected at startup (the engine's scan), never by hand.

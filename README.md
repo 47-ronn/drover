@@ -227,7 +227,10 @@ drover --relay wss://relay.example:8080 --room dev --token <secret>
 # SAME identity (default `drover-<host>`), and the two local companions
 # battle for the one roster slot — silent ~20 s rejoin flaps, visible only as
 # repeated "host joined" rows in the journal (F3). Quit the extra console and
-# the survivor reclaims the slot on its own.
+# the survivor reclaims the slot on its own. The [3] tree says when it
+# happened anyway: a send-only row carrying `identity ×N` means the room
+# answers that id with N connections (twin consoles blind each other) —
+# the host card carries the same fact and the fix.
 #
 # Two consoles that really coexist need their own identities AND their own
 # database DIRECTORIES: `--id <unique> --name <unique> --db ~/drover-b/workflows.db`.

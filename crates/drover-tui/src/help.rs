@@ -212,6 +212,9 @@ drover — the console
               ▸ host → its CLIs → the panes running each CLI
               a pane running no known CLI lands in its own `other`
               (● working · ◐ waiting · ✓ idle · ✝ dead on pane rows)
+              a send-only row saying `identity ×N` marks a shared
+                agent-id — N connections answer to it; twin consoles
+                blind each other, each needs its own --id/--name
               a host row carries its panes' aggregate glyph — the
                 word its panes say, folded or not (question first)
               ◉ on a pane row = the pane your screen is watching

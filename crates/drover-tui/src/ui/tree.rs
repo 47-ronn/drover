@@ -258,7 +258,15 @@ pub(crate) fn build_tree(
             },
             prefix: String::new(),
             detail: if !a.accepts_commands {
-                "send-only".to_string()
+                // The relay counts connections per agent-id (proto field
+                // 15; >1 = duplicates — the twin-identity class, #85: two
+                // consoles on one default id blind each other). A foreign
+                // record carrying the count says so on its own row — the
+                // room's wiring fault is readable from any healthy console.
+                match a.connections {
+                    Some(n) if n > 1 => format!("send-only · identity ×{n}"),
+                    _ => "send-only".to_string(),
+                }
             } else if kinds.is_empty() {
                 String::new()
             } else {

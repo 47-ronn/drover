@@ -543,3 +543,59 @@ fn the_aggregate_is_the_host_rows_word_alone() {
     let host = rows.iter().find(|r| r.kind == TreeKind::Host).unwrap();
     assert_eq!(host.agg, Some(AgentState::Dead), "the host row does");
 }
+
+/// The relay counts connections per agent-id; a foreign record answered
+/// by more than one connection is the twin-identity fault (#85 — two
+/// consoles on one default id blind each other). The send-only row says
+/// the count: the fault is readable from any healthy console. Neutralize
+/// the derivation and every leg here goes red.
+#[test]
+fn a_shared_identity_is_said_on_the_send_only_row() {
+    let mut b = board_fixture();
+    let mut twin = agent("t1", "drover");
+    twin.accepts_commands = false;
+    twin.connections = Some(2);
+    b.agents.push(twin);
+    let rows = build_tree(&b, 0, &[], &empty_agg(), &HashSet::new());
+    let row = rows
+        .iter()
+        .find(|r| r.kind == TreeKind::Host && r.label == "drover")
+        .expect("the send-only peer's row exists");
+    assert_eq!(
+        row.detail, "send-only · identity ×2",
+        "the shared id speaks its count: {:?}",
+        row.detail
+    );
+}
+
+/// The marker is the duplicate's word, not decoration: a solo record
+/// (None or one connection) stays clean, and a COMMAND-CAPABLE host is
+/// out of scope — the class is console twins; a host-side marker waits
+/// for its own live pain.
+#[test]
+fn a_solo_or_command_capable_record_never_says_identity() {
+    let mut b = board_fixture();
+    let mut solo = agent("s1", "lonely");
+    solo.accepts_commands = false;
+    solo.connections = Some(1);
+    let mut uncounted = agent("u1", "quiet");
+    uncounted.accepts_commands = false;
+    uncounted.connections = None;
+    let mut loud_host = agent("h9", "kkk-two");
+    loud_host.connections = Some(3);
+    b.agents.push(solo);
+    b.agents.push(uncounted);
+    b.agents.push(loud_host);
+    let rows = build_tree(&b, 0, &[], &empty_agg(), &HashSet::new());
+    for (id, name) in [("s1", "lonely"), ("u1", "quiet"), ("h9", "kkk-two")] {
+        let row = rows
+            .iter()
+            .find(|r| r.kind == TreeKind::Host && r.label == name)
+            .unwrap_or_else(|| panic!("the {name} row exists"));
+        assert!(
+            !row.detail.contains("identity"),
+            "{name} ({id}) carries no identity marker: {:?}",
+            row.detail
+        );
+    }
+}

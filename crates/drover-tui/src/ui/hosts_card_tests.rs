@@ -58,6 +58,37 @@ fn an_unscanned_host_still_says_scanning() {
     assert!(t.contains("scanning…"), "a real host does scan: {t}");
 }
 
+/// The card explains the tree's `identity ×N` word (#85): the fact (red)
+/// and the fix — the room answers one id with N connections, twins blind
+/// each other, each console needs its own identity. Without the card's
+/// sentence the marker is a glyph nobody can act on.
+#[test]
+fn a_shared_identity_card_says_the_fact_and_the_fix() {
+    let b = Board::default();
+    let mut a = agent("d1", "drover", false);
+    a.connections = Some(2);
+    let t = text(&crate::detail::agent_detail_lines(&a, &b));
+    assert!(
+        t.contains("identity shared by 2"),
+        "the fact carries the count: {t}"
+    );
+    assert!(t.contains("--id/--name"), "the remedy names the flags: {t}");
+}
+
+/// A solo record (None / one connection) fabricates no alarm: the marker
+/// rides the relay's own count, never a guess.
+#[test]
+fn a_solo_identity_card_stays_clean() {
+    let b = Board::default();
+    let mut one = agent("d1", "drover", false);
+    one.connections = Some(1);
+    let t = text(&crate::detail::agent_detail_lines(&one, &b));
+    assert!(!t.contains("identity"), "one connection is not a twin: {t}");
+    let none = agent("d1", "drover", false);
+    let t = text(&crate::detail::agent_detail_lines(&none, &b));
+    assert!(!t.contains("identity"), "no count is no marker: {t}");
+}
+
 #[test]
 fn a_failed_scan_is_an_error_not_an_endless_loader() {
     let mut b = Board::default();
