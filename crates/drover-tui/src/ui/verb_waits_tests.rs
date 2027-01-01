@@ -392,3 +392,237 @@ fn the_ctrl_k_word_never_fires_where_the_chord_edits_or_belongs_to_the_pane() {
         "the palette word never names a verb [1] does not advertise"
     );
 }
+
+/// The 1460 view family on the real dispatcher: a digit over the IDLE
+/// dialogs picker names ITS target view and the way out — and the picker
+/// stands (the swallow law). Each digit names its own view (the total
+/// names law).
+#[test]
+fn a_view_digit_over_an_idle_picker_names_its_view_and_the_way_out() {
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('2'), KeyModifiers::NONE),
+    )
+    .expect("the digit rides the swallow");
+
+    assert!(
+        matches!(ui.modal.as_ref(), Some(Modal::DialogPicker { .. })),
+        "the picker stands — the swallow law"
+    );
+    let word = ui.toasts.last().expect("the toast").text.as_str();
+    assert!(
+        word.contains("view 2 waits — esc leaves the dialogs picker first"),
+        "the word names the target view and the way out: {word}"
+    );
+    assert_eq!(ui.toasts.len(), before + 1, "one word per press");
+
+    // The family's total names: 1 and 3 speak their own views.
+    assert_eq!(super::view_waits_word('1'), "view 1 waits");
+    assert_eq!(super::view_waits_word('3'), "view 3 waits");
+}
+
+/// Two negatives guard the digit's word from lying — the word borrows the
+/// global arms' OWN gate: on [1] digits type into the compose line (the
+/// agent's keyboard), and a typing board filter owns the keys (the 726
+/// find).
+#[test]
+fn the_digit_word_never_fires_where_the_digit_would_type() {
+    let mk = || Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    };
+
+    // [1] screen: the digit would land in the compose line.
+    let mut ui = bare_ui();
+    ui.view = View::Screen;
+    ui.modal = Some(mk());
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('2'), KeyModifiers::NONE),
+    )
+    .expect("the digit on [1] stays the compose world");
+    assert_eq!(
+        ui.toasts.len(),
+        before,
+        "the view word never names a jump [1] does not advertise"
+    );
+
+    // A typing board filter owns the digits (the 726 find).
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.wf_filter.typing = true;
+    ui.modal = Some(mk());
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('2'), KeyModifiers::NONE),
+    )
+    .expect("the digit rides the typing filter's world");
+    assert_eq!(
+        ui.toasts.len(),
+        before,
+        "the view word stays silent while the filter types"
+    );
+}
+
+/// Tab's word on the real dispatcher: over the idle dialogs picker — a
+/// surface where no handler owns Tab — the header's own "tab views" verb
+/// speaks and the picker stands.
+#[test]
+fn tab_over_an_idle_picker_names_the_views_and_the_way_out() {
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Tab, KeyModifiers::NONE),
+    )
+    .expect("Tab over the idle picker speaks");
+
+    assert!(
+        matches!(ui.modal.as_ref(), Some(Modal::DialogPicker { .. })),
+        "the picker stands — the swallow law"
+    );
+    let word = ui.toasts.last().expect("the toast").text.as_str();
+    assert!(
+        word.contains("the views wait — esc leaves the dialogs picker first"),
+        "the word names the view family and the way out: {word}"
+    );
+    assert_eq!(ui.toasts.len(), before + 1, "one word per press");
+}
+
+/// The 1460 classifier: Tab's lives are owned where they exist. A form's
+/// Tab MOVES THE FIELD (false), an idle src picker's Tab CYCLES THE HOST
+/// (false) while a typing one eats (true); Confirm answers any key
+/// (false); the editor-less surfaces ate (true).
+#[test]
+fn the_tab_classifier_reads_the_handlers_that_own_the_key() {
+    let mk_picker = |typing: bool| Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing,
+        win: 0,
+    };
+    assert!(
+        tab_silent(&mk_picker(false)),
+        "no dialogs handler owns Tab — the swallow is real"
+    );
+
+    assert!(
+        !tab_silent(&Modal::PaneForm {
+            field: 0,
+            agent: crate::text_editor::TextEditor::new("", true),
+            name: crate::text_editor::TextEditor::new("", true),
+            cwd: crate::text_editor::TextEditor::new("", true),
+            cli_idx: 0,
+            clis: vec![0],
+            job: None,
+        }),
+        "the form's Tab moves the field"
+    );
+
+    let mk_src = |typing: bool| {
+        Modal::SrcPicker(SrcPickerState {
+            form: ArmFormData {
+                field: 8,
+                name: crate::text_editor::TextEditor::new("", true),
+                dst: crate::text_editor::TextEditor::from("local"),
+                prompt: crate::text_editor::TextEditor::new("", true),
+                verify: crate::text_editor::TextEditor::new("", true),
+                verify_on: crate::text_editor::TextEditor::new("", true),
+                max_iter: crate::text_editor::TextEditor::new("", true),
+                wake_in: crate::text_editor::TextEditor::new("", true),
+                join_any: false,
+                gate: false,
+                src: crate::text_editor::TextEditor::new("", true),
+            },
+            agent: "local".into(),
+            hosts: vec![],
+            host_idx: 0,
+            tasks: vec![],
+            picked: vec![],
+            cursor: 0,
+            query: crate::text_editor::TextEditor::new("", false),
+            typing,
+            win: 0,
+        })
+    };
+    assert!(
+        !tab_silent(&mk_src(false)),
+        "the idle src picker's Tab cycles the host"
+    );
+    assert!(
+        tab_silent(&mk_src(true)),
+        "the typing src picker ate the Tab"
+    );
+
+    let confirm = Modal::Confirm {
+        question: "cancel workflow 'w1'?".into(),
+        then_do: Box::new(Action::CancelWorkflow {
+            id: "w1".into(),
+            name: "w1".into(),
+        }),
+        restore: None,
+    };
+    assert!(
+        !tab_silent(&confirm),
+        "the question ANSWERS any other key — never silent"
+    );
+
+    assert!(
+        tab_silent(&Modal::SearchHits {
+            agent: "local".into(),
+            hits: vec![],
+            cursor: 0,
+            win: 0,
+        }),
+        "the editor-less hits reader ate the Tab"
+    );
+    assert!(
+        tab_silent(&Modal::ModelForm {
+            agent: "local".into(),
+            kind: drover_core::AgentKind::Opencode,
+            value: crate::text_editor::TextEditor::new("", true),
+            path: String::new(),
+        }),
+        "the single-field model form's editor passes Tab through — nothing owns it"
+    );
+}

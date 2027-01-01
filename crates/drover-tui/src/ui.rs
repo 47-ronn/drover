@@ -860,6 +860,62 @@ pub(crate) fn ctrl_k_silent(modal: &Modal) -> bool {
     }
 }
 
+/// Does THIS modal silently eat Tab? (the 1460 classifier — the view
+/// family's leftover after the F-family's 1458 and ctrl+k's 1459). Tab has
+/// lives in the authored family: over the MULTI-FIELD forms (pane/arm/
+/// send) it MOVES THE FIELD (handled, never silent), over an idle src
+/// picker it CYCLES THE HOST (handled). The single-field forms' editors
+/// pass it through and nothing owns it — eaten, like everywhere else with
+/// no Tab handler: the header's own "tab views" hint dying in silence.
+/// Confirm never counts as silent — its frame ANSWERS any other key with
+/// "no". The match stays total (the modal_name compile law).
+pub(crate) fn tab_silent(modal: &Modal) -> bool {
+    match modal {
+        // The multi-field forms: Tab moves the field — handled, never
+        // silent.
+        Modal::PaneForm { .. } | Modal::ArmForm(_) | Modal::SendForm { .. } => false,
+        // The src picker: idle Tab cycles the host (handled); a typing
+        // picker passes the editor's "no" and eats it.
+        Modal::SrcPicker(p) => p.typing,
+        // The question ANSWERS any other key ("any other key no").
+        Modal::Confirm { .. } => false,
+        // Everywhere else no handler owns Tab — the single-field forms
+        // included (their editors pass the key through, nothing takes it):
+        // the swallow is real.
+        Modal::DialogPicker { .. }
+        | Modal::Inbox { .. }
+        | Modal::HostPicker(_)
+        | Modal::ModelPicker(_)
+        | Modal::ModelForm { .. }
+        | Modal::KeyForm { .. }
+        | Modal::ResumeForm { .. }
+        | Modal::SearchForm { .. }
+        | Modal::FleetSearchForm { .. }
+        | Modal::Palette { .. }
+        | Modal::Navigator { .. }
+        | Modal::TaskTranscript { .. }
+        | Modal::SearchHits { .. }
+        | Modal::FleetHits { .. }
+        | Modal::TranscriptView { .. }
+        | Modal::FleetTranscript { .. }
+        | Modal::EnvelopeDetail { .. }
+        | Modal::Info { .. }
+        | Modal::Settings
+        | Modal::Journal { .. }
+        | Modal::HostDiag { .. } => true,
+    }
+}
+
+/// The digit's target view in a sentence. The pattern bounds the char to
+/// '1'..='3'; a fourth view names itself here to compile.
+fn view_waits_word(d: char) -> &'static str {
+    match d {
+        '1' => "view 1 waits",
+        '2' => "view 2 waits",
+        _ => "view 3 waits",
+    }
+}
+
 /// The F-family's word at the swallow (the live find, wave 1458): over an
 /// AUTHORED modal F1/F3/F4 died in TOTAL silence — the operator pressed a
 /// header-hinted verb ("F1 help · F3 journal" rides every view) and the
@@ -870,8 +926,14 @@ pub(crate) fn ctrl_k_silent(modal: &Modal) -> bool {
 /// — the words name what acts NOW). ctrl+k joined in 1459 with a classifier
 /// ([`ctrl_k_silent`]) and a view gate: the word fires only where the chord
 /// IS the palette verb (on [1] screen ctrl+k is the pane's kill chord —
-/// naming the palette there would be a lie; the chord world differs).
+/// naming the palette there would be a lie; the chord world differs). The
+/// view family joined in 1460: Tab (the header's own "tab views" hint,
+/// behind [`tab_silent`] and the direct handover — there the agent owns
+/// every key, Tab included) and the view digits (their word borrows the
+/// global arms' OWN gate: off [1] — there digits type into the compose
+/// line — and outside a typing board filter, the 726 find).
 pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
+    let list_view_verbs_live = ui.view != View::Screen && !ui.wf_filter.typing;
     let waits = match key.code {
         KeyCode::F(1) => "help waits",
         KeyCode::F(3) => "the journal waits",
@@ -884,6 +946,8 @@ pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
         {
             "the palette waits"
         }
+        KeyCode::Tab if !ui.direct && tab_silent(modal) => "the views wait",
+        KeyCode::Char(d @ '1'..='3') if list_view_verbs_live => view_waits_word(d),
         _ => return,
     };
     toast(

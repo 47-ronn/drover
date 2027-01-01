@@ -330,7 +330,11 @@ F3 event journal (from any view): what the engine/peer observed — the
               ones (idle filters, hits, the inbox list) says `the
               palette waits — … first`, while a form's ctrl+k still
               kills to its end; a form keeps its typed text, esc is
-              the way out of those.
+              the way out of those. The view verbs ride the same law:
+              under a surface Tab (where no handler owns it) says
+              `the views wait — … first` and a digit says `view 2
+              waits — … first`; over the pane/arm/send forms Tab
+              still moves the field.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a
