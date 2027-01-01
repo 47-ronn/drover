@@ -626,3 +626,268 @@ fn the_tab_classifier_reads_the_handlers_that_own_the_key() {
         "the single-field model form's editor passes Tab through — nothing owns it"
     );
 }
+
+/// The 1461 M arm on the real dispatcher: `M` over the idle dialogs
+/// picker names the inbox and the way out — and the picker stands (the
+/// swallow law). No modal handler owns the letter, so the word is honest
+/// wherever the global arm would act after esc.
+#[test]
+fn m_over_an_idle_picker_names_the_inbox_and_the_way_out() {
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('M'), KeyModifiers::NONE),
+    )
+    .expect("M over the idle picker speaks");
+
+    assert!(
+        matches!(ui.modal.as_ref(), Some(Modal::DialogPicker { .. })),
+        "the picker stands — the swallow law"
+    );
+    let word = ui.toasts.last().expect("the toast").text.as_str();
+    assert!(
+        word.contains("the inbox waits — esc leaves the dialogs picker first"),
+        "the word names the inbox verb and the way out: {word}"
+    );
+    assert_eq!(ui.toasts.len(), before + 1, "one word per press");
+}
+
+/// The 1461 chord, both faces: over a TYPING picker the vim-`g` arm is
+/// gated off — the chord was eaten and now speaks; over an IDLE picker
+/// the vim-`g` arm WALKS TO THE TOP (the arm matches by code, modifiers
+/// blind) — an action, never silence, no word.
+#[test]
+fn the_navigator_chord_speaks_where_nothing_owns_it_and_stays_silent_where_vim_walks() {
+    let mk = |typing: bool| Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing,
+        win: 0,
+    };
+
+    // Typing picker: eaten → the word.
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(mk(true));
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('g'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+g over the typing picker speaks");
+    assert!(
+        matches!(
+            ui.modal.as_ref(),
+            Some(Modal::DialogPicker { typing: true, .. })
+        ),
+        "the typing mode stands — the swallow law"
+    );
+    let word = ui.toasts.last().expect("the toast").text.as_str();
+    assert!(
+        word.contains("the navigator waits — esc leaves the dialogs picker first"),
+        "the word names the navigator verb and the way out: {word}"
+    );
+    assert_eq!(ui.toasts.len(), before + 1, "one word per press");
+
+    // Idle picker: the vim arm ACTS (cursor to top) — no word.
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 2,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('g'), KeyModifiers::CONTROL),
+    )
+    .expect("ctrl+g rides the idle list's vim walk");
+    let Some(Modal::DialogPicker { cursor, .. }) = ui.modal.as_ref() else {
+        panic!("the picker is still open");
+    };
+    assert_eq!(*cursor, 0, "the vim walk acted: the cursor went to the top");
+    assert_eq!(
+        ui.toasts.len(),
+        before,
+        "an action needs no waits-word — the vim arm owns the chord"
+    );
+}
+
+/// The 1461 classifier: the chord's owners are the modifier-blind vim
+/// arms. Idle lists act (false), typing lists eat (true); the transcript's
+/// closed line walks, an open line eats; the navigator toggles itself;
+/// the always-on readers own it; Confirm answers; the forms, the palette
+/// and the reading family (no `g` arm) ate — the word fires there.
+#[test]
+fn the_ctrl_g_classifier_reads_the_vim_arms_that_own_the_chord() {
+    let mk_picker = |typing: bool| Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing,
+        win: 0,
+    };
+    assert!(
+        !ctrl_g_silent(&mk_picker(false)),
+        "the idle list's vim-`g` walks to the top — an action, no word"
+    );
+    assert!(
+        ctrl_g_silent(&mk_picker(true)),
+        "the typing list ate the chord — the word fires"
+    );
+
+    let with_line = Modal::TaskTranscript {
+        wf_name: "w1".into(),
+        agent: "local".into(),
+        task: None,
+        scroll: 0,
+        hx: 0,
+        at_tail: true,
+        verify: vec![],
+        wf_id: None,
+        verify_ts: 0,
+        receipt: None,
+        job: None,
+        restore: None,
+        filter: Some(crate::text_editor::TextEditor::new("", false)),
+        applied: String::new(),
+        history: vec![],
+        hcur: 0,
+    };
+    assert!(
+        ctrl_g_silent(&with_line),
+        "the transcript's open filter line ate the chord"
+    );
+    let closed = Modal::TaskTranscript {
+        wf_name: "w1".into(),
+        agent: "local".into(),
+        task: None,
+        scroll: 0,
+        hx: 0,
+        at_tail: true,
+        verify: vec![],
+        wf_id: None,
+        verify_ts: 0,
+        receipt: None,
+        job: None,
+        restore: None,
+        filter: None,
+        applied: String::new(),
+        history: vec![],
+        hcur: 0,
+    };
+    assert!(
+        !ctrl_g_silent(&closed),
+        "the closed line's vim-`g` walks to the top — no word"
+    );
+
+    let confirm = Modal::Confirm {
+        question: "cancel workflow 'w1'?".into(),
+        then_do: Box::new(Action::CancelWorkflow {
+            id: "w1".into(),
+            name: "w1".into(),
+        }),
+        restore: None,
+    };
+    assert!(
+        !ctrl_g_silent(&confirm),
+        "the question ANSWERS any other key — never silent"
+    );
+    assert!(
+        !ctrl_g_silent(&Modal::Navigator {
+            query: crate::text_editor::TextEditor::new("", true),
+            cursor: 0,
+        }),
+        "the navigator toggles ITSELF closed on the chord"
+    );
+    assert!(
+        !ctrl_g_silent(&Modal::EnvelopeDetail {
+            env: drover_core::envelope::Envelope {
+                id: "e1".into(),
+                to_agent: "local".into(),
+                topic: "t".into(),
+                payload: "p".into(),
+                from: "me".into(),
+                state: "queued".into(),
+                task_id: None,
+                reply: None,
+                created_at: 1,
+                delivered_at: None,
+                delivery_note: None,
+            },
+            scroll: 0,
+            hx: 0,
+            row: 0,
+            query: crate::text_editor::TextEditor::default(),
+        }),
+        "the detail's vim-`g` walks to the top — no word"
+    );
+    assert!(
+        ctrl_g_silent(&Modal::PaneForm {
+            field: 0,
+            agent: crate::text_editor::TextEditor::new("", true),
+            name: crate::text_editor::TextEditor::new("", true),
+            cwd: crate::text_editor::TextEditor::new("", true),
+            cli_idx: 0,
+            clis: vec![0],
+            job: None,
+        }),
+        "the form's editor passes the chord through — nothing owns it"
+    );
+    assert!(
+        ctrl_g_silent(&Modal::Journal {
+            entries: vec![],
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        }),
+        "the journal has no `g` arm — the chord was eaten, the word fires"
+    );
+    assert!(
+        ctrl_g_silent(&Modal::Palette {
+            items: vec![],
+            query: crate::text_editor::TextEditor::new("", true),
+            cursor: 0,
+        }),
+        "the palette's filter editor ate the chord"
+    );
+    assert!(
+        ctrl_g_silent(&Modal::TranscriptView {
+            agent: "local".into(),
+            hits: vec![],
+            cursor: 0,
+            messages: vec![],
+        }),
+        "the read-only view ate the chord"
+    );
+}

@@ -906,6 +906,57 @@ pub(crate) fn tab_silent(modal: &Modal) -> bool {
     }
 }
 
+/// Does THIS modal silently eat ctrl+g? (the 1461 classifier — the last
+/// of the swallowed-verb family after the F-verbs' 1458, ctrl+k's 1459 and
+/// the view family's 1460). The chord is modifier-blind in the vim
+/// grammar: the bare-`g` arms match by CODE, so over an IDLE list ctrl+g
+/// walks to the top (or back to the form) — an ACTION, never silence.
+/// A typing list passes the editor's "no" and eats it. The navigator
+/// toggles ITSELF closed on the chord (the 891 rule); the always-on
+/// readers own it as vim-top; the forms' editors pass it through and the
+/// `_ => {}` eats it. Confirm never counts as silent — its frame ANSWERS
+/// any other key with "no". The match stays total (the modal_name law).
+pub(crate) fn ctrl_g_silent(modal: &Modal) -> bool {
+    match modal {
+        // The vim-'g' lists: idle — the arm acts (no word); typing — the
+        // editor passed the chord through and nothing took it.
+        Modal::DialogPicker { typing, .. } | Modal::Inbox { typing, .. } => *typing,
+        Modal::SrcPicker(p) => p.typing,
+        Modal::HostPicker(p) => p.typing,
+        // The transcript's line: an open line eats the chord, a closed
+        // line's vim-`g` walks to the top.
+        Modal::TaskTranscript { filter, .. } => filter.is_some(),
+        // The navigator toggles ITSELF closed on the chord.
+        Modal::Navigator { .. } => false,
+        // Always-on readers: the chord is vim-top.
+        Modal::EnvelopeDetail { .. }
+        | Modal::SearchHits { .. }
+        | Modal::FleetHits { .. }
+        | Modal::Info { .. } => false,
+        // The question ANSWERS any other key ("any other key no").
+        Modal::Confirm { .. } => false,
+        // Everywhere else nothing owns the chord: the forms' editors pass
+        // it through, the palette/navigator filter editors likewise, the
+        // reading family has no `g` arm — the `_ => {}` eats it while the
+        // help promises the navigator "from any view".
+        Modal::PaneForm { .. }
+        | Modal::ArmForm(_)
+        | Modal::SendForm { .. }
+        | Modal::ModelForm { .. }
+        | Modal::KeyForm { .. }
+        | Modal::ResumeForm { .. }
+        | Modal::SearchForm { .. }
+        | Modal::FleetSearchForm { .. }
+        | Modal::ModelPicker(_)
+        | Modal::Palette { .. }
+        | Modal::TranscriptView { .. }
+        | Modal::FleetTranscript { .. }
+        | Modal::Settings
+        | Modal::Journal { .. }
+        | Modal::HostDiag { .. } => true,
+    }
+}
+
 /// The digit's target view in a sentence. The pattern bounds the char to
 /// '1'..='3'; a fourth view names itself here to compile.
 fn view_waits_word(d: char) -> &'static str {
@@ -931,7 +982,12 @@ fn view_waits_word(d: char) -> &'static str {
 /// behind [`tab_silent`] and the direct handover — there the agent owns
 /// every key, Tab included) and the view digits (their word borrows the
 /// global arms' OWN gate: off [1] — there digits type into the compose
-/// line — and outside a typing board filter, the 726 find).
+/// line — and outside a typing board filter, the 726 find). The last two
+/// joined in 1461: `M` (the gate is the global arm's OWN condition
+/// verbatim — the list views, outside a typing board filter; no modal
+/// handler owns the letter) and ctrl+g (behind [`ctrl_g_silent`] — the
+/// vim grammar matches the chord by code, so idle lists ACT on it and
+/// must not speak).
 pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
     let list_view_verbs_live = ui.view != View::Screen && !ui.wf_filter.typing;
     let waits = match key.code {
@@ -948,6 +1004,14 @@ pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
         }
         KeyCode::Tab if !ui.direct && tab_silent(modal) => "the views wait",
         KeyCode::Char(d @ '1'..='3') if list_view_verbs_live => view_waits_word(d),
+        KeyCode::Char('M') if list_view_verbs_live => "the inbox waits",
+        KeyCode::Char('g')
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && !(ui.direct && ui.view == View::Screen)
+                && ctrl_g_silent(modal) =>
+        {
+            "the navigator waits"
+        }
         _ => return,
     };
     toast(
