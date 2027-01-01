@@ -1812,9 +1812,13 @@ fn a_repeat_p_speaks_instead_of_re_asking_the_host() {
 
 #[test]
 fn the_task_answer_clears_the_wait_wherever_it_lands() {
+    // The host is the HELD one: its real TaskList never answers (the mock
+    // engine holds it), so the answers below are the only ones — this was
+    // a race (the CI find of 2026-01-01): the mock's real Ok could land in
+    // the same drain as the injected Err and open the picker.
     let (mut ui, _cap) = ui_with_engine();
-    ui.board.blocking_write().agents = vec![agent("t314e")];
-    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    ui.board.blocking_write().agents = vec![agent("t314e-hold")];
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t314e-hold", 8)));
     let board = ui.board.blocking_read().clone();
     handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert!(ui.src_pending.is_some(), "the ask is pending");
@@ -1822,7 +1826,7 @@ fn the_task_answer_clears_the_wait_wherever_it_lands() {
     // the LIVE form stays (the modal never left — wave 1316).
     ui.job_tx
         .send(JobDone::HostTasks {
-            agent: "t314e".into(),
+            agent: "t314e-hold".into(),
             outcome: Err("the host is slow".into()),
         })
         .unwrap();
@@ -1841,13 +1845,13 @@ fn the_task_answer_clears_the_wait_wherever_it_lands() {
     );
     // A stale answer (the form went away since) clears ITS wait too —
     // the ask finished, its result drops, the surface stays what it is.
-    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t314e-hold", 8)));
     handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert!(ui.src_pending.is_some(), "fixture honesty: pending again");
     ui.modal = Some(Modal::Settings);
     ui.job_tx
         .send(JobDone::HostTasks {
-            agent: "t314e".into(),
+            agent: "t314e-hold".into(),
             outcome: Ok(drover_core::remote_agents_shared::CommandResult::TaskList {
                 tasks: Vec::new(),
             }),
