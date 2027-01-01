@@ -340,7 +340,12 @@ F3 event journal (from any view): what the engine/peer observed — the
               — … first`; an idle list's vim `g` still walks to
               the top and the hits'/mail's bench `o` still jumps
               to the screen (actions, not silence); the settings
-              and the diag answer every key by closing.
+              and the diag answer every key by closing. the list
+              views' `?` help verb says `help waits — … first`
+              over an eaten press too: a letter types into every
+              open line (the journal's type-to-filter from the
+              first keystroke) and the help popup itself answers
+              it by closing.
 
 views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              (in [1] screen digits type into the pane — it's a
@@ -349,7 +354,8 @@ views:       Tab cycles from anywhere · 1/2/3 jump in the list views
              agent's screen — the wrapper is home
              F1 opens this help from anywhere · `?` opens it from the
              list views (on [1] screen `?` types into the pane — the
-             agent's keyboard)
+             agent's keyboard) · over an eaten press it says `help
+             waits — … first`
 r            forces a tick on the list views ([2]/[3]): the engine
              wakes and re-judges now — after an arm from the CLI or
              any change the idle cadence hasn't caught; inert while a

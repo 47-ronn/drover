@@ -1189,3 +1189,349 @@ fn the_info_popup_owns_ctrl_g_by_its_filter_line() {
     );
     assert_eq!(ui.toasts.len(), before + 1, "one word per press");
 }
+
+/// The 1464 arm on the real dispatcher: `?` over the idle dialogs picker
+/// — a surface where the letter falls into `_ => {}` meat — speaks F1's
+/// word (the same verb: help) and the picker stands (the swallow law).
+#[test]
+fn qmark_over_an_idle_picker_names_the_help_and_the_way_out() {
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('?'), KeyModifiers::NONE),
+    )
+    .expect("? over the idle picker speaks");
+
+    assert!(
+        matches!(ui.modal.as_ref(), Some(Modal::DialogPicker { .. })),
+        "the picker stands — the swallow law"
+    );
+    let word = ui.toasts.last().expect("the toast").text.as_str();
+    assert!(
+        word.contains("help waits — esc leaves the dialogs picker first"),
+        "the question speaks F1's word — the verb, the surface, the way out: {word}"
+    );
+    assert_eq!(ui.toasts.len(), before + 1, "one word per press");
+}
+
+/// The 1464 classifier: the letter's owners. Open lines TYPE it (the
+/// filters, the forms' editors, the journal's type-to-filter from the
+/// first keystroke — the naive ctrl_k-shaped copy would lie there), the
+/// answering faces ANSWER it (the info's idle tail closes — the naive
+/// field-shaped copy would lie there too), and only the editor-less
+/// readers and idle `/` lists ate.
+#[test]
+fn the_qmark_classifier_reads_the_faces_that_own_the_letter() {
+    let mk_picker = |typing: bool| Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing,
+        win: 0,
+    };
+    assert!(
+        qmark_silent(&mk_picker(false)),
+        "the idle picker list ate the letter"
+    );
+    assert!(
+        !qmark_silent(&mk_picker(true)),
+        "a typing filter edits — the `?` types into the line"
+    );
+
+    let with_line = Modal::TaskTranscript {
+        wf_name: "w1".into(),
+        agent: "local".into(),
+        task: None,
+        scroll: 0,
+        hx: 0,
+        at_tail: true,
+        verify: vec![],
+        wf_id: None,
+        verify_ts: 0,
+        receipt: None,
+        job: None,
+        restore: None,
+        filter: Some(crate::text_editor::TextEditor::new("", false)),
+        applied: String::new(),
+        history: vec![],
+        hcur: 0,
+    };
+    assert!(
+        !qmark_silent(&with_line),
+        "the transcript's open filter line edits"
+    );
+    let closed = Modal::TaskTranscript {
+        wf_name: "w1".into(),
+        agent: "local".into(),
+        task: None,
+        scroll: 0,
+        hx: 0,
+        at_tail: true,
+        verify: vec![],
+        wf_id: None,
+        verify_ts: 0,
+        receipt: None,
+        job: None,
+        restore: None,
+        filter: None,
+        applied: String::new(),
+        history: vec![],
+        hcur: 0,
+    };
+    assert!(qmark_silent(&closed), "the closed line ate the letter");
+
+    assert!(
+        !qmark_silent(&Modal::Journal {
+            entries: vec![],
+            query: crate::text_editor::TextEditor::default(),
+            cursor: 0,
+            can_stop: false,
+            can_read: false,
+            hx: 0,
+        }),
+        "the journal's type-to-filter owns letters from the first keystroke — \
+         the `?` types even into idle browse, never silent"
+    );
+
+    let mk_info = |filter: Option<crate::text_editor::TextEditor>| Modal::Info {
+        title: " help ".into(),
+        body: crate::help::HELP.into(),
+        scroll: 0,
+        filter,
+        applied: String::new(),
+    };
+    assert!(
+        !qmark_silent(&mk_info(None)),
+        "the idle help's tail CLOSES the popup — an answered press, not meat"
+    );
+    assert!(
+        !qmark_silent(&mk_info(Some(crate::text_editor::TextEditor::new(
+            "", false
+        )))),
+        "the help's open line edits"
+    );
+
+    assert!(
+        !qmark_silent(&Modal::PaneForm {
+            field: 0,
+            agent: crate::text_editor::TextEditor::new("", true),
+            name: crate::text_editor::TextEditor::new("", true),
+            cwd: crate::text_editor::TextEditor::new("", true),
+            cli_idx: 0,
+            clis: vec![0],
+            job: None,
+        }),
+        "the form's editor types the letter"
+    );
+    assert!(
+        qmark_silent(&Modal::SearchHits {
+            agent: "local".into(),
+            hits: vec![],
+            cursor: 0,
+            win: 0,
+        }),
+        "the editor-less hits reader ate the letter"
+    );
+    assert!(
+        qmark_silent(&Modal::EnvelopeDetail {
+            env: drover_core::envelope::Envelope {
+                id: "e1".into(),
+                to_agent: "local".into(),
+                topic: "t".into(),
+                payload: "p".into(),
+                from: "me".into(),
+                state: "queued".into(),
+                task_id: None,
+                reply: None,
+                created_at: 1,
+                delivered_at: None,
+                delivery_note: None,
+            },
+            scroll: 0,
+            hx: 0,
+            row: 0,
+            query: crate::text_editor::TextEditor::default(),
+        }),
+        "the detail is editor-less — the letter fell into its `_ => {{}}`"
+    );
+
+    let confirm = Modal::Confirm {
+        question: "cancel workflow 'w1'?".into(),
+        then_do: Box::new(Action::CancelWorkflow {
+            id: "w1".into(),
+            name: "w1".into(),
+        }),
+        restore: None,
+    };
+    assert!(
+        !qmark_silent(&confirm),
+        "the question ANSWERS any other key — never silent"
+    );
+    assert!(
+        !qmark_silent(&Modal::Settings),
+        "the settings ANSWER by closing — never silent"
+    );
+    assert!(
+        !qmark_silent(&Modal::HostDiag {
+            name: "local".into(),
+            job: 0,
+            res: None,
+        }),
+        "the diag ANSWERS by closing — never silent"
+    );
+}
+
+/// The question word never lies: a typing picker's editor ATE the letter
+/// (the query gains `?`, no word), on [1] screen the letter belongs to
+/// the compose line, a typing board filter owns it, and the ANSWERING
+/// faces — the idle help popup closing, the journal's filter receiving
+/// the letter — must never hear a waits-word over their own answer (the
+/// 1463 law's red guard: a naive `Info => true` would lie twice).
+#[test]
+fn the_qmark_word_never_fires_where_the_letter_types_or_answers() {
+    let mk_picker = || Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: true,
+        win: 0,
+    };
+
+    // Typing picker: the editor ate the letter — the query gains `?`.
+    let mut ui = bare_ui();
+    ui.view = View::Hosts;
+    ui.modal = Some(mk_picker());
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('?'), KeyModifiers::NONE),
+    )
+    .expect("? rides the typing filter");
+    assert_eq!(
+        ui.toasts.len(),
+        before,
+        "the editor ate the letter — no word"
+    );
+    let Some(Modal::DialogPicker { query, .. }) = ui.modal.as_ref() else {
+        panic!("the picker stays open");
+    };
+    assert_eq!(query.as_str(), "?", "the letter typed into the filter");
+
+    // [1] screen: the letter would land in the compose line.
+    let mut ui = bare_ui();
+    ui.view = View::Screen;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('?'), KeyModifiers::NONE),
+    )
+    .expect("? on [1] stays the compose world");
+    assert_eq!(
+        ui.toasts.len(),
+        before,
+        "the help word never names a verb [1] does not advertise"
+    );
+
+    // A typing board filter owns the letter (the gate's own half).
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.wf_filter.typing = true;
+    ui.modal = Some(Modal::DialogPicker {
+        agent: "local".into(),
+        agent_id: "aid".into(),
+        sessions: vec![],
+        active: vec![],
+        cursor: 0,
+        query: crate::text_editor::TextEditor::new("", false),
+        typing: false,
+        win: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('?'), KeyModifiers::NONE),
+    )
+    .expect("? rides the typing filter's world");
+    assert_eq!(ui.toasts.len(), before, "no word while the filter types");
+
+    // The idle help popup: the `?` ANSWERS by closing — no word (a word
+    // here would lie twice: the popup is gone on that very press).
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.modal = Some(Modal::Info {
+        title: " help ".into(),
+        body: crate::help::HELP.into(),
+        scroll: 0,
+        filter: None,
+        applied: String::new(),
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('?'), KeyModifiers::NONE),
+    )
+    .expect("? over the idle help is answered by the close");
+    assert!(
+        ui.modal.is_none(),
+        "the help's own contract: a foreign idle key closes it"
+    );
+    assert_eq!(ui.toasts.len(), before, "an answered press needs no word");
+
+    // The journal: the letter lands in the query (type-to-filter from
+    // the first keystroke) — an action, no word.
+    let mut ui = bare_ui();
+    ui.view = View::Workflows;
+    ui.modal = Some(Modal::Journal {
+        entries: vec![],
+        query: crate::text_editor::TextEditor::default(),
+        cursor: 0,
+        can_stop: false,
+        can_read: false,
+        hx: 0,
+    });
+    let before = ui.toasts.len();
+    handle_key(
+        &mut ui,
+        &Board::default(),
+        key(KeyCode::Char('?'), KeyModifiers::NONE),
+    )
+    .expect("? rides the journal's filter");
+    let Some(Modal::Journal { query, .. }) = ui.modal.as_ref() else {
+        panic!("the journal stays open");
+    };
+    assert_eq!(query.as_str(), "?", "the letter typed into the journal");
+    assert_eq!(ui.toasts.len(), before, "an action needs no waits-word");
+}

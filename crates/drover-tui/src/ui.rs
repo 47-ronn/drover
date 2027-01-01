@@ -1007,6 +1007,60 @@ pub(crate) fn ctrl_o_silent(modal: &Modal) -> bool {
     }
 }
 
+/// Does THIS modal silently eat `?`? (the 1464 classifier — the family's
+/// last gap after the F-verbs' 1458, ctrl+k's 1459, the view family's
+/// 1460, `M`+ctrl+g's 1461, ctrl+o's 1462 and the 1463 answering law).
+/// The list views' help verb ("`?` opens it from the list views") is a
+/// LETTER: every open line types it — the forms' editors, the `/`
+/// filters, the journal's type-to-filter (from the first keystroke) —
+/// and the answering faces ANSWER it (the info's idle tail closes the
+/// popup, the settings and the diag close on any key, the confirm says
+/// "any other key no"). The word fires only where the press fell into
+/// `_ => {}` meat. The gate lives in [`verb_waits_word`]: the verb's own
+/// home is the list views — on [1] `?` types into the pane (the help's
+/// own words), a word there would lie. The match stays total (the
+/// modal_name compile law).
+pub(crate) fn qmark_silent(modal: &Modal) -> bool {
+    match modal {
+        // Editors own letters: the `?` types into the line.
+        Modal::PaneForm { .. }
+        | Modal::ArmForm(_)
+        | Modal::SendForm { .. }
+        | Modal::KeyForm { .. }
+        | Modal::ModelForm { .. }
+        | Modal::ResumeForm { .. }
+        | Modal::SearchForm { .. }
+        | Modal::FleetSearchForm { .. }
+        | Modal::Palette { .. }
+        | Modal::Navigator { .. } => false,
+        // The / filter family: typing feeds the editor (a letter is
+        // meat); the idle list ate it (only `/` starts the line).
+        Modal::DialogPicker { typing, .. } | Modal::Inbox { typing, .. } => !*typing,
+        Modal::SrcPicker(p) => !p.typing,
+        Modal::HostPicker(p) => !p.typing,
+        Modal::ModelPicker(p) => !p.typing,
+        // The transcript's line: an open line edits, a closed line ate.
+        Modal::TaskTranscript { filter, .. } => filter.is_none(),
+        // The journal's type-to-filter owns letters FROM THE FIRST
+        // KEYSTROKE — idle browse types too, never silent.
+        Modal::Journal { .. } => false,
+        // The help popup ANSWERS with both faces: an open line edits, a
+        // closed line's idle tail CLOSES the popup (any non-arm key
+        // does). An answered press is never silence (the 1463 law).
+        Modal::Info { .. } => false,
+        // Editor-less readers: the letter was silent meat.
+        Modal::SearchHits { .. }
+        | Modal::FleetHits { .. }
+        | Modal::TranscriptView { .. }
+        | Modal::FleetTranscript { .. }
+        | Modal::EnvelopeDetail { .. } => true,
+        // The question ANSWERS any other key ("any other key no"); the
+        // settings and the diag ANSWER by closing ("any key (including
+        // esc) closes"). An answered press is never silence.
+        Modal::Confirm { .. } | Modal::Settings | Modal::HostDiag { .. } => false,
+    }
+}
+
 /// The digit's target view in a sentence. The pattern bounds the char to
 /// '1'..='3'; a fourth view names itself here to compile.
 fn view_waits_word(d: char) -> &'static str {
@@ -1038,13 +1092,22 @@ fn view_waits_word(d: char) -> &'static str {
 /// handler owns the letter) and ctrl+g (behind [`ctrl_g_silent`] — the
 /// vim grammar matches the chord by code, so idle lists ACT on it and
 /// must not speak). ctrl+o closed the family in 1462 ([`ctrl_o_silent`] —
-/// the bench `o` is modifier-blind the same way).
+/// the bench `o` is modifier-blind the same way). `?` joined in 1464
+/// ([`qmark_silent`], F1's word — the same verb): behind the verb's own
+/// home gate (the list views; on [1] the letter types into the pane) and
+/// only over eaten meat — every open line types the letter, the info's
+/// idle tail answers by closing, the confirm answers "no", the settings
+/// and the diag answer by closing.
 pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
     let list_view_verbs_live = ui.view != View::Screen && !ui.wf_filter.typing;
     let waits = match key.code {
         KeyCode::F(1) => "help waits",
         KeyCode::F(3) => "the journal waits",
         KeyCode::F(4) => "settings wait",
+        // The list views' own help verb speaks F1's word (the same verb,
+        // the 1464 arm): only where the press was eaten meat — a letter
+        // types into every open line, the answered faces answer.
+        KeyCode::Char('?') if list_view_verbs_live && qmark_silent(modal) => "help waits",
         KeyCode::Char('k')
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 && ui.view != View::Screen
