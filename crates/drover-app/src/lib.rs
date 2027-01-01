@@ -1088,7 +1088,7 @@ async fn fleet_rescan_impl(fleet: &Fleet) -> Result<String, String> {
     let mut late = 0usize;
     for (name, rx) in rxs {
         match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(Ok(()))) => ok += 1,
+            Ok(Ok(Ok(_))) => ok += 1, // the verdict words ride along, unused here
             Ok(Ok(Err(e))) => refused.push(format!("{name}: {e}")),
             Ok(Err(_)) => late += 1, // the engine is gone
             Err(_) => late += 1,     // still scanning — the board gets it when it lands
@@ -2411,7 +2411,7 @@ mod boot_tests {
         let answer = tokio::spawn(async move {
             while let Some(msg) = req_rx.recv().await {
                 if let UiRequest::Rescan { agent, reply } = msg {
-                    let _ = reply.send(Ok(()));
+                    let _ = reply.send(Ok("scanned · 3 clis · 5 dialogs · 1 live".into()));
                     seen.lock().unwrap().push(agent);
                 }
             }

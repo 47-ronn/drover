@@ -1304,6 +1304,24 @@ fn rescan_gate_fails_a_send_only_peer_and_passes_the_rest() {
     );
 }
 
+/// The scan's verdict words are ONE constructor for both mouths (wave
+/// 1439): the journal note and the manual rescan's Ok reply read the same
+/// fact, so the toast and the F3 row cannot disagree about what a scan
+/// found. A failed scan is honest zero — the host answered with nothing.
+#[test]
+fn the_scan_verdict_words_are_one_constructor_for_both_mouths() {
+    assert_eq!(
+        super::scan_words(1, 200, 2),
+        "scanned · 1 clis · 200 dialogs · 2 live",
+        "the grammar the journal row has always spoken"
+    );
+    assert_eq!(
+        super::scan_words(0, 0, 0),
+        "scanned · 0 clis · 0 dialogs · 0 live",
+        "a dead scan is honest zero, never a vanishing act"
+    );
+}
+
 /// The scan's address is the ONE truth (wave 913, the 909 tail): a
 /// unique name resolves to the id the readers read; an exact id and an
 /// unknown string pass through; an AMBIGUOUS name rides (the pinned

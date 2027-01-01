@@ -392,7 +392,7 @@ pub(crate) fn ui_with_engine() -> (
                     let _ = reply.send(answer);
                 }
                 UiRequest::Rescan { reply, .. } => {
-                    let _ = reply.send(Ok(()));
+                    let _ = reply.send(Ok("scanned · 1 clis · 2 dialogs · 2 live".into()));
                 }
             }
         }

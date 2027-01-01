@@ -3661,7 +3661,12 @@ pub(crate) fn rescan(ui: &mut Ui, a: &drover_core::AgentInfo) {
                 .name("drover-scan".into())
                 .spawn(move || {
                     let (words, err) = match drover_core::models::recv_bounded(rx, RESCAN_WAIT) {
-                        Ok(Ok(())) => (format!("re-scanned {name}"), false),
+                        // The reply carries the journal's own verdict words
+                        // (engine::scan_words) — the toast composes them
+                        // exactly like the F3 row does (name + words): one
+                        // fact, both mouths, no bare "re-scanned" without
+                        // the counts.
+                        Ok(Ok(verdict)) => (format!("{name} {verdict}"), false),
                         Ok(Err(e)) => (e, true),
                         Err(_) => (
                             format!("scan of {name} still running — board updates when it lands"),

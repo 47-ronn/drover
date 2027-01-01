@@ -335,8 +335,18 @@ fn rescan_press_returns_at_once_and_speaks_from_the_drain() {
         "the press says the scan is on its way: {:?}",
         ui.toasts
     );
-    // The fake wire answers the scan Ok → the drain closes the loop.
-    ui.drain_until_toast("re-scanned local");
+    // The fake wire answers the scan with the journal's own verdict words →
+    // the drain closes the loop with the same words the F3 row carries.
+    ui.drain_until_toast("local scanned · 1 clis");
+    // Twins law: the outcome toast is the reply composed exactly like the
+    // journal note (name + engine::scan_words) — one fact, both mouths.
+    assert!(
+        ui.toasts.iter().any(|t| t
+            .text
+            .contains("local scanned · 1 clis · 2 dialogs · 2 live")),
+        "the toast speaks the journal's verdict verbatim: {:?}",
+        ui.toasts
+    );
     // The still-running note is the worker's honest timeout word.
     ui.job_tx
         .send(JobDone::Scanned {

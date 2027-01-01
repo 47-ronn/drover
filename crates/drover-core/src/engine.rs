@@ -2675,10 +2675,13 @@ pub enum UiRequest {
     },
     /// Re-scan one host NOW (CLIs + dialog index) — the console's `d`.
     /// The engine already does this automatically at connect, on join, and
-    /// once a minute; this is the manual "go look again".
+    /// once a minute; this is the manual "go look again". The Ok reply
+    /// carries the SAME verdict words the journal row speaks
+    /// ([`scan_words`]) — the outcome toast is the journal's twin, one
+    /// fact at both mouths, never a bare "done" without the counts.
     Rescan {
         agent: String,
-        reply: oneshot::Sender<std::result::Result<(), String>>,
+        reply: oneshot::Sender<std::result::Result<String, String>>,
     },
     /// One READ-ONLY diagnostics probe on a host — the console's `D` on a
     /// tree row. A static compound command (uptime / memory / disk), never
@@ -3395,12 +3398,14 @@ async fn auto_scan(
 
 /// Scan one host: detect its CLIs (one exec round trip), then index its
 /// dialogs (`SessionList`). Both land in the board for the console to read.
+/// Returns the verdict words the journal row carries — the manual rescan's
+/// reply rides them so its toast speaks the same fact (the twins law).
 async fn scan_agent(
     board: crate::board::SharedBoard,
     peer: crate::peer::Peer,
     store: std::sync::Arc<Store>,
     agent: String,
-) {
+) -> String {
     // 1) CLIs on the host — the same probe the console used to run by hand.
     let detected = match peer
         .command(
@@ -3473,11 +3478,19 @@ async fn scan_agent(
         .find(|a| a.id == agent)
         .map(|a| a.name.clone())
         .unwrap_or(agent);
-    peer.note(
-        Some(name),
-        format!("scanned · {n_clis} clis · {n_dialogs} dialogs · {n_active} live"),
-    )
-    .await;
+    let words = scan_words(n_clis, n_dialogs, n_active);
+    peer.note(Some(name), words.clone()).await;
+    words
+}
+
+/// The scan's verdict words — ONE constructor for both mouths (wave 1439):
+/// the journal note and the manual rescan's reply read the same fact, so
+/// the operator's toast and the F3 row can never disagree about what a
+/// scan found. A failed scan honestly reads "0 clis · 0 dialogs" (the
+/// host answered with nothing) instead of vanishing.
+#[must_use]
+pub fn scan_words(n_clis: usize, n_dialogs: usize, n_active: usize) -> String {
+    format!("scanned · {n_clis} clis · {n_dialogs} dialogs · {n_active} live")
 }
 
 /// The letter path's send-only verdict: a UNIQUE send-only name (or an
@@ -3621,8 +3634,8 @@ async fn serve(
             // name-carried request (the app's fleet rescan) lands where
             // the readers read.
             let target = scan_target(&roster, &agent);
-            scan_agent(board.clone(), peer.clone(), store.clone(), target).await;
-            let _ = reply.send(Ok(()));
+            let words = scan_agent(board.clone(), peer.clone(), store.clone(), target).await;
+            let _ = reply.send(Ok(words));
         }
         UiRequest::Diag { agent, reply } => {
             // The same gate the scan rides: a send-only peer runs nothing —
