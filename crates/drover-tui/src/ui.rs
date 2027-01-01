@@ -784,6 +784,66 @@ pub(crate) enum Modal {
     Settings,
 }
 
+/// The modal's word in a SENTENCE (the 914 dictionary, wave 1458): the
+/// trace name above is the fact a LOG needs; the toast needs the word an
+/// operator reads — "the dialogs picker", not "dialogs". No wildcard arm
+/// (the same compile law): a future variant must name itself.
+pub(crate) fn authored_surface_word(modal: &Modal) -> &'static str {
+    match modal {
+        Modal::PaneForm { .. } => "the pane form",
+        Modal::ArmForm(_) | Modal::SrcPicker(_) | Modal::HostPicker(_) => "the arm form",
+        Modal::SendForm { .. } => "the letter form",
+        Modal::KeyForm { .. } => "the key form",
+        Modal::ModelPicker(_) | Modal::ModelForm { .. } => "the model form",
+        Modal::DialogPicker { .. } => "the dialogs picker",
+        Modal::ResumeForm { .. } => "the resume form",
+        Modal::SearchForm { .. } => "the search form",
+        Modal::FleetSearchForm { .. } => "the fleet search",
+        Modal::SearchHits { .. } | Modal::FleetHits { .. } => "the search hits",
+        Modal::TaskTranscript { .. }
+        | Modal::TranscriptView { .. }
+        | Modal::FleetTranscript { .. } => "the transcript",
+        Modal::Inbox { .. } | Modal::EnvelopeDetail { .. } => "the inbox",
+        Modal::Palette { .. } => "the palette",
+        Modal::Navigator { .. } => "the navigator",
+        Modal::Confirm { .. } => "the question",
+        // The reading family never reaches the toast (the verb pass-through
+        // at `surface_verb_over_reading` answers first — the 1311 law); the
+        // arm exists so the match stays total.
+        Modal::Info { .. } | Modal::Settings | Modal::Journal { .. } | Modal::HostDiag { .. } => {
+            "the reading surface"
+        }
+    }
+}
+
+/// The F-family's word at the swallow (the live find, wave 1458): over an
+/// AUTHORED modal F1/F3/F4 died in TOTAL silence — the operator pressed a
+/// header-hinted verb ("F1 help · F3 journal" rides every view) and the
+/// screen answered nothing; the live hunt spent minutes learning a centered
+/// picker held the keys. The swallow law STANDS (a verb never destroys
+/// authored input — esc is the way out, key_close_tests); the SILENCE goes:
+/// the toast names the surface and the key that leaves it (the 841 grammar
+/// — the words name what acts NOW). ctrl+k stays out of this family on
+/// purpose: half the authored surfaces hold a TextEditor where ctrl+k is
+/// the kill-to-end chord (README's form contract) — it is not a dead key
+/// there, and the dispatcher cannot know which surface edits.
+pub(crate) fn verb_waits_word(ui: &mut Ui, modal: &Modal, key: &KeyEvent) {
+    let waits = match key.code {
+        KeyCode::F(1) => "help waits",
+        KeyCode::F(3) => "the journal waits",
+        KeyCode::F(4) => "settings wait",
+        _ => return,
+    };
+    toast(
+        ui,
+        format!(
+            "{waits} — esc leaves {} first",
+            authored_surface_word(modal)
+        ),
+        false,
+    );
+}
+
 /// The trace's short word for the modal (wave 1104): the eyes' traces
 /// fired `?modal` Debug PER FRAME and PER SWALLOWED KEY, printing whole
 /// payloads — the help body, transcripts, picker rows. The wave-1103 F1
@@ -2608,6 +2668,11 @@ pub(crate) fn handle_key(ui: &mut Ui, board: &Board, key: KeyEvent) -> Result<()
             _ => None,
         };
         tracing::trace!(target: "keys", variant = modal_name(&modal), question, "swallow: modal");
+        // The F-family speaks at the swallow (the 1458 law): over an
+        // authored modal the header-hinted verbs used to die in silence —
+        // the toast names the surface and esc's way out. AFTER the trace,
+        // BEFORE the dispatch: the handler's own `_ => {}` stays the law.
+        verb_waits_word(ui, &modal, &key);
         return modal_key(ui, board, modal, &key);
     }
     // A detail screen: Esc/⏎ back (its verbs live in detail.rs).
@@ -4510,6 +4575,8 @@ mod stdin_death_tests;
 mod transcript_tests;
 #[cfg(test)]
 mod tree_cursor_tests;
+#[cfg(test)]
+mod verb_waits_tests;
 #[cfg(test)]
 mod watchdog_tests;
 #[cfg(test)]
