@@ -253,16 +253,6 @@ pub(crate) fn ui_with_engine() -> (
                     // (matches! binds nothing, so `cmd` stays usable below.)
                     let is_task_list =
                         matches!(cmd, drover_core::remote_agents_shared::Command::TaskList);
-                    // The HELD host (detached_verb_tests' answer-race pin,
-                    // 2026-01-01): its TaskList never answers while the test
-                    // lives. A test that injects its own JobDone for the
-                    // pending ask must not race this thread's real Ok —
-                    // under CI load the two answers landed in one drain,
-                    // the Ok opened the picker and the Err's "the form
-                    // stays" read a SrcPicker.
-                    if agent == "t314e-hold" && is_task_list {
-                        std::thread::sleep(std::time::Duration::from_secs(120));
-                    }
                     // Wave 748: opt-in pane answers for the
                     // detached-read guards. Empty statics keep the old
                     // plain-Ok default (a PaneList answer of `Ok` =
@@ -398,6 +388,14 @@ pub(crate) fn ui_with_engine() -> (
                     } = cmd
                     {
                         let _ = cap_tx.send((text, enter, keys));
+                    }
+                    // The HELD host (the answer-race pins, 2026-01-01): its
+                    // TaskList is logged like any ask, then never answered
+                    // while the test lives — a test whose wait must stay
+                    // pending (an injected answer, a repeat that must not
+                    // re-ask) gets exactly that, whatever the runner's load.
+                    if agent == "t314e-hold" && is_task_list {
+                        std::thread::sleep(std::time::Duration::from_secs(120));
                     }
                     let _ = reply.send(answer);
                 }

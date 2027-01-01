@@ -2146,9 +2146,14 @@ fn the_fleet_hits_door_speaks_the_same_law() {
 
 #[test]
 fn the_picker_tab_shares_the_src_wait_with_the_form() {
+    // The second host is the HELD one: its Tab ask stays on the wire for
+    // the whole test, so "the repeat must not re-ask" reads a wait that is
+    // really pending. (The CI find of 2026-01-01: with a mock that
+    // answered at once, the answer could land before the repeat under
+    // load, the wait cleared, and the repeat honestly asked again.)
     let (mut ui, _cap) = ui_with_engine();
-    ui.board.blocking_write().agents = vec![agent("t315a"), agent("t315b")];
-    ui.modal = Some(Modal::ArmForm(src_form_1314("", 8)));
+    ui.board.blocking_write().agents = vec![agent("t315a"), agent("t314e-hold")];
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t315a", 8)));
     let board = ui.board.blocking_read().clone();
     // p opens the picker on the first host; the answer lands (the drain
     // clears the wait), then Tab cycles to the second and fires ITS ask.
@@ -2158,7 +2163,7 @@ fn the_picker_tab_shares_the_src_wait_with_the_form() {
     handle_key(&mut ui, &board, press(KeyCode::Tab)).unwrap();
     assert_eq!(
         ui.src_pending.as_deref(),
-        Some("t315b"),
+        Some("t314e-hold"),
         "the Tab ask rides the SHARED wait-state"
     );
     let count = || {
@@ -2166,14 +2171,14 @@ fn the_picker_tab_shares_the_src_wait_with_the_form() {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(a, k, _)| *k == "tasks" && a == "t315b")
+            .filter(|(a, k, _)| *k == "tasks" && a == "t314e-hold")
             .count()
     };
     let before = count();
     // g carries the picks back to the form; the form aims at the host
     // whose list is STILL on the wire — the press speaks, no re-fire.
     handle_key(&mut ui, &board, press(KeyCode::Char('g'))).unwrap();
-    ui.modal = Some(Modal::ArmForm(src_form_1314("t315b", 8)));
+    ui.modal = Some(Modal::ArmForm(src_form_1314("t314e-hold", 8)));
     handle_key(&mut ui, &board, press_ctrl('p')).unwrap();
     assert_eq!(count(), before, "the cross-door repeat must not re-ask");
     let t = ui
@@ -2183,7 +2188,7 @@ fn the_picker_tab_shares_the_src_wait_with_the_form() {
         .text
         .clone();
     assert!(
-        t.starts_with("already fetching tasks on t315b"),
+        t.starts_with("already fetching tasks on t314e-hold"),
         "the refusal names itself: {t}"
     );
 }
