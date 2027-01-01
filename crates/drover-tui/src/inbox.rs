@@ -1161,15 +1161,21 @@ pub(crate) fn render_inbox(
             .title({
                 // The budget is the PAINT, not a const (the 868 contract,
                 // wave 1036 — the detail title's grammar): the count words
-                // (" inbox — N envelope(s) · ") grow with the mailbox, and
+                // (" inbox — N envelopes · ") grow with the mailbox, and
                 // a fixed budget either starved the verbs or bet on a
                 // worst-case prefix forever — the verbs line gets exactly
                 // the columns the prefix leaves.
-                let count_words = if mail.len() == 1 {
-                    "1 envelope".to_string()
-                } else {
-                    format!("{} envelope(s)", mail.len())
-                };
+                // The count AGREES (the 1412 law, wave 1448 — the family's
+                // survivor: the hand-rolled `N envelope(s)` shape said
+                // "2 envelope(s)" while twelve other mouths had already
+                // moved to the ONE derivation): zero = plural, one =
+                // singular, the same `plural` the rest of the family
+                // speaks.
+                let count_words = format!(
+                    "{} {}",
+                    mail.len(),
+                    drover_core::workflow::plural(mail.len(), "envelope", "envelopes")
+                );
                 let head = format!(" inbox — {count_words} · ");
                 let budget =
                     inner_w.saturating_sub(unicode_width::UnicodeWidthStr::width(head.as_str()));
@@ -1474,7 +1480,7 @@ mod render_smoke_tests {
     }
 
     /// The measured budget (the 868 contract, wave 1036): a BIG mailbox
-    /// grows the count words (" inbox — 40 envelope(s) · ") and the verb
+    /// grows the count words (" inbox — 40 envelopes · ") and the verb
     /// set must keep its columns — the budget is the prefix the paint
     /// really lays down, not a const that bet on one worst case.
     #[test]
@@ -1497,10 +1503,61 @@ mod render_smoke_tests {
                 false,
             );
         });
-        assert!(s.contains("40 envelope(s)"), "the count speaks: {s}");
+        assert!(s.contains("40 envelopes"), "the count speaks: {s}");
         assert!(s.contains("o screen"), "the door keeps its columns: {s}");
         assert!(s.contains("x withdraw"), "the stop hand stays: {s}");
         assert!(s.contains("esc close"), "the way out stays: {s}");
+    }
+
+    /// The count AGREES (the 1412 law, wave 1448): zero = plural, one =
+    /// singular, many = plural — the ONE derivation, no hand-rolled
+    /// `(s)` survivor. Red on the old `N envelope(s)` shape by
+    /// construction.
+    #[test]
+    fn the_inbox_count_agrees_zero_one_many() {
+        let paint = |n: usize| {
+            let mail: Vec<Envelope> = (0..n)
+                .map(|i| {
+                    let mut e = env();
+                    e.id = format!("e{i}");
+                    e.created_at = i as u64;
+                    e
+                })
+                .collect();
+            frame_string(92, 14, |f, a| {
+                render_inbox(
+                    f,
+                    a,
+                    &mail,
+                    0,
+                    &crate::text_editor::TextEditor::default(),
+                    false,
+                )
+            })
+        };
+        let empty = paint(0);
+        assert!(
+            empty.contains(" inbox — 0 envelopes · "),
+            "zero speaks plural: {}",
+            empty.lines().next().unwrap_or("")
+        );
+        let one = paint(1);
+        assert!(
+            one.contains(" inbox — 1 envelope · "),
+            "one speaks singular: {}",
+            one.lines().next().unwrap_or("")
+        );
+        let two = paint(2);
+        assert!(
+            two.contains(" inbox — 2 envelopes · "),
+            "many speaks plural: {}",
+            two.lines().next().unwrap_or("")
+        );
+        assert!(
+            !two.contains("envelope(s)"),
+            "the (s) shape is gone: {}",
+            two.lines().next().unwrap_or("")
+        );
     }
 
     /// The title speaks the TYPING state (the journal's typed footer
